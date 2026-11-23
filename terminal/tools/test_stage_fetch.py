@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -103,9 +104,9 @@ class FetchTest(unittest.TestCase):
         self.pins = {k: dict(v) for k, v in setup.REV_PINS.items()}
         self.dest = self.tmp / "models" / "owner--Model-GGUF"
 
-    def fetch(self, files=FILES):
+    def fetch(self, files=FILES, **pack):
         with contextlib.redirect_stdout(io.StringIO()):
-            return sf.fetch(REPO, REV, files, self.tmp)
+            return sf.fetch(REPO, REV, files, self.tmp, **pack)
 
     def downloads(self) -> list[str]:
         return [r for r in self.hub.requests if "/resolve/" in r]
@@ -219,6 +220,80 @@ class FetchTest(unittest.TestCase):
             self.assertEqual(sf.summary(bad), "a malformed answer", bad)
             self.assertFalse(sf.running(bad))
 
+    def packing(self, numpy=True):
+        """Patches for the pack step: a stub iq_pack.py, a data/ folder with one profile, numpy found or not."""
+        (self.tmp / "stub").mkdir(exist_ok=True)
+        (self.tmp / "stub" / "iq_pack.py").write_text(PACK_STUB)
+        (self.tmp / "install-data").mkdir(exist_ok=True)
+        (self.tmp / "install-data" / "prof.bin").write_bytes(b"profile")
+        real = importlib.util.find_spec
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(sf, "PACK_TOOL", self.tmp / "stub" / "iq_pack.py"))
+        stack.enter_context(mock.patch.object(sn, "DATA", self.tmp / "install-data"))
+        stack.enter_context(mock.patch.object(importlib.util, "find_spec", lambda name, *a: (
+            (object() if numpy else None) if name == "numpy" else real(name, *a))))
+        return stack
+
+    def pack_argv(self):
+        p = self.tmp / "stub" / "pack-argv.json"
+        return json.loads(p.read_text()) if p.exists() else None
+
+    def test_the_pack_is_built_once_every_file_is_checked(self):
+        with self.packing():
+            self.fetch(FILES[::-1], pack="p1", pack_args=["--compat-bf16"], profile="prof.bin")
+        self.assertEqual(self.pack_argv(), ["--gguf", str(self.dest / FILES[0].split("/")[-1]),
+                                            "--out", str(self.tmp / "packs" / ".p1.building"), "--compat-bf16"])
+        self.assertEqual((self.tmp / "data" / "prof.bin").read_bytes(), b"profile")
+        self.assertEqual(sorted(p.name for p in (self.tmp / "packs").iterdir()), ["p1"])
+
+    def test_a_reused_pack_name_gets_a_whole_new_pack_or_keeps_the_old(self):
+        old = self.tmp / "packs" / "p1"
+        (old / "tokenizer").mkdir(parents=True)
+        (old / "tokenizer" / "vocab.json").write_text("model A")
+        with self.packing():
+            (self.tmp / "stub" / "pack-fail").write_text("")
+            with self.assertRaisesRegex(ValueError, "fetch.log"):
+                self.fetch(pack="p1")
+            self.assertEqual((old / "tokenizer" / "vocab.json").read_text(), "model A")
+            (self.tmp / "stub" / "pack-fail").unlink()
+            self.fetch(pack="p1")
+        self.assertEqual(sorted(p.name for p in old.iterdir()), ["native_experts.txt"])
+        self.assertEqual(sorted(p.name for p in old.parent.iterdir()), ["p1"])
+
+    def test_no_pack_when_a_check_fails(self):
+        self.hub.corrupt.add(FILES[1])
+        with self.packing(), self.assertRaises(SystemExit):
+            self.fetch(pack="p1")
+        self.assertIsNone(self.pack_argv())
+
+    def test_a_pack_that_cannot_be_built_fails_in_one_line_and_keeps_the_files(self):
+        for numpy, tool, fail, words in ((False, True, False, "numpy"), (True, False, False, "no tools/iq_pack.py"),
+                                         (True, True, True, "failed (exit 3)")):
+            with self.subTest(words=words), self.packing(numpy):
+                if not tool:
+                    (self.tmp / "stub" / "iq_pack.py").unlink()
+                if fail:
+                    (self.tmp / "stub" / "pack-fail").write_text("")
+                with self.assertRaisesRegex(ValueError, "the files are checked") as e:
+                    self.fetch(pack="p1")
+                self.assertIn(words, str(e.exception))
+                self.assertNotIn("\n", str(e.exception))
+                self.assertTrue(all(setup.done(self.dest / f.split("/")[-1]) for f in FILES))
+        self.assertEqual(self.pack_argv(), ["--gguf", str(self.dest / FILES[0].split("/")[-1]),
+                                            "--out", str(self.tmp / "packs" / ".p1.building")])
+
+    def test_pack_options_are_refused_before_the_network(self):
+        cases = [{"pack": "../p"}, {"pack": "CON"}, {"profile": "../prof.bin"}, {"profile": "missing.bin"},
+                 {"pack": "p1", "pack_args": ["--base", "x"]}, {"pack": "p1", "pack_args": "--compat-bf16"},
+                 {"pack_args": ["--compat-bf16"]}, {"pack": "p1", "files": ["a.gguf", "b.gguf"]},
+                 {"pack": "p1", "files": FILES[:1]}, {"pack": "p1", "pack_args": [["--compat-bf16"]]}]
+        with self.packing():
+            for case in cases:
+                files = case.pop("files", FILES)
+                with self.subTest(case=case), self.assertRaises(ValueError):
+                    sf.fetch(REPO, REV, files, self.tmp, **case)
+        self.assertEqual(self.hub.requests, [])
+
     def test_a_malformed_file_list_is_refused(self):
         self.hub.junk = True
         with self.assertRaisesRegex(ValueError, "cannot read the files"):
@@ -257,6 +332,19 @@ if (here / "fail").exists():
     sys.exit(1)
 for n in names:
     print(json.dumps({"event": "file", "name": n, "state": "ok", "size": 10}))
+if any(a.startswith("--pack=") for a in sys.argv):
+    print(json.dumps({"event": "pack", "name": "p1", "state": "ok"}))
+"""
+
+PACK_STUB = """
+import json, sys
+from pathlib import Path
+args = sys.argv[1:]
+(Path(__file__).parent / "pack-argv.json").write_text(json.dumps(args))
+out = Path(args[args.index("--out") + 1])
+out.mkdir(parents=True, exist_ok=True)
+(out / "native_experts.txt").write_text("v3")
+sys.exit(3 if (Path(__file__).parent / "pack-fail").exists() else 0)
 """
 
 
@@ -324,6 +412,17 @@ class FetcherTest(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if k != "STRATA_NO_ACQUIRE"}
         run = subprocess.run([sys.executable, "-I", "-c", load], capture_output=True, text=True, timeout=60, env=env)
         self.assertEqual(run.stdout.strip(), "400", run.stderr)
+
+    def test_pack_options_reach_the_child(self):
+        (self.tmp / "go").touch()
+        req = {**self.req, "pack": "-p1", "pack_args": ["--compat-bf16"], "profile": "expert-profile.bin"}
+        for bad in (["--base", "x"], [["--compat-bf16"]]):
+            self.assertEqual(self.f.request({**req, "pack_args": bad})[0], 400)
+        self.f.request(req)
+        self.until(lambda j: j["state"] == "done")
+        self.assertEqual(self.f.status()["fetch"]["pack_state"], "ok")
+        [(argv, env)] = self.runs()
+        self.assertEqual(argv[3:8], ["--jsonl", "--pack=-p1", "--compat-bf16", "--profile=expert-profile.bin", "--"])
 
     def test_a_failure_is_reported(self):
         (self.tmp / "fail").touch()
