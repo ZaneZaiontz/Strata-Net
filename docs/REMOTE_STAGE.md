@@ -279,7 +279,8 @@ Shipping a whole model from the main PC is slow over a home upload link. Instead
 model from Hugging Face itself. On the main PC:
 
 ```
-python tools/stage_fetch.py start --agent https://HOST:7840 [--agent ...] REPO[@COMMIT] 'UD-IQ4_XS/*.gguf'
+python tools/stage_fetch.py start --agent https://HOST:7840 [--agent ...] REPO[@COMMIT] 'UD-IQ4_XS/*.gguf' \
+    --pack PACK [--compat-bf16] --profile expert-profile.bin
 python tools/stage_fetch.py status --agent https://HOST:7840 --watch
 python tools/stage_fetch.py cancel --agent https://HOST:7840
 ```
@@ -294,8 +295,16 @@ already checked are skipped. Less than 10 GiB left free after the download is re
 
 The check protects the transfer: the files are the ones the repository holds at that commit, whatever mirror or CDN
 served them. It says nothing about the content, since the repository's owner chose both the bytes and the hash.
-Whoever picks the repository picks what the PCs run. The pack is not built yet: send it with `stage_ship.py` or build
-it on the PC.
+Whoever picks the repository picks what the PCs run.
+
+`--pack PACK` has each PC build the engine's pack in `data_dir/packs/PACK` once every file has passed its check, with
+its own `tools/iq_pack.py` (setup's step, about 30 seconds, numpy needed: `"python"` in node.json picks the agent's
+Python). Pass `--compat-bf16` when setup's pack for that model uses it (UD-Q4_K_XL, Gyro); the wrong choice shows up
+as a pack mismatch when the PCs link, not as wrong answers. `--profile NAME` copies the install's `data/NAME` to
+`data_dir/data/`. A `/start` then names `{"dir": "<owner>--<name>", "native": "<shard 1>", "pack": PACK, "profile":
+NAME}` (the job's `"model"` when it is done). The pack is built in a new folder that replaces the old one of that
+name only when it is whole. A pack that cannot be built fails the job with one line and keeps the downloaded files
+and the old pack.
 
 Only a PC in the agent's `overseers/` (or the PC itself) may use `/fetch`. Downloads are on by default, also on a PC
 that joined with an invite (`join` writes node.json without the setting): the main PC can make it download any
