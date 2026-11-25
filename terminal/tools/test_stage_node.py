@@ -1516,6 +1516,15 @@ class LinkTestTest(unittest.TestCase):
             self.assertGreater(h["down_mb_s"], 0)
             self.assertEqual(len(h["rtt_ms"]), 3)
 
+    def test_sized_to_the_link_after_a_probe(self):
+        asked = []
+        self.assertEqual(st.sized(lambda m: asked.append(m) or 2.5, None), 2.5)
+        self.assertEqual(asked, [1, 11])
+        self.assertEqual((st.link_mib(0), st.link_mib(117.6)), (1, 64))
+        with mock.patch.object(st, "say"):
+            hops = st.measure_links(self.nodes(), pings=1)
+        self.assertTrue(all(h["up_mb_s"] and h["down_mb_s"] for h in hops))
+
     def test_older_agent_has_no_way_back(self):
         with mock.patch.object(st, "say"):
             hops = st.measure_links(self.nodes(old=True), mib=1, pings=1)

@@ -89,6 +89,9 @@ SHORT_PROMPTS = ("Write a Python function that merges two sorted lists into one 
                  "Explain in two paragraphs how a refrigerator moves heat from inside to outside.",
                  "List twelve European capitals with one sentence about each.")
 SHORT_ANSWER = 256
+PROBE_MIB = 1
+LINK_TEST_S = 5.0
+LINK_TIMEOUT_S = 60
 
 
 def say(msg: str) -> None:
@@ -175,7 +178,7 @@ class Node:
         return self.call(f"/log?port={self.port}&lines={lines}").get("log", [])
 
     def fetch(self, path: str, base: str) -> bytes:
-        with self.opener.open(base + path, timeout=300) as r:
+        with self.opener.open(base + path, timeout=LINK_TIMEOUT_S) as r:
             return r.read()
 
 
@@ -194,26 +197,55 @@ def p90(xs: list[float]) -> float:
     return sorted(xs)[max(0, -(-len(xs) * 9 // 10) - 1)]
 
 
-def measure_links(nodes: list[Node], mib: int = 64, pings: int = 20) -> list[dict]:
-    """main -> node 1 -> node 2 ...: each hop's throughput both ways (`mib` MiB through the agents' /sink, /source
-    and /send) and `pings` round trips, on the stage link's address when the agent answers there (node.json
-    agent_bind), else on the agent's own.  Per hop "up_mb_s" from the earlier PC, "down_mb_s" back to it and "rtt_ms";
-    None for what an agent older than this tool cannot measure."""
+def link_mib(mb_s: float) -> int:
+    """The MiB a link test sends to take about LINK_TEST_S at `mb_s`, from 1 to 64."""
+    return max(1, min(64, int(mb_s * LINK_TEST_S * 1e6) >> 20))
+
+
+def sized(test, mib: int | None) -> float | None:
+    """test(MiB) -> MB/s, run with `mib`, else with PROBE_MIB and then with the size that takes about LINK_TEST_S at
+    the probe's speed, once more sized from that when it took under half of LINK_TEST_S (a probe reads low on a link
+    with a long round trip).  A run that fails (a timeout after a burst) leaves the last good measurement."""
+    if mib:
+        return test(mib)
+    last = test(PROBE_MIB)
+    m = link_mib(last or 0)
+    for _ in range(2):
+        got = test(m)
+        if not got:
+            return last
+        last, took, m_next = got, (m << 20) / got / 1e6, link_mib(got)
+        if took >= LINK_TEST_S / 2 or m_next == m:
+            return last
+        m = m_next
+    return last
+
+
+def measure_links(nodes: list[Node], mib: int | None = None, pings: int = 20) -> list[dict]:
+    """main -> node 1 -> node 2 ...: each hop's throughput both ways (through the agents' /sink, /source and /send:
+    `mib` MiB, else sized to the link) and `pings` round trips, on the stage link's address when the agent answers
+    there (node.json agent_bind), else on the agent's own.  Per hop "up_mb_s" from the earlier PC, "down_mb_s" back
+    to it and "rtt_ms"; None for what an agent older than this tool cannot measure."""
     say("links:")
     hops, prev, prev_base = [], None, None
+
+    def send(frm: Node, url: str, m: int) -> float | None:
+        return frm.call("/send", {"url": url, "mib": m}, timeout=LINK_TIMEOUT_S).get("mb_s")
+
     for n in nodes:
         on_stage = n.stage_agent == n.agent or n.call("/ping", timeout=5, base=n.stage_agent).get("ok")
         base = n.stage_agent if on_stage else n.agent
         if prev is None:
-            data = bytes(mib << 20)
-            up = timed_mb_s(mib, lambda: n.call("/sink", data=data, timeout=300, base=base).get("ok"))
-            down = timed_mb_s(mib, lambda: len(n.fetch(f"/source?mib={mib}", base)) == mib << 20)
+            up = sized(lambda m: timed_mb_s(m, lambda: n.call("/sink", data=bytes(m << 20), timeout=LINK_TIMEOUT_S,
+                                                              base=base).get("ok")), mib)
+            down = sized(lambda m: timed_mb_s(m, lambda: len(n.fetch(f"/source?mib={m}", base)) == m << 20), mib)
             rtt = stage_node.ping_ms(base, n.ctx, pings)
             frm = "main"
         else:
-            r = prev.call("/send", {"url": base, "mib": mib, "pings": pings}, timeout=300)
-            up, rtt = r.get("mb_s"), r.get("ping_ms")
-            down = n.call("/send", {"url": prev_base, "mib": mib}, timeout=300).get("mb_s")
+            up = sized(lambda m: send(prev, base, m), mib)
+            rtt = prev.call("/send", {"url": base, "mib": PROBE_MIB, "pings": pings},
+                            timeout=LINK_TIMEOUT_S).get("ping_ms")
+            down = sized(lambda m: send(n, prev_base, m), mib)
             frm = prev.name
         where = "the stage link" if on_stage else (
             f"the agent's address - the stage link to {n.host} is not measured (node.json agent_bind)")
