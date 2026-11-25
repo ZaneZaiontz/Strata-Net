@@ -262,21 +262,42 @@ python tools/stage_node.py ~/strata-node/node.json
 
 Both sides use `~/strata-node/node.json` unless given another (its `tls_dir`, else `stage-tls/` next to it) and make
 the key with this install's engine when there is none: node.json's `exe`, else `terminal/engine/`. For an engine
-somewhere else, give it to either command as `--exe ENGINE`; `join` writes it into a new `node.json`. Afterwards the main PC has the worker's certificate in
-`peers/`; the worker has the main PC's in `peers/` and in `overseers/`, so only the main PC drives its agent, and a
-`node.json` if it had none. A `node.json` it had keeps everything but its `bind` (and an `agent_bind` that named
-another address): those become the address the join went out on, the one the main PC reaches. `join` prints each
-change; restart the agent afterwards, since it reads `node.json` only when it starts. Point the main PC's `STRATA_STAGE_TLS` at the same key folder. `--address` is what the
-worker connects to: a LAN address, a forwarded port or a tailnet address (`HOST:PORT`, IPv4, port 7839 by default).
-The listener runs only while an invite waits.
+somewhere else, give it to either command as `--exe ENGINE`; `join` writes it into a new `node.json`.
+
+Afterwards the main PC has the worker's certificate in `peers/`; the worker has the main PC's in `peers/` and in
+`overseers/`, so only the main PC drives its agent, and a `node.json` if it had none. A `node.json` it had keeps
+everything but a `bind` or `agent_bind` that names another specific address: those become the address the join went
+out on, the one the main PC reaches. An empty one or `0.0.0.0` already listens there and is kept, and a join over
+loopback (a tunnel, a test) changes nothing. `join` prints each change; restart the agent afterwards, since it reads
+`node.json` only when it starts. Point the main PC's `STRATA_STAGE_TLS` at the same key folder. `--address` is what
+the worker connects to: a LAN address, a forwarded port or a tailnet address (`HOST:PORT`, IPv4, port 7839 by
+default). The listener runs only while an invite waits.
+
+The member tells the main PC where its agent is: the address its join went out on, unless it gives `join --address
+HOST`. A member behind NAT, reached through a forwarded port, passes its public name or address that way; its
+`bind` stays the local address it listens on.
+
+`invite --cluster cluster.json` also writes the PC that joins into that file's `nodes` (the file of `stage_tune.py`,
+see "Gathering the facts"): its name, its certificate's `fingerprint`, `"agent": "https://ADDRESS:7840"`, `"host":
+"ADDRESS"` and `"port": 7841`. A PC that joins again with the same certificate updates its entry and keeps the keys
+you added there; another PC with a name already taken gets the name plus a piece of its fingerprint. A missing file
+is made with the key folder as its `tls_dir`, and `invite` refuses a file that is not shaped as the tuner reads it.
+The certificate and the entry are saved together or not at all: when one cannot be written, the member is told so
+and can join again with the same invite. No `"ship": true` is written: over the internet a member downloads the
+model itself with `stage_fetch.py` (below) instead of receiving it from the main PC. The invite prints that command
+for the PC that joined. The tuner and the planner still need the file's `main` block and each PC's `ram_keep_mib`.
+
+**Over Tailscale.** Give the main PC's tailnet address to `invite --address`. The member's join then goes out over
+the tailnet, so its `bind`, and the address in `cluster.json`, is its own tailnet address; its stage worker listens
+there. A link that Tailscale relays instead of connecting directly works, but it is slow.
 
 The invite is a secret until it is used: whoever has it can join first. The worker checks the main PC's certificate
 against the fingerprint in the invite, so nobody in between can stand in for it, but a worker that joins someone
 else's invite is driven by them: joining decides who drives this PC, so `join` stops on a PC whose `overseers/`
 already holds a certificate. On a PC that has `peers/` but no `overseers/` yet, every PC in `peers/` drives its agent
 until the join; afterwards only the inviting PC does. `join` names the certificates in `peers/` that lose that before
-it sends the request (they still link with the PC's workers). The firewall rules for the ports and starting the agent with the PC are still
-manual.
+it sends the request (they still link with the PC's workers). The firewall rules for the ports and starting the
+agent with the PC are still manual.
 
 ## Download the model on each PC
 

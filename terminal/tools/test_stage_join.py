@@ -51,6 +51,14 @@ class InviteStringTest(unittest.TestCase):
                 sj.invite_command("[::1]:7839", Path(t) / "node" / "node.json")
             self.assertFalse((Path(t) / "node").exists())
 
+    def test_a_badly_shaped_cluster_file_is_refused(self):
+        with tempfile.TemporaryDirectory() as t:
+            for text in ("[]", '{"nodes": {}}', '{"nodes": [1]}', "not json"):
+                Path(t, "c.json").write_text(text)
+                with self.assertRaisesRegex(ValueError, "c.json"):
+                    sj.invite_command("127.0.0.1:7839", Path(t) / "node" / "node.json", cluster=Path(t, "c.json"))
+            self.assertFalse((Path(t) / "node").exists())
+
     def test_addresses(self):
         self.assertEqual(sj.split_address("pc.lan"), ("pc.lan", sj.JOIN_PORT))
         self.assertEqual(sj.split_address("[::1]:8"), ("::1", 8))
@@ -117,6 +125,48 @@ class ListenerTest(ListenerCase):
         self.assertIn("member-", out.getvalue())
         self.assertTrue(self.inv.done.is_set())
         self.assertEqual(self.post(self.inv.token), (403, {"ok": False, "error": "refused"}))
+
+    def listen_with(self, cluster: Path) -> None:
+        """A second listener for the same invite, recording its join in `cluster`."""
+        srv = sj.JoinServer(("127.0.0.1", 0), sj.make_join_handler(self.admin, self.inv, cluster),
+                            sj.server_context(self.admin))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        self.port = srv.server_address[1]
+
+    def test_a_join_is_recorded_in_the_cluster_file(self):
+        fp, admin_pem = sj.fingerprint(self.member_pem), (self.admin / "cert.pem").read_text()
+        cluster = Path(self.tmp.name) / "cluster.json"
+        cluster.write_text(json.dumps({"main": {}, "nodes": [{"name": "member", "fingerprint": fp,
+                                                              "host": "192.0.2.11", "cache": 8}]}))
+        self.listen_with(cluster)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.post(self.inv.token)[0], 200)
+        self.assertEqual(json.loads(cluster.read_text())["nodes"], [
+            {"name": "member", "fingerprint": fp, "host": "127.0.0.1", "cache": 8, "agent": "https://127.0.0.1:7840"}])
+        self.assertIn("stage_fetch.py start --agent https://127.0.0.1:7840", out.getvalue())
+        new = Path(self.tmp.name) / "new" / "cluster.json"
+        self.assertEqual(sj.record_node(new, self.admin, "member", self.member_pem, "192.0.2.12:7840"),
+                         ("member", None))
+        self.assertEqual(sj.record_node(new, self.admin, "member", admin_pem, "192.0.2.13:7840")[0],
+                         f"member-{sj.fingerprint(admin_pem)[:8]}")
+        cl = json.loads(new.read_text())
+        self.assertEqual((cl["tls_dir"], [n["host"] for n in cl["nodes"]]),
+                         (str(self.admin), ["192.0.2.12", "192.0.2.13"]))
+        self.assertEqual(cl["nodes"][0], {"name": "member", "fingerprint": fp, "agent": "https://192.0.2.12:7840",
+                                          "host": "192.0.2.12", "port": 7841})
+
+    def test_a_join_that_cannot_be_saved_keeps_nothing(self):
+        cluster = Path(self.tmp.name) / "cluster.json"
+        cluster.write_text('{"nodes": []}')
+        self.listen_with(cluster)
+        for target in ("write_json", "write_cert"):
+            with mock.patch.object(sj, target, side_effect=OSError("disk full")):
+                self.assertEqual(self.post(self.inv.token)[0], 500)
+            self.assertEqual(cluster.read_text(), '{"nodes": []}')
+            self.assertFalse((self.admin / "peers").exists() and self.peers())
+        self.assertFalse(self.inv.done.is_set())
 
     def test_wrong_or_expired_refused_alike(self):
         answers = [self.post("x" * 43), self.post("x" * 43, b"x" * (sj.MAX_BODY + 1))]
