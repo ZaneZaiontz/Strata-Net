@@ -83,7 +83,7 @@ main { flex: 1; min-height: 0; display: flex; }
 .chip .st-btn--icon .st-icon { width: 14px; height: 14px; }
 
 /* ---------------------------------------------------------------- monitor */
-.view--monitor, .view--about, .view--experts { overflow-y: auto; }
+.view--monitor, .view--pool, .view--about, .view--experts { overflow-y: auto; }
 /* #5723: the Experts view, a grid of the learned expert ranks (experts.js) */
 .experts { width: 100%; max-width: 1200px; margin: 0 auto; padding: 16px; box-sizing: border-box; }
 .experts-card { display: flex; flex-direction: column; gap: 8px; }
@@ -162,7 +162,9 @@ main { flex: 1; min-height: 0; display: flex; }
 .mcp-card { display: flex; flex-direction: column; gap: var(--st-s-3); }
 .wk-card { display: flex; flex-direction: column; gap: var(--st-s-3); }
 #wk-wrap .st-table th,
-#wk-wrap .st-table td { white-space: nowrap; padding-inline: 8px; vertical-align: top; }
+#wk-wrap .st-table td,
+#pool-wrap .st-table th,
+#pool-wrap .st-table td { white-space: nowrap; padding-inline: 8px; vertical-align: top; }
 .wk-name { color: var(--st-ink); font-weight: var(--st-fw-medium); }
 .wk-sub { display: block; margin-top: 4px; }
 #wk-wrap .st-progress { height: 6px; margin-top: 6px; min-width: 96px; }
@@ -191,7 +193,7 @@ main { flex: 1; min-height: 0; display: flex; }
 .mcp-server__tools { display: flex; flex-wrap: wrap; gap: 6px; }
 .mcp-server__tools .chip { height: 26px; padding: 0 10px; font-family: var(--st-font-mono); }
 .mcp-note { margin: 0; }
-.layer-map { display: grid; grid-template-columns: repeat(48, minmax(0, 1fr)); gap: 2px; height: 34px; }
+.layer-map { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 2px; height: 34px; }
 .layer-map > span { border-radius: 4px; background: var(--st-surface-2); border: 1px solid var(--st-line-soft); }
 .layer-map > span[data-node="0"] { background: var(--st-accent); border-color: transparent; }
 .layer-map > span[data-node="1"] { background: var(--st-info); border-color: transparent; }
@@ -200,6 +202,8 @@ main { flex: 1; min-height: 0; display: flex; }
 .layer-map > span[data-node="4"], .layer-map > span[data-node="5"], .layer-map > span[data-node="6"],
 .layer-map > span[data-node="7"] { background: var(--st-ink-muted); border-color: transparent; }
 .layer-legend { display: flex; flex-wrap: wrap; gap: var(--st-s-2) var(--st-s-5); font-size: var(--st-fs-sm); color: var(--st-ink-soft); }
+.pool-split { display: flex; gap: 2px; height: 18px; }
+.pool-split > span { border-radius: 4px; min-width: 4px; }
 .layer-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
 @media (max-width: 860px) {
   .layer-map { height: 26px; gap: 1px; }
