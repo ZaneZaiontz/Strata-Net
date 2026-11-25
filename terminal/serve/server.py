@@ -6300,9 +6300,14 @@ class Service:
             recover_wait_s has passed since the remote stage was lost (lost_at), with no new token since.  The pass is
             then stopped, which ends that wait at once, and the request ends with the loss.  A wait before any loss was
             reported (a link found lost as the pass began) starts the clock at that wait's start, STAGE_WAIT_BEAT_S
-            before its first line.  A prompt read again after the loss is never stopped."""
-            nonlocal lost_at, waited
+            before its first line.  A prompt read again after the loss is never stopped.  A prompt whose read still
+            moves (a new PP line since the last look: a slow link, not a lost one) clears the clock."""
+            nonlocal lost_at, waited, pp_seen
             beat, waited = waited, getattr(self.engine, "stage_wait_at", None)
+            before, pp_seen = pp_seen, getattr(self.engine, "progress", None)
+            if pp_seen is not None and pp_seen != before:
+                lost_at = None
+                return False
             if beat == waited or self.recover_wait_s <= 0 or par or emb:
                 return False
             if lost_at is None:
@@ -6465,6 +6470,7 @@ class Service:
                             else self.engine.generate(prompt, max_new - n, pass_sampling, cancel)
                         recover_prompt, lost, gave_up = None, None, False
                         waited = getattr(self.engine, "stage_wait_at", None)
+                        pp_seen = getattr(self.engine, "progress", None)
                         seg, wrap, leaving = [], False, False   # this pass's tokens; the budget is reached; closed
                         nonfinite = False               # #879: the engine ended this pass on non-finite logits
                         opens = False                   # the thinking is over: write the forced call's opening

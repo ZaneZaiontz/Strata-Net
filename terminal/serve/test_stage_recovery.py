@@ -80,6 +80,24 @@ class WaitingEngine(DroppingEngine):
             yield None
 
 
+class SlowLinkEngine(DroppingEngine):
+    """Reads its prompt over a slow link for `read_s`: a wait line every 50 ms and a PP line every 250 ms, then
+    answers."""
+
+    def __init__(self, text, read_s):
+        super().__init__(text)
+        self.read_s = read_s
+
+    def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < self.read_s and not cancel.is_set():
+            time.sleep(0.05)
+            self.stage_wait_at = time.time()
+            self.progress = (int(4 * (time.monotonic() - t0)) + 1, 100)
+            yield None
+        yield from super().generate(ids, max_new, sampling, cancel)
+
+
 class Recovery(unittest.TestCase):
     def start(self, engine, wait=5.0):
         """The test's server (made once) on a new engine."""
@@ -285,6 +303,13 @@ class Recovery(unittest.TestCase):
         self.assertLess(time.monotonic() - t0, 2.0)
         self.assertEqual(code, 503)
         self.assertIn("recover_wait_s (5 s)", json.loads(text)["error"]["message"])
+
+    def test_a_prompt_that_still_moves_over_a_slow_link_is_not_given_up(self):
+        """Wait lines all through a prompt read longer than recover_wait_s past the first one: the PP lines say the
+        link still moves, so the answer comes whole."""
+        self.start(SlowLinkEngine(ANSWER, read_s=4.0), wait=11.0)
+        content, _ = self.streamed()
+        self.assertEqual(content, LIST)
 
 
 if __name__ == "__main__":
