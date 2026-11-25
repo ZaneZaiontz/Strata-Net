@@ -261,7 +261,8 @@ python tools/stage_node.py ~/strata-node/node.json
 ```
 
 Both sides use `~/strata-node/node.json` unless given another (its `tls_dir`, else `stage-tls/` next to it) and make
-the key with this install's engine when there is none. Afterwards the main PC has the worker's certificate in
+the key with this install's engine when there is none: node.json's `exe`, else `terminal/engine/`. For an engine
+somewhere else, give it to either command as `--exe ENGINE`; `join` writes it into a new `node.json`. Afterwards the main PC has the worker's certificate in
 `peers/`; the worker has the main PC's in `peers/` and in `overseers/`, so only the main PC drives its agent, and a
 `node.json` if it had none. Point the main PC's `STRATA_STAGE_TLS` at the same key folder. `--address` is what the
 worker connects to: a LAN address, a forwarded port or a tailnet address (`HOST:PORT`, IPv4, port 7839 by default).

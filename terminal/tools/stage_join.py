@@ -1,11 +1,12 @@
 """Join a PC to a pool with one invite, without copying keys by hand (docs/REMOTE_STAGE.md, "Join with an invite").
 
-    python tools/stage_join.py invite [--address HOST[:PORT]] [NODE_JSON]    the admin's PC: prints an invite, waits
-    python tools/stage_join.py join INVITE [NODE_JSON]                       a new PC: joins with it
+    python tools/stage_join.py invite [--address HOST[:PORT]] [--exe ENGINE] [NODE_JSON]    the admin's PC: prints an
+                                                                                           invite, waits
+    python tools/stage_join.py join INVITE [--exe ENGINE] [NODE_JSON]                       a new PC: joins with it
 
 NODE_JSON (default ~/strata-node/node.json) names the key folder ("tls_dir"; STRATA_STAGE_TLS wins) and the engine
 ("exe") that makes the key when there is none; without the file, the folder is stage-tls/ next to it and the engine
-this install's engine/.
+this install's terminal/engine/.  --exe names the engine instead of both.
 
 `invite` makes this PC's key if it has none, and overseers/ if it has none (from then on only this PC drives its
 agent), then prints an invite and serves one join on PORT (default 7839, every IPv4 interface, at most
@@ -89,15 +90,15 @@ def parse_invite(text: str) -> dict:
 
 
 def default_exe() -> Path:
-    """This install's engine (engine/ next to terminal/, as setup.py lays it out)."""
-    return Path(__file__).resolve().parents[2] / "engine" / ("strata.exe" if os.name == "nt" else "strata")
+    """This install's engine (terminal/engine/, as setup.py lays it out)."""
+    return Path(__file__).resolve().parents[1] / "engine" / ("strata.exe" if os.name == "nt" else "strata")
 
 
-def node_paths(node_json: Path) -> tuple[dict | None, Path, Path]:
-    """NODE_JSON's contents (None without the file), its key folder and its engine."""
+def node_paths(node_json: Path, exe: Path | None = None) -> tuple[dict | None, Path, Path]:
+    """NODE_JSON's contents (None without the file), its key folder and its engine (`exe` when given)."""
     cfg = json.loads(node_json.read_text(encoding="utf-8")) if node_json.exists() else None
     d = os.environ.get("STRATA_STAGE_TLS") or (cfg or {}).get("tls_dir") or node_json.parent / "stage-tls"
-    return cfg, Path(d).resolve(), Path((cfg or {}).get("exe") or default_exe())
+    return cfg, Path(d).resolve(), Path(exe).resolve() if exe else Path((cfg or {}).get("exe") or default_exe())
 
 
 def ensure_key(d: Path, exe: Path, cfg: dict | None) -> None:
@@ -287,11 +288,11 @@ def make_overseers(d: Path, who: str) -> None:
         print(f"stage_join: made overseers/: this PC's agent now takes orders from {who} only")
 
 
-def invite_command(address: str | None, node_json: Path) -> None:
+def invite_command(address: str | None, node_json: Path, exe: Path | None = None) -> None:
     host, port = split_address(address or default_address())
     if ":" in host:
         raise ValueError(f"{address}: the join listener is IPv4 only, give an IPv4 address or a host name")
-    cfg, d, exe = node_paths(node_json)
+    cfg, d, exe = node_paths(node_json, exe)
     ensure_key(d, exe, cfg)
     make_overseers(d, "this PC")
     addr = f"{host}:{port}"
@@ -313,9 +314,9 @@ def invite_command(address: str | None, node_json: Path) -> None:
         srv.server_close()
 
 
-def join_command(text: str, node_json: Path) -> None:
+def join_command(text: str, node_json: Path, exe: Path | None = None) -> None:
     inv, node_json = parse_invite(text), node_json.resolve()
-    cfg, d, exe = node_paths(node_json)
+    cfg, d, exe = node_paths(node_json, exe)
     held = [p for p in (d / "overseers").glob("*.*") if p.suffix in (".pem", ".crt")]
     if held:
         sys.exit(f"stage_join: this PC already takes orders from {len(held)} PC(s), the certificates in "
@@ -361,10 +362,15 @@ def main() -> None:
     join = sub.add_parser("join", help="join the pool an invite is from")
     join.add_argument("invite")
     for p in (inv, join):
+        p.add_argument("--exe", type=Path, help="the engine that makes this PC's key (default: node.json's, else "
+                                                "this install's terminal/engine/)")
         p.add_argument("node_json", nargs="?", type=Path, default=Path.home() / "strata-node" / "node.json")
     a = ap.parse_args()
     try:
-        invite_command(a.address, a.node_json) if a.cmd == "invite" else join_command(a.invite, a.node_json)
+        if a.cmd == "invite":
+            invite_command(a.address, a.node_json, a.exe)
+        else:
+            join_command(a.invite, a.node_json, a.exe)
     except ValueError as e:
         sys.exit(f"stage_join: {e}")
 

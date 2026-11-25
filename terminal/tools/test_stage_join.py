@@ -179,9 +179,10 @@ class JoinCommandTest(ListenerCase):
         env.start()
         self.addCleanup(env.stop)
 
-    def join(self, fp: str | None = None) -> str:
+    def join(self, fp: str | None = None, exe: Path | None = None) -> str:
         with contextlib.redirect_stdout(io.StringIO()) as out:
-            sj.join_command(sj.make_invite(f"127.0.0.1:{self.port}", fp or self.fp, self.inv.token), self.node_json)
+            sj.join_command(sj.make_invite(f"127.0.0.1:{self.port}", fp or self.fp, self.inv.token), self.node_json,
+                            exe)
         return out.getvalue()
 
     def test_joins_and_the_agent_takes_the_admin_without_a_restart(self):
@@ -210,6 +211,24 @@ class JoinCommandTest(ListenerCase):
         self.assertTrue(all(Path(node[k]).is_absolute() for k in ("exe", "log_dir", "tls_dir", "data_dir")))
         with sn.https_opener(sn.tls_context(self.admin, False)).open(url, timeout=10) as r:
             self.assertEqual(r.status, 200)
+
+    def test_exe_makes_the_key_and_goes_in_a_new_node_json(self):
+        exe = Path(self.tmp.name, "bin", "strata")
+        exe.parent.mkdir()
+        exe.touch()
+        for f in ("cert.pem", "key.pem"):
+            (self.keys / f).unlink()
+
+        def keygen(argv, **kw):
+            for f in ("cert.pem", "key.pem"):
+                shutil.copyfile(self.member / f, Path(argv[2]) / f)
+            return mock.Mock(returncode=0)
+
+        with mock.patch.object(sj.subprocess, "run", side_effect=keygen) as run:
+            self.join(exe=exe)
+        self.assertEqual(run.call_args.args[0][:2], [str(exe.resolve()), "--stage-keygen"])
+        self.assertEqual(json.loads(self.node_json.read_text())["exe"], str(exe.resolve()))
+        self.assertEqual(sj.default_exe().parent, Path(sj.__file__).resolve().parent.parent / "engine")
 
     def test_a_wrong_fingerprint_changes_nothing(self):
         with self.assertRaisesRegex(SystemExit, "not the PC this invite is from"):
