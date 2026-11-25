@@ -16,7 +16,9 @@ or a tailnet address too.
 
 `join` makes this PC's key if it has none and joins.  Only once the inviting PC said yes, its certificate goes into
 peers/ (its engine may link with this PC's) and overseers/ (it drives this PC's agent), and NODE_JSON is written if
-there is none: the engine, the address the join went out on as "bind", port AGENT_PORT and a data_dir.
+there is none: the engine, the address the join went out on as "bind", port AGENT_PORT and a data_dir.  An existing
+NODE_JSON gets that address as its "bind" and "agent_bind" where they named another one (not an empty one or 0.0.0.0,
+and nothing over loopback), the rest kept.
 
 The join is HTTPS, TLS 1.3, with this PC's key.  The joining PC checks this PC's certificate against the invite's
 fingerprint and trusts nothing else; this PC asks for no client certificate.  A request shows the invite's token as
@@ -31,6 +33,7 @@ import base64
 import hashlib
 import hmac
 import http.client
+import ipaddress
 import json
 import os
 import re
@@ -118,6 +121,13 @@ def ensure_key(d: Path, exe: Path, cfg: dict | None) -> None:
 
 def fingerprint(pem: str) -> str:
     return hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+
+
+def write_json(path: Path, obj) -> None:
+    """`obj` as path's JSON, through a temporary file that replaces it whole."""
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(obj, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def tls_base(server: bool) -> ssl.SSLContext:
@@ -288,6 +298,20 @@ def make_overseers(d: Path, who: str) -> None:
         print(f"stage_join: made overseers/: this PC's agent now takes orders from {who} only")
 
 
+def rebind(cfg: dict, addr: str) -> bool:
+    """Points node.json's "bind" and "agent_bind", each where it names another address, at `addr` (the address the
+    join went out on, the one the inviting PC reaches) and says each change; False when nothing changed.  An empty
+    one or 0.0.0.0 listens there already, and a join over loopback (a tunnel, a test) says nothing about the right
+    address, so neither is changed."""
+    if ipaddress.ip_address(addr).is_loopback:
+        return False
+    changed = [k for k in ("bind", "agent_bind") if cfg.get(k) not in (None, "", "0.0.0.0", "::", addr)]
+    for k in changed:
+        print(f"stage_join: node.json {k}: {cfg.get(k)} -> {addr}")
+        cfg[k] = addr
+    return bool(changed)
+
+
 def invite_command(address: str | None, node_json: Path, exe: Path | None = None) -> None:
     host, port = split_address(address or default_address())
     if ":" in host:
@@ -346,10 +370,12 @@ def join_command(text: str, node_json: Path, exe: Path | None = None) -> None:
         write_cert(d / folder, admin, "overseer")
     if cfg is None:
         node_json.parent.mkdir(parents=True, exist_ok=True)
-        node_json.write_text(json.dumps({
+        write_json(node_json, {
             "exe": str(exe), "lib_dirs": [str(exe.parent)], "bind": local, "agent_port": AGENT_PORT,
-            "log_dir": str(node_json.parent), "tls_dir": str(d), "data_dir": str(node_json.parent / "shipped")},
-            indent=2) + "\n", encoding="utf-8")
+            "log_dir": str(node_json.parent), "tls_dir": str(d), "data_dir": str(node_json.parent / "shipped")})
+    elif rebind(cfg, local):
+        write_json(node_json, cfg)
+        print("stage_join: restart this PC's agent to listen there: it reads node.json only when it starts")
     print(f"stage_join: joined. Start this PC's agent with: python {Path(__file__).with_name('stage_node.py')} "
           f"{node_json}")
 

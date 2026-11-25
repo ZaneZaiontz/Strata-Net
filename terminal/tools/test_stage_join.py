@@ -258,12 +258,20 @@ class JoinCommandTest(ListenerCase):
         self.assertEqual(self.peers(self.keys / "peers"), [])
         self.assertFalse(self.node_json.exists())
 
-    def test_an_existing_key_and_node_json_are_kept(self):
+    def test_an_existing_key_and_node_json_are_kept_over_loopback(self):
         cert = (self.keys / "cert.pem").read_bytes()
-        self.node_json.write_text(json.dumps({"exe": "none", "tls_dir": str(self.keys), "agent_port": 17840}))
+        self.node_json.write_text(json.dumps({"exe": "none", "tls_dir": str(self.keys), "bind": "192.0.2.11"}))
         before = self.node_json.read_text()
-        self.join()
+        self.assertNotIn("restart", self.join())
         self.assertEqual(((self.keys / "cert.pem").read_bytes(), self.node_json.read_text()), (cert, before))
+
+    def test_rebind_moves_only_a_specific_address(self):
+        cfg = {"bind": "192.0.2.11", "agent_bind": "0.0.0.0", "agent_port": 17840}
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertTrue(sj.rebind(cfg, "192.0.2.20"))
+            self.assertFalse(sj.rebind({"bind": "0.0.0.0", "agent_bind": ""}, "192.0.2.20"))
+        self.assertEqual(cfg, {"bind": "192.0.2.20", "agent_bind": "0.0.0.0", "agent_port": 17840})
+        self.assertIn("bind: 192.0.2.11 -> 192.0.2.20", out.getvalue())
 
 
 @unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")
