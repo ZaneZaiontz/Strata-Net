@@ -1339,6 +1339,52 @@ int main(int argc, char** argv) {
     a.close();
     wk6w.stop();
 
+    {
+        constexpr int64_t kBigT = 65536;
+        std::vector<float> in0((size_t) (kBigT * kD)), in1(in0.size()), out0(in0.size()), out1(in0.size());
+        StageBuffers big = buf;
+        big.pf_in[0] = in0.data();
+        big.pf_in[1] = in1.data();
+        big.pf_out[0] = out0.data();
+        big.pf_out[1] = out1.data();
+        big.pf_floats = in0.size();
+        std::atomic<bool> entered{false}, release{false};
+        StageHandlers held = h;
+        held.prefill = [&](const int64_t*, int64_t T, int64_t, int64_t, int64_t, const float* in, float* out,
+                           std::string&) {
+            std::memcpy(out, in, (size_t) (T * kD) * 4);
+            return true;
+        };
+        held.prefill_reply = [&](float*, int64_t, int64_t, std::string&) {
+            entered = true;
+            while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            return true;
+        };
+        Worker wkm;
+        if (!wkm.start(held, big)) {
+            std::printf("stage_link_test: no loopback port to listen on\n");
+            return 1;
+        }
+        check(greet_with(a, wkm.where, hello_of()) && a.reset({}, err), "a main for the link's movement");
+        std::vector<int64_t> btok((size_t) kBigT, 1);
+        std::vector<float> bin(in0.size(), 1.0f), bout(in0.size());
+        bool m_ok = a.prefill_send(btok.data(), kBigT, 0, 0, bin.data(), kD, 0, err);
+        for (int i = 0; i < 3000 && m_ok && !entered.load(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        const int64_t before = strata::core::progress().link_moved_ms.load();
+        std::atomic<bool> got{false};
+        std::thread reader([&] { got = a.prefill_recv(bout.data(), kD, kBigT, 0, err) && bout == bin; });
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        const int64_t still = strata::core::progress().link_moved_ms.load();
+        release = true;
+        reader.join();
+        m_ok = m_ok && entered.load() && got.load();
+        check(m_ok && still == before && strata::core::progress().link_moved_ms.load() > still,
+              "a read waiting on a silent worker leaves the link's last activity still, and the reply moves it");
+        a.close();
+        wkm.stop();
+    }
+
     // 10. alive(): the link between requests, checked with nothing sent and without blocking
     Worker wk7;
     if (!wk7.start(h, buf)) {
