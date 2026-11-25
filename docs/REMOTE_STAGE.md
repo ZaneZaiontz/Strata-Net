@@ -333,6 +333,41 @@ download ends at its next progress line, about every 2 s while a large file down
 that is checking a file's SHA-256, or fetching a file under 256 MB in one stream, runs on until that file is done.
 Until it ends, a new `/fetch` into the same folder fails with "still running".
 
+## From a join to a serving pool
+
+Four commands, run from `terminal/` (the member also starts its agent after the join, as above):
+
+```
+python tools/stage_join.py invite --address main.example --cluster pool/cluster.json     # main; then on the member:
+python tools/stage_join.py join strata-net:...                                            # member
+python tools/stage_fetch.py start --agent https://worker.example:7840 REPO 'UD-IQ4_XS/*.gguf'   # main
+python tools/stage_tune.py start pool/cluster.json pool --layer-split 26 --config strata-MODEL.json   # main
+```
+
+`stage_tune.py start` takes the split you give it instead of tuning one. It checks the split first (whole numbers,
+each above the one before, inside the model's layers, one for each member) and that the run config names an engine.
+Then it asks each member's agent for `/info`,
+writes `pool/main.json` (the run config given with `--config`, else cluster.json's `main` block, with
+`--layer-split`, `--remote-stage`, `STRATA_STAGE_TLS` and `"stage_agents": true`) and `pool/nodes.json`, starts each
+member's worker through its agent as `apply` does, and prints the command that serves `pool/main.json`. It does not
+start the server.
+
+The main's settings that a worker must agree on go to it with each start: `--kv`, `--spec` and `--vision` from the
+run config, after the member's own `node.json` `args`, so the main's value wins; the prompt chunk and
+`--max-context` go too. The member's worker runs the model its cluster.json entry names as `"model"` (a model in its
+data folder, written as a `/start` names one: the `"model"` of its `/fetch` job), else the one its `node.json`
+names (`pack`, `native`, `expert_profile`); with neither, its agent refuses and `start` stops with a line that says
+both ways. When any start is refused, the workers this run already started for other members are stopped again,
+and `start` names each one it stopped (or that still runs, when its agent did not stop it).
+
+When a member's host, or the address its name resolves to, is not a loopback, private (RFC 1918) or link-local
+address, a tailnet address included, `start` writes `STRATA_REMOTE_ROWS=bf16` into `main.json`'s env and says so:
+the rows cross at half the bytes, and answers differ only in rounding. Only the run config decides: any
+`STRATA_REMOTE_ROWS` key in its env, even an empty one, is left as it is, so for fp32 over the internet put
+`"STRATA_REMOTE_ROWS": "fp32"` there. `--layer-split K1,K2` with two members makes the first a relay.
+`python tools/stage_tune.py stop pool/cluster.json pool` stops the workers that `start` started, each on its own
+port (from `pool/nodes.json`); other workers on those PCs keep running.
+
 ## More than two PCs (relay workers)
 
 A middle worker runs a range of layers and hands its rows to the next worker; the next worker's reply comes back
