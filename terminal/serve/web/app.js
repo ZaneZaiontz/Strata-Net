@@ -595,7 +595,14 @@ function poolPCs(m) {
             role: "stage", gpu: g.name, used: g.used_mib == null ? null : g.used_mib * 1048576,
             total: g.vram_mib ? g.vram_mib * 1048576 : null, layers: w.layers, cls: c, text: t, tip, error: w.error};
   });
-  return [here, ...stages].map((pc, i) => ({...pc, link: ws[i] && ws[i].state === "connected" ? ws[i].round_trip_ms : null}));
+  return [here, ...stages].map((pc, i) => ({...pc, link: ws[i] && ws[i].state === "connected" ? ws[i].round_trip_ms : null,
+                                         kind: ws[i] ? ws[i].link_kind : null}));
+}
+
+// A tailnet link's kind from this PC's Tailscale: direct, or relayed through a DERP server (slow).
+function linkKind(k) {
+  if (k.kind === "direct") return `<span class="muted small wk-sub">Tailscale: direct</span>`;
+  return `<span class="small wk-sub" title="Tailscale relays this link through its DERP servers, which are slow">Tailscale: relayed${k.region ? ` via ${esc(k.region)}` : ""}</span>`;
 }
 
 // Fills the Pool tab: the summary and speeds, the layer map, the average decode window's split, and the PCs table.
@@ -639,7 +646,7 @@ function renderPool(m) {
       <td>${s ? span(pc.layers) : "all"}</td>
       <td class="num">${pct(share(pc))}</td>
       <td><span class="st-badge ${pc.cls}"${pc.tip ? ` title="${esc(pc.tip)}"` : ""}>${pc.text}</span>${pc.error ? `<span class="muted small wk-sub">${esc(pc.error.text || "")}</span>` : ""}</td>
-      <td>${pc.link == null ? "–" : `${fmt(pc.link, 1)} ms round trip`}</td></tr>`).join("");
+      <td>${pc.link == null ? "–" : `${fmt(pc.link, 1)} ms round trip`}${pc.kind ? linkKind(pc.kind) : ""}</td></tr>`).join("");
   $("pool-note").textContent = s ? stageNotes(s, "workers' GPU and VRAM figures").filter(Boolean).join(" ") : "";
 }
 

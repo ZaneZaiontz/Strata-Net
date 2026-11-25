@@ -173,6 +173,7 @@ OTHER_PROGRAMS = {
     "serve/oomd_pacer.py": 1,            # systemctl (read-only: is systemd-oomd active, its limit)
     "serve/mcp.py": 2,                 # the person's MCP servers and taskkill
     "serve/telemetry.py": 3,           # sysctl, a Metal tool, PowerShell's Get-PnpDevice (the Windows AMD PCIe link, #4884)
+    "serve/stages.py": 1,              # tailscale status --json (is the first worker's tailnet link direct or relayed)
     "strata_control/doctor.py": 1,
     "strata_control/engine_component.py": 4,   # nvidia-smi, powershell, lspci-style probes
     "strata_control/gpu_roles.py": 1,          # python -c

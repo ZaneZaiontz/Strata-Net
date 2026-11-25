@@ -90,6 +90,24 @@ class PoolTab(unittest.TestCase):
         self.assertIn("connection refused", els["pool-body"]["innerHTML"])
         self.assertTrue(els["pool-split-card"]["hidden"])
 
+    def test_link_kind(self):
+        body = self.render(metrics(two_pc(link_kind={"kind": "relayed", "region": "fra"})))["pool-body"]["innerHTML"]
+        self.assertIn("Tailscale: relayed via fra", body)
+        body = self.render(metrics(two_pc(link_kind={"kind": "direct"})))["pool-body"]["innerHTML"]
+        self.assertIn("Tailscale: direct", body)
+        self.assertNotIn("Tailscale", self.render(metrics(two_pc()))["pool-body"]["innerHTML"])
+
+    def test_text_from_other_pcs_is_escaped(self):
+        w = {"host": "<b>host</b>", "gpu": {"name": "<i>gpu</i>", "vram_mib": 10240, "used_mib": 1024},
+             "version": "<s>1</s>", "error": {"text": "<img src=x>", "at": 1}, "link_kind": {"kind": "relayed", "region": "<u>r</u>"}}
+        els = self.render(metrics(two_pc(**w)))
+        html = els["pool-body"]["innerHTML"] + els["pool-legend"]["innerHTML"] + els["pool-map"]["innerHTML"]
+        for raw in ("<b>", "<i>", "<s>", "<img", "<u>"):
+            self.assertNotIn(raw, html)
+        for escaped in ("&lt;b&gt;host&lt;/b&gt;", "&lt;i&gt;gpu&lt;/i&gt;", "v&lt;s&gt;1&lt;/s&gt;", "&lt;img src=x&gt;",
+                        "&lt;u&gt;r&lt;/u&gt;"):
+            self.assertIn(escaped, html)
+
     def test_one_pc(self):
         els = self.render(metrics())
         self.assertEqual(els["pool-sum"]["textContent"], "This PC runs every layer")
