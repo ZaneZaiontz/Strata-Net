@@ -273,7 +273,9 @@ The listener runs only while an invite waits.
 The invite is a secret until it is used: whoever has it can join first. The worker checks the main PC's certificate
 against the fingerprint in the invite, so nobody in between can stand in for it, but a worker that joins someone
 else's invite is driven by them: joining decides who drives this PC, so `join` stops on a PC whose `overseers/`
-already holds a certificate. The firewall rules for the ports and starting the agent with the PC are still
+already holds a certificate. On a PC that has `peers/` but no `overseers/` yet, every PC in `peers/` drives its agent
+until the join; afterwards only the inviting PC does. `join` names the certificates in `peers/` that lose that before
+it sends the request (they still link with the PC's workers). The firewall rules for the ports and starting the agent with the PC are still
 manual.
 
 ## Download the model on each PC

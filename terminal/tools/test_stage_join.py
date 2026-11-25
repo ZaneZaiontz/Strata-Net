@@ -245,6 +245,13 @@ class JoinCommandTest(ListenerCase):
         self.assertEqual(self.peers(self.keys / "peers"), [])
         self.assertFalse(self.inv.done.is_set())
 
+    def test_peers_that_lose_the_agent_are_named(self):
+        shutil.copyfile(self.member / "cert.pem", self.keys / "peers" / "old-main.pem")
+        shutil.copyfile(self.admin_keys / "cert.pem", self.keys / "peers" / "admin.pem")
+        line = next(x for x in self.join().splitlines() if "will not" in x)
+        self.assertIn("old-main.pem", line)
+        self.assertNotIn("admin.pem", line)
+
     def test_a_lost_answer_says_so(self):
         with mock.patch.object(http.client.HTTPSConnection, "getresponse", side_effect=ConnectionResetError("reset")), \
                 self.assertRaisesRegex(SystemExit, "answer was lost"):

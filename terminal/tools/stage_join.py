@@ -298,6 +298,22 @@ def make_overseers(d: Path, who: str) -> None:
         print(f"stage_join: made overseers/: this PC's agent now takes orders from {who} only")
 
 
+def warn_drivers(d: Path, admin: str) -> None:
+    """Says which certificates in d/peers/ drive this PC's agent now (there is no overseers/ yet) and will not once the
+    join makes the inviting PC its only overseer; they still link with its workers."""
+    if (d / "overseers").is_dir() or not (d / "peers").is_dir():
+        return
+    lose = []
+    for p in sorted((d / "peers").iterdir()):
+        if p.suffix in (".pem", ".crt") and p.is_file():
+            fps = stage_node.fingerprints(p.read_text(encoding="ascii", errors="replace"))
+            others = sorted(fps - {fingerprint(admin)})
+            lose += [p.name] if len(fps) == 1 and others else [f"{p.name} (SHA256:{f[:16]})" for f in others]
+    if lose:
+        print(f"stage_join: after this join only the inviting PC drives this PC's agent; these PCs in peers/ drive it "
+              f"now and will not: {', '.join(lose)} (they still link with its workers)", flush=True)
+
+
 def rebind(cfg: dict, addr: str) -> bool:
     """Points node.json's "bind" and "agent_bind", each where it names another address, at `addr` (the address the
     join went out on, the one the inviting PC reaches) and says each change; False when nothing changed.  An empty
@@ -351,6 +367,7 @@ def join_command(text: str, node_json: Path, exe: Path | None = None) -> None:
     try:
         c.connect()
         local, admin = c.sock.getsockname()[0], ssl.DER_cert_to_PEM_cert(c.sock.getpeercert(binary_form=True))
+        warn_drivers(d, admin)
         body = {"cert": (d / "cert.pem").read_text(encoding="ascii"), "name": socket.gethostname(),
                 "agent": f"{local}:{(cfg or {}).get('agent_port', AGENT_PORT)}"}
         c.request("POST", "/join", json.dumps(body), {"Authorization": f"Bearer {inv['token']}"})
