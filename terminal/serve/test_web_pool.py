@@ -355,19 +355,20 @@ class PoolTab(unittest.TestCase):
     def test_a_running_check_shows_its_round_and_disables_the_buttons(self):
         els = self.run_page(
             "const line = (c) => { showPoolCheck(c); return $('pool-check').textContent; };\n"
-            "const seen = [line({running: false, error: 'the check stopped'}), line({running: false, failed: 1, pairs: 3})];\n"
+            "const seen = [line({running: false, error: 'the check stopped', pairs: 3}), line({running: false, failed: 1, pairs: 3})];\n"
             "buttons = [0, 1].map(() => ({setAttribute(k, v) { this[k] = v; }})); const note = {textContent: 'old'};\n"
             "document.querySelectorAll = (q) => (q === '.pool-check-note' ? [note] : buttons); seen.push(note.textContent);\n"
             "showPoolCheck({running: true, round: 1, rounds: 3, error: null});\n"
             "els.running = {innerHTML: $('pool-check').textContent, disabled: buttons.map((b) => b['aria-disabled']), note: note.textContent};\n"
             "showPoolCheck({running: true, round: 0, rounds: 0, error: null}); els.first = {innerHTML: $('pool-check').textContent};\n"
-            "showPoolCheck({running: false, round: 1, rounds: 1, error: 'the check stopped'});\n"
+            "showPoolCheck({running: false, round: 1, rounds: 1, error: 'the check stopped', pairs: 1});\n"
             "els.stopped = {innerHTML: $('pool-check').textContent, disabled: buttons.map((b) => b['aria-disabled'])};\n"
-            "els.ended = {innerHTML: [...seen, line({running: false, failed: 0, pairs: 3}), line({running: false, failed: 1, pairs: 3})]};")
+            "els.ended = {innerHTML: [...seen, line({running: false, failed: 0, pairs: 3}), line({running: false, failed: 1, pairs: 3}),\n"
+            "  line({running: false, round: 0, rounds: 0, error: null, failed: 0, pairs: 0})]};")
         self.assertEqual(els["running"], {"innerHTML": "Testing links: round 2 of 3", "disabled": ["true", "true"], "note": ""})
         self.assertEqual(els["first"]["innerHTML"], "Testing links: reading the PCs")
         self.assertEqual(els["stopped"], {"innerHTML": "The test stopped.", "disabled": ["false", "false"]})
-        self.assertEqual(els["ended"]["innerHTML"], ["", "", "old", "Test finished.", "Test finished. 1 of 3 links could not be tested."])
+        self.assertEqual(els["ended"]["innerHTML"], ["", "", "old", "Test finished.", "Test finished. 1 of 3 links could not be tested.", ""])
 
     def test_a_test_that_cannot_start_says_why_next_to_its_button(self):
         answers = [[409, {"error": {"type": "check_running"}}], [409, {"error": {"type": "request_running"}}],

@@ -196,13 +196,14 @@ function checkButtonHtml(text, body, label) {
 }
 
 /**
- * Returns the line for a check: the round a running one is on, else how the last one ended, but only when this page saw
- * it run: that it stopped, or that it finished and how many of its links could not be tested.
+ * Returns the line for a check: the round a running one is on, else how the last one ended (it stopped, or it
+ * finished and how many of its links could not be tested), shown only when this page saw it run. A check with no pairs
+ * (the empty one a restarted server answers) has no outcome line.
  */
 function poolCheckText(c) {
   if (!c) return "";
   if (c.running) return c.rounds ? `Testing links: round ${Math.min(c.round + 1, c.rounds)} of ${c.rounds}` : "Testing links: reading the PCs";
-  if (!poolWatched) return "";
+  if (!poolWatched || !(c.pairs > 0)) return "";
   if (c.error) return "The test stopped.";
   return c.failed ? `Test finished. ${c.failed} of ${c.pairs} links could not be tested.` : "Test finished.";
 }
