@@ -277,9 +277,16 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     check.json `results`, the model's facts and what runs measured.  The planner never picks the members, their
     order or the cuts here: every run of a pool gives it the cuts.
 
-    `measured` is {"counts": {"prose": {...}, "code": {...}}, "pcs": {ID: {"layer_ms": {"prose": MS, "code": MS},
-    "pf_layer_ms", "pf_layer_chunk_ms", and optionally "vram_room", "ram_room", "kv_host_layer"}}} in the planner's
-    units.  Without counts it uses REFERENCE_COUNTS.  Without rooms a PC gets its total VRAM and RAM from check.json,
+    `measured` is {"counts": {"prose": {...}, "code": {...}}, "pcs": {ID: {"role": "main" or "worker", "layers": N,
+    "rows_ms": [A, B], "rows": [LOW, HIGH], "pf_layer_ms", "pf_layer_chunk_ms", "long_prompts": bool, and optionally
+    "vram_room", "ram_room", "kv_host_layer"}}} in the planner's units: a PC's GPU time of a decode window over the N
+    layers it held is A + B ms a row, measured over windows of LOW to HIGH rows; a kind's layer_ms is that at the
+    kind's rows over N.  A PC measured in the other role, or with no row model, has no GPU time.  A kind without
+    counts uses REFERENCE_COUNTS.  `assumed` lists, in this order, what a figure rests on that was not measured for
+    this layout: "prose counts" and "code counts" (that kind's reference counts), "rows" (a kind's rows outside a PC's
+    measured range), "cut" (a PC holds another number of layers than it was measured with, so its fixed part per
+    window, the main's head and drafter included, is scaled with its layers) and "long prompts" (a PC's prompt figures
+    were measured with no chunk deep in a prompt, where a chunk costs more).  Without rooms a PC gets its total VRAM and RAM from check.json,
     so a model that does not fit can look as if it does and `needed` can then be missed; a ram_room of 0 means no
     limit to the planner.  `ok` is false, with `why`: "needs test" for a PC with no measured GPU time or no RAM
     figure, or a link with no measured number; BAD_CUTS; TWICE for a PC listed twice in the layout; SLOW_LINK for a
@@ -299,8 +306,8 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     current = current or {}
     pcs, gpu_time, cuts = layout["pcs"], measured.get("pcs") or {}, list(layout.get("cuts") or [])
     infos = {p: (results["pcs"].get(p) or {}).get("info") or {} for p in pcs}
-    missing = [p for p in pcs if not {"prose", "code"} <= set(gpu_time.get(p, {}).get("layer_ms") or {})
-               or "pf_layer_ms" not in gpu_time.get(p, {})
+    missing = [p for i, p in enumerate(pcs) if not {"rows_ms", "layers"} <= set(gpu_time.get(p, {}))
+               or gpu_time[p].get("role") != ("worker" if i else "main") or "pf_layer_ms" not in gpu_time[p]
                or ("ram_room" not in gpu_time.get(p, {}) and not infos[p].get("ram_mib"))]
     untested = [p for p in pcs if p in missing or pool_check.stale(results["pcs"].get(p), now, current.get(p))]
     hops, kinds, links_untested = [], [], []
@@ -333,15 +340,19 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     if cuts:
         base["at"] = ",".join(map(str, cuts))
     wanted = measured.get("counts") or {}
+    use = {work: wanted.get(work) or REFERENCE_COUNTS[work] for work in REFERENCE_COUNTS}
+    edges = [0, *cuts, model.get("layers", 0)]
+    held = {p: b - a for p, a, b in zip(pcs, edges, edges[1:])}
 
-    def nodes(work: str) -> list[dict]:
+    def nodes(rows: float) -> list[dict]:
         out = []
         for p in pcs:
             gpus = infos[p].get("gpus") or [{}]
             room = {"vram_room": int((gpus[0].get("vram_mib") or 0) * 2**20),
                     "ram_room": int((infos[p].get("ram_mib") or 0) * 2**20)}
             given = {k: gpu_time[p][k] for k in NODE_KEYS if k in gpu_time[p]}
-            out.append({"name": p, **room, **given, "layer_ms": gpu_time[p]["layer_ms"][work]})
+            a, b = gpu_time[p]["rows_ms"]
+            out.append({"name": p, **room, **given, "layer_ms": round((a + b * rows) / gpu_time[p]["layers"], 6)})
         return out
 
     splits = (0, 1) if len(pcs) >= 3 and band != "lan" else (0,)
@@ -349,8 +360,8 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     for split in splits:
         for work, tokens in RUNS:
             facts = {**base, "prompt_tokens": tokens, "answer_tokens": ANSWER_TOKENS}
-            text = facts_text(facts, nodes(work), links, wanted.get(work) or REFERENCE_COUNTS[work],
-                              layout.get("path", "chain"), split)
+            text = facts_text(facts, nodes(use[work]["window_rows"]), links, use[work], layout.get("path", "chain"),
+                              split)
             try:
                 a = run_planner(exe, text)
             except ValueError as e:
@@ -375,13 +386,19 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     gpu = [{"part": "gpu", "pc": x["name"], "ms": round(x["ms"] / n, 2), "source": "measured"} for x in chat["nodes"]]
     network = (chat["window_ms"] - sum(x["ms"] for x in chat["nodes"])) / n
     tested = bool(pairs) and not links_untested
+    outside = any(not lo <= use[w]["window_rows"] <= hi for w in use for lo, hi in
+                  (gpu_time[p].get("rows") or (0, 0) for p in pcs))
+    assumed = [word for word, why in (("prose counts", not wanted.get("prose")),
+                                      ("code counts", not wanted.get("code")), ("rows", outside),
+                                      ("cut", any(held[p] != gpu_time[p]["layers"] for p in pcs)),
+                                      ("long prompts", not all(gpu_time[p].get("long_prompts") for p in pcs))) if why]
     return {"ok": True, "why": None, "prose_tok_s": tok_s("prose"), "code_tok_s": tok_s("code"),
             "first_token_s": prompt_s(REQUESTS["chat"]), "prompt_4k_s": prompt_s(REQUESTS["4k"]),
             "prompt_30k_s": prompt_s(REQUESTS["30k"]), "band": band,
             "working": gpu + [{"part": "network", "pc": None, "ms": round(network, 2),
                                "source": "measured" if tested else "assumed"},
                               {"part": "drive", "pc": None, "ms": 0.0, "source": "assumed"}],
-            "untested": untested}
+            "untested": untested, "assumed": assumed}
 
 
 def scores(est: dict, purpose: str) -> tuple[float, float, float]:

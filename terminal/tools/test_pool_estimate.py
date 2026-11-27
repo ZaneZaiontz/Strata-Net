@@ -24,7 +24,8 @@ NAMES = {S1: "Server 1", S2: "Server 2", P3: "PC 3", P4: "PC 4"}
 NOW = 1764201600
 MODEL = {"layers": 48, "experts": 512, "profile": "/p/expert-profile.bin", "slot_bytes": 1, "layer_arena_bytes": 1,
          "session_layer_bytes": 1, "miss_ms": 76}
-MEASURED = {"pcs": {p: {"layer_ms": {"prose": 0.4, "code": 0.6}, "pf_layer_ms": 10.0} for p in NAMES}}
+MEASURED = {"pcs": {p: {"role": "main" if p == S1 else "worker", "layers": 30, "rows_ms": [12.0, 0.0], "rows": [1.0, 6.0],
+                        "pf_layer_ms": 10.0} for p in NAMES}}
 
 
 def link(a: str, b: str, kind: str = "lan", rtt: float = 0.4, mbit=(940.0, 940.0), at: int = NOW) -> dict:
@@ -141,7 +142,7 @@ class EstimateTest(unittest.TestCase):
         self.assertEqual(len(self.facts), 4)
         for want in ("at=30\n", "miss_ms=76\n", "hop_overhead_ms=0\n", "prompt_tokens=50\n", "prompt_tokens=3804\n",
                      "prompt_tokens=30137\n", "answer_tokens=300\n", f"window_tokens={n}\n", f"delay={S2}:0.20", "up_mbit=940",
-                     "ram_room=66571993088", "pf_layer_ms=10.0", "layer_ms=0.6"):
+                     "ram_room=66571993088", "pf_layer_ms=10.0", "layer_ms=0.4"):
             self.assertTrue(any(want in f for f in self.facts), want)
         self.assertFalse(any("profile" in f or "both" in f or "burst" in f or "split_uplink" in f for f in self.facts))
 
@@ -174,9 +175,9 @@ class EstimateTest(unittest.TestCase):
         self.assertEqual(e["prompt_4k_s"], [11.41, 11.41])
 
     def test_no_gpu_time_or_no_link_numbers_is_needs_test(self):
-        measured = {"pcs": {S1: MEASURED["pcs"][S1], S2: {"layer_ms": {"prose": 0.4}, "pf_layer_ms": 10.0}}}
-        e = self.estimate(link(S1, S2), measured=measured)
-        self.assertEqual((e["ok"], e["why"], e["prose_tok_s"], e["untested"]), (False, "needs test", None, [S2]))
+        for s2 in ({"role": "worker", "layers": 18, "pf_layer_ms": 10.0}, {**MEASURED["pcs"][S2], "role": "main"}):
+            e = self.estimate(link(S1, S2), measured={"pcs": {S1: MEASURED["pcs"][S1], S2: s2}})
+            self.assertEqual((e["ok"], e["why"], e["prose_tok_s"], e["untested"]), (False, "needs test", None, [S2]))
         e = self.estimate(link(S1, P3))
         self.assertEqual((e["ok"], e["why"], e["untested"]), (False, "needs test", [f"{S1}-{S2}"]))
         e = self.estimate({"a": S2, "b": S1, "at": NOW, "error": "refused"})
@@ -204,6 +205,29 @@ class EstimateTest(unittest.TestCase):
         measured = {"pcs": {**MEASURED["pcs"], S1: {**MEASURED["pcs"][S1], "ram_room": 1}}}
         e = self.estimate(link(S1, S2), measured=measured)
         self.assertEqual((e["ok"], e["why"], e["band"]), (False, "Server 1's RAM cannot hold it", "lan"))
+
+    def test_each_kind_from_the_row_model_and_what_is_assumed(self):
+        main = {"role": "main", "layers": 30, "rows_ms": [0.0, 7.5], "rows": [2.0, 4.0], "pf_layer_ms": 10.0,
+                "long_prompts": True}
+        worker = {"role": "worker", "layers": 18, "rows_ms": [3.6, 0.9], "rows": [1.0, 6.0], "pf_layer_ms": 10.0,
+                  "long_prompts": True}
+        measured = {"counts": {"prose": {"window_tokens": 2.0, "window_rows": 3.0}}, "pcs": {S1: main, S2: worker}}
+        e = self.estimate(link(S1, S2), measured=measured)
+        self.assertEqual((e["prose_tok_s"], e["assumed"]), ([133.33, 133.33], ["code counts", "rows"]))
+        self.assertIn(f"node={S1} vram_room=10737418240 ram_room=66571993088 pf_layer_ms=10.0 layer_ms=0.75 ",
+                      self.facts[0])
+        self.assertIn(f"node={S2} vram_room=10737418240 ram_room=66571993088 pf_layer_ms=10.0 layer_ms=0.35 ",
+                      self.facts[0])
+        self.assertIn("layer_ms=1.19475 ", self.facts[3])
+        self.assertIn("layer_ms=0.43895 ", self.facts[3])
+        for empty in (None, {}):
+            measured["counts"]["code"] = empty
+            self.assertEqual(self.estimate(link(S1, S2), measured=measured)["assumed"], ["code counts", "rows"])
+        measured["counts"]["code"] = {"window_tokens": 3.0, "window_rows": 3.5}
+        self.assertEqual(self.estimate(link(S1, S2), measured=measured)["assumed"], [])
+        measured["pcs"][S2] = {**worker, "long_prompts": False}
+        self.assertEqual(self.estimate(link(S1, S2), measured=measured, cuts=(24,))["assumed"], ["cut", "long prompts"])
+        self.assertEqual(self.estimate(pcs=(S1,), cuts=(), measured=measured)["assumed"], ["cut"])
 
     def test_facts_without_miss_ms_get_zero(self):
         pp.estimate("strata", {k: v for k, v in MODEL.items() if k != "miss_ms"},
@@ -387,10 +411,12 @@ class RelayNightTest(unittest.TestCase):
         model = {"layers": 48, "slot_bytes": 1, "layer_arena_bytes": 1, "session_layer_bytes": 1, "miss_ms": 76,
                  "row_bytes": self.ROW[s], "prompt_row_bytes": self.PROMPT_ROW[s], "drafter_row_bytes": 20480,
                  "prompt_chunk": self.CHUNK[s]}
-        times = {"layer_ms": {"prose": layer_ms, "code": layer_ms}, "vram_room": 0, "ram_room": 0}
+        times = {"rows": [1, 6], "vram_room": 0, "ram_room": 0}
         measured = {"counts": {"prose": {"window_tokens": n, "window_rows": rows}},
-                    "pcs": {S1: {**times, "pf_layer_ms": 10.0, "pf_layer_chunk_ms": 415 / 30},
-                            S2: {**times, "pf_layer_ms": 11.73}}}
+                    "pcs": {S1: {**times, "role": "main", "layers": 30, "rows_ms": [30 * layer_ms, 0],
+                                 "pf_layer_ms": 10.0, "pf_layer_chunk_ms": 415 / 30},
+                            S2: {**times, "role": "worker", "layers": 18, "rows_ms": [18 * layer_ms, 0],
+                                 "pf_layer_ms": 11.73}}}
         kind, rtt, mbit = self.LINKS[path]
         e = pp.estimate(os.environ["STRATA_PLAN_EXE"], model, {"pcs": [S1, S2], "cuts": [30], "path": "chain"},
                         results(link(S1, S2, kind, rtt, (mbit, mbit))), measured, NOW)

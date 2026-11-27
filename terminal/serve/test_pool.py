@@ -359,8 +359,8 @@ class AnswerTest(unittest.TestCase):
         """GET /pool's answer with made-up measured GPU times, the planner faked to print `answer` (exit 2 with
         `stderr` when None), the clock held, `between()` called between the two refreshes: the answer, the planner's
         calls and the server's log."""
-        gpu = {"layer_ms": {"prose": 0.3, "code": 0.4}, "pf_layer_ms": 2.0, "pf_layer_chunk_ms": 1.0}
-        made_up = {"pcs": {self.here: gpu, self.id: gpu}}
+        gpu = {"layers": 30, "rows_ms": [9.0, 0.0], "pf_layer_ms": 2.0, "pf_layer_chunk_ms": 1.0}
+        made_up = {"pcs": {self.here: {**gpu, "role": "main"}, self.id: {**gpu, "role": "worker"}}}
         calls = []
 
         def planner(exe, path, timeout=None):
