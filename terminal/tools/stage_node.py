@@ -69,12 +69,12 @@ out, https://):
                                stage-worker-P.prev.log)
     POST /sink                 reads the body; answers its bytes and the seconds it took (a link test toward here),
                                and keeps the connection open when it read the body whole
-    GET  /source?mib=N         answers N MiB (a link test from here); with &bytes=B (1 to 1 MiB) it answers B bytes
-                               instead and keeps the connection open
+    GET  /source?mib=N         answers N MiB, 0 to 64 (a link test from here); with &bytes=B (1 to 1 MiB) it answers
+                               B bytes instead and keeps the connection open
     POST /send                 {"url": "https://other:7840", "mib": 64, "pings": N?, "bursts": [B, ...]?} - sends
-                               to another node's /sink; with "pings", also N round trips to its /ping ("ping_ms");
-                               with "bursts", for each size the median ms of five requests of B bytes to its /sink on
-                               a warm connection ("bursts_ms")
+                               0 to 64 MiB to another node's /sink; with "pings", also N (up to 100) round trips to
+                               its /ping ("ping_ms"); with "bursts" (up to 16), for each size the median ms of five
+                               requests of B bytes to its /sink on a warm connection ("bursts_ms")
     POST /put?path=P&offset=N&total=T[&mode=755][&sha256=H]
                                writes the body at byte N of data_dir/P (a file of T bytes, sparse where nothing
                                was written) and answers the body's sha256; P.ranges.json records what is written
@@ -140,6 +140,9 @@ RESTART_STABLE_S = 600.0   # ... back to RESTART_FIRST_S after a run at least th
 
 HANDSHAKE_TIMEOUT_S = 10  # a peer's TLS handshake, as a worker allows its main process
 LINK_TEST_PATHS = {"/ping", "/sink", "/source"}
+MAX_LINK_MIB = 64
+MAX_PINGS = 100
+MAX_BURSTS = 16
 MAX_BURST_BYTES = 1 << 20
 BURST_RUNS = 5
 FETCH_ENV = {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "LANG", "LC_ALL",
@@ -1375,7 +1378,7 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
                                  "gpu_clocks": cfg.get("gpu_clocks"), "restart": bool(cfg.get("restart", True))})
             elif u.path == "/source":
                 try:
-                    size = burst_size(q["bytes"][0]) if "bytes" in q else int(q.get("mib", ["64"])[0]) << 20
+                    size = burst_size(q["bytes"][0]) if "bytes" in q else mib_size(q.get("mib", ["64"])[0]) << 20
                 except ValueError as e:
                     self.reply(400, {"ok": False, "error": str(e)})
                     return
@@ -1466,14 +1469,20 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
                 self.reply(200, {"ok": True, "stopped": workers.stop(req.get("port"))})
             elif path == "/send":
                 try:
-                    sizes = [burst_size(n) for n in req.get("bursts") or []]
+                    mib, pings = mib_size(req.get("mib", 64)), int(req.get("pings") or 0)
+                    sizes = req.get("bursts") or []
+                    if not 0 <= pings <= MAX_PINGS:
+                        raise ValueError(f"pings: 0 to {MAX_PINGS}")
+                    if not isinstance(sizes, list) or len(sizes) > MAX_BURSTS or any(type(n) is not int for n in sizes):
+                        raise ValueError(f"bursts: a list of at most {MAX_BURSTS} whole numbers")
+                    sizes = [burst_size(n) for n in sizes]
                 except (TypeError, ValueError) as e:
                     self.reply(400, {"ok": False, "error": str(e)})
                     return
                 try:
-                    r = send_test(req["url"], int(req.get("mib", 64)), cfg["_client_ctx"])
-                    if req.get("pings"):
-                        r["ping_ms"] = ping_ms(req["url"], cfg["_client_ctx"], int(req["pings"]))
+                    r = send_test(req["url"], mib, cfg["_client_ctx"])
+                    if pings:
+                        r["ping_ms"] = ping_ms(req["url"], cfg["_client_ctx"], pings)
                     if sizes:
                         r["bursts_ms"] = burst_ms(req["url"], cfg["_client_ctx"], sizes)
                 except (OSError, http.client.HTTPException) as e:
@@ -1525,6 +1534,14 @@ def ping_ms(url: str, ctx: ssl.SSLContext, n: int) -> list[float]:
     finally:
         c.close()
     return times
+
+
+def mib_size(n) -> int:
+    """`n` as a link test's size in MiB, 0 to MAX_LINK_MIB; ValueError otherwise."""
+    n = int(n)
+    if not 0 <= n <= MAX_LINK_MIB:
+        raise ValueError(f"a link test is 0 to {MAX_LINK_MIB} MiB, not {n}")
+    return n
 
 
 def burst_size(n) -> int:

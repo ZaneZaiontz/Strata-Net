@@ -786,7 +786,8 @@ node's come from its agent's `/info` as they were the last time no worker of tha
   all on one kept connection (an older agent closes it after each round trip), half their median as `delay`.
   On the test pair over 1 GbE that gave 937 and 887 Mbit/s and 0.20 ms (a median round trip of 0.41 ms, measured
   against an older agent, so on a new connection each time); through `wan_proxy.py` set to 15 ms and 20 Mbit/s each
-  way, 20 and 20 Mbit/s and 17.6 ms (the proxy itself adds 1 to 2 ms each way once its delay is on).
+  way, 20 and 20 Mbit/s and 17.6 ms, measured the old way as half the 90th percentile (the proxy itself adds 1 to
+  2 ms each way once its delay is on).
 - **Given in cluster.json**, since they need a real run:
 
 ```json
@@ -882,7 +883,8 @@ python3 terminal/tools/stage_node.py node.json
   `GET /source` and `POST /send` (a link test; `"pings": N` adds N round trips, and the answer says how this PC
   reaches the target: `"kind"` `lan`, `direct` or `relayed` with its `"region"`, or null; `GET /source?mib=0&bytes=B`
   answers B bytes and `"bursts": [B, ...]` on `/send` answers `"bursts_ms"`, the median of five requests of each size
-  on one warm connection, with B from 1 byte to 1 MiB), `POST /put`, `GET /ranges`,
+  on one warm connection, with B from 1 byte to 1 MiB and up to 16 sizes; `"mib"` on either is 0 to 64 and
+  `"pings"` at most 100, anything else gets 400), `POST /put`, `GET /ranges`,
   `GET /sha256` (for `stage_ship.py`), `POST /fetch` and `GET /fetch` (for `stage_fetch.py`,
   [Download the model on each PC](#download-the-model-on-each-pc)). A stop waits up
   to 180 s for the worker to exit (a worker with ~30 GB of pinned experts takes more than 30 s to unpin).
@@ -976,22 +978,31 @@ python3 terminal/tools/stage_tune.py apply cluster.json OUTDIR    # start the wo
 `"tls_dir"`); the folder's `key.pem` is what to keep private.
 
 **`stage_tune.py check cluster.json OUTDIR`: test every pair of PCs.** It reads this PC and every node's `/info`,
-then tests the link of every pair of PCs: 20 round trips on one kept connection (median, 90th percentile and the
-share lost), then 1, 8 and 32 MiB each way, and whether the link is on the LAN, direct or relayed (Tailscale's
-answer on the sending PC). Then short bursts each way (`"bursts"`: for 25,000 to 400,000 bytes, the median ms of
-five requests on a connection already in use, as `[bytes, a to b, b to a]`) and 8 MiB both ways at once
-(`"both_mbit"`: `[a to b, b to a]`). A pair that includes this PC is tested from here; any other pair through the
-first PC's `/send`. Tests that share a PC never run at the same time: they run in rounds with each PC in one test per round (5
-PCs take 5 rounds of 2 tests, 10 take 9 rounds of 5). The results go in `OUTDIR/check.json`, written whole or not at
-all after every round, so a run that is stopped keeps what it had. A PC is named by the first 16 hex characters of
-its certificate's fingerprint, never by its address, so every node in the cluster file needs its `"fingerprint"`
-(`stage_join.py invite --cluster` writes it). A pair that cannot be reached, or whose round trips all got lost, is
-saved with a short reason (`refused`, `timed out`, `HTTP 404`, `no ping answered`, never an address) and the other
-pairs are still tested; no transfer is tried then. A PC that does not answer at all holds its round up to 30 s when
-this PC tests it, up to 120 s through another PC's `/send`. An older agent still gets every number it can give: it
-says nothing about the link's kind, a size it cannot send is null, and a pair with an agent too old for bursts or
-the both-ways test has no `"bursts"` or `"both_mbit"`. Two nodes can only test their link when each
-holds the other's certificate in `peers/`.
+then tests the link of every pair of PCs: 20 round trips on one kept connection (median, 90th percentile and
+`loss`), then 1, 8 and 32 MiB each way, and whether the link is on the LAN, direct or relayed (Tailscale's answer on
+the sending PC). `loss` is the share of round-trip requests that failed, not of packets. Each MiB size is timed on a
+new connection, its handshakes included, so on a long round trip the smallest size reads low. Then short bursts each
+way (`"bursts"`: for 25,000 to 400,000 bytes, the median ms of five requests on a connection already in use, as
+`[bytes, a to b, b to a]`) and 8 MiB both ways at once (`"both_mbit"`: `[a to b, b to a]`). A pair that includes
+this PC is tested from here. Any other pair goes through both PCs' `/send`: the first PC's for the round trips and a
+to b, the second's for b to a. Tests that share a PC never run at the same time: they run in rounds with each PC in
+one test per round (5 PCs take 5 rounds of 2 tests, 10 take 9 rounds of 5). The results go in `OUTDIR/check.json`,
+written whole or not at all after every round, so a run that is stopped keeps what it had. A PC is named by the
+first 16 hex characters of its certificate's fingerprint, never by its address, so every node in the cluster file
+needs its `"fingerprint"` (`stage_join.py invite --cluster` writes it); a node without a `"name"` is saved as
+"PC 1", "PC 2" and so on, by its place in the file. A pair that cannot be reached, or whose round trips all got lost, is
+saved with a short reason (`refused`, `timed out`, `HTTP 404`, `no ping answered`, `agent too old`, never an
+address) and the other pairs are still tested; no transfer is tried then. A PC whose `/info` gets no answer, or one
+that is not JSON, has its pairs saved with that reason at once and is left out of the rounds (an HTTP error from
+`/info`, such as a 403 for a PC that only allows link tests, does not leave it out). A PC that stops answering
+during the round trips holds its round up to 30 s when this PC tests it, up to 120 s through another PC's `/send`.
+After them it holds it at most about 7 minutes from here and about 8 through `/send`, since the larger sizes, the
+bursts and the both-ways test are skipped once a size comes back neither way. An agent of 0.1.62-link.1 or older
+answers `/send` without round trips, so a pair it has to test through its `/send` is saved as `agent too old`. A
+pair tested from here, or through a newer PC's `/send`, still gets every number the older agent can give: it says
+nothing about the link's kind, a size it cannot send is null, and a pair with an agent too old for bursts or the
+both-ways test has no `"bursts"` or `"both_mbit"`. `check` exits with 1, after writing the file, when no pair was
+measured. Two nodes can only test their link when each holds the other's certificate in `peers/`.
 
 ### The Monitor's Workers card
 

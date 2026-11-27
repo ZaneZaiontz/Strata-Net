@@ -1581,6 +1581,15 @@ class LinkTestTest(unittest.TestCase):
             self.assertRegex(node.call("/send", {"url": node.agent, "mib": 0, "bursts": [n]})["error"], "^HTTP 400", n)
         self.assertEqual(len(node.call("/send", {"url": node.agent, "mib": 0, "bursts": [1000]})["bursts_ms"]), 1)
 
+    def test_a_link_test_out_of_bounds_is_refused(self):
+        node = self.nodes()[0]
+        for mib in (-1, sn.MAX_LINK_MIB + 1):
+            self.assertRegex(node.call(f"/source?mib={mib}")["error"], "^HTTP 400", mib)
+        for body in ({"mib": sn.MAX_LINK_MIB + 1}, {"mib": -1}, {"mib": 0, "pings": sn.MAX_PINGS + 1},
+                     {"mib": 0, "bursts": [1000] * (sn.MAX_BURSTS + 1)}, {"mib": 0, "bursts": [True]},
+                     {"mib": 0, "bursts": 1000}):
+            self.assertRegex(node.call("/send", {"url": node.agent, **body})["error"], "^HTTP 400", body)
+
     def test_an_agent_without_byte_sizes_is_asked_for_nothing(self):
         node = self.nodes()[0]
         asked = []
@@ -1596,15 +1605,31 @@ class LinkTestTest(unittest.TestCase):
 
     def test_check_writes_the_results_file(self):
         url = self.nodes()[0].agent
-        cluster = {"nodes": [{"name": n, "fingerprint": n * 64, "agent": url, "host": "127.0.0.1"} for n in "ab"]}
+        cluster = {"nodes": [{"fingerprint": n * 64, "agent": url, "host": "127.0.0.1"} for n in "ab"]}
         here = min(sn.fingerprints((self.keys / "cert.pem").read_text()))[:16]
         with tempfile.TemporaryDirectory() as out, mock.patch.dict(os.environ, {"STRATA_STAGE_TLS": str(self.keys)}), \
                 mock.patch.object(st, "say"), mock.patch.object(sn, "gpu_info", return_value=[]):
             st.check(cluster, Path(out))
-            got = json.loads(Path(out, "check.json").read_text())
+            text = Path(out, "check.json").read_text()
+        got = json.loads(text)
         self.assertEqual(sorted(got["pcs"]), sorted([here, "a" * 16, "b" * 16]))
+        self.assertEqual(sorted(p["name"] for p in got["pcs"].values()), ["PC 1", "PC 2", "this PC"])
+        self.assertNotIn("127.0.0.1", text)
         self.assertEqual(len(got["links"]), 3)
         self.assertTrue(all("mbit" in e and e["kind"] == "lan" for e in got["links"]))
+
+    def test_check_with_pcs_that_answer_nonsense(self):
+        spec = {"agent": "https://127.0.0.1:1", "host": "127.0.0.1"}
+        cluster = {"nodes": [{**spec, "fingerprint": n * 64} for n in "ab"]}
+        with tempfile.TemporaryDirectory() as out, mock.patch.dict(os.environ, {"STRATA_STAGE_TLS": str(self.keys)}), \
+                mock.patch.object(st, "say"), mock.patch.object(sn, "gpu_info", return_value=[{"vram_mib": 8192}]), \
+                mock.patch.object(st.Node, "call", side_effect=http.client.BadStatusLine("x")):
+            with self.assertRaises(SystemExit) as stop:
+                st.check(cluster, Path(out))
+            got = json.loads(Path(out, "check.json").read_text())
+        self.assertNotIn(stop.exception.code, (0, None))
+        self.assertEqual([p.get("error") for p in got["pcs"].values()], [None, "bad answer", "bad answer"])
+        self.assertEqual([e["error"] for e in got["links"]], ["bad answer"] * 3)
 
 
 class LinkKindTest(unittest.TestCase):

@@ -74,6 +74,7 @@ from __future__ import annotations
 
 import collections
 import hashlib
+import http.client
 import ipaddress
 import itertools
 import json
@@ -1095,7 +1096,10 @@ def stop(cluster: dict, outdir: Path) -> None:
 def check(cluster: dict, outdir: Path) -> None:
     """This PC and every node of the cluster checked (its /info) and every pair of them link-tested in rounds
     (tools/pool_check.py): OUTDIR/check.json written after every round, one line printed per PC and per pair.  A
-    node with the fingerprint of one before it (or of this PC) is left out, with a line saying so."""
+    node with the fingerprint of one before it (or of this PC) is left out, with a line saying so; a node without a
+    name is "PC n", n its place in the cluster file.  A PC whose /info got no answer, or one that is not JSON, has its
+    pairs saved with that error and is left out of the rounds (one whose /info got an HTTP error is still tested).
+    Exits 1 after writing the file when no pair was measured."""
     tls = stage_node.tls_dir(cluster.get("tls_dir"), "stage_tune")
     ctx = stage_node.client_context(tls, "stage_tune")
     missing = [n.get("name") for n in cluster["nodes"] if not n.get("fingerprint")]
@@ -1106,7 +1110,8 @@ def check(cluster: dict, outdir: Path) -> None:
     here = types.SimpleNamespace(id=hashlib.sha256(ssl.PEM_cert_to_DER_cert(first)).hexdigest()[:16],
                                  name="this PC", agent=None)
     nodes, names = [], {}
-    for n in [here] + [Node(n, ctx) for n in cluster["nodes"]]:
+    listed = [Node({**s, "name": s.get("name") or f"PC {i}"}, ctx) for i, s in enumerate(cluster["nodes"], 1)]
+    for n in [here] + listed:
         if n.id in names:
             say(f"{n.name}: left out, it has the fingerprint of {names[n.id]}")
             continue
@@ -1115,22 +1120,28 @@ def check(cluster: dict, outdir: Path) -> None:
     now = int(time.time())
     pcs = {}
     for n in nodes:
-        info = {"ok": True, "system": platform.platform(), "gpus": stage_node.gpu_info(),
-                "ram": stage_node.ram_info()} if n is here else n.call("/info", timeout=30)
-        pcs[n.id] = {"name": n.name, **(pool_check.pc_entry(info, now) if info.get("ok") else
-                                        {"at": now, "error": pool_check.reason(info.get("error") or "no answer")})}
-        e = pcs[n.id]
+        try:
+            info = {"ok": True, "system": platform.platform(), "gpus": stage_node.gpu_info(),
+                    "ram": stage_node.ram_info()} if n is here else n.call("/info", timeout=30)
+            e = pool_check.pc_entry(info, now) if info.get("ok") else {
+                "at": now, "error": pool_check.reason(info.get("error") or "no answer")}
+        except (http.client.HTTPException, ValueError, AttributeError, TypeError) as x:
+            info, e = {"error": x}, {"at": now, "error": "bad answer"}
+        pcs[n.id] = e = {"name": n.name, **e}
         say(f"{n.name}: " + (str(info.get("error")) if "error" in e else
-                             f"{', '.join(g['name'] for g in e['info']['gpus']) or 'no GPU'}, "
+                             f"{', '.join(str(g['name']) for g in e['info']['gpus']) or 'no GPU'}, "
                              f"{e['info']['ram_mib']} MiB RAM"))
     outdir.mkdir(parents=True, exist_ok=True)
+    gone = {i for i, p in pcs.items() if "error" in p and not p["error"].startswith("HTTP")}
+    untested = [{"a": x.id, "b": y.id, "at": now, "error": pcs[x.id if x.id in gone else y.id]["error"]}
+                for k, x in enumerate(nodes) for y in nodes[k + 1:] if {x.id, y.id} & gone]
 
     def saved(done: int, total: int, links: list) -> None:
-        pool_check.write_results(outdir / "check.json", {"v": 1, "pcs": pcs, "links": links})
+        pool_check.write_results(outdir / "check.json", {"v": 1, "pcs": pcs, "links": untested + links})
         say(f"round {done} of {total} done")
 
-    pool_check.write_results(outdir / "check.json", {"v": 1, "pcs": pcs, "links": []})
-    links = pool_check.check_links(nodes, on_round=saved)
+    pool_check.write_results(outdir / "check.json", {"v": 1, "pcs": pcs, "links": untested})
+    links = untested + pool_check.check_links([n for n in nodes if n.id not in gone], on_round=saved)
     for e in links:
         pair = f"{pcs[e['a']]['name']} - {pcs[e['b']]['name']}"
         if "error" in e:
@@ -1141,6 +1152,8 @@ def check(cluster: dict, outdir: Path) -> None:
         say(f"{pair}: {e['kind'] or 'unknown'}, round trip {r['median']:.2f} ms (90% under {r['p90']:.2f}, "
             f"{r['loss']:.0%} lost), Mbit/s each way: {rates}")
     say(f"wrote {outdir / 'check.json'}")
+    if all("error" in e for e in links):
+        sys.exit("stage_tune: no pair was measured")
 
 
 def main() -> None:

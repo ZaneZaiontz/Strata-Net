@@ -53,8 +53,8 @@ class PairTest(unittest.TestCase):
         cls.keydir.cleanup()
 
     def node(self, name: str, port: int | None = None, old: bool = False) -> st.Node:
-        """A node on an agent of its own (an `old` one has no /source and closes the connection after every answer, as
-        the released agent does), or on `port` (where nothing listens)."""
+        """A node on an agent of its own (an `old` one has no /source, closes the connection after every answer and
+        answers /send with send_test alone, as the released agent does), or on `port` (where nothing listens)."""
         if port is None:
             cfg = {"_tls": self.keys, "bind": "127.0.0.1", "_client_ctx": sn.tls_context(self.keys, False)}
             base = sn.make_handler(cfg, sn.Workers(cfg), sn.Store(cfg))
@@ -71,6 +71,13 @@ class PairTest(unittest.TestCase):
                         self.reply(404, {"ok": False, "error": "unknown path"})
                     else:
                         super().do_GET()
+
+                def do_POST(self):
+                    if old and self.path == "/send":
+                        req = self.body_json()
+                        self.reply(200, sn.send_test(req["url"], int(req.get("mib", 64)), cfg["_client_ctx"]))
+                    else:
+                        super().do_POST()
 
             srv = sn.TlsServer(("127.0.0.1", 0), H, sn.tls_context(self.keys, True))
             threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -116,6 +123,12 @@ class PairTest(unittest.TestCase):
             self.assertGreater(e["mbit"]["1"][0], 0)
             self.assertEqual("both_mbit" in e, a is not here)
 
+    def test_a_pair_through_a_released_agent_is_too_old(self):
+        for b in (self.node("b"), self.node("b", old=True)):
+            e = pc.test_pair(self.node("a", old=True), b, pings=3, sizes=(1,))
+            self.assertEqual(sorted(e), ["a", "at", "b", "error"])
+            self.assertEqual(e["error"], "agent too old")
+
     def test_a_pc_that_stops_answering_leaves_its_pairs_untested(self):
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
@@ -149,6 +162,20 @@ class ResultsTest(unittest.TestCase):
                                                  "Remote end closed connection without response", "odd",
                                                  "HTTP Error 403: Forbidden")],
                          ["HTTP 404", "timed out", "connection closed", "failed", "HTTP 403"])
+
+    def test_a_pc_that_dies_after_its_pings_is_asked_no_more(self):
+        asked = []
+
+        def call(path, body, timeout):
+            asked.append(body)
+            return {"ok": True, "ping_ms": [1.0]} if "pings" in body else {"ok": False, "error": "timed out"}
+
+        a, b = (types.SimpleNamespace(id=i, agent=f"https://{i}", call=call) for i in "ab")
+        e = pc.test_pair(a, b, pings=1)
+        self.assertEqual(len(asked), 3)
+        self.assertEqual(e["mbit"], {"1": [None, None], "8": [None, None], "32": [None, None]})
+        self.assertNotIn("bursts", e)
+        self.assertNotIn("both_mbit", e)
 
     def test_an_agent_without_cpu_and_drive_still_gets_an_entry(self):
         e = pc.pc_entry({"host": "x", "system": "s", "gpus": [], "ram": {"total_mib": 8}}, 100)

@@ -38,7 +38,7 @@ MAX_AGE_S = 7 * 86400
 TIMEOUT_S = 120
 HARDWARE = ("system", "engine", "cpu", "gpus", "ram_mib")
 REASONS = (("refused", "refused"), ("timed out", "timed out"), ("certificate", "certificate not trusted"),
-           ("closed", "connection closed"), ("reset", "connection reset"))
+           ("closed", "connection closed"), ("reset", "connection reset"), ("too old", "agent too old"))
 REPLACE_TRIES = 10
 
 
@@ -60,8 +60,8 @@ def rounds(ids: list[str]) -> list[list[tuple[str, str]]]:
 
 def reason(failure) -> str:
     """A short reason for a failure, an exception or an agent's error text, with no URL, address, host name or port:
-    "HTTP 404", "refused", "timed out", "certificate not trusted", "connection closed", "connection reset", "bad
-    answer", else the exception's class name ("failed" for text)."""
+    "HTTP 404", "refused", "timed out", "certificate not trusted", "connection closed", "connection reset", "agent too
+    old", "bad answer", else the exception's class name ("failed" for text)."""
     if isinstance(failure, urllib.error.HTTPError):
         return f"HTTP {failure.code}"
     text = str(failure)
@@ -116,9 +116,10 @@ def mbit(send, mib: int) -> float | None:
 def test_pair(a, b, pings: int = 20, sizes=SIZES_MIB) -> dict:
     """One `links` entry for PCs a and b: `pings` round trips from a to b, each size sent a to b and b to a, the
     bursts each way and BOTH_MIB both ways at once.  Straight from here when a is this PC (it comes first when it is
-    one of the two), else through a's and b's /send.  A pair that cannot be reached, or whose pings all got lost, gets
-    "error" (reason) instead of the numbers, and no transfer is tried.  "bursts" and "both_mbit" are left out when a
-    way could not be measured (an agent too old for them)."""
+    one of the two), else through a's and b's /send.  A pair that cannot be reached, whose pings all got lost, or whose
+    a answers /send without round trips (an agent too old) gets "error" (reason) instead of the numbers, and no
+    transfer is tried.  The sizes stop at the first one that came back neither way, and then nothing more is tried.
+    "bursts" and "both_mbit" are left out when a way could not be measured (an agent too old for them)."""
     entry = {"a": a.id, "b": b.id, "at": int(time.time())}
     if a.agent is None:
         try:
@@ -132,15 +133,23 @@ def test_pair(a, b, pings: int = 20, sizes=SIZES_MIB) -> dict:
         kind = a.call("/send", {"url": b.agent, "mib": 0, "pings": pings}, timeout=TIMEOUT_S)
         if not kind.get("ok"):
             return {**entry, "error": reason(kind.get("error") or "no answer")}
-        rtt = kind.get("ping_ms") or []
+        if "ping_ms" not in kind:
+            return {**entry, "error": "agent too old"}
+        rtt = kind["ping_ms"] or []
         there, back = functools.partial(send_mb_s, a, b), functools.partial(send_mb_s, b, a)
         bursts = [functools.partial(send_bursts, a, b), functools.partial(send_bursts, b, a)]
     if not rtt:
         return {**entry, "error": "no ping answered"}
+    rates, dead = {}, False
+    for m in sizes:
+        rates[str(m)] = [None, None] if dead else [mbit(there, m), mbit(back, m)]
+        dead = rates[str(m)] == [None, None]
     entry = {**entry, "kind": kind.get("kind"), "region": kind.get("region"),
              "rtt_ms": {"median": round(statistics.median(rtt), 3), "p90": round(stage_node.p90(rtt), 3),
                         "loss": round(1 - len(rtt) / pings, 3), "n": len(rtt)},
-             "mbit": {str(m): [mbit(there, m), mbit(back, m)] for m in sizes}}
+             "mbit": rates}
+    if dead:
+        return entry
     ms = [quiet(f) for f in bursts]
     if all(isinstance(x, list) and len(x) == len(BURST_BYTES) for x in ms):
         entry["bursts"] = [list(r) for r in zip(BURST_BYTES, *ms)]
