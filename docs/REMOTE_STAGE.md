@@ -355,16 +355,19 @@ start the server.
 The main's settings that a worker must agree on go to it with each start: `--kv`, `--spec` and `--vision` from the run
 config, after the member's own `node.json` `args`, so the main's value wins; the prompt chunk and `--max-context` go
 too. `pool/main.json` also names the cluster file as `"pool"`, for the [Pools page](#the-pools-page-get-pool), with
-every cut of the chain as `"pool_cuts"` and the model's facts for its estimates as `"pool_facts"`. Those are read here,
-before the server starts, because `strata --plan-sizes` runs the engine's PCIe probe, which takes a CUDA context and 256
-MiB of VRAM; when they cannot be read `start` says so and goes on without them. The engine args they were read with are
-saved beside them as `"pool_args"`; when the config's own `"args"` differ from them later by more than the layout flags
-(`--layer-split`, `--split-device`, `--remote-stage`), the server hands no measured figure to the estimates. The
-member's worker runs the model its cluster.json entry names as `"model"` (a model in its data folder, written as a
-`/start` names one: the `"model"` of its `/fetch` job), else the one its `node.json` names (`pack`, `native`,
-`expert_profile`); with neither, its agent refuses and `start` stops with a line that says both ways. When any start is
-refused, the workers this run already started for other members are stopped again, and `start` names each one it stopped
-(or that still runs, when its agent did not stop it).
+every cut of the chain as `"pool_cuts"`, the model's facts for its estimates as `"pool_facts"` and the K/V copy each PC
+pins per layer as `"pool_node_facts"` (`{"kv_host_layer": N}`, a node fact the planner would refuse as a model fact).
+An older run config has none, and then what-if rows leave the K/V copies out (the server's log says so once) until
+`stage_tune.py start` writes it again. The cuts and facts are read here, before the server starts, because
+`strata --plan-sizes` runs the engine's PCIe probe, which takes a CUDA context and 256 MiB of VRAM; when they cannot be
+read `start` says so and goes on without them. The engine args they were read with are saved beside them as
+`"pool_args"`; when the config's own `"args"` differ from them later by more than the layout flags (`--layer-split`,
+`--split-device`, `--remote-stage`), the server hands no measured figure to the estimates. The member's worker runs the
+model its cluster.json entry names as `"model"` (a model in its data folder, written as a `/start` names one: the
+`"model"` of its `/fetch` job), else the one its `node.json` names (`pack`, `native`, `expert_profile`); with neither,
+its agent refuses and `start` stops with a line that says both ways. When any start is refused, the workers this run
+already started for other members are stopped again, and `start` names each one it stopped (or that still runs, when its
+agent did not stop it).
 
 When a member's host, or the address its name resolves to, is not a loopback, private (RFC 1918) or link-local
 address, a tailnet address included, `start` writes `STRATA_REMOTE_ROWS=bf16` into `main.json`'s env and says so:
@@ -1182,6 +1185,49 @@ be tested."; a page opened later shows no such line. One check runs at a time: a
 request is being served, gets 409. A request that arrives while a check runs is served as usual, but both are slower
 then, since the check's transfers share the link: the request takes longer and the numbers measured meanwhile read low.
 No drive is tested from here.
+
+`POST /pool/estimate` answers "what if" for the serving model (JSON from the server's own page, with the API key when
+there is one). It takes up to 12 rows, each a layout of approved PCs and made-up ones in chain order, the first the
+main:
+
+```json
+{"new":   [{"id": "new-1", "gpu": "RTX 5070", "vram_mib": 12288, "ram_mib": 32768}],
+ "links": [{"a": "9f2c41d07a3be118", "b": "new-1", "ping_ms": 20, "mbit": [300, 300], "kind": "direct"}],
+ "rows":  [{"pcs": ["9f2c41d07a3be118", "new-1"], "cuts": [30]}, {"pcs": ["9f2c41d07a3be118"]}]}
+```
+
+The answer is `{"v": 1, "estimates": [...]}`, one estimate per row in the same order, in the shape of a pool's
+`"estimate"` and always with `"assumed"`. A row's `"cuts"` may be left out for one PC (it has none) or for as many PCs
+as serve (it takes the serving cuts). Otherwise it needs one cut fewer than its PCs: the endpoint never picks cuts.
+Cuts of the right number that do not rise, or that fall outside the model's layers, do not get a 400: that row reads
+"cuts do not match the PCs".
+
+- **A made-up PC** (`"new"`, at most 7) has an id of letters, digits, `.`, `_` or `-` (at most 32) that no PC of the
+  cluster file has, a GPU name, and VRAM and RAM in MiB. It is always untested. It takes the measured figure, in the
+  role it holds in the row, of the first approved PC with exactly one GPU of the same name (case and the words
+  "NVIDIA" and "GeForce" ignored) and VRAM within 10%. Its GPU entry in `"working"` then reads `"source": "assumed"`
+  with `"like"` naming that PC, and `"assumed"` gets `same GPU`. With no such PC measured in that role it has no GPU
+  time, and the row reads "needs test", or the planner's reason when the layout cannot fit even so: such a row is
+  asked once more with stand-in GPU times, since with the cuts given only RAM decides whether it fits.
+- **A typed link** (`"links"`) gives a pair's round trip in ms and its speeds a to b, then b to a, in Mbit/s. Its
+  `"kind"` is `lan`, `direct` or `relayed` (`direct` when left out), which sets the band and the relayed ranges. It
+  replaces a measured link of the same pair for this answer, is always untested, and a typed link between neighbours
+  adds `typed link` to `"assumed"`. Every pair of a row needs a link, measured or typed, else the row reads
+  "needs test" with the pair in `"untested"` (not the serving layout with nothing made up, which is read as
+  `GET /pool` reads it).
+- **Memory.** In a what-if row each PC's RAM room is its RAM less the cluster file's `ram_keep_mib` for it, else 4096
+  MiB, and the pinned K/V copies count against it (`kv_host_layer`, which `stage_tune.py start` saves as the run
+  config's `"pool_node_facts"`), so a PC that would run short of RAM in use does not read as fitting. The serving layout
+  with nothing made up holds neither: it serves, so it fits, and that row is exactly the pool's estimate in `GET /pool`.
+  A typed link between two of its PCs makes it a what-if row like any other, keep and K/V copies included.
+
+Without a pool, or without `"pool_facts"`, the answer is 404. A body of another shape, an id that is not an approved or
+made-up PC, a link from a PC to itself or a pair typed twice, cuts of the wrong number, or more than 12 rows gets 400.
+While a request is being served or queued (asked before every row), or while another estimate runs, the answer is
+409. A running check does not block it. The rows are worked out on the request's own thread, about 85 ms per planner
+call and up to about 10 calls a row. When the planner fails, that row and every later one read "the planner failed"
+without asking it again. Nothing is written, no agent is asked, and nothing it answers can be applied. It knows no
+other model than the serving one, never searches for cuts, and has no drive term (a made-up PC has no drive).
 
 ## What is turned off or refused
 
