@@ -150,6 +150,28 @@ class PureTest(unittest.TestCase):
         for gpu, vram in (("RTX 5070 Ti", 12288), ("RTX 5070", 16384), ("RTX 5070", 10900), ("NVIDIA", 12227)):
             self.assertEqual(pool.same_gpu(gpu, vram, g, {}), [], gpu)
 
+    def test_what_if_bodies_that_are_refused(self):
+        g = {"pcs": [("a", "Main PC", None, True), ("b", "Server 2", {}, True), ("c", "PC 3", {}, False)],
+             "approved": {"a", "b"}, "serving": {"pcs": ["a", "b"], "cuts": [30], "path": "chain"}}
+        pc = {"id": "new-1", "gpu": "RTX 5070", "vram_mib": 12288, "ram_mib": 32768}
+        link = {"a": "a", "b": "new-1", "ping_ms": 20, "mbit": [300, 300]}
+        rows = [{"pcs": ["a", "new-1"], "cuts": [30]}, {"pcs": ["b"]}, {"pcs": ["a", "b"]}, {"pcs": ["b", "a"],
+                                                                                            "cuts": None}]
+        made, typed, layouts = pool.what_if_body({"new": [pc], "links": [link], "rows": rows}, g)
+        self.assertEqual((list(made), [(x["a"], x["b"]) for x in typed]), (["new-1"], [("a", "new-1")]))
+        self.assertEqual([(x["pcs"], x["cuts"]) for x in layouts],
+                         [(["a", "new-1"], [30]), (["b"], []), (["a", "b"], [30]), (["b", "a"], [30])])
+        for bad in (None, [], {}, {"rows": []}, {"rows": [{"pcs": ["a"]}] * 13}, {"rows": {"pcs": ["a"]}},
+                    {"new": [{**pc, "id": f"n{i}"} for i in range(8)], "rows": rows[1:2]},
+                    {"new": [{**pc, "id": "b"}], "rows": rows[1:2]}, {"new": [pc, pc], "rows": rows[1:2]},
+                    {"links": [{**link, "b": "c"}], "rows": rows[1:2]},
+                    {"new": [pc], "links": [link, {**link, "a": "new-1", "b": "a"}], "rows": rows[1:2]},
+                    {"rows": [{"pcs": ["c"]}]}, {"rows": [{"pcs": ["x"]}]}, {"rows": [{"pcs": []}]},
+                    {"rows": [{"pcs": ["a"] * 9, "cuts": list(range(1, 9))}]}, {"rows": [{"pcs": "a"}]},
+                    {"rows": [{"pcs": ["a", "b"], "cuts": [30, 31]}]}, {"rows": [{"pcs": ["a", "b"], "cuts": ["30"]}]},
+                    {"new": [pc], "rows": [{"pcs": ["a", "b", "new-1"]}]}):
+            self.assertIsNone(pool.what_if_body(bad, g), bad)
+
     def test_a_what_if_room_holds_a_keep_and_the_kv_copies(self):
         kv = {"kv_host_layer": 276825088}
         self.assertEqual(pool.reserve({"ram_mib": 30623}, {}, kv), {**kv, "ram_room": (30623 - 4096) * 2**20})
@@ -351,6 +373,22 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual(self.post_check(url, json.dumps({"pcs": [self.id]}).encode()),
                          (409, {"error": {"type": "check_running", "message": pool.RUNNING}}))
 
+    def test_the_estimate_route(self):
+        httpd = serve(self.svc, port=0)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        url = f"http://127.0.0.1:{httpd.server_address[1]}/pool/estimate"
+        body = json.dumps({"rows": [{"pcs": [self.here]}]}).encode()
+        self.assertEqual(self.post_check(url, body)[0], 404)
+        self.pool("https://127.0.0.1:1")
+        self.assertEqual(self.post_check(url, body)[0], 404)
+        self.pool("https://127.0.0.1:1", FACTS)
+        self.assertEqual(self.post_check(url, b"{}"), (400, {"error": {"message": pool.BAD_ESTIMATE}}))
+        self.assertEqual(self.post_check(url, body, "text/plain")[0], 415)
+        with mock.patch.object(pool_estimate, "plan_split", fake_planner):
+            status, answer = self.post_check(url, body)
+        self.assertEqual((status, answer["v"], [x["why"] for x in answer["estimates"]]), (200, 1, ["needs test"]))
+
     def checked(self, p: pool.Pool, body: dict) -> dict:
         """The check `body` asks for, started and waited for: GET /pool's "check" after it."""
         self.assertEqual(p.start_check(body)[0], 200)
@@ -527,7 +565,7 @@ class MeasuredTest(unittest.TestCase):
         engine = types.SimpleNamespace(spawn=(exe, (args or ENGINE_ARGS) + list(added), None, str(self.log),
                                               {"STRATA_REMOTE_TIMING": "1"} if env is None else env, False, None),
                                        gen=1, log_path=str(self.log), first_log_start=0, log_start=0, stage_err=None)
-        svc = types.SimpleNamespace(engine=engine, model="m", api_key="", status_lock=threading.Lock(),
+        svc = types.SimpleNamespace(engine=engine, model="m", api_key="", status_lock=threading.Lock(), status={},
                                     history=RUN_2["history"] if history is None else history,
                                     stages=stages.StageMonitor())
         results = {"v": 1, "pcs": {p: {"name": p, "at": self.now, "info": i} for p, i in RUN_2_INFO.items()},
@@ -537,7 +575,7 @@ class MeasuredTest(unittest.TestCase):
                   "pools": [{"name": "Pool A", "model": "m", "pcs": [S1, S2], "cuts": [30], "path": "chain"}],
                   "standby": [], "approved": {S1, S2}, "results": results}
         p = pool.Pool(svc, Path(self.tmp, "cluster.json"), MODEL, [30],
-                      {"args": args or ENGINE_ARGS, "pool_args": ENGINE_ARGS})
+                      {"args": args or ENGINE_ARGS, "pool_args": ENGINE_ARGS, "pool_node_facts": {"kv_host_layer": 7}})
         patcher = mock.patch.object(p, "gather", return_value=self.g)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -623,6 +661,134 @@ class MeasuredTest(unittest.TestCase):
         self.assertEqual(len(calls), 1 + len(pool_estimate.RUNS))
         ok = {"ok": True, "why": None}
         self.assertIs(pool.probed("strata", MODEL, {"pcs": [S1]}, results, ok, {}, self.now, {}), ok)
+
+    def what_if(self, p: pool.Pool, body: dict) -> tuple[int, dict, list]:
+        """POST /pool/estimate's (status, answer) for `body`, with the stand-in planner, and the FACTS it was sent."""
+        calls = []
+
+        def planner(exe, path, timeout=None):
+            calls.append(Path(path).read_text(encoding="utf-8"))
+            return fake_planner(exe, path)
+        with mock.patch.object(pool_estimate, "plan_split", planner), contextlib.redirect_stdout(io.StringIO()):
+            return *p.what_if(body), calls
+
+    def test_a_what_if_of_the_serving_layout_is_get_pools_estimate(self):
+        """No keep, no K/V copies; nothing written, no agent asked, no state changed."""
+        p = self.server()
+        got, _ = self.answer(p)
+        files = {f: f.read_bytes() for f in Path(self.tmp).iterdir()}
+        state = json.dumps([p.estimates, p.lines, p.seen, p.live], sort_keys=True)
+        with mock.patch.object(p, "ask") as ask, mock.patch.object(pool, "gaps") as gaps:
+            status, answer, calls = self.what_if(p, {"rows": [{"pcs": [S1, S2]}]})
+        self.assertEqual((status, answer), (200, {"v": 1, "estimates": [got["pools"][0]["estimate"]]}))
+        gaps.assert_not_called()
+        self.assertTrue(calls)
+        for text in calls:
+            self.assertNotIn("kv_host_layer", text)
+            self.assertIn(f"ram_room={62162 * 2**20}", text)
+        ask.assert_not_called()
+        self.assertEqual({f: f.read_bytes() for f in Path(self.tmp).iterdir()}, files)
+        self.assertEqual(json.dumps([p.estimates, p.lines, p.seen, p.live], sort_keys=True), state)
+
+    def test_made_up_pcs_and_typed_links(self):
+        """A made-up 5070 takes Server 2's worker figure; a typed relay replaces the measured LAN link; a made-up GPU
+        no PC has needs a test.  Every PC holds the keep and the K/V copies."""
+        p = self.server()
+        self.answer(p)
+        p.live.clear()
+        new = [{"id": "new-1", "gpu": "RTX 5070", "vram_mib": 12288, "ram_mib": 32768},
+               {"id": "new-2", "gpu": "RTX 4090", "vram_mib": 24564, "ram_mib": 65536}]
+        links = [{"a": S1, "b": "new-1", "ping_ms": 20, "mbit": [300, 300]},
+                 {"a": S1, "b": "new-2", "ping_ms": 20, "mbit": [300, 300]}]
+        status, answer, calls = self.what_if(p, {"new": new, "links": links, "rows": [
+            {"pcs": [S1, "new-1"], "cuts": [30]}, {"pcs": [S1, "new-2"], "cuts": [30]}]})
+        made, unknown = answer["estimates"]
+        self.assertEqual((status, made["ok"], made["band"]), (200, True, "direct"))
+        self.assertEqual([(w["pc"], w["source"], w.get("like")) for w in made["working"]],
+                         [(S1, "measured", None), ("new-1", "assumed", S2), (None, "assumed", None),
+                          (None, "assumed", None)])
+        self.assertEqual((made["untested"], made["assumed"][-2:]),
+                         (["new-1", f"{S1}-new-1"], ["same GPU", "typed link"]))
+        self.assertEqual(made["prose_tok_s"][0], made["prose_tok_s"][1])
+        for word in ("lan=0", "up_mbit=300", "delay=10.00", f"ram_room={(62162 - 4096) * 2**20} ",
+                     f"ram_room={(32768 - 4096) * 2**20} ", "kv_host_layer=7"):
+            self.assertIn(word, calls[0])
+        self.assertEqual((unknown["ok"], unknown["why"], unknown["assumed"]), (False, "needs test", []))
+        self.assertIn("new-2", unknown["untested"])
+        status, answer, calls = self.what_if(p, {"links": [{"a": S2, "b": S1, "ping_ms": 30, "mbit": [100, 50],
+                                                            "kind": "relayed"}], "rows": [{"pcs": [S1, S2]}]})
+        relayed = answer["estimates"][0]
+        self.assertEqual((relayed["band"], relayed["assumed"][-1:], relayed["untested"]), ("relayed", ["typed link"],
+                                                                                           [f"{S2}-{S1}"]))
+        self.assertAlmostEqual(relayed["prose_tok_s"][1], relayed["prose_tok_s"][0] * 1.5, delta=0.01)
+        self.assertIn(f"link={S1}:{S2} up_mbit=50 down_mbit=100 delay=15.00 lan=0", calls[0])
+        self.assertIn("kv_host_layer=7", calls[0])
+
+    def test_this_pcs_keep_comes_from_the_main_block(self):
+        """The cluster file's "main" block holds this PC's ram_keep_mib."""
+        p = self.server()
+        self.answer(p)
+        self.g["main"] = {"ram_keep_mib": 2048}
+        _, _, calls = self.what_if(p, {"rows": [{"pcs": [S1]}]})
+        self.assertIn(f"ram_room={(62162 - 2048) * 2**20} ", calls[0])
+
+    def test_an_older_run_config_says_the_kv_copies_are_left_out(self):
+        """Once per server run, when the run config has no "pool_node_facts"."""
+        p = self.server()
+        p.node_facts = {}
+        with mock.patch.object(pool_estimate, "plan_split", fake_planner), \
+                contextlib.redirect_stdout(io.StringIO()) as log:
+            p.what_if({"rows": [{"pcs": [S2]}]})
+            p.what_if({"rows": [{"pcs": [S1]}]})
+        self.assertEqual(log.getvalue().count('leave out the K/V copies: the run config has no "pool_node_facts"'), 1)
+
+    def test_a_pair_without_a_link_needs_a_test(self):
+        """Server 1 and a made-up PC are not neighbours in this row and have no link."""
+        p = self.server()
+        self.answer(p)
+        new = [{"id": "new-1", "gpu": "RTX 5070", "vram_mib": 12288, "ram_mib": 32768}]
+        links = [{"a": S2, "b": "new-1", "ping_ms": 1, "mbit": [900, 900]}]
+        status, answer, _ = self.what_if(p, {"new": new, "links": links,
+                                             "rows": [{"pcs": [S1, S2, "new-1"], "cuts": [20, 34]}]})
+        est = answer["estimates"][0]
+        self.assertEqual((status, est["ok"], est["why"]), (200, False, "needs test"))
+        self.assertIn(f"{S1}-new-1", est["untested"])
+
+    def test_a_planner_failure_stops_the_rest_and_busy_gets_409(self):
+        p = self.server()
+        self.answer(p)
+        calls = []
+
+        def broken(exe, path, timeout=None):
+            calls.append(path)
+            return subprocess.CompletedProcess([exe], 2, "", "bad facts")
+        rows = [{"pcs": [S1, S2], "cuts": [29]}, {"pcs": [S1, S2], "cuts": [31]}, {"pcs": [S2]}]
+        with mock.patch.object(pool_estimate, "plan_split", broken), contextlib.redirect_stdout(io.StringIO()):
+            status, answer = p.what_if({"rows": rows})
+        self.assertEqual((status, [x["why"] for x in answer["estimates"]], len(calls)),
+                         (200, [pool_estimate.FAILED] * 3, 1))
+        busy = (409, {"error": {"type": "request_running", "message": pool.SERVING}})
+        with mock.patch.object(p, "serving", side_effect=[False, True]), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(p.what_if({"rows": [{"pcs": [S2]}, {"pcs": [S2]}]}), busy)
+        p.svc.status["queued"] = 1
+        self.assertEqual(p.what_if({"rows": [{"pcs": [S2]}]}), busy)
+        p.svc.status.clear()
+        with p.estimating:
+            self.assertEqual(p.what_if({"rows": [{"pcs": [S2]}]}),
+                             (409, {"error": {"type": "estimate_running", "message": pool.ESTIMATING}}))
+
+    def test_a_huge_number_answers_400(self):
+        """A whole number past what a float holds, or an absurd float, is refused before anything reads it."""
+        p = self.server()
+        pc = {"id": "new-1", "gpu": "RTX 5070", "vram_mib": 12288, "ram_mib": 32768}
+        link = {"a": S1, "b": S2, "ping_ms": 20, "mbit": [300, 300]}
+        rows = [{"pcs": [S1, "new-1"], "cuts": [30]}]
+        for body in ({"links": [{**link, "ping_ms": 10**400}], "rows": [{"pcs": [S1, S2]}]},
+                     {"links": [{**link, "mbit": [300, 10**400]}], "rows": [{"pcs": [S1, S2]}]},
+                     {"new": [{**pc, "ram_mib": 10**400}], "rows": rows},
+                     {"new": [{**pc, "vram_mib": 10**400}], "rows": rows},
+                     {"links": [{**link, "ping_ms": 1e300}], "rows": [{"pcs": [S1, S2]}]}):
+            self.assertEqual(p.what_if(body), (400, {"error": {"message": pool.BAD_ESTIMATE}}))
 
     def test_what_makes_no_figure_says_why_once(self):
         few = [r for r in RUN_2["history"] if r["output_tokens"] < 300]

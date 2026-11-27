@@ -314,7 +314,7 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     when every link is, "relayed" when any link is, else "direct" (a link of unknown kind included, and listed in
     `untested`), and "solo" for one PC.  `now` and `current` ({ID or "A-B": what pool_check.stale compares with})
     decide what is listed in `untested`; nothing here reads a clock.  A layout of three or more PCs adds UNTESTED_LAYOUT
-    to it: no run of that many PCs was measured.
+    to it: no run of that many PCs was measured.  An empty `exe` reads FAILED where the planner would be asked.
 
     Every pair of the layout's PCs with a measured link gets a link line with its own rates and delay (lan=1 only for
     a link of kind "lan"), neighbours or not, so a slow hop between two LAN pairs is priced at its own speed; the
@@ -358,6 +358,8 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
         return needs_test(untested, band, TWICE)
     if missing or None in hops:
         return needs_test(untested, band)
+    if not exe:
+        return needs_test(untested, band, FAILED)
     links = link_facts(hops)
     measured_pairs = [{**hop, "lan": entry.get("kind") == "lan"} for entry, hop, _ in
                       (entry_hop(a, b) for a, b in itertools.combinations(pcs, 2)) if hop]

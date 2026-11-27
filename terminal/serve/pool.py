@@ -19,10 +19,15 @@ from prompts within NEAR of their size (first_token_s without pictures), and a c
 
 POST /pool/check runs tools/pool_check.py's check of the pairs it asks for on a thread of its own, one check at a time,
 and GET /pool's "check" shows its rounds.
+
+POST /pool/estimate (Pool.what_if) answers what-if rows of the serving model: layouts of real PCs and made-up ones,
+on links measured or typed in, each estimated by pool_estimate.estimate from inputs in the shapes the real pool has.
+It runs on the request's own thread, one call at a time, and writes nothing.
 """
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -61,6 +66,13 @@ LAYOUT = ("--layer-split", "--split-device", "--remote-stage")
 NEW_ID = re.compile(r"[A-Za-z0-9._-]{1,32}")
 KINDS = ("lan", "direct", "relayed")
 RAM_KEEP_MIB = 4096
+MAX_ROWS, MAX_NEW, MAX_PCS = 12, 7, 8
+BAD_ESTIMATE = ('send {"rows": [{"pcs": [IDS], "cuts": [CUTS]}], "new": [{"id", "gpu", "vram_mib", "ram_mib"}], '
+                '"links": [{"a", "b", "ping_ms", "mbit": [A_TO_B, B_TO_A], "kind"}]}: 1 to 12 rows of 1 to 8 approved '
+                'or new PCs with one cut fewer than the PCs (left out: none for one PC, the serving cuts for as many '
+                'PCs as serve), at most 7 new PCs, each pair typed once')
+ESTIMATING = "An estimate is already being worked out."
+SAME_GPU, TYPED_LINK = "same GPU", "typed link"
 
 
 def flags(args) -> dict:
@@ -416,13 +428,61 @@ def probed(exe: str, model: dict, layout: dict, results: dict, est: dict, rooms:
     return {**est, "why": got["why"]} if no else est
 
 
+def gaps(pcs: list[str], links: list[dict]) -> list[str]:
+    """The keys of the pairs of `pcs` that are not neighbours and whose newest link entry is missing or has no
+    number (estimate itself lists the neighbours')."""
+    out = []
+    for i, a in enumerate(pcs):
+        for b in pcs[i + 2:]:
+            e = next((e for e in reversed(links) if {e["a"], e["b"]} == {a, b}), None)
+            if e is None or "error" in e or pool_estimate.link_hop(e, a, b)[0] is None:
+                out.append(f"{e['a']}-{e['b']}" if e else f"{a}-{b}")
+    return out
+
+
+def what_if_body(req, g: dict) -> tuple[dict, list, list] | None:
+    """A POST /pool/estimate body as (made-up PC entries by id, typed link entries, layouts), or None when it is not
+    {"new": [made_up's], "links": [typed_link's], "rows": [{"pcs": [IDS], "cuts": [CUTS]}]} ("new" and "links" may be
+    left out): at most MAX_NEW made-up PCs, each pair typed once, 1 to MAX_ROWS rows of 1 to MAX_PCS approved or
+    made-up PCs (`g`, Pool.gather's) in chain order with one whole-number cut fewer than the PCs.  Cuts left out (or
+    null) are none for one PC and the serving layout's for as many PCs as it has."""
+    if not isinstance(req, dict):
+        return None
+    new, links, rows = req.get("new", []), req.get("links", []), req.get("rows")
+    if not all(isinstance(x, list) for x in (new, links, rows)) or len(new) > MAX_NEW \
+            or not 1 <= len(rows) <= MAX_ROWS:
+        return None
+    made = {}
+    for pc in new:
+        got = made_up(pc, {p[0] for p in g["pcs"]} | set(made))
+        if got is None:
+            return None
+        made[got[0]] = got[1]
+    known, serving = g["approved"] | set(made), layout_of(g["serving"], g["approved"])
+    typed = [typed_link(x, known) for x in links]
+    if None in typed or len({frozenset((t["a"], t["b"])) for t in typed}) != len(typed):
+        return None
+    layouts = []
+    for row in rows:
+        pcs, cuts = (row.get("pcs"), row.get("cuts")) if isinstance(row, dict) else (None, None)
+        if not isinstance(pcs, list) or not 1 <= len(pcs) <= MAX_PCS \
+                or not all(type(pc) is str and pc in known for pc in pcs):
+            return None
+        if cuts is None:
+            cuts = [] if len(pcs) == 1 else list(serving["cuts"]) if len(pcs) == len(serving["pcs"]) else None
+        if not isinstance(cuts, list) or len(cuts) != len(pcs) - 1 or not all(type(c) is int for c in cuts):
+            return None
+        layouts.append({"pcs": pcs, "cuts": cuts, "path": "chain"})
+    return made, typed, layouts
+
+
 class Pool:
     """GET /pool for the server `svc`, whose run config names `cluster_file`.  `facts` are the model's planner facts
     that stage_tune.py start saved in the run config ("pool_facts"); without them no pool gets an estimate.  `cuts`
     are the cuts of the chain that serves ("pool_cuts"), see serving_layout.  `config` is the run config as the server
     starts the engine with it, `written` as its file holds it (`config` when not given): when the file's "args" differ
     from its "pool_args" (the engine arguments the facts were read with) by more than the layout flags (LAYOUT), no
-    measured figure is handed over."""
+    measured figure is handed over.  Its "pool_node_facts" give the model's kv_host_layer for what-if rows."""
 
     def __init__(self, svc, cluster_file, facts: dict | None = None, cuts: list | None = None,
                  config: dict | None = None, written: dict | None = None):
@@ -441,6 +501,10 @@ class Pool:
         self.check = dict(NO_CHECK)
         self.first = threading.Event()
         self.said: set[str] = set()
+        self.estimating = threading.Lock()
+        node = self.config.get("pool_node_facts")
+        kv = str(node.get("kv_host_layer")) if isinstance(node, dict) else ""
+        self.node_facts = {"kv_host_layer": kv} if kv.isdigit() else {}
 
     def say(self, msg: str) -> None:
         """A line in the server's log, once."""
@@ -491,7 +555,8 @@ class Pool:
                 pcs.append((fp[:16], name, n, fp in peers))
         serving = serving_layout([p[0] for p in pcs], args, self.cuts)
         pools, standby = read_pools(self.file.parent / "pools.json", serving, self.svc.model)
-        return {"keys": str(keys), "here": here, "pcs": pcs, "serving": serving, "pools": pools,
+        return {"keys": str(keys), "here": here, "main": cluster.get("main"), "pcs": pcs, "serving": serving,
+                "pools": pools,
                 "standby": standby, "approved": {p[0] for p in pcs if p[3]},
                 "results": pool_check.read_results(self.file.parent / "check.json")}
 
@@ -819,13 +884,84 @@ class Pool:
         with self.lock:
             if self.check["running"]:
                 return 409, {"error": {"type": "check_running", "message": RUNNING}}
-            with self.svc.status_lock:
-                serving = self.svc.status.get("busy") or self.svc.status.get("queued")
-            if serving:
+            if self.serving():
                 return 409, {"error": {"type": "request_running", "message": SERVING}}
             self.check = {**NO_CHECK, "running": True, "pairs": len(wanted)}
         threading.Thread(target=self.run_check, args=(g, wanted), daemon=True, name="pool-check").start()
         return 200, {"ok": True, "pairs": len(wanted)}
+
+    def serving(self) -> bool:
+        """Whether a request is being served or queued, as POST /model-control sees it."""
+        with self.svc.status_lock:
+            return bool(self.svc.status.get("busy") or self.svc.status.get("queued"))
+
+    def what_if(self, req) -> tuple[int, dict]:
+        """POST /pool/estimate: (status, body), {"v": 1, "estimates": [an estimate per row of the body, in order]}
+        (what_if_body).  Each row is pool_estimate.estimate's object for its layout, always with "assumed", from
+        check.json with an entry per made-up PC and per typed link added (the newest entry of a pair wins, so a
+        typed link replaces a measured one).  A made-up PC takes the figure of a real PC with its GPU (same_gpu,
+        Pool.measured): its GPU entry in "working" then reads "assumed" with "like" naming that PC, and "assumed"
+        gets SAME_GPU; a typed link between neighbours adds TYPED_LINK.  Every PC of a row holds a keep and the K/V
+        copies in its RAM (reserve), and a row with no GPU time for a PC is asked again for whether it fits
+        (probed), except the serving layout with nothing made up: that row is GET /pool's estimate, the planner's
+        no-fit included.  Every pair of any other row must have a link with numbers (gaps), else it reads "needs
+        test".  After the planner fails, the later rows read FAILED without asking it.  404 without a pool or the
+        model's facts, 400 for a body what_if_body refuses, 409 while a request is served or queued (asked before
+        each row) or another estimate runs.  Nothing is written and no agent is asked."""
+        g = self.gather()
+        if g is None or not self.facts:
+            return 404, {"error": {"message": "no pool data"}}
+        asked = what_if_body(req, g)
+        if asked is None:
+            return 400, {"error": {"message": BAD_ESTIMATE}}
+        if not self.estimating.acquire(blocking=False):
+            return 409, {"error": {"type": "estimate_running", "message": ESTIMATING}}
+        try:
+            return self.what_if_rows(g, *asked)
+        finally:
+            self.estimating.release()
+
+    def what_if_rows(self, g: dict, made: dict, typed: list, layouts: list) -> tuple[int, dict]:
+        """The rows of what_if, (status, body)."""
+        if not self.node_facts:
+            self.say('what-if rows leave out the K/V copies: the run config has no "pool_node_facts" until '
+                     "stage_tune.py start writes it again")
+        exe, _, _, _ = self.spawn()
+        now, current, failed = int(time.time()), self.current(g), False
+        names = {**{p: p for p in made}, **{p[0]: p[1] for p in g["pcs"]}}
+        results = {**g["results"], "pcs": {**g["results"]["pcs"], **made}, "links": g["results"]["links"] + typed}
+        like = {p: same_gpu(e["info"]["gpus"][0]["name"], e["info"]["gpus"][0]["vram_mib"], g, self.live)
+                for p, e in made.items()}
+        specs = {pid: g.get("main") if spec is None else spec for pid, _, spec, _ in g["pcs"]}
+        pairs, serving, out = {frozenset((t["a"], t["b"])) for t in typed}, layout_of(g["serving"], g["approved"]), []
+        for layout in layouts:
+            if self.serving():
+                return 409, {"error": {"type": "request_running", "message": SERVING}}
+            pcs, run = layout["pcs"], "" if failed else exe
+            plain = layout == serving and not pairs & {frozenset(x) for x in itertools.combinations(pcs, 2)}
+            rooms = {} if plain else {p: reserve((results["pcs"].get(p) or {}).get("info") or {}, specs.get(p),
+                                                 self.node_facts) for p in pcs}
+            got = self.measured(layout, now, current, names, like)
+            for p, room in rooms.items():
+                got.setdefault("pcs", {}).setdefault(p, {}).update(room)
+            holes = [] if plain else gaps(pcs, results["links"])
+            est = pool_estimate.estimate("" if holes else run, self.facts, layout, results, got, now, current)
+            if holes:
+                est = {**est, "why": "needs test" if est["why"] == pool_estimate.FAILED else est["why"],
+                       "untested": est["untested"] + holes}
+            elif plain:
+                est = {**est, "why": "needs test"} if pool_estimate.unfit({"estimate": est}) else est
+            else:
+                est = probed(run, self.facts, layout, results, est, rooms, now, current)
+            failed = failed or est["why"] == pool_estimate.FAILED
+            donors = {p: f["like"] for p, f in (got.get("pcs") or {}).items() if "like" in f}
+            for w in est["working"]:
+                if w["part"] == "gpu" and w["pc"] in donors:
+                    w.update(source="assumed", like=donors[w["pc"]])
+            neighbours = pairs & set(map(frozenset, zip(pcs, pcs[1:])))
+            words = [w for w, why in ((SAME_GPU, donors), (TYPED_LINK, neighbours)) if why and est["ok"]]
+            out.append({**est, "assumed": est.get("assumed", []) + words})
+        return 200, {"v": 1, "estimates": out}
 
     def run_check(self, g: dict, wanted: set) -> None:
         """The check of the pairs `wanted`, as stage_tune.py check runs it: the PCs of those pairs read again
