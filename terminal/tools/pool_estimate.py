@@ -145,6 +145,12 @@ def facts_name(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]", "_", name)
 
 
+def mbit(rate: float) -> int | str:
+    """A rate in Mbit/s as FACTS write it: the whole number, or the rate itself when that rounds to 0, which the
+    planner would read as no rate given."""
+    return round(rate) or f"{rate:g}"
+
+
 def link_facts(hops: list[dict]) -> dict[str, dict]:
     """Each PC's link facts from the measured hops: its upload and download in Mbit/s, the best it reached toward a
     neighbour (the planner prices a crossing without a link line at the slower of the sender's upload and the
@@ -157,7 +163,7 @@ def link_facts(hops: list[dict]) -> dict[str, dict]:
                      "an agent older than this tool: update it)")
         for pc, key, mb_s in ((h["from"], "up_mbit", h["up_mb_s"]), (h["to"], "down_mbit", h["up_mb_s"]),
                               (h["to"], "up_mbit", h["down_mb_s"]), (h["from"], "down_mbit", h["down_mb_s"])):
-            f[pc][key] = max(f[pc].get(key, 0), round(mb_s * 8))
+            f[pc][key] = max(f[pc].get(key, 0), mbit(mb_s * 8), key=float)
         f[h["from"]]["delay"] = f"{facts_name(h['to'])}:{statistics.median(h['rtt_ms']) / 2:.2f}"
     return f
 
@@ -213,8 +219,8 @@ def facts_text(model: dict, pcs: list[dict], links: dict[str, dict], counts: dic
         node = {k: v for k, v in {**pc, **links.get(pc["name"], {})}.items() if k != "name"}
         lines.append(f"node={facts_name(pc['name'])} " + " ".join(f"{k}={v}" for k, v in node.items()))
     for h in pairs:
-        lines.append(f"link={facts_name(h['from'])}:{facts_name(h['to'])} up_mbit={round(h['up_mb_s'] * 8)} "
-                     f"down_mbit={round(h['down_mb_s'] * 8)} delay={statistics.median(h['rtt_ms']) / 2:.2f} "
+        lines.append(f"link={facts_name(h['from'])}:{facts_name(h['to'])} up_mbit={mbit(h['up_mb_s'] * 8)} "
+                     f"down_mbit={mbit(h['down_mb_s'] * 8)} delay={statistics.median(h['rtt_ms']) / 2:.2f} "
                      f"lan={int(h['lan'])}")
     return "\n".join(lines) + "\n"
 

@@ -272,6 +272,13 @@ class EstimateTest(unittest.TestCase):
                 got = self.estimate(link(S1, S2))
             self.assertEqual((got["ok"], got["why"]), (False, "the planner failed"))
 
+    def test_a_rate_under_half_a_mbit_is_not_written_as_zero(self):
+        self.assertTrue(self.estimate(link(S1, S2, "direct", 30.0, (0.3, 0.3)))["ok"])
+        self.assertIn(f"\nlink={S1}:{S2} up_mbit=0.3 down_mbit=0.3 ", self.facts[0])
+        self.assertIn(f"node={S2} vram_room=10737418240 ram_room=66571993088 pf_layer_ms=10.0 layer_ms=0.4 "
+                      "down_mbit=0.3 up_mbit=0.3\n", self.facts[0])
+        self.assertIsNone(re.search(r"_mbit=0\b(?!\.)", "".join(self.facts)))
+
     def test_a_reversed_entry_keeps_each_direction(self):
         e = self.estimate(link(S2, S1, mbit=(30.0, 900.0)))
         self.assertTrue(e["ok"])
