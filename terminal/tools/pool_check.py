@@ -118,12 +118,14 @@ def pc_reading(n, now: int) -> tuple[dict, dict]:
     return info, {"name": n.name, **e}
 
 
-def unreachable(nodes: list, pcs: dict, now: int) -> tuple[set, list[dict]]:
+def unreachable(nodes: list, pcs: dict, now: int, wanted: set | None = None) -> tuple[set, list[dict]]:
     """The ids of the nodes whose /info got no answer or one that is not JSON (an HTTP error still counts as an
-    answer), and a `links` entry with that error for every pair of `nodes` with one of them."""
+    answer), and a `links` entry with that error for every pair of `nodes` with one of them (of `wanted`, frozensets of
+    two ids, when given)."""
     gone = {i for i, p in pcs.items() if "error" in p and not p["error"].startswith("HTTP")}
     return gone, [{"a": x.id, "b": y.id, "at": now, "error": pcs[x.id if x.id in gone else y.id]["error"]}
-                  for k, x in enumerate(nodes) for y in nodes[k + 1:] if {x.id, y.id} & gone]
+                  for k, x in enumerate(nodes) for y in nodes[k + 1:]
+                  if {x.id, y.id} & gone and (wanted is None or frozenset((x.id, y.id)) in wanted)]
 
 
 def rounds(ids: list[str]) -> list[list[tuple[str, str]]]:
@@ -140,6 +142,12 @@ def rounds(ids: list[str]) -> list[list[tuple[str, str]]]:
             out.append(pairs)
         xs = [xs[0], xs[-1]] + xs[1:-1]
     return out
+
+
+def plan(ids: list[str], wanted: set | None = None) -> list[list[tuple[str, str]]]:
+    """rounds(ids), with only the pairs in `wanted` (frozensets of two ids) when given and no round left empty."""
+    kept = [[p for p in r if wanted is None or frozenset(p) in wanted] for r in rounds(ids)]
+    return [r for r in kept if r]
 
 
 def reason(failure) -> str:
@@ -244,14 +252,15 @@ def test_pair(a, b, pings: int = 20, sizes=SIZES_MIB) -> dict:
     return entry
 
 
-def check_links(nodes: list, on_round=None) -> list[dict]:
-    """Every pair of `nodes` tested (test_pair), round after round (rounds), the tests of one round at the same time;
-    `on_round(done, total, links)` after each round, with the entries so far.  A node whose id came before is left
-    out, and a pair whose test raises gets "error" (reason).  The entries in the order they were tested."""
+def check_links(nodes: list, on_round=None, wanted: set | None = None) -> list[dict]:
+    """Every pair of `nodes` tested (test_pair), or only those in `wanted` (frozensets of two ids), round after round
+    (plan), the tests of one round at the same time; `on_round(done, total, links)` after each round, with the entries
+    so far.  A node whose id came before is left out, and a pair whose test raises gets "error" (reason).  The entries
+    in the order they were tested."""
     by_id = {}
     for n in nodes:
         by_id.setdefault(n.id, n)
-    plan = rounds(list(by_id))
+    todo = plan(list(by_id), wanted)
     out = []
 
     def one(pair: tuple[str, str]) -> dict:
@@ -260,11 +269,11 @@ def check_links(nodes: list, on_round=None) -> list[dict]:
         except Exception as e:
             return {"a": pair[0], "b": pair[1], "at": int(time.time()), "error": reason(e)}
 
-    for done, pairs in enumerate(plan, 1):
+    for done, pairs in enumerate(todo, 1):
         with concurrent.futures.ThreadPoolExecutor(len(pairs)) as pool:
             out += pool.map(one, pairs)
         if on_round:
-            on_round(done, len(plan), out)
+            on_round(done, len(todo), out)
     return out
 
 

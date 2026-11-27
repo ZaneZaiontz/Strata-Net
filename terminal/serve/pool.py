@@ -8,13 +8,18 @@ asks, so a slow or dead agent is never on a request's path.  The first request a
 FIRST_WAIT_S for the first answers.  The estimates (tools/pool_estimate.py) are made on that thread as well, and only
 again when what they rest on changed.  Nothing in the answer names an address, a host, a path or an error's text: a
 PC is its id and its name.
+
+POST /pool/check runs tools/pool_check.py's check of the pairs it asks for on a thread of its own, one check at a time,
+and GET /pool's "check" shows its rounds.
 """
 from __future__ import annotations
 
 import json
 import os
+import ssl
 import threading
 import time
+import types
 from pathlib import Path
 
 import pool_check
@@ -24,7 +29,12 @@ from serve import oomd_pacer, stages
 
 FIRST_WAIT_S = 2.0
 PROTECTION = ["tls", "relay"]
-NO_CHECK = {"running": False, "round": 0, "rounds": 0, "error": None}
+NO_CHECK = {"running": False, "round": 0, "rounds": 0, "error": None, "failed": 0, "pairs": 0}
+BAD_CHECK = 'send {}, {"pcs": [IDS]} or {"pair": [A, B]}, every id an approved PC of the pool'
+RUNNING = "A check is already running."
+SERVING = "A request is being served. Try again in a moment."
+NO_KEYS = "this PC's key folder cannot be read"
+STOPPED = "the check stopped"
 
 
 def measured(svc) -> dict:
@@ -65,13 +75,14 @@ def pc_view(pid: str, name: str, entry: dict | None, live: dict | None, approved
 
 
 def link_view(entry: dict, kind_now: str | None, now: int) -> dict:
-    """One link of the answer from its check.json entry and the kind seen now (None when not known from here)."""
+    """One link of the answer from its check.json entry and the kind seen now (None when not known from here).  An
+    entry of a failed test carries its short reason as "error"."""
     why = pool_check.stale(entry, now, {"kind": kind_now})
     rtt, sizes = entry.get("rtt_ms") or {}, entry.get("mbit") or {}
     return {"a": entry["a"], "b": entry["b"], "kind": entry.get("kind"), "region": entry.get("region"),
             "kind_now": kind_now, "ping_ms": rtt.get("median"), "p90_ms": rtt.get("p90"), "loss": rtt.get("loss"),
             "mbit": sizes[max(sizes, key=int)] if sizes else [None, None], "state": "n" if why else "m", "why": why,
-            "tested_at": None if "error" in entry else entry.get("at")}
+            "tested_at": None if "error" in entry else entry.get("at"), "error": entry.get("error")}
 
 
 def serving_layout(ids: list[str], args: list, cuts: list | None = None) -> dict:
@@ -122,6 +133,7 @@ class Pool:
         self.kinds: dict[str, dict | None] = {}
         self.estimates: dict[str, tuple[str, dict]] = {}
         self.busy, self.asked_at, self.waited, self.bytes = False, 0.0, False, 0
+        self.check = dict(NO_CHECK)
         self.first = threading.Event()
         self.said: set[str] = set()
 
@@ -206,7 +218,7 @@ class Pool:
             self.waited = True
             self.first.wait(FIRST_WAIT_S)
         now, live, here = int(time.time()), dict(self.live), g["here"]
-        return {"v": 1, "self": here, "check": dict(NO_CHECK),
+        return {"v": 1, "self": here, "check": dict(self.check),
                 "pcs": [pc_view(pid, name, g["results"]["pcs"].get(pid), live.get(pid), ok,
                                 pid == here or live.get(pid) is not None, now) for pid, name, _, ok in g["pcs"]],
                 "links": [link_view(e, self.kind_now(e, here), now) for e in self.links(g)],
@@ -288,3 +300,84 @@ class Pool:
                       flush=True)
                 est = {**est, "why": "needs test"}
             self.estimates[key] = (inputs, est)
+
+    def pairs_to_test(self, req, g: dict) -> set | None:
+        """The pairs (frozensets of two ids) a POST /pool/check body asks for: {"pair": [A, B]} that pair, {"pcs": [IDS]}
+        every pair of approved PCs with one of them, and {} (or both null) every pair of approved PCs whose link, or
+        either PC's own entry, was never tested or needs a new test.  None when the body is none of these, or names a PC
+        that is not approved."""
+        if not isinstance(req, dict) or (req.get("pcs") is not None and req.get("pair") is not None):
+            return None
+        ok = [p[0] for p in g["pcs"] if p[3]]
+        every = {frozenset((a, b)) for k, a in enumerate(ok) for b in ok[k + 1:]}
+        named = req.get("pair") if req.get("pair") is not None else req.get("pcs")
+        if named is not None:
+            if not isinstance(named, list) or not all(type(x) is str and x in ok for x in named):
+                return None
+            if req.get("pair") is not None:
+                return {frozenset(named)} if len(named) == 2 == len(set(named)) else None
+            return {p for p in every if p & set(named)}
+        now, latest = int(time.time()), {frozenset((e["a"], e["b"])): e for e in self.links(g)}
+        old = {pid for pid in ok if pool_check.stale(g["results"]["pcs"].get(pid), now, self.live.get(pid))}
+        return {p for p in every if p & old or p not in latest
+                or pool_check.stale(latest[p], now, {"kind": self.kind_now(latest[p], g["here"])})}
+
+    def start_check(self, req) -> tuple[int, dict]:
+        """POST /pool/check: (status, body).  The check of the pairs pairs_to_test gives starts on a thread of its own
+        and the answer comes at once; 400 for a body it refuses, 409 while a check runs or a request is being served
+        (running or queued, as POST /model-control sees it)."""
+        g = self.gather()
+        if g is None:
+            return 404, {"error": {"message": "no pool data"}}
+        wanted = self.pairs_to_test(req, g)
+        if wanted is None:
+            return 400, {"error": {"message": BAD_CHECK}}
+        if not wanted:
+            return 200, {"ok": True, "pairs": 0}
+        with self.lock:
+            if self.check["running"]:
+                return 409, {"error": {"type": "check_running", "message": RUNNING}}
+            with self.svc.status_lock:
+                serving = self.svc.status.get("busy") or self.svc.status.get("queued")
+            if serving:
+                return 409, {"error": {"type": "request_running", "message": SERVING}}
+            self.check = {**NO_CHECK, "running": True, "pairs": len(wanted)}
+        threading.Thread(target=self.run_check, args=(g, wanted), daemon=True, name="pool-check").start()
+        return 200, {"ok": True, "pairs": len(wanted)}
+
+    def run_check(self, g: dict, wanted: set) -> None:
+        """The check of the pairs `wanted`, as stage_tune.py check runs it: the PCs of those pairs read again
+        (pool_check.pc_reading), then the pairs tested in rounds (pool_check.check_links), this PC's straight from
+        here and the others through a PC's /send.  check.json is written after every round with the entries of those
+        PCs and of the pairs tested so far put in (pool_check.merge: a failed test keeps a measured result), so a check
+        that stops loses no other result.  "failed" counts the pairs that ended with an error.  A failure of the whole
+        check leaves a fixed reason in "error" and its own text in the server's log."""
+        path = self.file.parent / "check.json"
+        try:
+            ctx = stage_node.tls_context(Path(g["keys"]), False)
+        except (OSError, ssl.SSLError, ValueError) as e:
+            print(f"[strata] pool: the check cannot start: {e}", flush=True)
+            self.check = {**self.check, "running": False, "error": NO_KEYS}
+            return
+        try:
+            ids = {x for p in wanted for x in p}
+            nodes = [types.SimpleNamespace(id=pid, name=name, agent=None) if spec is None else pool_check.Node(
+                {"host": "", "agent": "", **spec, "name": name, "fingerprint": pid}, ctx)
+                for pid, name, spec, _ in g["pcs"] if pid in ids]
+            now = int(time.time())
+            pcs = {n.id: pool_check.pc_reading(n, now)[1] for n in nodes}
+            gone, failed = pool_check.unreachable(nodes, pcs, now, wanted)
+            live = [n for n in nodes if n.id not in gone]
+            self.check = {**self.check, "rounds": len(pool_check.plan([n.id for n in live], wanted))}
+
+            def save(done: int, total: int, links: list) -> None:
+                new = failed + links
+                pool_check.write_results(path, pool_check.merge(pool_check.read_results(path), pcs, new))
+                self.check = {**self.check, "round": done, "failed": sum("error" in e for e in new)}
+
+            save(0, 0, [])
+            pool_check.check_links(live, on_round=save, wanted=wanted)
+            self.check = {**self.check, "running": False}
+        except Exception as e:
+            print(f"[strata] pool: the check stopped: {e!r}", flush=True)
+            self.check = {**self.check, "running": False, "error": STOPPED}

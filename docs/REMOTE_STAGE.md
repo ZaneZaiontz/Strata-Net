@@ -1087,6 +1087,18 @@ pinned certificates on every link, a relayed link that carries only encrypted da
 one. The answer holds no address, URL, path or error text. A PC goes by the name the cluster file gives it, which for a
 PC that joined with `stage_join.py` is its host name until it is renamed there.
 
+The page's test buttons send `POST /pool/check` (JSON from the server's own page, with the API key when there is one).
+`{}` tests every pair of approved PCs whose link was never tested or needs a new test, `{"pcs": [ID, ...]}` every pair
+with one of those PCs, and `{"pair": [A, B]}` that pair; a body with both, or an id that is not an approved PC of the
+pool, gets 400. The answer comes at once, `{"ok": true, "pairs": N}`, and the check runs on a thread of the server's
+own, the same check as `stage_tune.py check` for those pairs: each PC's facts read again, pairs with this PC tested from
+here and the others through a PC's `/send`. `check.json` is written after every round with only those PCs and pairs
+replaced, so a check that stops (the server ends) keeps every other result. `GET /pool`'s `"check"` says whether one
+runs and how many of its rounds are done; its `"error"` holds a short reason only when the whole check could not start
+or stopped, while a pair that failed is saved with its own reason. One check runs at a time: a second one, or one
+asked while a request is being served, gets 409. A request that arrives while a check runs is served as usual, but
+the numbers measured meanwhile read low. No drive is tested from here.
+
 ## What is turned off or refused
 
 - **Refused at start** on a build without TLS (`-DSTRATA_STAGE_TLS=OFF`: the Windows AMD engine,

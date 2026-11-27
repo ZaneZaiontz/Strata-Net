@@ -38,6 +38,12 @@ class RoundsTest(unittest.TestCase):
     def test_one_pc_has_nothing_to_test(self):
         self.assertEqual(pc.rounds(["a"]), [])
 
+    def test_only_the_wanted_pairs_are_planned(self):
+        self.assertEqual(pc.plan(list("abcd"), {frozenset("ab"), frozenset("cd")}), [[("a", "b"), ("c", "d")]])
+        nodes = [types.SimpleNamespace(id=x) for x in "abc"]
+        gone, failed = pc.unreachable(nodes, {"a": {"error": "refused"}, "b": {}, "c": {}}, 1, {frozenset("ab")})
+        self.assertEqual((gone, failed), ({"a"}, [{"a": "a", "b": "b", "at": 1, "error": "refused"}]))
+
 
 @unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")
 class PairTest(unittest.TestCase):

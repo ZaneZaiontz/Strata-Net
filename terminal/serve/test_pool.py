@@ -24,6 +24,7 @@ from serve.server import ByteTokenizer, MockEngine, Service, serve
 from serve import pool, stages
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import pool_check  # noqa: E402
 import pool_estimate  # noqa: E402
 import stage_node as sn  # noqa: E402
 from test_stage_node import OPENSSL, make_keys  # noqa: E402
@@ -71,7 +72,8 @@ class PureTest(unittest.TestCase):
         self.assertNotIn("both_mbit", got)
         self.assertEqual(pool.link_view(link, None, now)["state"], "m")
         failed = pool.link_view({"a": "a", "b": "b", "at": now, "error": "refused"}, None, now)
-        self.assertEqual((failed["why"], failed["mbit"], failed["tested_at"]), ("never", [None, None], None))
+        self.assertEqual((failed["why"], failed["mbit"], failed["tested_at"], failed["error"]),
+                         ("never", [None, None], None, "refused"))
 
     def test_pools_json_or_the_serving_pool(self):
         serving = pool.serving_layout(["a", "b"], ["--layer-split", "30", "--remote-stage", "x:1"])
@@ -250,6 +252,91 @@ class AnswerTest(unittest.TestCase):
         got = p.view()
         self.assertEqual((got["pcs"][1]["why"], got["links"][0]["ping_ms"]), ("never", 0.41))
 
+    def post_check(self, url: str, body: bytes, kind: str = "application/json") -> tuple[int, dict]:
+        """POST /pool/check with `body`: the status and the answer."""
+        req = urllib.request.Request(url, data=body, headers={"Content-Type": kind}, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read())
+
+    def test_the_check_route_refuses_what_it_cannot_start(self):
+        httpd = serve(self.svc, port=0)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        url = f"http://127.0.0.1:{httpd.server_address[1]}/pool/check"
+        self.assertEqual(self.post_check(url, b"{}")[0], 404)
+        third = make_keys(Path(self.tmp, "pc3"), "pc3")
+        fp3 = min(sn.fingerprints((third / "cert.pem").read_text()))
+        nodes = [{"name": "Server 2", "fingerprint": self.fp, "agent": "https://127.0.0.1:1"},
+                 {"name": "PC 3", "fingerprint": fp3, "agent": "https://127.0.0.1:1"}]
+        Path(self.tmp, "cluster.json").write_text(json.dumps({"tls_dir": str(self.main), "nodes": nodes}))
+        p = self.svc.pool = pool.Pool(self.svc, Path(self.tmp, "cluster.json"))
+        for body in ({"pcs": [self.id], "pair": [self.here, self.id]}, {"pcs": ["ffffffffffffffff"]},
+                     {"pair": [self.here, fp3[:16]]}, {"pair": [self.id, self.id]}, {"pcs": self.id}, [], None):
+            self.assertEqual(self.post_check(url, json.dumps(body).encode()), (400, {"error": {"message": pool.BAD_CHECK}}))
+        self.assertEqual(self.post_check(url, b"{}", "text/plain")[0], 415)
+        self.assertEqual(self.post_check(url, b"{}"), (200, {"ok": True, "pairs": 0}))
+        self.assertFalse(p.check["running"])
+        self.svc.status["busy"] = True
+        self.assertEqual(self.post_check(url, json.dumps({"pcs": [self.id]}).encode()),
+                         (409, {"error": {"type": "request_running", "message": pool.SERVING}}))
+        self.svc.status["busy"] = False
+        p.check = {**pool.NO_CHECK, "running": True}
+        self.assertEqual(self.post_check(url, json.dumps({"pcs": [self.id]}).encode()),
+                         (409, {"error": {"type": "check_running", "message": pool.RUNNING}}))
+
+    def checked(self, p: pool.Pool, body: dict) -> dict:
+        """The check `body` asks for, started and waited for: GET /pool's "check" after it."""
+        self.assertEqual(p.start_check(body)[0], 200)
+        t0 = time.time()
+        while p.check["running"] and time.time() - t0 < 120:
+            time.sleep(0.1)
+        return p.view()["check"]
+
+    def test_a_check_tests_its_pair_and_keeps_every_other_result(self):
+        other = {**self.check["links"][0], "b": "ffffffffffffffff"}
+        self.check["links"].append(other)
+        Path(self.tmp, "check.json").write_text(json.dumps(self.check))
+        p = self.pool(self.agent())
+        self.assertEqual(self.checked(p, {"pair": [self.here, self.id]}),
+                         {"running": False, "round": 1, "rounds": 1, "error": None, "failed": 0, "pairs": 1})
+        saved = pool_check.read_results(Path(self.tmp, "check.json"))
+        self.assertIn(other, saved["links"])
+        pair = [e for e in saved["links"] if {e["a"], e["b"]} == {self.here, self.id}]
+        self.assertEqual((len(pair), pair[0]["kind"], pair[0]["rtt_ms"]["n"]), (1, "lan", 20))
+        self.assertGreaterEqual(pair[0]["at"], self.now)
+        self.assertEqual(saved["pcs"][self.id]["info"]["gpus"][0]["name"], "RTX 3080")
+        self.assertEqual(p.start_check({}), (200, {"ok": True, "pairs": 0}))
+
+    def test_a_failed_test_keeps_what_was_measured(self):
+        p, path = self.pool("https://127.0.0.1:1"), Path(self.tmp, "check.json")
+        ended = {"running": False, "error": None, "failed": 1, "pairs": 1}
+        got = self.checked(p, {"pair": [self.here, self.id]})
+        self.assertEqual({k: got[k] for k in ended}, ended)
+        saved = pool_check.read_results(path)
+        self.assertEqual((saved["links"], saved["pcs"][self.id]), (self.check["links"], self.check["pcs"][self.id]))
+        path.write_text(json.dumps({**self.check, "links": []}))
+        got = self.checked(p, {"pair": [self.here, self.id]})
+        self.assertEqual({k: got[k] for k in ended}, ended)
+        self.assertEqual([e.get("error") for e in pool_check.read_results(path)["links"]], ["refused"])
+
+    def test_a_check_that_dies_says_it_stopped(self):
+        p = self.pool("https://127.0.0.1:1")
+        with mock.patch.object(pool_check, "check_links", side_effect=RuntimeError("boom")), \
+                contextlib.redirect_stdout(io.StringIO()) as log:
+            got = self.checked(p, {"pair": [self.here, self.id]})
+        self.assertEqual((got["running"], got["error"]), (False, pool.STOPPED))
+        self.assertIn("boom", log.getvalue())
+
+    def test_a_pc_that_needs_a_test_is_tested_with_its_links_current(self):
+        self.check["pcs"][self.id]["at"] = self.now - 8 * 86400
+        Path(self.tmp, "check.json").write_text(json.dumps(self.check))
+        p = self.pool("https://127.0.0.1:1")
+        self.assertEqual(p.pairs_to_test({}, p.gather()), {frozenset((self.here, self.id))})
+
     def test_the_route(self):
         httpd = serve(self.svc, port=0)
         self.addCleanup(httpd.server_close)
@@ -268,9 +355,10 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual(e.exception.code, 401)
         e.exception.close()
 
-    def estimated(self, answer: dict | None, stderr: str = "") -> tuple[dict, list, str]:
+    def estimated(self, answer: dict | None, stderr: str = "", between=None) -> tuple[dict, list, str]:
         """GET /pool's answer with made-up measured GPU times, the planner faked to print `answer` (exit 2 with
-        `stderr` when None), the clock held: the answer, the planner's calls and the server's log."""
+        `stderr` when None), the clock held, `between()` called between the two refreshes: the answer, the planner's
+        calls and the server's log."""
         gpu = {"layer_ms": {"prose": 0.3, "code": 0.4}, "pf_layer_ms": 2.0, "pf_layer_chunk_ms": 1.0}
         made_up = {"pcs": {self.here: gpu, self.id: gpu}}
         calls = []
@@ -285,6 +373,8 @@ class AnswerTest(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()) as log:
             p.view()
             wait_idle(p)
+            if between:
+                between()
             p.asked_at = 0.0
             got = p.view()
             wait_idle(p)
