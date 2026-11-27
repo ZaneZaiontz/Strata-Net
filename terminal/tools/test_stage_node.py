@@ -1918,6 +1918,7 @@ class StartTest(unittest.TestCase):
                 self.assertEqual((sized.call_args.args[1]["args"], read.call_args.args[0]), (cfg["args"], cfg["args"]))
                 self.assertEqual(st.arg_value(cfg["args"], "--max-context"), "131072")
                 self.assertEqual((cfg["pool"], cfg["pool_cuts"]), (str(Path(t, "cluster.json").resolve()), [1]))
+                self.assertEqual(cfg["pool_args"], cfg["args"])
                 self.assertEqual(cfg["pool_facts"], {"layers": 2, "experts": 8, "session_base_bytes": "1",
                                                      "session_layer_bytes": "2,2", **st.row_facts(dict(os.environ))})
                 with mock.patch.object(st, "engine_facts") as sized:

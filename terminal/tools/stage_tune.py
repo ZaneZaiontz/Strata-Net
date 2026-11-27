@@ -891,8 +891,8 @@ def start(cluster: dict, outdir: Path, split: str, config: str | None, cluster_f
     by `apply` with the main's agreed_flags and a node entry's
     "model" (a model in its data folder, named as /start names one).  The main config is cluster.json's "main"
     block, or `config` (a run config of its own).  With `cluster_file` (the file `cluster` was read from), main.json
-    also names it as "pool" and holds every cut of the chain ("pool_cuts") and the model's "pool_facts" (pool_facts),
-    for the server's GET /pool."""
+    also names it as "pool" and holds every cut of the chain ("pool_cuts"), the model's "pool_facts" (pool_facts) and
+    the engine args they were read with ("pool_args"), for the server's GET /pool."""
     tls = stage_node.tls_dir(cluster.get("tls_dir"), "stage_tune")
     main = Main({"config": config} if config else cluster["main"], tls, outdir)
     if not (main.spec.get("exe") or main.base.get("exe")):
@@ -920,6 +920,7 @@ def start(cluster: dict, outdir: Path, split: str, config: str | None, cluster_f
         cfg["pool"] = str(cluster_file.resolve())
         cfg["pool_cuts"] = splits
         cfg["pool_facts"] = pool_facts(cfg)
+        cfg["pool_args"] = list(cfg["args"])
     (outdir / "main.json").write_text(json.dumps(cfg, indent=1), encoding="utf-8")
     reqs = []
     for i, (n, spec, lo) in enumerate(zip(nodes, cluster["nodes"], splits)):

@@ -9844,7 +9844,8 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
             print("[strata] pool: \"pool_facts\" in the run config is not an object, so no pool gets an estimate",
                   flush=True)
             facts = None
-        svc.pool = Pool(svc, Path(a.config).parent / cfg["pool"], facts, cfg.get("pool_cuts"))
+        svc.pool = Pool(svc, Path(a.config).parent / cfg["pool"], facts, cfg.get("pool_cuts"), cfg,
+                        parse_config_text(config_bytes.decode("utf-8-sig"), a.config))
     if svc.api_monitor:
         print("[strata] API request monitor on (/api-monitor): the last 100 requests' prompts and answers are kept in "
               "memory" + ("" if svc.api_key else "; anyone who can reach this server can read them (no API key)"),
