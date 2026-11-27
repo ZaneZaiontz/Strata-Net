@@ -130,7 +130,7 @@ class PoolTab(unittest.TestCase):
         cells = els["pool-map"]["innerHTML"]
         self.assertFalse(els["pool-map"]["hidden"])
         self.assertEqual((cells.count("<span"), cells.count('data-node="0"'), cells.count('data-node="1"')), (48, 26, 22))
-        self.assertIn("This PC · layers 0–25 · 54.2%", els["pool-legend"]["innerHTML"])
+        self.assertIn("Main PC · layers 0–25 · 54.2%", els["pool-legend"]["innerHTML"])
         self.assertIn("worker-a · layers 26–47 · 45.8%", els["pool-legend"]["innerHTML"])
         self.assertEqual(els["pool-sum"]["textContent"], "2 PCs · 48 layers")
         body = els["pool-body"]["innerHTML"]
@@ -147,7 +147,7 @@ class PoolTab(unittest.TestCase):
         s["workers"].append(worker(address="192.0.2.11:7841", host="worker-c", layers=[40, 63]))
         els = self.render(metrics(s))
         self.assertIn("worker-c · layers 40–63 · 37.5%", els["pool-legend"]["innerHTML"])
-        self.assertIn("This PC · layers 0–19 · 31.3%", els["pool-legend"]["innerHTML"])
+        self.assertIn("Main PC · layers 0–19 · 31.3%", els["pool-legend"]["innerHTML"])
         self.assertEqual(els["pool-map"]["innerHTML"].count("<span"), 64)
         self.assertIn("The other PCs", els["pool-split-legend"]["innerHTML"])
 
@@ -177,7 +177,7 @@ class PoolTab(unittest.TestCase):
 
     def test_one_pc(self):
         els = self.render(metrics())
-        self.assertEqual(els["pool-sum"]["textContent"], "This PC runs every layer")
+        self.assertEqual(els["pool-sum"]["textContent"], "The main PC runs every layer")
         self.assertTrue(els["pool-map"]["hidden"])
         self.assertTrue(els["pool-split-card"]["hidden"])
         self.assertIn("overseer + every layer", els["pool-body"]["innerHTML"])
