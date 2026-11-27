@@ -139,8 +139,8 @@ class EstimateTest(unittest.TestCase):
                                         {"part": "network", "pc": None, "ms": round(4 / n, 2), "source": "measured"},
                                         {"part": "drive", "pc": None, "ms": 0.0, "source": "assumed"}])
         self.assertEqual(len(self.facts), 4)
-        for want in ("at=30\n", "prompt_tokens=50\n", "prompt_tokens=3804\n", "prompt_tokens=30137\n",
-                     "answer_tokens=300\n", f"window_tokens={n}\n", f"delay={S2}:0.20", "up_mbit=940",
+        for want in ("at=30\n", "miss_ms=76\n", "hop_overhead_ms=0\n", "prompt_tokens=50\n", "prompt_tokens=3804\n",
+                     "prompt_tokens=30137\n", "answer_tokens=300\n", f"window_tokens={n}\n", f"delay={S2}:0.20", "up_mbit=940",
                      "ram_room=66571993088", "pf_layer_ms=10.0", "layer_ms=0.6"):
             self.assertTrue(any(want in f for f in self.facts), want)
         self.assertFalse(any("profile" in f or "both" in f or "burst" in f or "split_uplink" in f for f in self.facts))
@@ -204,6 +204,11 @@ class EstimateTest(unittest.TestCase):
         measured = {"pcs": {**MEASURED["pcs"], S1: {**MEASURED["pcs"][S1], "ram_room": 1}}}
         e = self.estimate(link(S1, S2), measured=measured)
         self.assertEqual((e["ok"], e["why"], e["band"]), (False, "Server 1's RAM cannot hold it", "lan"))
+
+    def test_facts_without_miss_ms_get_zero(self):
+        pp.estimate("strata", {k: v for k, v in MODEL.items() if k != "miss_ms"},
+                    {"pcs": [S1, S2], "cuts": [30], "path": "chain"}, results(link(S1, S2)), MEASURED, NOW)
+        self.assertTrue(all("miss_ms=0\nhop_overhead_ms=0\n" in f for f in self.facts))
 
     def test_one_pc_alone(self):
         e = self.estimate(pcs=(S1,), cuts=())
@@ -351,7 +356,8 @@ class VerdictsTest(unittest.TestCase):
 class RelayNightTest(unittest.TestCase):
     """The relay night's runs (engine/src/net/stage_split_test.cpp, test_relay_night) through estimate() and the real
     planner: Server 1 with layers 0-29 and Server 2 with 30-47, each decode run with its own counts and the GPU time of
-    the LAN run with the same setting and workload, prompts at the reference sizes.  The LAN decode rows match by
+    the LAN run with the same setting and workload (its window less the rows' time on the LAN both ways, as estimate()
+    gives the planner no fixed cost per crossing), prompts at the reference sizes.  The LAN decode rows match by
     construction, so they are not a test of the planner: they check that estimate() gives the planner the same facts
     as the C++ test.  The bands are the C++ test's.  The 1884-token prompts are not a reference request and stay in the
     C++ test."""
@@ -377,7 +383,7 @@ class RelayNightTest(unittest.TestCase):
     def run_row(self, path: str, run: tuple) -> dict:
         s, w, _, n, rows = run
         lan = self.LAN[s * 3 + w]
-        layer_ms = (lan[3] * 1000 / lan[2] - 2 * (1.2 + lan[4] * self.ROW[s] / 117500)) / 48
+        layer_ms = (lan[3] * 1000 / lan[2] - 2 * lan[4] * self.ROW[s] / 117500) / 48
         model = {"layers": 48, "slot_bytes": 1, "layer_arena_bytes": 1, "session_layer_bytes": 1, "miss_ms": 76,
                  "row_bytes": self.ROW[s], "prompt_row_bytes": self.PROMPT_ROW[s], "drafter_row_bytes": 20480,
                  "prompt_chunk": self.CHUNK[s]}

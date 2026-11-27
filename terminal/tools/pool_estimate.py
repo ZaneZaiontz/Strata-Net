@@ -8,7 +8,8 @@ prompt itself.
 REFERENCE_COUNTS are the tokens and rows per decode window counted on the relay night of 2026-11-24 (setting c, bf16
 rows and chunks of 736, on the LAN), used before a pool has served a request.  REQUESTS are the prompts of the three
 reference requests: a chat turn with its conversation cached, and the bench's "4K" and "30K" prompts at their real
-sizes.  RELAYED_DECODE and RELAYED_PROMPT are how far the measured relay rows ran from the planner (design 5.11).
+sizes.  RELAYED_DECODE and RELAYED_PROMPT are how far the measured relay rows ran from the planner (design 5.11).  SHORT_WINDOW
+is the rows of the windows a main reads a short prompt in instead of a chunk.
 """
 from __future__ import annotations
 
@@ -35,6 +36,7 @@ ANSWER_TOKENS = 300
 RUNS = (("prose", REQUESTS["chat"]), ("prose", REQUESTS["4k"]), ("prose", REQUESTS["30k"]), ("code", REQUESTS["4k"]))
 RELAYED_DECODE = 1.50
 RELAYED_PROMPT = (0.95, 1.35)
+SHORT_WINDOW = 6
 FIGURES = ("prose_tok_s", "code_tok_s", "first_token_s", "prompt_4k_s", "prompt_30k_s")
 PURPOSES = {"balanced": [(p, t) for t in ("prose_tok_s", "code_tok_s")
                          for p in ("first_token_s", "prompt_4k_s", "prompt_30k_s")],
@@ -287,8 +289,10 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     kind included, and listed in `untested`), and "solo" for one PC.  `now` and `current` ({ID or "A-B": what
     pool_check.stale compares with}) decide what is listed in `untested`; nothing here reads a clock.
 
-    The model's expert profile, calib and at are left out: a measured GPU time already holds its misses, and the
-    cuts are the layout's.  The figures are the requests of REQUESTS, prose and code apart, each a [low, high] range:
+    The model's expert profile, calib and at are left out: a measured GPU time already holds its misses (miss_ms is
+    0 unless the model's facts give one), and the cuts are the layout's.  A crossing has no fixed cost
+    (hop_overhead_ms=0): on the LAN the engine's own link time per window has none, so the GPU times are measured
+    without one.  The figures are the requests of REQUESTS, prose and code apart, each a [low, high] range:
     decode up to RELAYED_DECODE and prompts within RELAYED_PROMPT times the planner's figure on a relayed link, and
     for three or more PCs with a link that is not "lan", prompts from the lower to the higher of the planner with
     split_uplink 0 and 1."""
@@ -324,6 +328,8 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
            or min(links[h["to"]]["up_mbit"], links[h["from"]]["down_mbit"]) > round(h["down_mb_s"] * 8) for h in hops):
         return needs_test(untested, band, SLOW_LINK)
     base = {k: v for k, v in model.items() if k not in ("profile", "calib", "at")}
+    base.setdefault("miss_ms", 0)
+    base["hop_overhead_ms"] = 0
     if cuts:
         base["at"] = ",".join(map(str, cuts))
     wanted = measured.get("counts") or {}
