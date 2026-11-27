@@ -782,7 +782,8 @@ node's come from its agent's `/info` as they were the last time no worker of tha
 - **Measured on each pair of neighbours**, through their agents: a 1 MiB probe each way, then as much as takes about
   5 s at the probe's speed, 1 to 64 MiB, each send given 60 s, and once more sized from that when it took under
   half the time (a probe reads low on a long round trip); a send that times out leaves the last good measurement
-  (`up_mbit` and `down_mbit`, a PC's best toward a neighbour) and 20 round trips with the handshakes left out, half their 90th percentile as `delay`.
+  (`up_mbit` and `down_mbit`, a PC's best toward a neighbour) and 20 round trips with the handshakes left out,
+  all on one kept connection, half their median as `delay`.
   On the test pair over 1 GbE that gave 937 and 887 Mbit/s and 0.36 ms; through `wan_proxy.py` set to 15 ms and
   20 Mbit/s each way, 20 and 20 Mbit/s and 17.6 ms (the proxy itself adds 1 to 2 ms each way once its delay is on).
 - **Given in cluster.json**, since they need a real run:

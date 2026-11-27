@@ -16,6 +16,7 @@ import os
 import shutil
 import socket
 import ssl
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -1486,17 +1487,31 @@ class LinkTestTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.keydir.cleanup()
 
-    def nodes(self, old=False) -> list:
+    def nodes(self, old=False, drop=0) -> list:
+        """Two nodes on one agent in this process, which counts the connections it accepts in `self.accepted` and
+        leaves its `drop`th /ping unanswered; an `old` one has no /source and closes after each /ping."""
         cfg = {"_tls": self.keys, "bind": "127.0.0.1", "_client_ctx": sn.tls_context(self.keys, False)}
         base = sn.make_handler(cfg, sn.Workers(cfg), sn.Store(cfg))
+        accepted, pings = [], []
+        self.accepted = accepted
 
         class H(base):
             def log_message(self, fmt, *args):
                 pass
 
+            def handle(self):
+                accepted.append(self.client_address)
+                super().handle()
+
             def do_GET(self):
+                if self.path == "/ping":
+                    pings.append(self.path)
                 if old and self.path.startswith("/source"):
                     self.reply(404, {"ok": False, "error": "unknown path"})
+                elif self.path == "/ping" and len(pings) == drop:
+                    self.close_connection = True
+                elif old and self.path == "/ping":
+                    self.reply(200, {"ok": True})
                 else:
                     super().do_GET()
 
@@ -1531,6 +1546,24 @@ class LinkTestTest(unittest.TestCase):
             hops = st.measure_links(self.nodes(old=True), mib=1, pings=1)
         self.assertIsNone(hops[0]["down_mb_s"])
         self.assertGreater(hops[1]["down_mb_s"], 0)
+
+    def test_pings_share_one_connection(self):
+        node = self.nodes()[0]
+        self.assertEqual(len(sn.ping_ms(node.agent, node.ctx, 5)), 5)
+        self.assertEqual(len(self.accepted), 1)
+
+    def test_a_lost_ping_is_left_out(self):
+        node = self.nodes(drop=3)[0]
+        self.assertEqual(len(sn.ping_ms(node.agent, node.ctx, 5)), 4)
+
+    def test_an_agent_that_closes_after_each_ping(self):
+        node = self.nodes(old=True)[0]
+        self.assertEqual(len(sn.ping_ms(node.agent, node.ctx, 3)), 3)
+        self.assertEqual(len(self.accepted), 3)
+
+    def test_warm_pings_wait_for_no_ack(self):
+        node = self.nodes()[0]
+        self.assertLess(statistics.median(sn.ping_ms(node.agent, node.ctx, 20)), 20)
 
 
 class StartTest(unittest.TestCase):
@@ -1684,10 +1717,14 @@ class PlanFactsTest(unittest.TestCase):
                 {"from": "a", "to": "b", "up_mb_s": 2.5, "down_mb_s": 2.4, "rtt_ms": [30.0, 31.0, 40.0]}]
         f = st.link_facts(hops)
         self.assertEqual(f["main"], {"up_mbit": 941, "down_mbit": 900, "delay": "a:0.25"})
-        self.assertEqual(f["a"], {"down_mbit": 941, "up_mbit": 900, "delay": "b:20.00"})
+        self.assertEqual(f["a"], {"down_mbit": 941, "up_mbit": 900, "delay": "b:15.50"})
         self.assertEqual(f["b"], {"down_mbit": 20, "up_mbit": 19})
         with self.assertRaisesRegex(SystemExit, "main -> a: no down_mb_s measured"):
             st.link_facts([dict(hops[0], down_mb_s=None)])
+
+    def test_the_plan_delay_is_half_the_median_round_trip(self):
+        hops = [{"from": "main", "to": "a", "up_mb_s": 1.0, "down_mb_s": 1.0, "rtt_ms": [10.0] * 4 + [50.0]}]
+        self.assertEqual(st.link_facts(hops)["main"]["delay"], "a:5.00")
 
     def test_sizes_from_the_engine(self):
         cfg = {"args": ["--pack", "/p"], "env": {"STRATA_HC_Q8": "1"}, "cwd": "/srv"}

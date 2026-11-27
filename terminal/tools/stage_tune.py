@@ -873,17 +873,17 @@ def pc_facts(name: str, info: dict, spec: dict, keep: str | None = None) -> dict
 def link_facts(hops: list[dict]) -> dict[str, dict]:
     """Each PC's link facts from the measured hops: its upload and download in Mbit/s, the best it reached toward a
     neighbour (the planner prices a crossing at the slower of the sender's upload and the receiver's download), and
-    the one-way delay to its next PC, half the 90th percentile of their round trips."""
+    the one-way delay to its next PC, half the median of their round trips."""
     f: dict[str, dict] = collections.defaultdict(dict)
     for h in hops:
         missing = [k for k in ("up_mb_s", "down_mb_s", "rtt_ms") if not h.get(k)]
         if missing:
-            sys.exit(f"stage_tune: {h['from']} -> {h['to']}: no {', '.join(missing)} measured (an agent older than "
-                     "this tool? update it)")
+            sys.exit(f"stage_tune: {h['from']} -> {h['to']}: no {', '.join(missing)} measured (no answer, or "
+                     "an agent older than this tool: update it)")
         for pc, key, mb_s in ((h["from"], "up_mbit", h["up_mb_s"]), (h["to"], "down_mbit", h["up_mb_s"]),
                               (h["to"], "up_mbit", h["down_mb_s"]), (h["from"], "down_mbit", h["down_mb_s"])):
             f[pc][key] = max(f[pc].get(key, 0), round(mb_s * 8))
-        f[h["from"]]["delay"] = f"{h['to']}:{p90(h['rtt_ms']) / 2:.2f}"
+        f[h["from"]]["delay"] = f"{h['to']}:{statistics.median(h['rtt_ms']) / 2:.2f}"
     return f
 
 

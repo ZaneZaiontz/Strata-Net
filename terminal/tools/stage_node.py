@@ -1298,9 +1298,11 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
 
     class Handler(BaseHTTPRequestHandler):
         # HTTP/1.1, but only a /put answered ok (its body read whole) keeps the connection (the shipper's next piece
-        # follows on it); every other answer closes it, as HTTP/1.0 did - no handler is left with an unread body before
-        # a next request.  An idle kept connection is closed after `timeout` s (its thread freed).
+        # follows on it), and a /ping (a link test's next ping does); every other answer closes it, as HTTP/1.0 did -
+        # no handler is left with an unread body before a next request.  An idle kept connection is closed after
+        # `timeout` s (its thread freed).
         protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
         timeout = 600
         peer = ""   # the handshaken peer's certificate (peer_name)
         peer_fp = ""
@@ -1355,7 +1357,7 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
                 return
             q = parse_qs(u.query)
             if u.path == "/ping":   # a round trip with no work behind it (/info runs nvidia-smi)
-                self.reply(200, {"ok": True})
+                self.reply(200, {"ok": True}, keep=True)
             elif u.path == "/info":
                 workers.reap()
                 gpus, ram = gpu_info(), ram_info()
@@ -1477,20 +1479,25 @@ def send_test(url: str, mib: int, ctx: ssl.SSLContext) -> dict:
 
 
 def ping_ms(url: str, ctx: ssl.SSLContext, n: int) -> list[float]:
-    """`n` round trips to another node's /ping, each on a new connection timed from the request to the answer, so
-    the TCP and TLS handshakes before it are left out (an agent closes the connection after a /ping)."""
+    """`n` round trips to another node's /ping on one kept connection, each timed from the request to the answer, so
+    the TCP and TLS handshakes are left out.  A ping that fails is left out of the list and the next one connects
+    again, as it does after every ping to an older agent that closes after each answer; a failed connect raises."""
     u = urlparse(agent_url(url))
+    c = http.client.HTTPSConnection(u.netloc, timeout=30, context=ctx)
     times = []
-    for _ in range(n):
-        c = http.client.HTTPSConnection(u.netloc, timeout=30, context=ctx)
-        try:
-            c.connect()
-            t0 = time.perf_counter()
-            c.request("GET", u.path + "/ping")
-            c.getresponse().read()
-            times.append((time.perf_counter() - t0) * 1000)
-        finally:
-            c.close()
+    try:
+        for _ in range(n):
+            if c.sock is None:
+                c.connect()
+            try:
+                t0 = time.perf_counter()
+                c.request("GET", u.path + "/ping")
+                c.getresponse().read()
+                times.append((time.perf_counter() - t0) * 1000)
+            except (OSError, http.client.HTTPException):
+                c.close()
+    finally:
+        c.close()
     return times
 
 
