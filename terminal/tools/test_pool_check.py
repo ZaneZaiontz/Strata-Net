@@ -53,7 +53,8 @@ class PairTest(unittest.TestCase):
         cls.keydir.cleanup()
 
     def node(self, name: str, port: int | None = None, old: bool = False) -> st.Node:
-        """A node on an agent of its own (an `old` one has no /source), or on `port` (where nothing listens)."""
+        """A node on an agent of its own (an `old` one has no /source and closes the connection after every answer, as
+        the released agent does), or on `port` (where nothing listens)."""
         if port is None:
             cfg = {"_tls": self.keys, "bind": "127.0.0.1", "_client_ctx": sn.tls_context(self.keys, False)}
             base = sn.make_handler(cfg, sn.Workers(cfg), sn.Store(cfg))
@@ -61,6 +62,9 @@ class PairTest(unittest.TestCase):
             class H(base):
                 def log_message(self, fmt, *args):
                     pass
+
+                def reply(self, code, obj, keep=False):
+                    super().reply(code, obj, keep and not old)
 
                 def do_GET(self):
                     if old and self.path.startswith("/source"):
@@ -90,6 +94,27 @@ class PairTest(unittest.TestCase):
         self.assertEqual(e["rtt_ms"]["n"], 3)
         self.assertGreater(e["mbit"]["1"][0], 0)
         self.assertIsNone(e["mbit"]["1"][1])
+
+    def test_a_pair_records_five_burst_sizes(self):
+        here = types.SimpleNamespace(id="h" * 16, name="this PC", agent=None)
+        for a in (here, self.node("a")):
+            e = pc.test_pair(a, self.node("b"), pings=5, sizes=(1,))
+            self.assertEqual([r[0] for r in e["bursts"]], [25000, 50000, 100000, 200000, 400000])
+            self.assertTrue(all(r[1] > 0 and r[2] > 0 for r in e["bursts"]))
+
+    def test_a_pair_records_the_rate_both_ways_at_once(self):
+        e = pc.test_pair(self.node("a"), self.node("b"), pings=5, sizes=(1,))
+        self.assertEqual(len(e["both_mbit"]), 2)
+        self.assertGreater(min(e["both_mbit"]), 0)
+
+    def test_an_older_agent_gets_no_bursts_and_is_still_measured(self):
+        here = types.SimpleNamespace(id="h" * 16, name="this PC", agent=None)
+        for a in (here, self.node("a")):
+            e = pc.test_pair(a, self.node("b", old=True), pings=3, sizes=(1,))
+            self.assertNotIn("bursts", e)
+            self.assertNotIn("error", e)
+            self.assertGreater(e["mbit"]["1"][0], 0)
+            self.assertEqual("both_mbit" in e, a is not here)
 
     def test_a_pc_that_stops_answering_leaves_its_pairs_untested(self):
         with socket.socket() as s:

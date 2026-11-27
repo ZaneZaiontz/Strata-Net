@@ -9,10 +9,11 @@ check.json:
      "pcs": {ID: {"name": ..., "at": EPOCH_S, "info": {"system", "engine", "cpu", "gpus": [{"name", "vram_mib"}],
                                                       "ram_mib", "drive"}}},
      "links": [{"a": ID, "b": ID, "at": EPOCH_S, "kind": "lan" | "direct" | "relayed" | null, "region": ...,
-                "rtt_ms": {"median", "p90", "loss", "n"}, "mbit": {"1": [A_TO_B, B_TO_A], "8": [...], "32": [...]}}]}
+                "rtt_ms": {"median", "p90", "loss", "n"}, "mbit": {"1": [A_TO_B, B_TO_A], "8": [...], "32": [...]},
+                "bursts": [[BYTES, MS_A_TO_B, MS_B_TO_A], ...], "both_mbit": [A_TO_B, B_TO_A]}]}
 
 A pair that could not be tested has "error" and none of the measured keys.  A size an older agent cannot send is
-null.
+null, and "bursts" and "both_mbit" are left out when an agent is too old for them.
 """
 from __future__ import annotations
 
@@ -31,6 +32,8 @@ from urllib.parse import urlparse
 import stage_node
 
 SIZES_MIB = (1, 8, 32)
+BURST_BYTES = (25000, 50000, 100000, 200000, 400000)
+BOTH_MIB = 8
 MAX_AGE_S = 7 * 86400
 TIMEOUT_S = 120
 HARDWARE = ("system", "engine", "cpu", "gpus", "ram_mib")
@@ -90,20 +93,32 @@ def fetch_mb_s(n, mib: int) -> float | None:
     return got / (time.perf_counter() - t0) / 1e6 if got == mib << 20 else None
 
 
-def mbit(send, mib: int) -> float | None:
-    """`send(mib)`'s MB/s as Mbit/s, None when it failed or gave none."""
+def send_bursts(frm, to) -> list[float] | None:
+    """The burst medians from node `frm` to node `to` (frm's /send, with "mib": 0 so an agent from before bursts sends
+    nothing), in ms; None when either cannot run bursts."""
+    return frm.call("/send", {"url": to.agent, "mib": 0, "bursts": BURST_BYTES}, timeout=TIMEOUT_S).get("bursts_ms")
+
+
+def quiet(measure):
+    """`measure()`, None when it failed."""
     try:
-        mb_s = send(mib)
+        return measure()
     except (OSError, http.client.HTTPException, KeyError, ValueError):
         return None
+
+
+def mbit(send, mib: int) -> float | None:
+    """`send(mib)`'s MB/s as Mbit/s, None when it failed or gave none."""
+    mb_s = quiet(functools.partial(send, mib))
     return round(mb_s * 8, 1) if mb_s else None
 
 
 def test_pair(a, b, pings: int = 20, sizes=SIZES_MIB) -> dict:
-    """One `links` entry for PCs a and b: `pings` round trips from a to b, then each size sent a to b and b to a.
-    Straight from here when a is this PC (it comes first when it is one of the two), else through a's and b's /send.
-    A pair that cannot be reached, or whose pings all got lost, gets "error" (reason) instead of the numbers, and no
-    transfer is tried."""
+    """One `links` entry for PCs a and b: `pings` round trips from a to b, each size sent a to b and b to a, the
+    bursts each way and BOTH_MIB both ways at once.  Straight from here when a is this PC (it comes first when it is
+    one of the two), else through a's and b's /send.  A pair that cannot be reached, or whose pings all got lost, gets
+    "error" (reason) instead of the numbers, and no transfer is tried.  "bursts" and "both_mbit" are left out when a
+    way could not be measured (an agent too old for them)."""
     entry = {"a": a.id, "b": b.id, "at": int(time.time())}
     if a.agent is None:
         try:
@@ -112,18 +127,28 @@ def test_pair(a, b, pings: int = 20, sizes=SIZES_MIB) -> dict:
             return {**entry, "error": reason(e)}
         kind = stage_node.link_kind(urlparse(b.agent).hostname or "") or {}
         there, back = functools.partial(sink_mb_s, b), functools.partial(fetch_mb_s, b)
+        bursts = [functools.partial(stage_node.burst_ms, b.agent, b.ctx, BURST_BYTES, up) for up in (True, False)]
     else:
         kind = a.call("/send", {"url": b.agent, "mib": 0, "pings": pings}, timeout=TIMEOUT_S)
         if not kind.get("ok"):
             return {**entry, "error": reason(kind.get("error") or "no answer")}
         rtt = kind.get("ping_ms") or []
         there, back = functools.partial(send_mb_s, a, b), functools.partial(send_mb_s, b, a)
+        bursts = [functools.partial(send_bursts, a, b), functools.partial(send_bursts, b, a)]
     if not rtt:
         return {**entry, "error": "no ping answered"}
-    return {**entry, "kind": kind.get("kind"), "region": kind.get("region"),
-            "rtt_ms": {"median": round(statistics.median(rtt), 3), "p90": round(stage_node.p90(rtt), 3),
-                       "loss": round(1 - len(rtt) / pings, 3), "n": len(rtt)},
-            "mbit": {str(m): [mbit(there, m), mbit(back, m)] for m in sizes}}
+    entry = {**entry, "kind": kind.get("kind"), "region": kind.get("region"),
+             "rtt_ms": {"median": round(statistics.median(rtt), 3), "p90": round(stage_node.p90(rtt), 3),
+                        "loss": round(1 - len(rtt) / pings, 3), "n": len(rtt)},
+             "mbit": {str(m): [mbit(there, m), mbit(back, m)] for m in sizes}}
+    ms = [quiet(f) for f in bursts]
+    if all(isinstance(x, list) and len(x) == len(BURST_BYTES) for x in ms):
+        entry["bursts"] = [list(r) for r in zip(BURST_BYTES, *ms)]
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        both = list(pool.map(mbit, (there, back), (BOTH_MIB, BOTH_MIB)))
+    if all(both):
+        entry["both_mbit"] = both
+    return entry
 
 
 def check_links(nodes: list, on_round=None) -> list[dict]:

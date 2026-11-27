@@ -880,7 +880,9 @@ python3 terminal/tools/stage_node.py node.json
 - Other endpoints: `GET /ping`, `GET /info` (GPU with its SMs and highest clock, RAM, the clock setting, and in
   `"idle"` the free VRAM and RAM last read while no worker of this agent ran), `POST /stop`, `GET /log`, `POST /sink`,
   `GET /source` and `POST /send` (a link test; `"pings": N` adds N round trips, and the answer says how this PC
-  reaches the target: `"kind"` `lan`, `direct` or `relayed` with its `"region"`, or null), `POST /put`, `GET /ranges`,
+  reaches the target: `"kind"` `lan`, `direct` or `relayed` with its `"region"`, or null; `GET /source?mib=0&bytes=B`
+  answers B bytes and `"bursts": [B, ...]` on `/send` answers `"bursts_ms"`, the median of five requests of each size
+  on one warm connection, with B from 1 byte to 1 MiB), `POST /put`, `GET /ranges`,
   `GET /sha256` (for `stage_ship.py`), `POST /fetch` and `GET /fetch` (for `stage_fetch.py`,
   [Download the model on each PC](#download-the-model-on-each-pc)). A stop waits up
   to 180 s for the worker to exit (a worker with ~30 GB of pinned experts takes more than 30 s to unpin).
@@ -976,8 +978,10 @@ python3 terminal/tools/stage_tune.py apply cluster.json OUTDIR    # start the wo
 **`stage_tune.py check cluster.json OUTDIR`: test every pair of PCs.** It reads this PC and every node's `/info`,
 then tests the link of every pair of PCs: 20 round trips on one kept connection (median, 90th percentile and the
 share lost), then 1, 8 and 32 MiB each way, and whether the link is on the LAN, direct or relayed (Tailscale's
-answer on the sending PC). A pair that includes this PC is tested from here; any other pair through the first PC's
-`/send`. Tests that share a PC never run at the same time: they run in rounds with each PC in one test per round (5
+answer on the sending PC). Then short bursts each way (`"bursts"`: for 25,000 to 400,000 bytes, the median ms of
+five requests on a connection already in use, as `[bytes, a to b, b to a]`) and 8 MiB both ways at once
+(`"both_mbit"`: `[a to b, b to a]`). A pair that includes this PC is tested from here; any other pair through the
+first PC's `/send`. Tests that share a PC never run at the same time: they run in rounds with each PC in one test per round (5
 PCs take 5 rounds of 2 tests, 10 take 9 rounds of 5). The results go in `OUTDIR/check.json`, written whole or not at
 all after every round, so a run that is stopped keeps what it had. A PC is named by the first 16 hex characters of
 its certificate's fingerprint, never by its address, so every node in the cluster file needs its `"fingerprint"`
@@ -985,7 +989,8 @@ its certificate's fingerprint, never by its address, so every node in the cluste
 saved with a short reason (`refused`, `timed out`, `HTTP 404`, `no ping answered`, never an address) and the other
 pairs are still tested; no transfer is tried then. A PC that does not answer at all holds its round up to 30 s when
 this PC tests it, up to 120 s through another PC's `/send`. An older agent still gets every number it can give: it
-says nothing about the link's kind, and a size it cannot send is null. Two nodes can only test their link when each
+says nothing about the link's kind, a size it cannot send is null, and a pair with an agent too old for bursts or
+the both-ways test has no `"bursts"` or `"both_mbit"`. Two nodes can only test their link when each
 holds the other's certificate in `peers/`.
 
 ### The Monitor's Workers card

@@ -67,10 +67,14 @@ out, https://):
     POST /stop                 {"port": 7841} (no port: every worker) - and no start again
     GET  /log?port=P&lines=N   a worker's log tail (&prev=1: the last run that listened before this one,
                                stage-worker-P.prev.log)
-    POST /sink                 reads the body; answers its bytes and the seconds it took (a link test toward here)
-    GET  /source?mib=N         answers N MiB (a link test from here)
-    POST /send                 {"url": "https://other:7840", "mib": 64, "pings": N?} - sends to another node's
-                               /sink; with "pings", also N round trips to its /ping ("ping_ms")
+    POST /sink                 reads the body; answers its bytes and the seconds it took (a link test toward here),
+                               and keeps the connection open when it read the body whole
+    GET  /source?mib=N         answers N MiB (a link test from here); with &bytes=B (1 to 1 MiB) it answers B bytes
+                               instead and keeps the connection open
+    POST /send                 {"url": "https://other:7840", "mib": 64, "pings": N?, "bursts": [B, ...]?} - sends
+                               to another node's /sink; with "pings", also N round trips to its /ping ("ping_ms");
+                               with "bursts", for each size the median ms of five requests of B bytes to its /sink on
+                               a warm connection ("bursts_ms")
     POST /put?path=P&offset=N&total=T[&mode=755][&sha256=H]
                                writes the body at byte N of data_dir/P (a file of T bytes, sparse where nothing
                                was written) and answers the body's sha256; P.ranges.json records what is written
@@ -109,6 +113,7 @@ import re
 import shutil
 import signal
 import ssl
+import statistics
 import subprocess
 import tempfile
 import threading
@@ -135,6 +140,8 @@ RESTART_STABLE_S = 600.0   # ... back to RESTART_FIRST_S after a run at least th
 
 HANDSHAKE_TIMEOUT_S = 10  # a peer's TLS handshake, as a worker allows its main process
 LINK_TEST_PATHS = {"/ping", "/sink", "/source"}
+MAX_BURST_BYTES = 1 << 20
+BURST_RUNS = 5
 FETCH_ENV = {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "LANG", "LC_ALL",
              "HF_ENDPOINT", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR"}
 NO_ACQUIRE = "STRATA_NO_ACQUIRE"
@@ -1299,9 +1306,9 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
 
     class Handler(BaseHTTPRequestHandler):
         # HTTP/1.1, but only a /put answered ok (its body read whole) keeps the connection (the shipper's next piece
-        # follows on it), and a /ping (a link test's next ping does); every other answer closes it, as HTTP/1.0 did -
-        # no handler is left with an unread body before a next request.  An idle kept connection is closed after
-        # `timeout` s (its thread freed).
+        # follows on it), and a /ping, a /sink read whole and a /source of bytes (a link test's next ping or burst
+        # does); every other answer closes it, as HTTP/1.0 did - no handler is left with an unread body before a next
+        # request.  An idle kept connection is closed after `timeout` s (its thread freed).
         protocol_version = "HTTP/1.1"
         disable_nagle_algorithm = True
         timeout = 600
@@ -1367,15 +1374,21 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
                                  "workers": workers.running(), "ports": workers.ports(), "bind": cfg["bind"],
                                  "gpu_clocks": cfg.get("gpu_clocks"), "restart": bool(cfg.get("restart", True))})
             elif u.path == "/source":
-                n = int(q.get("mib", ["64"])[0])
+                try:
+                    size = burst_size(q["bytes"][0]) if "bytes" in q else int(q.get("mib", ["64"])[0]) << 20
+                except ValueError as e:
+                    self.reply(400, {"ok": False, "error": str(e)})
+                    return
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
-                self.send_header("Content-Length", str(n << 20))
-                self.send_header("Connection", "close")
+                self.send_header("Content-Length", str(size))
+                if "bytes" not in q:
+                    self.send_header("Connection", "close")
                 self.end_headers()
                 mib = bytes(1 << 20)
-                for _ in range(n):
+                for _ in range(size >> 20):
                     self.wfile.write(mib)
+                self.wfile.write(bytes(size % (1 << 20)))
             elif u.path == "/sha256":
                 try:
                     p = store.path(q["path"][0])
@@ -1434,7 +1447,8 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
                     if not chunk:
                         break
                     left -= len(chunk)
-                self.reply(200, {"ok": True, "bytes": n - left, "seconds": time.perf_counter() - t0})
+                self.reply(200, {"ok": True, "bytes": n - left, "seconds": time.perf_counter() - t0},
+                           keep=left == 0 and not self.headers.get("Transfer-Encoding"))
                 return
             try:
                 req = self.body_json()
@@ -1452,9 +1466,16 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
                 self.reply(200, {"ok": True, "stopped": workers.stop(req.get("port"))})
             elif path == "/send":
                 try:
+                    sizes = [burst_size(n) for n in req.get("bursts") or []]
+                except (TypeError, ValueError) as e:
+                    self.reply(400, {"ok": False, "error": str(e)})
+                    return
+                try:
                     r = send_test(req["url"], int(req.get("mib", 64)), cfg["_client_ctx"])
                     if req.get("pings"):
                         r["ping_ms"] = ping_ms(req["url"], cfg["_client_ctx"], int(req["pings"]))
+                    if sizes:
+                        r["bursts_ms"] = burst_ms(req["url"], cfg["_client_ctx"], sizes)
                 except (OSError, http.client.HTTPException) as e:
                     r = {"ok": False, "error": str(e)}
                 kind = link_kind(urlparse(agent_url(req["url"])).hostname or "") or {}
@@ -1504,6 +1525,41 @@ def ping_ms(url: str, ctx: ssl.SSLContext, n: int) -> list[float]:
     finally:
         c.close()
     return times
+
+
+def burst_size(n) -> int:
+    """`n` as a burst's size in bytes, 1 to MAX_BURST_BYTES; ValueError otherwise."""
+    n = int(n)
+    if not 0 < n <= MAX_BURST_BYTES:
+        raise ValueError(f"a burst is 1 to {MAX_BURST_BYTES} bytes, not {n}")
+    return n
+
+
+def burst_ms(url: str, ctx: ssl.SSLContext, sizes: list[int], up: bool = True) -> list[float]:
+    """For each of `sizes`, the median wall time in ms of BURST_RUNS requests of that many bytes to another node's
+    /sink (`up`) or from its /source, on one connection that has answered a request before them.  Raises
+    http.client.HTTPException when the node refuses, sends another number of bytes or closes the connection after an
+    answer (an agent from before bursts: its /source is asked for 0 MiB beside the bytes, so it never sends more)."""
+    u = urlparse(agent_url(url))
+    c = http.client.HTTPSConnection(u.netloc, timeout=30, context=ctx)
+
+    def one(n: int) -> float:
+        t0 = time.perf_counter()
+        if up:
+            c.request("POST", u.path + "/sink", body=bytes(n), headers={"Content-Type": "application/octet-stream"})
+        else:
+            c.request("GET", f"{u.path}/source?mib=0&bytes={n}")
+        r = c.getresponse()
+        got = len(r.read())
+        if r.status != 200 or r.will_close or not up and got != n:
+            raise http.client.HTTPException(f"no bursts (HTTP {r.status})")
+        return (time.perf_counter() - t0) * 1000
+
+    try:
+        one(sizes[0])
+        return [round(statistics.median([one(n) for _ in range(BURST_RUNS)]), 3) for n in sizes]
+    finally:
+        c.close()
 
 
 def p90(xs: list[float]) -> float:

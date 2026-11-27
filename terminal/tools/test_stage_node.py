@@ -24,6 +24,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from unittest import mock
@@ -1564,6 +1565,34 @@ class LinkTestTest(unittest.TestCase):
     def test_warm_pings_wait_for_no_ack(self):
         node = self.nodes()[0]
         self.assertLess(statistics.median(sn.ping_ms(node.agent, node.ctx, 20)), 20)
+
+    def test_bursts_share_one_connection_each_way(self):
+        node = self.nodes()[0]
+        for up in (True, False):
+            ms = sn.burst_ms(node.agent, node.ctx, [1000, 50000], up)
+            self.assertEqual(len(ms), 2)
+            self.assertTrue(all(x > 0 for x in ms))
+        self.assertEqual(len(self.accepted), 2)
+
+    def test_a_burst_size_out_of_range_is_refused(self):
+        node = self.nodes()[0]
+        for n in (0, -1, sn.MAX_BURST_BYTES + 1, "x"):
+            self.assertRegex(node.call(f"/source?mib=0&bytes={n}")["error"], "^HTTP 400", n)
+            self.assertRegex(node.call("/send", {"url": node.agent, "mib": 0, "bursts": [n]})["error"], "^HTTP 400", n)
+        self.assertEqual(len(node.call("/send", {"url": node.agent, "mib": 0, "bursts": [1000]})["bursts_ms"]), 1)
+
+    def test_an_agent_without_byte_sizes_is_asked_for_nothing(self):
+        node = self.nodes()[0]
+        asked = []
+
+        def without_bytes(query: str) -> dict:
+            q = urllib.parse.parse_qs(query)
+            asked.append(q.pop("bytes", None) and q.get("mib"))
+            return q
+
+        with mock.patch.object(sn, "parse_qs", without_bytes), self.assertRaises(http.client.HTTPException):
+            sn.burst_ms(node.agent, node.ctx, [1000], False)
+        self.assertEqual(asked, [["0"]])
 
     def test_check_writes_the_results_file(self):
         url = self.nodes()[0].agent
