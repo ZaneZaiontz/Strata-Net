@@ -1022,9 +1022,12 @@ pair tested from here, or through a newer PC's `/send`, still gets every number 
 nothing about the link's kind, a size it cannot send is null, and a pair with an agent too old for bursts or the
 both-ways test has no `"bursts"` or `"both_mbit"`. `check` exits with 1, after writing the file, when no pair was
 measured. Two nodes can only test their link when each holds the other's certificate in `peers/`. For the Pools page
-give `check` the cluster file's own folder as OUTDIR: the server reads `check.json` from there. This PC's entry
-holds the same facts as an agent's `/info`, its release included. An entry saved by an older agent has no release,
-so it reads as needing a test for its hardware until `check` is run again.
+give `check` the cluster file's own folder as OUTDIR: the server reads `check.json` from there. This PC's entry is
+named "Main PC" and holds the same facts as an agent's `/info`, its release included, except the drive: this PC is
+read without a model folder, so its `drive` is null. An entry saved by an older agent has no release, so it reads as
+needing a test for its hardware until `check` is run again. A new run keeps the file's other entries, and a failed
+test never wipes a measured result: a pair or a PC whose new test failed keeps its last measured entry, and an entry
+with an error is saved only where nothing measured is.
 
 ### The Monitor's Workers card
 
@@ -1064,16 +1067,16 @@ The web app's Pools tab draws one answer, `GET /pool` (with the API key when the
 it only when the run config names a cluster file as `"pool"` (`stage_tune.py start` writes it; a relative path is
 read from the run config's folder), else it answers 404. Its PCs are this PC and every node of the cluster file
 that has a `"fingerprint"`: a node without one is left out, and the server's log says so. A PC is named by its
-cluster file `"name"`, else "PC n" by its place in the file, and never by its address. From the cluster file's
-folder the server reads:
+cluster file `"name"`, else "PC n" by its place in the file, and never by its address; the server's own PC is
+"Main PC". From the cluster file's folder the server reads:
 
 - `check.json`, the results of `stage_tune.py check`: each PC's saved facts and each pair's link.
 - `pools.json`, the pools: `{"v": 1, "pools": [{"name": "Pool A", "model": "MODEL", "pcs": [ID, ID], "cuts": [30],
   "path": "chain"}], "standby": []}`, each pool's PCs in chain order. While there is no such file, the answer has one
-  pool that mirrors what serves: this PC, then the cluster file's nodes, with the run config's `"pool_cuts"` (else
-  the engine's last `--layer-split`, the one it uses).
+  pool that mirrors what serves: this PC, then the cluster file's nodes, with the run config's `"pool_cuts"` while
+  its first cut equals the engine's last `--layer-split` (the one it uses), else that `--layer-split`.
 
-Each PC's facts now come from its agent's `/info` (this PC's are read here), asked at most every 15 s and only while the
+Each PC's facts come from its agent's `/info` (this PC's are read here), asked at most every 15 s and only while the
 page asks, on threads of their own, so a slow agent never holds the answer. The first request after the server starts
 waits up to 2 s for the first answers; a PC that has not answered shows its saved facts as offline. A PC is approved
 when its certificate is in this PC's `peers/`; one whose certificate is removed from there while it serves shows as not
@@ -1088,16 +1091,23 @@ one. The answer holds no address, URL, path or error text. A PC goes by the name
 PC that joined with `stage_join.py` is its host name until it is renamed there.
 
 The page's test buttons send `POST /pool/check` (JSON from the server's own page, with the API key when there is one).
-`{}` tests every pair of approved PCs whose link was never tested or needs a new test, `{"pcs": [ID, ...]}` every pair
-with one of those PCs, and `{"pair": [A, B]}` that pair; a body with both, or an id that is not an approved PC of the
-pool, gets 400. The answer comes at once, `{"ok": true, "pairs": N}`, and the check runs on a thread of the server's
-own, the same check as `stage_tune.py check` for those pairs: each PC's facts read again, pairs with this PC tested from
-here and the others through a PC's `/send`. `check.json` is written after every round with only those PCs and pairs
-replaced, so a check that stops (the server ends) keeps every other result. `GET /pool`'s `"check"` says whether one
-runs and how many of its rounds are done; its `"error"` holds a short reason only when the whole check could not start
-or stopped, while a pair that failed is saved with its own reason. One check runs at a time: a second one, or one
-asked while a request is being served, gets 409. A request that arrives while a check runs is served as usual, but
-the numbers measured meanwhile read low. No drive is tested from here.
+`{}` tests every pair of approved PCs whose link, or either PC's own entry, was never tested or needs a new test,
+`{"pcs": [ID, ...]}` every pair of approved PCs with one of those PCs, and `{"pair": [A, B]}` that pair. The ids are
+PCs of the cluster file, and both PCs of every pair must be approved. Without a pool the answer is 404; a body that is
+not an object, one with both keys, an id that is not an approved PC, or a pair of one PC gets 400. The answer comes at
+once, `{"ok": true, "pairs": N}`, and the check runs on its own thread in the server, the same check as
+`stage_tune.py check` for those pairs: the facts of the PCs of those pairs read again (no other PC is), pairs with this
+PC tested from here and the others through a PC's `/send`. `check.json` is written after every round with only those
+PCs and pairs put in, so a check that stops (the server ends) keeps every other result, and a failed test keeps the last
+measured result of its pair or PC: an entry with an error is saved only where nothing measured is. `GET /pool`'s
+`"check"` says whether one runs, how many of its rounds are done, how many pairs it has (`"pairs"`) and how many of them
+ended with an error (`"failed"`); its `"error"` holds a short reason only when the whole check could not start or
+stopped. A link whose saved entry is an error carries that short reason as `"error"`, and the page reads "Test failed:
+REASON" there. After a check the page saw running it says "Test finished." or "Test finished. N of M links could not
+be tested."; a page opened later shows no such line. One check runs at a time: a second one, or one asked while a
+request is being served, gets 409. A request that arrives while a check runs is served as usual, but both are slower
+then, since the check's transfers share the link: the request takes longer and the numbers measured meanwhile read low.
+No drive is tested from here.
 
 ## What is turned off or refused
 
