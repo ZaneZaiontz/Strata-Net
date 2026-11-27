@@ -54,10 +54,14 @@ keeps them (a faster restart with the same layers).
 The workers get the folder as STRATA_STAGE_TLS, so they accept the same main processes.  Endpoints (JSON in and
 out, https://):
     GET  /ping                 {"ok": true}: a round trip with no work behind it
-    GET  /info                 the GPU (nvidia-smi; with the driver also its CUDA index and SMs), RAM, CPU
-                               and the workers running here; "idle": the free VRAM and RAM last read while no worker
-                               of this agent ran; "ports": each port's worker - running, restarts so far, its last
-                               exit (code, time) and the next start's time
+    GET  /info                 the GPU (nvidia-smi; with the driver also its CUDA index and SMs), RAM, CPU ("cpu":
+                               its model and physical cores), "drive": the drive under data_dir (its kind, PCIe
+                               generation, whether it can be written, total and free MiB) and the workers running
+                               here; "idle": the free VRAM and RAM last read while no worker of this agent ran;
+                               "ports": each port's worker - running, restarts so far, its last exit (code, time) and
+                               the next start's time
+    POST /drive                {"seconds": 2}? (at most 10) - drive_probe on data_dir's model file, one at a time
+                               (another meanwhile: 409); /info's "drive" then carries its rates as "read"
     POST /start                {"begin": K, "end": K2?, "next": "host:port"?, "port": 7841, "prefill": 5888,
                                 "cache": "auto"|slots, "extra": [...], "model"?: {"dir": D, "native": F, "pack": P,
                                 "profile"?: R, "ple"?: G}, "session_dir"?: true}
@@ -98,12 +102,16 @@ if sys.platform == "win32":
 
 import copy
 import ctypes
+import errno
 import functools
 import hashlib
 import http.client
+import io
 import json
+import mmap
 import os
 import platform
+import random
 import re
 import shutil
 import signal
@@ -709,6 +717,295 @@ def ram_info() -> dict:
         return {"total_mib": mem.get("MemTotal"), "available_mib": mem.get("MemAvailable")}
     except OSError:
         return {}
+
+
+@functools.lru_cache(maxsize=1)
+def cpu_info() -> dict:
+    """The CPU's model and physical cores, read once: /proc/cpuinfo on Linux, the registry and
+    GetLogicalProcessorInformationEx on Windows.  None for what the system does not give."""
+    if os.name == "nt":
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as k:
+                model = winreg.QueryValueEx(k, "ProcessorNameString")[0].strip() or None
+        except OSError:
+            model = None
+        k32, n = ctypes.windll.kernel32, ctypes.c_ulong()
+        k32.GetLogicalProcessorInformationEx(0, None, ctypes.byref(n))
+        buf = ctypes.create_string_buffer(n.value)
+        if not n.value or not k32.GetLogicalProcessorInformationEx(0, buf, ctypes.byref(n)):
+            return {"model": model, "cores": None}
+        cores = at = 0
+        while at < n.value and (size := int.from_bytes(buf.raw[at + 4:at + 8], "little")):
+            cores, at = cores + 1, at + size
+        return {"model": model, "cores": cores or None}
+    try:
+        text = Path("/proc/cpuinfo").read_text()
+    except OSError:
+        text = ""
+    cpus = [dict(map(str.strip, line.split(":", 1)) for line in block.splitlines() if ":" in line)
+            for block in text.split("\n\n")]
+    cores = {(c.get("physical id"), c["core id"]) for c in cpus if "core id" in c}
+    return {"model": next((c["model name"] for c in cpus if c.get("model name")), None), "cores": len(cores) or None}
+
+
+PCIE_GENS = {2.5: 1, 5.0: 2, 8.0: 3, 16.0: 4, 32.0: 5, 64.0: 6}
+WINDOWS_BUSES = {7: "usb", 11: "sata", 17: "nvme"}
+GENERIC_READ, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_SHARE_DELETE, OPEN_EXISTING = 0x80000000, 1, 2, 4, 3
+FILE_FLAG_NO_BUFFERING, IOCTL_STORAGE_QUERY_PROPERTY = 0x20000000, 0x2D1400
+STORAGE_DEVICE_PROPERTY, STORAGE_SEEK_PENALTY_PROPERTY = 0, 7
+
+
+@functools.lru_cache(maxsize=None)
+def disk_kind(dev, root: str = "/sys") -> tuple:
+    """(kind, PCIe generation) of the disk under a folder, read once per disk.  Linux: `dev` is the folder's st_dev,
+    and sysfs gives the disk (through partitions and device mapper layers of one slave), its transport from its path,
+    whether it is rotational and an NVMe drive's link speed.  Windows: `dev` is the drive ("C:"), and the volume's
+    storage descriptor gives its bus and seek penalty (no PCIe generation).  The transport comes first: a USB bridge
+    often calls an SSD rotational.  None for what the system does not say."""
+    gen = None
+    if os.name == "nt":
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32")
+        k32.CreateFileW.restype = wintypes.HANDLE
+        h = k32.CreateFileW(f"\\\\.\\{dev}", 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, 0, None)
+        if h in (None, ctypes.c_void_p(-1).value):
+            return None, None
+        try:
+            def query(prop: int) -> bytes | None:
+                out, n = ctypes.create_string_buffer(1024), wintypes.DWORD()
+                ok = k32.DeviceIoControl(wintypes.HANDLE(h), IOCTL_STORAGE_QUERY_PROPERTY,
+                                         prop.to_bytes(4, "little") + bytes(8), 12, out, 1024, ctypes.byref(n), None)
+                return out.raw[:n.value] if ok else None
+            desc, seek = query(STORAGE_DEVICE_PROPERTY), query(STORAGE_SEEK_PENALTY_PROPERTY)
+        finally:
+            k32.CloseHandle(wintypes.HANDLE(h))
+        transport = WINDOWS_BUSES.get(int.from_bytes(desc[28:32], "little")) if desc and len(desc) >= 32 else None
+        rotational = None if not seek or len(seek) < 9 else "1" if seek[8] else "0"
+    else:
+        def read(p: Path) -> str | None:
+            try:
+                return p.read_text().strip()
+            except OSError:
+                return None
+        p = Path(root, "dev", "block", f"{os.major(dev)}:{os.minor(dev)}").resolve()
+        while len(slaves := list(p.glob("slaves/*"))) == 1:
+            p = slaves[0].resolve()
+        if (p / "partition").exists():
+            p = p.parent
+        s = p.as_posix()
+        transport = next((t for t, key in (("nvme", "/nvme/"), ("usb", "/usb"), ("sata", "/ata")) if key in s), None)
+        rotational = read(p / "queue" / "rotational")
+        if transport == "nvme":
+            speed = read(Path(s.split("/nvme/")[0], "current_link_speed")) or ""
+            try:
+                gen = PCIE_GENS.get(float(speed.split(" ")[0]))
+            except ValueError:
+                pass
+    if transport == "sata":
+        transport = {"1": "hdd", "0": "sata"}.get(rotational)
+    return transport, gen
+
+
+@functools.lru_cache(maxsize=None)
+def can_write(folder: str) -> bool:
+    """Whether this agent can make a file in a folder, by making one that is gone again on close (os.access only
+    reads the read-only flag on Windows).  The answer is from the first look: a drive that turns read-only later
+    shows as writable until the agent restarts, so /info does not write to the folder every time it is asked."""
+    try:
+        with tempfile.TemporaryFile(dir=folder):
+            return True
+    except OSError:
+        return False
+
+
+def drive_info(folder: str) -> dict | None:
+    """The drive a folder is on: its kind (disk_kind), whether this agent can write the folder (can_write) and its
+    total and free MiB; None when the folder is missing or its room cannot be read."""
+    if not os.path.isdir(folder):
+        return None
+    try:
+        kind, gen = disk_kind(os.path.splitdrive(os.path.abspath(folder))[0] if os.name == "nt" else
+                              os.stat(folder).st_dev)
+        use = shutil.disk_usage(folder)
+    except OSError:
+        return None
+    return {"kind": kind, "pcie_gen": gen, "writable": can_write(folder), "total_mib": use.total >> 20,
+            "free_mib": use.free >> 20}
+
+
+DRIVE_SLICE = 768 << 10
+DRIVE_PROBE = threading.Lock()
+
+
+def stored_ranges(p: str) -> list[list[int]]:
+    """The byte ranges of a file that hold its data, [[offset, length], ...]: a shipped file's store record (the
+    sidecar GET /ranges reads), else the whole file."""
+    if Store.side(Path(p)).exists():
+        return Store({}).read_side(Path(p))["ranges"]
+    return [[0, os.path.getsize(p)]]
+
+
+def model_file(folder: str) -> tuple[tuple[str, list[list[int]]] | None, bool]:
+    """The regular file at most three folders below `folder` with the most stored bytes (64 MiB or more) and its
+    stored ranges, or None; and whether a file that would have won was passed over as mostly empty.  Passed over:
+    unfinished downloads (*.part, sized whole while pieces arrive), files whose store record cannot be read, and on
+    Linux files whose allocated size is under half their stored bytes (sparse with no record; Windows gives no
+    allocated size this cheaply)."""
+    best, most, empty = None, (64 << 20) - 1, False
+    for root, dirs, files in os.walk(folder):
+        if len(Path(root).relative_to(folder).parts) >= 3:
+            dirs.clear()
+        for name in files:
+            p = os.path.join(root, name)
+            if name.endswith(".part") or not os.path.isfile(p):
+                continue
+            try:
+                ranges = [[int(off), int(n)] for off, n in stored_ranges(p)]
+                stored = sum(n for _, n in ranges)
+                blocks = getattr(os.stat(p), "st_blocks", None)
+            except (OSError, ValueError, TypeError, KeyError):
+                continue
+            if stored <= most:
+                continue
+            if blocks is not None and blocks * 512 < stored / 2:
+                empty = True
+                continue
+            best, most = (p, ranges), stored
+    return best, empty
+
+
+def read_starts(ranges: list[list[int]], size: int) -> list[tuple[int, int]]:
+    """The first and the last 4 KiB-aligned offset of a read of `size` bytes that lies wholly inside each range that
+    can hold one."""
+    starts = []
+    for off, n in ranges:
+        a0, a1 = -(-off // 4096) * 4096, (off + n) // 4096 * 4096
+        if a1 - a0 >= size:
+            starts.append((a0, a1 - size))
+    return starts
+
+
+def open_unbuffered(path: str) -> tuple[io.FileIO, bool]:
+    """The file opened past the page cache (O_DIRECT; FILE_FLAG_NO_BUFFERING on Windows) and True, or opened plainly
+    and False where the file system refuses that."""
+    if os.name == "nt":
+        import msvcrt
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32")
+        k32.CreateFileW.restype = wintypes.HANDLE
+        h = k32.CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None,
+                            OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, None)
+        if h not in (None, ctypes.c_void_p(-1).value):
+            return io.FileIO(msvcrt.open_osfhandle(h, os.O_RDONLY | os.O_BINARY), "rb"), True
+    else:
+        try:
+            return io.FileIO(os.open(path, os.O_RDONLY | os.O_DIRECT), "rb"), True
+        except OSError as e:
+            if e.errno != errno.EINVAL:
+                raise
+    return io.FileIO(path, "rb"), False
+
+
+def timed_reads(path: str, threads: int, size: int, seconds: float, offset, together: bool) -> tuple[float, bool]:
+    """MB/s of `threads` threads, each with its own handle and page-aligned buffer, reading `size` bytes at
+    offset(thread, n) until `seconds` have passed, and whether every handle was unbuffered.  together: the threads'
+    reads are one batch, and the next batch starts when all of them have landed."""
+    end = time.monotonic() + seconds
+    stop = threading.Event()
+    batch = threading.Barrier(threads, action=lambda: time.monotonic() >= end and stop.set())
+    done, direct, errors = [0] * threads, [], []
+
+    def run(i: int) -> None:
+        f = buf = None
+        try:
+            f, unbuffered = open_unbuffered(path)
+            direct.append(unbuffered)
+            buf = mmap.mmap(-1, size)
+            n = 0
+            while not stop.is_set():
+                f.seek(offset(i, n))
+                done[i] += f.readinto(buf)
+                n += 1
+                if together:
+                    batch.wait()
+                elif time.monotonic() >= end:
+                    break
+        except threading.BrokenBarrierError:
+            pass
+        except (OSError, ValueError) as e:
+            errors.append(e)
+            batch.abort()
+        finally:
+            for x in (buf, f):
+                if x is not None:
+                    x.close()
+
+    t0 = time.monotonic()
+    pool = [threading.Thread(target=run, args=(i,)) for i in range(threads)]
+    for t in pool:
+        t.start()
+    for t in pool:
+        t.join()
+    if errors:
+        raise errors[0]
+    return sum(done) / (time.monotonic() - t0) / 1e6, all(direct)
+
+
+def drive_probe(folder: str, seconds: float = 2.0) -> dict:
+    """How fast the drive serves the engine's two read patterns on the file under `folder` with the most stored bytes
+    (model_file), each for `seconds`, past the page cache and writing nothing.  Every read lies inside one stored
+    range: a shipped file's holes would read as zeros at no cost.  Decode mirrors FileExpertSource::fill_many with one
+    missed expert per batch: its three 768 KiB role slices at random places in flight together.  Prompt mirrors the
+    prefill stagers and FileExpertSource::copy_blobs: 32 threads, each reading 6 MiB windows (down to 1 MiB when no
+    range holds one) one after another from its own place.  One read a thread, not a stager's three: at 6 MiB the
+    drive is the limit either way.  "direct": false when the file system refused unbuffered reads.  "file_mib": the
+    stored MiB."""
+    found, empty = model_file(folder) if os.path.isdir(folder) else (None, False)
+    if found is None:
+        return {"ok": False, "error": "the model file is mostly empty" if empty else
+                "no model file (64 MiB or more) under the folder"}
+    path, ranges = found
+    stored = sum(n for _, n in ranges)
+    largest = max((hi - lo + (1 << 20) for lo, hi in read_starts(ranges, 1 << 20)), default=0)
+    if largest == 0:
+        return {"ok": False, "error": "no stored range of the model file holds a 1 MiB read"}
+    window = min(8 * DRIVE_SLICE, largest)
+    slices = read_starts(ranges, DRIVE_SLICE)
+    weights = [hi - lo + 4096 for lo, hi in slices]
+    windows = [s for lo, hi in read_starts(ranges, window) for s in range(lo, hi + 1, window)]
+
+    def slice_at(i: int, n: int) -> int:
+        lo, hi = random.choices(slices, weights)[0]
+        return lo + random.randrange((hi - lo) // 4096 + 1) * 4096
+
+    try:
+        decode, d1 = timed_reads(path, 3, DRIVE_SLICE, seconds, slice_at, True)
+        prompt, d2 = timed_reads(path, 32, window, seconds,
+                                 lambda i, n: windows[(len(windows) * i // 32 + n) % len(windows)], False)
+    except (OSError, ValueError) as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True, "decode_mb_s": round(decode, 1), "prompt_mb_s": round(prompt, 1), "direct": d1 and d2,
+            "file_mib": stored >> 20, "at": int(time.time())}
+
+
+def drive_request(cfg: dict, req: dict) -> tuple[int, dict]:
+    """POST /drive {"seconds": S}: a drive_probe of data_dir, one at a time for the whole agent (another meanwhile
+    gets 409); the last one's rates stay in cfg["_drive_read"] for /info's drive until the agent ends."""
+    s = req.get("seconds", 2.0)
+    if isinstance(s, bool) or not isinstance(s, (int, float)) or not 0 < s <= 10:
+        return 400, {"ok": False, "error": "seconds must be a number above 0 and at most 10"}
+    if not cfg.get("data_dir"):
+        return 400, {"ok": False, "error": "this node has no data_dir"}
+    if not DRIVE_PROBE.acquire(blocking=False):
+        return 409, {"ok": False, "error": "busy"}
+    try:
+        r = drive_probe(cfg["data_dir"], float(s))
+    finally:
+        DRIVE_PROBE.release()
+    if r["ok"]:
+        cfg["_drive_read"] = {k: r[k] for k in ("decode_mb_s", "prompt_mb_s", "direct", "at")}
+    return (200 if r["ok"] else 400), r
 
 
 class Workers:
@@ -1359,10 +1656,16 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
             elif u.path == "/info":
                 workers.reap()
                 gpus, ram = gpu_info(), ram_info()
-                self.reply(200, {"ok": True, "host": platform.node(), "system": platform.platform(),
-                                 "cpus": os.cpu_count(), "gpus": gpus, "ram": ram, "idle": workers.note_idle(gpus, ram),
-                                 "workers": workers.running(), "ports": workers.ports(), "bind": cfg["bind"],
-                                 "gpu_clocks": cfg.get("gpu_clocks"), "restart": bool(cfg.get("restart", True))})
+                info = {"ok": True, "host": platform.node(), "system": platform.platform(),
+                        "cpus": os.cpu_count(), "cpu": cpu_info(),
+                        "gpus": gpus, "ram": ram, "idle": workers.note_idle(gpus, ram),
+                        "workers": workers.running(), "ports": workers.ports(), "bind": cfg["bind"],
+                        "gpu_clocks": cfg.get("gpu_clocks"), "restart": bool(cfg.get("restart", True))}
+                if cfg.get("data_dir"):
+                    info["drive"] = drive_info(cfg["data_dir"])
+                    if info["drive"] and "_drive_read" in cfg:
+                        info["drive"]["read"] = cfg["_drive_read"]
+                self.reply(200, info)
             elif u.path == "/source":
                 n = int(q.get("mib", ["64"])[0])
                 self.send_response(200)
@@ -1454,6 +1757,8 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
                 self.reply(200, r)
             elif path == "/fetch":
                 self.reply(*fetcher.request(req))
+            elif path == "/drive":
+                self.reply(*drive_request(cfg, req))
             elif path == "/service":   # one of node.json's named commands (opt-in "services")
                 code, body = services.run(req.get("name"), req.get("action"))
                 self.reply(code, body)
