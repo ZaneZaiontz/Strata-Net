@@ -189,8 +189,12 @@ TAILSCALE_STATUS = json.dumps({"Self": {"HostName": "main-pc", "TailscaleIPs": [
 
 
 class TailnetTest(unittest.TestCase):
+    """The tailnet code in tools/stage_node.py, as serve/stages.py loads it."""
+
+    sn = stages.stage_node()
+
     def test_links(self):
-        links = stages.tailnet_links(TAILSCALE_STATUS)
+        links = self.sn.tailnet_links(TAILSCALE_STATUS)
         self.assertEqual(links["100.100.0.2"], {"kind": "relayed", "region": "fra"})
         self.assertEqual(links["fd7a:115c:a1e0::2"], {"kind": "relayed", "region": "fra"})
         self.assertEqual(links["100.100.0.3"], {"kind": "direct"})
@@ -199,23 +203,24 @@ class TailnetTest(unittest.TestCase):
 
     def test_no_answer(self):
         for text in (None, "", "not json", "[]", '{"Peer": []}', '{"Peer": {"x": 3}}'):
-            self.assertEqual(stages.tailnet_links(text), {}, text)
+            self.assertEqual(self.sn.tailnet_links(text), {}, text)
 
     def test_read_tailnet(self):
         status = json.dumps({"Peer": {"k": {"HostName": "東京-pc", "TailscaleIPs": ["100.100.0.5"]}}}, ensure_ascii=False)
-        done = stages.subprocess.CompletedProcess([], 0, stdout=status.encode("utf-8") + bytes([0xFF]))
-        with mock.patch.object(stages.shutil, "which", return_value="tailscale"), \
-                mock.patch.object(stages.subprocess, "run", return_value=done) as run:
-            text = stages.read_tailnet()
+        sn = self.sn
+        done = sn.subprocess.CompletedProcess([], 0, stdout=status.encode("utf-8") + bytes([0xFF]))
+        with mock.patch.object(sn.shutil, "which", return_value="tailscale"), \
+                mock.patch.object(sn.subprocess, "run", return_value=done) as run:
+            text = sn.read_tailnet()
         self.assertIn("東京-pc", text)
-        self.assertEqual(run.call_args.kwargs["stdin"], stages.subprocess.DEVNULL)
+        self.assertEqual(run.call_args.kwargs["stdin"], sn.subprocess.DEVNULL)
         self.assertNotIn("text", run.call_args.kwargs)
-        with mock.patch.object(stages.shutil, "which", return_value=None), mock.patch.object(stages.subprocess, "run") as run:
-            self.assertIsNone(stages.read_tailnet())
+        with mock.patch.object(sn.shutil, "which", return_value=None), mock.patch.object(sn.subprocess, "run") as run:
+            self.assertIsNone(sn.read_tailnet())
         run.assert_not_called()
 
     def test_on_tailnet(self):
-        self.assertEqual([stages.on_tailnet(h) for h in ("100.64.0.1", "100.127.255.254", "100.128.0.1", "192.0.2.1",
+        self.assertEqual([self.sn.on_tailnet(h) for h in ("100.64.0.1", "100.127.255.254", "100.128.0.1", "192.0.2.1",
                                                        "worker-a", "fe80::1")], [True, True, False, False, False, False])
 
 
@@ -577,12 +582,12 @@ class MonitorTest(LogCase):
 
     def test_link_kind_on_the_tailnet(self):
         e = RemoteEngine(self.tok, self.log, args=["--layer-split", "26", "--remote-stage", "100.100.0.2:7841"])
-        with mock.patch.object(stages, "read_tailnet", return_value=TAILSCALE_STATUS) as ask:
+        with mock.patch.object(stages.stage_node(), "read_tailnet", return_value=TAILSCALE_STATUS) as ask:
             (w,) = view_now(stages.StageMonitor(), e)["workers"]
         ask.assert_called_once()
         self.assertEqual(w["link_kind"], {"kind": "relayed", "region": "fra"})
         e = RemoteEngine(self.tok, self.log)
-        with mock.patch.object(stages, "read_tailnet", return_value=TAILSCALE_STATUS) as ask:
+        with mock.patch.object(stages.stage_node(), "read_tailnet", return_value=TAILSCALE_STATUS) as ask:
             (w,) = view_now(stages.StageMonitor(), e)["workers"]
         ask.assert_not_called()
         self.assertIsNone(w["link_kind"])

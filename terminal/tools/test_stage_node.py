@@ -1566,6 +1566,23 @@ class LinkTestTest(unittest.TestCase):
         self.assertLess(statistics.median(sn.ping_ms(node.agent, node.ctx, 20)), 20)
 
 
+class LinkKindTest(unittest.TestCase):
+    def test_link_kind_tells_lan_direct_and_relayed(self):
+        status = json.dumps({"Peer": {
+            "a": {"TailscaleIPs": ["100.100.0.2", "fd7a:115c:a1e0::2"], "CurAddr": "", "Relay": "fra"},
+            "b": {"TailscaleIPs": ["100.100.0.3"], "CurAddr": "198.51.100.7:41641", "Relay": "fra"},
+            "c": {"TailscaleIPs": ["100.100.0.4"]}}})
+        hosts = ("100.100.0.2", "fd7a:115c:a1e0::2", "100.100.0.3", "100.100.0.4", "100.100.0.9", "192.168.1.5",
+                 "8.8.8.8", "worker-a")
+        with mock.patch.object(sn, "read_tailnet", return_value=status) as ask, \
+                mock.patch.dict(sn.TAILNET_SEEN, at=float("-inf")):
+            kinds = [sn.link_kind(h) for h in hosts]
+        self.assertEqual(kinds, [{"kind": "relayed", "region": "fra"}, {"kind": "relayed", "region": "fra"},
+                                 {"kind": "direct"}, {"kind": "relayed", "region": None}, None, {"kind": "lan"},
+                                 {"kind": "direct"}, None])
+        ask.assert_called_once()
+
+
 class StartTest(unittest.TestCase):
     """stage_tune start: a split given by hand, with the agents faked."""
 

@@ -101,6 +101,7 @@ import ctypes
 import functools
 import hashlib
 import http.client
+import ipaddress
 import json
 import os
 import platform
@@ -1499,6 +1500,64 @@ def ping_ms(url: str, ctx: ssl.SSLContext, n: int) -> list[float]:
     finally:
         c.close()
     return times
+
+
+TAILSCALE_TIMEOUT_S = 3.0
+TAILNET = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
+TAILNET_KEEP_S = 15.0
+TAILNET_SEEN = {"at": float("-inf"), "text": None}
+
+
+def on_tailnet(host: str) -> bool:
+    """True for an address in Tailscale's ranges, 100.64.0.0/10 and fd7a:115c:a1e0::/48."""
+    try:
+        return any(ipaddress.ip_address(host) in net for net in TAILNET)
+    except ValueError:
+        return False
+
+
+def read_tailnet() -> str | None:
+    """This PC's `tailscale status --json` (UTF-8, anything else replaced), or None when Tailscale is not installed or
+    does not answer in time.  No console window on Windows, as serve/server.py's popen."""
+    exe = shutil.which("tailscale")
+    if not exe:
+        return None
+    try:
+        out = subprocess.run([exe, "status", "--json"], capture_output=True, stdin=subprocess.DEVNULL,
+                             timeout=TAILSCALE_TIMEOUT_S, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+        return out.decode("utf-8", "replace")
+    except (OSError, subprocess.SubprocessError, AttributeError):
+        return None
+
+
+def tailnet_links(text: str | None) -> dict:
+    """Each tailnet peer's address -> {"kind": "direct"} or {"kind": "relayed", "region": its DERP region or None},
+    from `tailscale status --json`; {} when there is no answer or it cannot be read."""
+    try:
+        out = {}
+        for peer in (json.loads(text or "{}").get("Peer") or {}).values():
+            kind = {"kind": "direct"} if peer.get("CurAddr") else {"kind": "relayed", "region": peer.get("Relay") or None}
+            for ip in peer.get("TailscaleIPs") or []:
+                out[ip] = kind
+        return out
+    except (ValueError, AttributeError, TypeError, RecursionError):
+        return {}
+
+
+def link_kind(host: str) -> dict | None:
+    """How this PC reaches `host`: {"kind": "lan"} for a private address off the tailnet, {"kind": "direct"} or
+    {"kind": "relayed", "region": ...} for a tailnet peer (this PC's Tailscale asked at most every TAILNET_KEEP_S),
+    {"kind": "direct"} for a public address, None when it cannot tell (a host name, a tailnet peer Tailscale does
+    not list)."""
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    if on_tailnet(host):
+        if time.monotonic() - TAILNET_SEEN["at"] > TAILNET_KEEP_S:
+            TAILNET_SEEN.update(at=time.monotonic(), text=read_tailnet())
+        return tailnet_links(TAILNET_SEEN["text"]).get(host)
+    return {"kind": "lan"} if ip.is_private else {"kind": "direct"} if ip.is_global else None
 
 
 class TlsServer(ThreadingHTTPServer):
