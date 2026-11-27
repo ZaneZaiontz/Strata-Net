@@ -749,8 +749,22 @@ It answers `{"ok":true,"at":[31],"nodes":[{"name":"main","first":0,"last":30,...
   the drafter and the other weights outside the layers), `ram_room` (RAM available with nothing loaded, less what
   the engine takes besides its experts and K/V copies and a margin for the system: 3.4-3.6 GiB on the test worker,
   the same through a 30K-token prompt; 0: no limit), `layer_ms` (GPU time per layer per decode window). **Optional:** `pf_layer_ms` and `pf_layer_chunk_ms` (below), `kv_host_layer`, `pin_room`,
-  `up_mbit`, `down_mbit`, `delay=OTHER:MS,...` (one-way, to other nodes by name). With no speed or delay on any node
-  a crossing costs `hop_ms`.
+  `up_mbit`, `down_mbit`, `delay=OTHER:MS,...` (one-way, to other nodes by name). With no speed, delay or link on any
+  node a crossing costs `hop_ms`.
+- **Links, optional:** a line `link=A:B` with any of `up_mbit` (A to B), `down_mbit` (B to A), `delay` (one-way,
+  both ways) and `lan=1` gives a pair of PCs its own numbers, such as two homes with two PCs each where only the hop
+  between the homes is slow. A crossing between the two takes the link's speed in place of the sender's upload and
+  the receiver's download, and the link's delay wins over a `delay=` on either node line. A number left out, or a
+  speed of 0, falls back to the node lines. Without `lan=1` a link still shares each PC's upload and download with
+  the PC's other links while a prompt is read, as node speeds do, and with `split_uplink=1` a PC that sends two ways
+  gets half of each link's speed. `lan=1` marks a path of its own, such as a LAN, that shares nothing with the PCs'
+  internet lines. Link lines may come anywhere in the file, each pair only once:
+
+  ```
+  link=a:b up_mbit=940 down_mbit=940 lan=1
+  link=b:c up_mbit=22 down_mbit=22 delay=10.5
+  link=c:d up_mbit=940 down_mbit=940 lan=1
+  ```
 - **Prompt speed:** a node's GPU takes `pf_layer_chunk_ms` plus `pf_layer_ms` per 1,000 tokens for each of its
   layers and each prompt chunk. Without the chunk part a fast link's prompt estimate is low at small chunks: a third
   of the real time at chunk 368 on the test pair's LAN. To get both, read one long prompt (10K tokens or more) on the

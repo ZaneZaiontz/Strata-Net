@@ -70,6 +70,27 @@ static void test_link_facts() {
     CHECK(split_plan_json(f, p).find("\"delay_ms\":{\"desktop\":10}") != std::string::npos);
 }
 
+/// Link lines: a 22 Mbit/s link from a to b with 200 back and a delay that wins over a's own, and a LAN link from b
+/// to c without speeds.  Each crossing of the fixed split takes its link's numbers, and the JSON echoes them.
+static void test_link_lines() {
+    SplitFacts f;
+    const SplitPlan p = plan_of(kModel + "at=3,6\n"
+                                         "node=a vram_room=1 ram_room=0 layer_ms=0.5 delay=b:5\n"
+                                         "link=a:b up_mbit=22 down_mbit=200 delay=10\n"
+                                         "node=b vram_room=1 ram_room=0 layer_ms=0.5\n"
+                                         "node=c vram_room=1 ram_room=0 layer_ms=0.5\n"
+                                         "link=b:c lan=1\n", f);
+    CHECK(f.nodes[0].link_mbit.at("b") == 22 && f.nodes[1].link_mbit.at("a") == 200);
+    CHECK(!f.nodes[1].link_mbit.count("c") && !f.nodes[2].link_mbit.count("b"));
+    CHECK(f.nodes[0].delay_ms.at("b") == 10 && f.nodes[1].delay_ms.at("a") == 10);
+    CHECK(f.nodes[1].lan.count("c") && f.nodes[2].lan.count("b") && f.nodes[0].lan.empty());
+    const double lan = 1.2 + 51216 / 117500.0;
+    CHECK(p.ok && std::fabs(net_ms(p) - (2 * lan + 2 * (10 + 1.2) + 51216 / 2750.0 + 51216 / 25000.0)) < 1e-9);
+    const std::string json = split_plan_json(f, p);
+    CHECK(json.find("\"delay_ms\":{\"b\":10},\"link_mbit\":{\"b\":22}}") != std::string::npos);
+    CHECK(json.find("\"link_mbit\":{\"a\":200},\"lan\":[\"c\"]}") != std::string::npos);
+}
+
 /// Three PCs of 3 GiB of RAM each: all three are needed, each with at most 3 of the 8 layers.
 static void test_three_pcs() {
     SplitFacts f;
@@ -133,6 +154,7 @@ static void test_calib() {
 /// Facts the mode refuses, each with an error that says what is wrong; and facts that fit nowhere give ok false.
 static void test_bad_facts() {
     const std::string node = "node=a vram_room=1 ram_room=0 layer_ms=0.5\n";
+    const std::string two = kModel + node + "node=b vram_room=1 ram_room=0 layer_ms=0.5\n";
     const struct { std::string text, says; } bad[] = {
         {"", "layers"},
         {kModel, "no node"},
@@ -157,6 +179,16 @@ static void test_bad_facts() {
         {kModel + node + "calib windows=100 fixed_ms=1 net_ms=1 scale=1 seen=4\n", "calib needs"},
         {kModel + node + "calib windows=500 fixed_ms=1 net_ms=1 scale=1,1 seen=4\n", "calib needs"},
         {kModel + node + "calib windows=500 colour=red scale=1 seen=4\n", "SplitCalib's text"},
+        {two + "link=a:z up_mbit=5\n", "names no node z"},
+        {two + "link=a:b up_mbit=5\nlink=b:a delay=3\n", "link b:a is given twice"},
+        {two + "link=a:a up_mbit=5\n", "linked to itself"},
+        {two + "link=a:b up_mbit=fast\n", "up_mbit must be a number"},
+        {two + "link=a:b down_mbit=-1\n", "down_mbit must be a number"},
+        {two + "link=a:b delay=-2\n", "delay must be a number"},
+        {two + "link=a:b lan=2\n", "lan must be 0 or 1"},
+        {two + "link=a:b colour=red\n", "unknown link fact"},
+        {two + "link=a up_mbit=5\n", "link=A:B"},
+        {two + "link=a:b\n", "needs up_mbit"},
     };
     for (const auto& b : bad) {
         SplitFacts f;
@@ -176,6 +208,7 @@ static void test_bad_facts() {
 int main() {
     test_two_pcs();
     test_link_facts();
+    test_link_lines();
     test_three_pcs();
     test_fixed_split();
     test_prompt_facts();

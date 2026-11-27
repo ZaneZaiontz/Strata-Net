@@ -417,6 +417,35 @@ static void test_prompt_shares_a_middle_upload() {
           std::fabs(plan(lan, 4000, true).prompt_ms - 3985.47) < 0.1);
 }
 
+/// The relay night's runs, described at test_relay_night: per run its setting (a, b, c), workload, tok/s, counted
+/// tokens and rows per window, and per prompt its setting, tokens and measured seconds.
+namespace relay_night {
+struct Run { int set, work; double tok_s, n, rows; };
+struct Prompt { int set; int64_t tokens; double measured_s; };
+const double row[3] = {51216, 25608, 25608};
+const int64_t prompt_row[3] = {40960, 20480, 20480};
+const int64_t chunk[3] = {2944, 2944, 736};
+const char* const work[3] = {"story", "code", "explain"};
+const Run lan[] = {{0, 0, 65.9, 1.980, 2.853}, {0, 1, 80.2, 3.175, 4.008}, {0, 2, 71.2, 2.480, 3.519},
+                   {1, 0, 69.8, 1.967, 2.735}, {1, 1, 83.4, 3.158, 3.903}, {1, 2, 74.7, 2.490, 3.405},
+                   {2, 0, 71.7, 1.846, 2.319}, {2, 1, 82.6, 3.750, 4.779}, {2, 2, 75.6, 2.511, 3.265}};
+const Run simulated[] = {{0, 0, 10.9, 1.911, 2.845}, {0, 1, 14.3, 3.226, 4.046}, {0, 2, 12.2, 2.459, 3.445},
+                         {1, 0, 15.2, 1.863, 2.769}, {1, 1, 20.5, 3.158, 3.919}, {1, 2, 18.0, 2.609, 3.500},
+                         {2, 0, 16.5, 1.818, 2.229}, {2, 1, 21.7, 3.846, 4.810}, {2, 2, 18.6, 2.542, 3.238}};
+const Run relay[] = {{0, 0, 15.50, 1.9355, 2.7717}, {0, 1, 18.20, 3.1579, 4.0445}, {0, 2, 16.50, 2.5641, 3.5028},
+                     {1, 0, 25.35, 1.9298, 2.8043}, {1, 1, 31.95, 3.1947, 3.8711}, {1, 2, 29.25, 2.4809, 3.4516},
+                     {2, 0, 29.40, 1.7751, 2.3243}, {2, 1, 34.00, 3.7975, 4.8002}, {2, 2, 31.10, 2.4000, 3.2355},
+                     {2, 0, 28.40, 1.7751, 2.2793}, {2, 1, 32.00, 3.4483, 4.5434}, {2, 2, 31.40, 2.5000, 3.2116}};
+const Prompt lan_prompts[] = {{0, 3804, 3.58}, {0, 30137, 14.70}, {0, 1884, 2.50}, {1, 3804, 3.07},
+                              {1, 30137, 14.21}, {1, 1884, 2.17}, {2, 3804, 3.92}, {2, 30137, 30.01},
+                              {2, 1884, 2.24}};
+const Prompt simulated_prompts[] = {{0, 3804, 74.45}, {0, 30137, 468.8}, {0, 1884, 43.95}, {1, 3804, 52.40},
+                                    {1, 30137, 248.87}, {1, 1884, 29.84}, {2, 3804, 35.11}, {2, 30137, 231.60},
+                                    {2, 1884, 20.78}};
+const Prompt relay_prompts[] = {{0, 3804, 82.71}, {0, 1884, 42.41}, {1, 3804, 56.20},
+                                {1, 1884, 28.71}, {2, 3804, 45.16}, {2, 1884, 23.64}};
+}  // namespace relay_night
+
 /// The relay night: the same two PCs (layers 0-29 and 30-47) over the LAN, a simulated link (22 ms each way,
 /// 22 Mbit/s) and a relay (22 Mbit/s each way, 10.5 ms one way: half the 21 ms ping measured during the
 /// runs), with three settings: a (fp32 rows, chunks of 2944), b (bf16 rows, 2944) and c (bf16 rows, 736).  Decode
@@ -426,21 +455,7 @@ static void test_prompt_shares_a_middle_upload() {
 /// simulated link and the relay rows test the planner.  Prompt costs are the LAN fit test_prompt_measurement uses.
 /// The relay runs faster than the planner says, so those rows only pin a band: never widen one to get a pass.
 static void test_relay_night() {
-    struct Run { int set, work; double tok_s, n, rows; };
-    const double row[3] = {51216, 25608, 25608};
-    const int64_t prompt_row[3] = {40960, 20480, 20480};
-    const int64_t chunk[3] = {2944, 2944, 736};
-    const char* work[3] = {"story", "code", "explain"};
-    const Run lan[] = {{0, 0, 65.9, 1.980, 2.853}, {0, 1, 80.2, 3.175, 4.008}, {0, 2, 71.2, 2.480, 3.519},
-                       {1, 0, 69.8, 1.967, 2.735}, {1, 1, 83.4, 3.158, 3.903}, {1, 2, 74.7, 2.490, 3.405},
-                       {2, 0, 71.7, 1.846, 2.319}, {2, 1, 82.6, 3.750, 4.779}, {2, 2, 75.6, 2.511, 3.265}};
-    const Run simulated[] = {{0, 0, 10.9, 1.911, 2.845}, {0, 1, 14.3, 3.226, 4.046}, {0, 2, 12.2, 2.459, 3.445},
-                             {1, 0, 15.2, 1.863, 2.769}, {1, 1, 20.5, 3.158, 3.919}, {1, 2, 18.0, 2.609, 3.500},
-                             {2, 0, 16.5, 1.818, 2.229}, {2, 1, 21.7, 3.846, 4.810}, {2, 2, 18.6, 2.542, 3.238}};
-    const Run relay[] = {{0, 0, 15.50, 1.9355, 2.7717}, {0, 1, 18.20, 3.1579, 4.0445}, {0, 2, 16.50, 2.5641, 3.5028},
-                         {1, 0, 25.35, 1.9298, 2.8043}, {1, 1, 31.95, 3.1947, 3.8711}, {1, 2, 29.25, 2.4809, 3.4516},
-                         {2, 0, 29.40, 1.7751, 2.3243}, {2, 1, 34.00, 3.7975, 4.8002}, {2, 2, 31.10, 2.4000, 3.2355},
-                         {2, 0, 28.40, 1.7751, 2.2793}, {2, 1, 32.00, 3.4483, 4.5434}, {2, 2, 31.40, 2.5000, 3.2116}};
+    using namespace relay_night;
     auto pair = [](double delay, double mbit, double layer_ms) {
         NodeCap main_pc{"main", 0, 0, layer_ms}, worker{"worker", 0, 0, layer_ms};
         main_pc.delay_ms["worker"] = delay;
@@ -470,7 +485,6 @@ static void test_relay_night() {
         const double planned = decode("relay", r, 10.5, 22);
         CHECK(r.tok_s >= planned && r.tok_s <= planned * 1.50);
     }
-    struct Prompt { int set; int64_t tokens; double measured_s; };
     auto prompt = [&](const char* name, const Prompt& p, double delay, double mbit) {
         SplitModel m;
         m.prompt_tokens = p.tokens;
@@ -482,20 +496,194 @@ static void test_relay_night() {
                     (long long) p.tokens, planned, p.measured_s);
         return planned;
     };
-    const Prompt lan_prompts[] = {{0, 3804, 3.58}, {0, 30137, 14.70}, {0, 1884, 2.50}, {1, 3804, 3.07},
-                                  {1, 30137, 14.21}, {1, 1884, 2.17}, {2, 3804, 3.92}, {2, 30137, 30.01},
-                                  {2, 1884, 2.24}};
-    const Prompt simulated_prompts[] = {{0, 3804, 74.45}, {0, 30137, 468.8}, {0, 1884, 43.95}, {1, 3804, 52.40},
-                                        {1, 30137, 248.87}, {1, 1884, 29.84}, {2, 3804, 35.11}, {2, 30137, 231.60},
-                                        {2, 1884, 20.78}};
-    const Prompt relay_prompts[] = {{0, 3804, 82.71}, {0, 1884, 42.41}, {1, 3804, 56.20},
-                                    {1, 1884, 28.71}, {2, 3804, 45.16}, {2, 1884, 23.64}};
     for (const Prompt& p : lan_prompts) CHECK(within(prompt("LAN", p, 0, 940), p.measured_s, 0.12));
     for (const Prompt& p : simulated_prompts) CHECK(within(prompt("simulated", p, 22, 22), p.measured_s, 0.05));
     for (const Prompt& p : relay_prompts) {
         const double planned = prompt("relay", p, 10.5, 22);
         CHECK(p.measured_s >= planned * 0.95 && p.measured_s <= planned * 1.35);
     }
+}
+
+/// Joins two nodes by a LAN link: 940 Mbit/s each way over a path of their own.
+static void join_lan(NodeCap& x, NodeCap& y) {
+    x.link_mbit[y.name] = y.link_mbit[x.name] = 940;
+    x.lan.insert(y.name);
+    y.lan.insert(x.name);
+}
+
+/// The relay night's runs over a chain of four PCs, a and b in one home and c and d in another (layers 0-28, 29, 30-46
+/// and 47: the two PCs' GPU time, split), the slow hop between b and c.  No four-PC run was measured, so each expected
+/// figure is a two-PC run plus what the two LAN hops add: four LAN crossings a decode window, and in a prompt each LAN
+/// crossing's time for one chunk (the first chunk going out, the last one coming back).  The LAN pairs are lan=1
+/// links.  The slow hop is an unmarked link once and per-PC numbers on b and c once, which give the same plan with
+/// either split_uplink: b and c each send only once over their own line.  The bands are test_relay_night's, and the
+/// prompts meet them with either split_uplink (decode does not use it).
+static void test_four_pcs_slow_middle_link() {
+    using namespace relay_night;
+    auto chain = [](double delay, bool as_link, double layer_ms) {
+        NodeCap a{"a", 0, 0, layer_ms}, b{"b", 0, 0, layer_ms}, c{"c", 0, 0, layer_ms}, d{"d", 0, 0, layer_ms};
+        join_lan(a, b);
+        join_lan(c, d);
+        b.delay_ms["c"] = delay;
+        if (as_link) b.link_mbit["c"] = c.link_mbit["b"] = 22;
+        else b.up_mbit = b.down_mbit = c.up_mbit = c.down_mbit = 22;
+        a.pf_layer_ms = b.pf_layer_ms = 300.0 / 30;
+        a.pf_layer_chunk_ms = b.pf_layer_chunk_ms = 415.0 / 30;
+        c.pf_layer_ms = d.pf_layer_ms = 11.73;
+        return std::vector<NodeCap>{a, b, c, d};
+    };
+    const std::vector<int64_t> at = {29, 30, 47};
+    auto lan_ms = [](double bytes) { return 1.2 + bytes / 117500.0; };
+    auto decode = [&](const char* name, const Run& r, double delay) {
+        const Run& l = lan[r.set * 3 + r.work];
+        const double gpu = l.n * 1000.0 / l.tok_s - 2.0 * lan_ms(l.rows * row[l.set]);
+        SplitModel m;
+        m.window_tokens = r.n;
+        m.row_bytes = std::llround(r.rows * row[r.set]);
+        const double planned = evaluate_split(m, chain(delay, true, gpu / 48.0), at).decode_tok_s;
+        CHECK(std::fabs(planned - evaluate_split(m, chain(delay, false, gpu / 48.0), at).decode_tok_s) < 1e-9);
+        const double expected = r.n * 1000.0 / (r.n * 1000.0 / r.tok_s + 4.0 * lan_ms((double) m.row_bytes));
+        std::printf("four PCs, %-9s set %c, %-7s decode %6.2f tok/s (expected %5.2f)\n", name, "abc"[r.set],
+                    work[r.work], planned, expected);
+        return std::pair<double, double>{planned, expected};
+    };
+    auto prompt = [&](const char* name, const Prompt& p, double delay, bool half) {
+        SplitModel m;
+        m.prompt_tokens = p.tokens;
+        m.prompt_chunk = chunk[p.set];
+        m.prompt_row_bytes = prompt_row[p.set];
+        m.drafter_row_bytes = 20480;
+        m.split_uplink = half;
+        CHECK(std::fabs(evaluate_split(m, chain(delay, true, 0.5), at).prompt_ms -
+                        evaluate_split(m, chain(delay, false, 0.5), at).prompt_ms) < 1e-6);
+        const double planned = evaluate_split(m, chain(delay, true, 0.5), at).prompt_ms / 1000.0;
+        const int64_t first = std::min(p.tokens, m.prompt_chunk);
+        const int64_t last = p.tokens - (p.tokens - 1) / m.prompt_chunk * m.prompt_chunk;
+        const double lan_s = lan_ms((double) (first * m.prompt_row_bytes)) +
+                             lan_ms((double) (last * m.prompt_row_bytes)) +
+                             2.0 * lan_ms((double) (last * m.drafter_row_bytes));
+        const double expected = p.measured_s + lan_s / 1000.0;
+        std::printf("four PCs, %-9s set %c, %5lld-token prompt, split_uplink=%d: %7.2f s (expected %6.2f)\n", name,
+                    "abc"[p.set], (long long) p.tokens, half ? 1 : 0, planned, expected);
+        return std::pair<double, double>{planned, expected};
+    };
+    auto within = [](double planned, double expected, double band) {
+        return std::fabs(planned / expected - 1.0) <= band;
+    };
+    for (const Run& r : simulated) {
+        const auto [planned, expected] = decode("simulated", r, 22);
+        CHECK(within(planned, expected, 0.05));
+    }
+    for (const Run& r : relay) {
+        const auto [planned, expected] = decode("relay", r, 10.5);
+        CHECK(expected >= planned && expected <= planned * 1.50);
+    }
+    for (const bool half : {false, true}) {
+        for (const Prompt& p : simulated_prompts) {
+            const auto [planned, expected] = prompt("simulated", p, 22, half);
+            CHECK(within(planned, expected, 0.05));
+        }
+        for (const Prompt& p : relay_prompts) {
+            const auto [planned, expected] = prompt("relay", p, 10.5, half);
+            CHECK(expected >= planned * 0.95 && expected <= planned * 1.35);
+        }
+    }
+}
+
+/// An unmarked link is priced like per-PC numbers in everything but its speed: test_prompt_shares_a_middle_upload's
+/// three PCs (20 Mbit/s, 15 ms) give the same plan either way, with either split_uplink.  Then the middle PC's two
+/// links at different speeds (22 Mbit/s to the main, 200 to the last) over one chunk with no GPU time, so the
+/// crossings follow each other: with split_uplink=1 its two sends get half of their link's speed, with 0 all of it.
+/// Last, two chunks and no delay.  With split_uplink=0 the middle PC's upload carries both its sends and its download
+/// both its receives, so the second chunk waits for the first to come back.  With 1 each crossing has a slot of its
+/// own, the middle PC's sends are halved and the second chunk's return waits for the first's.  Marked lan=1, the link
+/// to the last PC leaves both queues and is never halved.
+static void test_unmarked_links_share_like_pc_numbers() {
+    SplitModel m;
+    m.prompt_row_bytes = m.drafter_row_bytes = 20480;
+    m.prompt_chunk = 736;
+    m.prompt_tokens = 4000;
+    NodeCap main_pc{"main", 0, 0, 0.5}, b{"b", 0, 0, 0.5}, c{"c", 0, 0, 0.5};
+    main_pc.pf_layer_ms = 300.0 / 30;
+    main_pc.pf_layer_chunk_ms = 415.0 / 30;
+    b.pf_layer_ms = c.pf_layer_ms = 11.73;
+    main_pc.delay_ms["b"] = b.delay_ms["c"] = 15;
+    std::vector<NodeCap> pcs = {main_pc, b, c}, links = pcs;
+    for (NodeCap& n : pcs) n.up_mbit = n.down_mbit = 20;
+    links[0].link_mbit["b"] = links[1].link_mbit["main"] = links[1].link_mbit["c"] = links[2].link_mbit["b"] = 20;
+    for (const bool half : {false, true}) {
+        m.split_uplink = half;
+        const SplitPlan p = evaluate_split(m, pcs, {30, 39}), l = evaluate_split(m, links, {30, 39});
+        CHECK(std::fabs(p.prompt_ms - l.prompt_ms) < 1e-9 && std::fabs(p.ms - l.ms) < 1e-9);
+    }
+    m.prompt_tokens = m.prompt_chunk = 2944;
+    for (NodeCap& n : links) n.pf_layer_ms = n.pf_layer_chunk_ms = 0;
+    links[0].link_mbit["b"] = links[1].link_mbit["main"] = 22;
+    links[1].link_mbit["c"] = links[2].link_mbit["b"] = 200;
+    auto cross = [](double mbit) { return 15 + 1.2 + 2944.0 * 20480 / (mbit * 125.0); };
+    for (const bool half : {false, true}) {
+        m.split_uplink = half;
+        const double share = half ? 0.5 : 1.0;
+        const double want = cross(22) + cross(200 * share) + cross(200) + cross(22 * share);
+        CHECK(std::fabs(evaluate_split(m, links, {30, 39}).prompt_ms - want) < 1e-6);
+    }
+    m.prompt_tokens = 2 * m.prompt_chunk;
+    for (NodeCap& n : links) n.delay_ms.clear();
+    auto hop = [](double mbit) { return 1.2 + 2944.0 * 20480 / (mbit * 125.0); };
+    const double queued = 3 * hop(22) + 4 * hop(200), halved = hop(22) + hop(200) + hop(100) + 2 * hop(11);
+    const double own = 3 * hop(22) + 2 * hop(200);
+    auto prompt_ms = [&](bool half) {
+        m.split_uplink = half;
+        return evaluate_split(m, links, {30, 39}).prompt_ms;
+    };
+    const double unmarked_queue = prompt_ms(false), unmarked_half = prompt_ms(true);
+    links[1].lan.insert("c");
+    links[2].lan.insert("b");
+    const double lan_queue = prompt_ms(false), lan_half = prompt_ms(true);
+    std::printf("two chunks over 22 and 200 Mbit/s: unmarked %.2f ms (by hand %.2f), with split_uplink=1 %.2f (%.2f), "
+                "lan=1 %.2f and %.2f (%.2f)\n",
+                unmarked_queue, queued, unmarked_half, halved, lan_queue, lan_half, own);
+    CHECK(std::fabs(unmarked_queue - queued) < 1e-6 && std::fabs(unmarked_half - halved) < 1e-6);
+    CHECK(std::fabs(lan_queue - own) < 1e-6 && std::fabs(lan_half - own) < 1e-6);
+}
+
+/// A ring of three where only the closing hop (c back to a) is slow, a 22 Mbit/s link with 10.5 ms of delay, the other
+/// two LAN links: a decode window and a one-chunk prompt with no GPU time (the crossings follow each other) price each
+/// crossing with its own link, with either split_uplink.
+static void test_ring_one_slow_link() {
+    SplitModel m;
+    m.ring = true;
+    m.prompt_tokens = m.prompt_chunk;
+    NodeCap a{"a", 0, 0, 0.5}, b{"b", 0, 0, 0.5}, c{"c", 0, 0, 0.5};
+    join_lan(a, b);
+    join_lan(b, c);
+    c.link_mbit["a"] = a.link_mbit["c"] = 22;
+    c.delay_ms["a"] = 10.5;
+    const double lan_row = 1.2 + 51216.0 / 117500.0, slow_row = 10.5 + 1.2 + 51216.0 / 2750.0;
+    const double lan_chunk = 1.2 + 2944.0 * 40960 / 117500.0, slow_chunk = 10.5 + 1.2 + 2944.0 * 40960 / 2750.0;
+    for (const bool half : {false, true}) {
+        m.split_uplink = half;
+        const SplitPlan p = evaluate_split(m, {a, b, c}, {16, 32});
+        CHECK(std::fabs(p.ms - (24.0 + 2.0 * lan_row + slow_row)) < 1e-9);
+        CHECK(std::fabs(p.prompt_ms - (2.0 * lan_chunk + slow_chunk)) < 1e-6);
+    }
+}
+
+/// auto_pool over four PCs given as a, c, b, d, all four needed for their RAM: a and b share a LAN, so do c and d, b
+/// and c have a 22 Mbit/s link, and every other pair only the PCs' own 5 Mbit/s.  The order it picks puts the LAN
+/// pairs side by side with the 22 Mbit/s link between them, and its window is priced with those links.
+static void test_pool_order_follows_links() {
+    SplitModel m;
+    m.layer_arena_bytes.assign(48, (int64_t) 1 << 30);
+    const int64_t ram = (int64_t) 13 << 30;
+    NodeCap a{"a", 0, ram, 0.5}, b{"b", 0, ram, 0.5}, c{"c", 0, ram, 0.5}, d{"d", 0, ram, 0.5};
+    for (NodeCap* n : {&a, &b, &c, &d}) n->up_mbit = n->down_mbit = 5;
+    join_lan(a, b);
+    join_lan(c, d);
+    b.link_mbit["c"] = c.link_mbit["b"] = 22;
+    const SplitPlan best = auto_pool(m, {a, c, b, d});
+    const double net = 4.0 * (1.2 + 51216.0 / 117500.0) + 2.0 * (1.2 + 51216.0 / 2750.0);
+    CHECK(best.ok && best.order == std::vector<int>({0, 2, 1, 3}) && std::fabs(best.ms - (24.0 + net)) < 1e-9);
 }
 
 int main() {
@@ -512,6 +700,10 @@ int main() {
     test_request_objective();
     test_prompt_shares_a_middle_upload();
     test_relay_night();
+    test_four_pcs_slow_middle_link();
+    test_unmarked_links_share_like_pc_numbers();
+    test_ring_one_slow_link();
+    test_pool_order_follows_links();
     if (failures) { std::fprintf(stderr, "%d check(s) failed\n", failures); return 1; }
     std::printf("stage_split_test: all checks passed\n");
     return 0;

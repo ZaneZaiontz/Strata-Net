@@ -19,8 +19,9 @@ struct SplitFacts {
     SplitCalib calib;             ///< measured timings of these nodes in this order (no scale: none)
 };
 
-/// Parses FACTS text: `key=value` lines about the model and one `node=NAME key=value ...` line per PC, head first.
-/// False with `err` on an unknown key, a missing required fact, a repeated one or a value out of range.
+/// Parses FACTS text: `key=value` lines about the model, one `node=NAME key=value ...` line per PC, head first, and
+/// any `link=A:B key=value ...` lines about a pair of them.  False with `err` on an unknown key, a missing required
+/// fact, a repeated one, a value out of range, or a link that names no node, the same node twice or a pair again.
 bool parse_split_facts(const std::string& text, SplitFacts& f, std::string& err);
 
 /// parse_split_facts on the content of the file at `path`.
