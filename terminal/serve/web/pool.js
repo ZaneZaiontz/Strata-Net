@@ -87,12 +87,12 @@ const POOL_CANT = "Could not start the test.";
 const POOL_BOX = [116, 44];
 const POOL_OVERSEER = [96, 32];
 const poolPaths = new Map();
-let poolState = null, poolPage = "overview", poolAskedAt = 0, poolAsking = false, poolText, poolWatched = false;
+let poolState = null, poolPage = "overview", poolAskedAt = 0, poolAsking = false, poolText, poolRunning = false, poolWatched = false;
 
 /**
  * Asks for GET pool at most every 5 s while the Pools tab is open, one request at a time. The pages are drawn again
- * only when the answer changed, so focus and selection survive. On a 404 the tab stays as it was, and any other
- * failure keeps the last answer on the page.
+ * only when the answer changed apart from its check, so focus and selection survive a running check: of that, only
+ * the progress line changes. On a 404 the tab stays as it was, and any other failure keeps the last answer on the page.
  */
 async function loadPoolState() {
   if (poolAsking || Date.now() - poolAskedAt < 5000) return;
@@ -102,11 +102,15 @@ async function loadPoolState() {
     const r = await fetch("pool", {headers: headers(), signal: AbortSignal.timeout(5000)});
     if (!r.ok && r.status !== 404) return;
     const text = r.ok ? await r.text() : null;
-    if (text !== poolText) {
-      poolText = text;
-      renderPoolState(text === null ? null : JSON.parse(text));
-      showPoolCheck(poolState && poolState.check);
+    const p = text === null ? null : JSON.parse(text);
+    const key = p && typeof p === "object" ? JSON.stringify({...p, check: null}) : text;
+    if (key !== poolText) {
+      poolText = key;
+      renderPoolState(p);
+    } else if (poolState && p) {
+      poolState.check = p.check;
     }
+    showPoolCheck(poolState && poolState.check);
   } catch (e) {
     console.error(e);
   } finally {
@@ -125,11 +129,21 @@ function showPoolPage(page = poolPage) {
   return poolPage === "overview" ? "pool" : `pool/${poolPage}`;
 }
 
+/** Returns a selector for the focused button of the PCs page (a Test link or a Details button), or null. */
+function focusedPoolButton() {
+  const a = document.activeElement;
+  if (!a || !$("pool-page-pcs").contains(a)) return null;
+  if (a.dataset.check) return `[data-check="${CSS.escape(a.dataset.check)}"]`;
+  return a.dataset.pc ? `[data-pc="${CSS.escape(a.dataset.pc)}"]` : null;
+}
+
 /**
  * Draws the pages of the Pools tab from one GET pool answer, or only the Overview and a note when there is none. All
  * the HTML is built before anything on the page changes, so an answer that cannot be drawn leaves the last draw as it was.
+ * A focused button of the PCs page hands its focus to its new copy.
  */
 function renderPoolState(p) {
+  const focused = focusedPoolButton();
   const models = (p && p.models) || [];
   const maps = p ? (p.pools || []).map((pool, i) => poolCardHtml(p, pool, i)).join("") + standbyHtml(p) : "";
   const table = p ? `<thead><tr><th>PC</th><th>GPU · VRAM</th><th>RAM</th><th>CPU</th><th>Drive · read rate</th>
@@ -153,6 +167,7 @@ function renderPoolState(p) {
   };
   $("pool-pcs").innerHTML = table;
   $("pool-links").innerHTML = matrix;
+  if (focused) $("pool-page-pcs").querySelector(focused)?.focus();
   $("pool-page-pcs").onclick = (e) => {
     const button = e.target.closest("[data-pc]");
     if (button) showPc(button.dataset.pc);
@@ -178,18 +193,24 @@ function poolCheckText(c) {
   return c.failed ? `Test finished. ${c.failed} of ${c.pairs} links could not be tested.` : "Test finished.";
 }
 
-/** Shows how far a check is, and disables every test button while one runs. */
+/**
+ * Shows how far a check is, and marks every test button disabled while one runs. They stay focusable (aria-disabled),
+ * so a pressed button keeps the keyboard focus.
+ */
 function showPoolCheck(c) {
-  poolWatched ||= Boolean(c && c.running);
+  poolRunning = Boolean(c && c.running);
+  poolWatched ||= poolRunning;
   $("pool-check").textContent = poolCheckText(c);
-  for (const b of document.querySelectorAll("[data-check]")) b.disabled = Boolean(c && c.running);
+  for (const b of document.querySelectorAll("[data-check]")) b.setAttribute("aria-disabled", String(poolRunning));
 }
 
 /**
- * Asks POST pool/check for one test. Once it runs, the polls show its rounds; otherwise the short line after the
- * button says why not: a check already running, a request being served, nothing to test, or that it could not start.
+ * Asks POST pool/check for one test, unless one runs. Once it runs, the polls show its rounds; otherwise the short line
+ * after the button says why not: a check already running, a request being served, nothing to test, or that it could
+ * not start.
  */
 async function startPoolCheck(body, button) {
+  if (poolRunning) return;
   const note = button.nextElementSibling;
   note.textContent = "";
   try {
@@ -507,7 +528,10 @@ function standbyHtml(p) {
     <span class="muted small">Joined, not in a pool</span></div>${rows.join("")}</div>` : "";
 }
 
-/** Opens the details panel of one PC: its hardware, its drive, how it would run each model alone, and its links. */
+/**
+ * Opens the details panel of one PC: its hardware, its drive, how it would run each model alone, and its links. On
+ * closing, focus goes back to that PC's Details button, the one on the page now if a redraw replaced the opener.
+ */
 function showPc(id) {
   const p = poolState;
   const pc = p && p.pcs.find((x) => x.id === id);
@@ -533,6 +557,10 @@ function showPc(id) {
     if (e.target === panel) panel.close();
     const test = e.target.closest("[data-check]");
     if (test) startPoolCheck(JSON.parse(test.dataset.check), test);
+  };
+  panel.onclose = () => {
+    const opener = document.querySelector(`[data-pc="${CSS.escape(id)}"]`);
+    if (opener) opener.focus();
   };
   panel.showModal();
   showPoolCheck(p.check);

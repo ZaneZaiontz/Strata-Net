@@ -106,6 +106,7 @@ class PoolTab(unittest.TestCase):
                 "  setAttribute(k, v) { this[k] = v; }, showModal() { this.open = true; }, close() { this.open = false; }});\n"
                 "const fmt = (n, d = 0) => (n == null ? '–' : Number(n).toFixed(d));\n"
                 "globalThis.buttons = []; globalThis.document = {querySelectorAll: () => buttons, querySelector: () => null};\n"
+                "globalThis.CSS = {escape: (s) => s};\n"
                 "globalThis.headers = (json) => (json ? {'Content-Type': 'application/json'} : {});\n"
                 + block(app, "const esc = ", "\n") + "\n"
                 + block(app, "const gb = ", "\n") + "\n"
@@ -286,6 +287,33 @@ class PoolTab(unittest.TestCase):
         self.assertIn("Server 9", els["pool-pcs"]["innerHTML"])
         self.assertEqual(els["asked"]["innerHTML"], 3)
 
+    def test_a_running_check_changes_only_its_line(self):
+        running = pool_state()
+        running["check"] = {"running": True, "round": 1, "rounds": 3, "error": None}
+        els = self.run_page(
+            f"let body = {json.dumps(json.dumps(pool_state()))};\n"
+            "globalThis.fetch = async () => ({ok: true, text: async () => body});\n"
+            "await loadPoolState(); els['pool-pcs'].innerHTML = 'kept'; els['pool-links'].innerHTML = 'kept';\n"
+            f"body = {json.dumps(json.dumps(running))}; poolAskedAt = 0; await loadPoolState();\n"
+            "els.state = {innerHTML: poolState.check.round};")
+        self.assertEqual((els["pool-pcs"]["innerHTML"], els["pool-links"]["innerHTML"]), ("kept", "kept"))
+        self.assertEqual(els["pool-check"]["textContent"], "Testing links: round 2 of 3")
+        self.assertEqual(els["state"]["innerHTML"], 1)
+
+    def test_closing_the_panel_gives_focus_to_the_pcs_button_on_the_page(self):
+        els = self.render_state(pool_state(), f"""const asked = []; const button = {{focus() {{ els.focused = {{innerHTML: true}}; }}}};
+            document.querySelector = (q) => {{ asked.push(q); return button; }};
+            showPc({json.dumps(S2)}); $('pc-panel').onclose(); els.asked = {{innerHTML: asked}};""")
+        self.assertEqual(els["asked"]["innerHTML"], [f'[data-pc="{S2}"]'])
+        self.assertTrue(els["focused"]["innerHTML"])
+
+    def test_a_focused_test_button_keeps_focus_across_a_redraw(self):
+        els = self.render_state(pool_state(), """const copy = {focus() { els.focused = {innerHTML: true}; }};
+            Object.assign($('pool-page-pcs'), {contains: () => true, querySelector: (q) => { els.asked = {innerHTML: q}; return copy; }});
+            document.activeElement = {dataset: {check: '{"pair":["a","b"]}'}}; renderPoolState(poolState);""")
+        self.assertEqual(els["asked"]["innerHTML"], '[data-check="{"pair":["a","b"]}"]')
+        self.assertTrue(els["focused"]["innerHTML"])
+
     def test_an_unknown_page_falls_back_to_the_overview(self):
         els = self.render_state(pool_state(), "els.place = {innerHTML: showPoolPage('nope')};")
         self.assertEqual(els["place"]["innerHTML"], "pool")
@@ -316,15 +344,16 @@ class PoolTab(unittest.TestCase):
         els = self.run_page(
             "const line = (c) => { showPoolCheck(c); return $('pool-check').textContent; };\n"
             "const seen = [line({running: false, error: 'the check stopped'}), line({running: false, failed: 1, pairs: 3})];\n"
-            "buttons = [{}, {}]; showPoolCheck({running: true, round: 1, rounds: 3, error: null});\n"
-            "els.running = {innerHTML: $('pool-check').textContent, disabled: buttons.map((b) => b.disabled)};\n"
+            "buttons = [0, 1].map(() => ({setAttribute(k, v) { this[k] = v; }}));\n"
+            "showPoolCheck({running: true, round: 1, rounds: 3, error: null});\n"
+            "els.running = {innerHTML: $('pool-check').textContent, disabled: buttons.map((b) => b['aria-disabled'])};\n"
             "showPoolCheck({running: true, round: 0, rounds: 0, error: null}); els.first = {innerHTML: $('pool-check').textContent};\n"
             "showPoolCheck({running: false, round: 1, rounds: 1, error: 'the check stopped'});\n"
-            "els.stopped = {innerHTML: $('pool-check').textContent, disabled: buttons.map((b) => b.disabled)};\n"
+            "els.stopped = {innerHTML: $('pool-check').textContent, disabled: buttons.map((b) => b['aria-disabled'])};\n"
             "els.ended = {innerHTML: [...seen, line({running: false, failed: 0, pairs: 3}), line({running: false, failed: 1, pairs: 3})]};")
-        self.assertEqual(els["running"], {"innerHTML": "Testing links: round 2 of 3", "disabled": [True, True]})
+        self.assertEqual(els["running"], {"innerHTML": "Testing links: round 2 of 3", "disabled": ["true", "true"]})
         self.assertEqual(els["first"]["innerHTML"], "Testing links: reading the PCs")
-        self.assertEqual(els["stopped"], {"innerHTML": "The test stopped.", "disabled": [False, False]})
+        self.assertEqual(els["stopped"], {"innerHTML": "The test stopped.", "disabled": ["false", "false"]})
         self.assertEqual(els["ended"]["innerHTML"], ["", "", "Test finished.", "Test finished. 1 of 3 links could not be tested."])
 
     def test_a_test_that_cannot_start_says_why_next_to_its_button(self):
@@ -338,10 +367,12 @@ class PoolTab(unittest.TestCase):
             "  return {ok: a[0] === 200, status: a[0], json: async () => a[1]}; };\n"
             "for (let i = 0; i < 6; i++) { const button = {nextElementSibling: {textContent: 'old'}};\n"
             "  await startPoolCheck({pair: ['a', 'b']}, button); notes.push(button.nextElementSibling.textContent); }\n"
-            "els.notes = {innerHTML: notes}; els.sent = {innerHTML: sent[0]};")
+            "await startPoolCheck({}, {nextElementSibling: {}});\n"
+            "els.notes = {innerHTML: notes}; els.sent = {innerHTML: sent[0], count: sent.length};")
         self.assertEqual(els["notes"]["innerHTML"], ["A check is already running.", "A request is being served. Try again in a moment.",
                                                      "Could not start the test.", "Could not start the test.", "Nothing to test.", ""])
         self.assertEqual(els["sent"]["innerHTML"], ["pool/check", "POST", "application/json", '{"pair":["a","b"]}'])
+        self.assertEqual(els["sent"]["count"], 6)
         self.assertEqual(els["pool-check"]["textContent"], "Testing links: reading the PCs")
 
     def map_svg(self, p: dict, path: str = "chain") -> str:
@@ -460,7 +491,7 @@ class PoolTab(unittest.TestCase):
             "answer = 500; poolAskedAt = 0; await loadPoolState(); els.kept = {hidden: els['pool-pages'].hidden};\n"
             "answer = 404; poolAskedAt = 0; await loadPoolState();")
         bad = els["bad"]
-        self.assertEqual(bad["innerHTML"], '{"pcs": 5}')
+        self.assertEqual(bad["innerHTML"], '{"pcs":5,"check":null}')
         self.assertIn("Server 1", bad["pcs"])
         self.assertIn("Pool A", bad["maps"])
         self.assertEqual(bad["state"], pool_state())

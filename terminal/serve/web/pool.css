@@ -1,6 +1,7 @@
 .pool-pages { align-self: flex-start; max-width: 100%; overflow-x: auto; }
 .pool-page { display: contents; }
 .pool-btn-sm { height: 28px; padding: 0 10px; border-radius: 9px; font-size: var(--st-fs-xs); }
+.pool-btn-sm[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
 .pool-check-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--st-s-2); }
 .pool-check-note:not(:empty) { display: block; margin-top: 4px; color: var(--st-warn-text); }
 .pool-check-head .pool-check-note:not(:empty) { margin-top: 0; }
