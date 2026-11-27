@@ -1,6 +1,6 @@
 """The Pool tab (read-only): the pool's PCs in layer order from GET /metrics?workers=1's "stages", the layer map sized
 from the real layer total, the average decode window's split, and a one-PC pool when there is no remote stage.
-Runs app.js's own functions under node with stand-ins for the page.
+Runs pool.js (and the app.js helpers it shares) under node with stand-ins for the page.
 
     python -m pytest serve/test_web_pool.py
 """
@@ -44,19 +44,23 @@ def two_pc(**kw) -> dict:
 
 @unittest.skipUnless(NODE, "node is needed to run the page's own code")
 class PoolTab(unittest.TestCase):
-    def render(self, m: dict) -> dict:
+    def run_page(self, calls: str) -> dict:
         app = (WEB / "app.js").read_text(encoding="utf-8")
         code = ("const els = {}; const $ = (id) => (els[id] ||= {id, textContent: '', innerHTML: '', hidden: false});\n"
                 "const fmt = (n, d = 0) => (n == null ? '–' : Number(n).toFixed(d));\n"
                 + block(app, "const esc = ", "\n") + "\n"
                 + block(app, "const gb = ", "\n") + "\n"
                 + block(app, "const WK_STATE", "// #596")
-                + f"renderPool({json.dumps(m)}); console.log(JSON.stringify(els));\n")
+                + (WEB / "pool.js").read_text(encoding="utf-8") + "\n"
+                + calls + "\nconsole.log(JSON.stringify(els));\n")
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "pool.js"
             path.write_text(code, encoding="utf-8")
             out = subprocess.run([NODE, str(path)], capture_output=True, text=True, encoding="utf-8", timeout=60, check=True)
         return json.loads(out.stdout)
+
+    def render(self, m: dict) -> dict:
+        return self.run_page(f"renderPool({json.dumps(m)});")
 
     def test_two_pcs(self):
         els = self.render(metrics(two_pc()))
