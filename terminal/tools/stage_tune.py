@@ -821,7 +821,10 @@ def plan(cluster: dict, out: Path, facts_only: bool) -> None:
     nodes_facts = [{"name": name, **pc_facts(name, info, spec, keep["main" if spec is main else "node"]), **kv,
                     **given.get("node_facts", {}), **links.get(name, {}), **spec.get("facts", {})}
                    for name, info, spec in pcs]
-    out.write_text(facts_text(model, nodes_facts, {}, {}), encoding="utf-8")
+    try:
+        out.write_text(facts_text(model, nodes_facts, {}, {}), encoding="utf-8")
+    except ValueError as e:
+        sys.exit(f"stage_tune: {e}")
     say(f"facts: {out}")
     if facts_only:
         return

@@ -99,6 +99,12 @@ def pc_facts(name: str, info: dict, spec: dict, keep: str | None = None) -> dict
     return f
 
 
+def facts_name(name: str) -> str:
+    """A PC's name as the planner's facts write it: a name there is letters, digits, ".", "_" and "-" only, so every
+    other character becomes "_"."""
+    return re.sub(r"[^A-Za-z0-9._-]", "_", name)
+
+
 def link_facts(hops: list[dict]) -> dict[str, dict]:
     """Each PC's link facts from the measured hops: its upload and download in Mbit/s, the best it reached toward a
     neighbour (the planner prices a crossing at the slower of the sender's upload and the receiver's download), and
@@ -112,7 +118,7 @@ def link_facts(hops: list[dict]) -> dict[str, dict]:
         for pc, key, mb_s in ((h["from"], "up_mbit", h["up_mb_s"]), (h["to"], "down_mbit", h["up_mb_s"]),
                               (h["to"], "up_mbit", h["down_mb_s"]), (h["from"], "down_mbit", h["down_mb_s"])):
             f[pc][key] = max(f[pc].get(key, 0), round(mb_s * 8))
-        f[h["from"]]["delay"] = f"{h['to']}:{statistics.median(h['rtt_ms']) / 2:.2f}"
+        f[h["from"]]["delay"] = f"{facts_name(h['to'])}:{statistics.median(h['rtt_ms']) / 2:.2f}"
     return f
 
 
@@ -140,7 +146,8 @@ def facts_text(model: dict, pcs: list[dict], links: dict[str, dict], counts: dic
     """The FACTS text: `model`'s facts as key=value lines in their order (its "calib" as the calib line after them),
     then the counts of a workload (window_tokens and window_rows; rows that are not whole go in as one row of
     row_bytes times the rows, as the planner's tests give them), ring=1 for a "ring" `path`, split_uplink=1 when
-    asked, and one node line per PC of `pcs` in chain order, each PC's facts followed by its `links` facts."""
+    asked, and one node line per PC of `pcs` in chain order, each PC's facts followed by its `links` facts.  Names go
+    in through facts_name; raises ValueError when a PC would get none or two PCs the same one."""
     f = {k: v for k, v in model.items() if k != "calib"}
     if counts:
         rows = counts["window_rows"]
@@ -152,12 +159,18 @@ def facts_text(model: dict, pcs: list[dict], links: dict[str, dict], counts: dic
         f["ring"] = 1
     if split_uplink:
         f["split_uplink"] = 1
+    names = [facts_name(pc["name"]) for pc in pcs]
+    twice = sorted({n for n in names if names.count(n) > 1})
+    if "" in names:
+        raise ValueError("a PC has no name for the planner's facts: give it one")
+    if twice:
+        raise ValueError(f"two PCs would both be named {', '.join(twice)} in the planner's facts: rename one")
     lines = [f"{k}={v}" for k, v in f.items()]
     if "calib" in model:
         lines.append("calib " + model["calib"])
     for pc in pcs:
         node = {k: v for k, v in {**pc, **links.get(pc["name"], {})}.items() if k != "name"}
-        lines.append(f"node={pc['name']} " + " ".join(f"{k}={v}" for k, v in node.items()))
+        lines.append(f"node={facts_name(pc['name'])} " + " ".join(f"{k}={v}" for k, v in node.items()))
     return "\n".join(lines) + "\n"
 
 
