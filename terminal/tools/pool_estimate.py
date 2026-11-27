@@ -1,18 +1,51 @@
 """The facts for the split planner (`strata --plan-split`, engine/src/net/stage_split.cpp) and the call that asks it.
 
-`stage_tune.py plan` gathers the facts from a cluster.json and its agents and asks the planner with these.  The
-planner is the one copy of the math: nothing here prices a window or a prompt itself.
+`stage_tune.py plan` gathers the facts from a cluster.json and its agents and asks the planner with these, and
+estimate() and verdicts() turn the pool check's results (check.json, tools/pool_check.py) into an estimate and a
+verdict per PC (design 5.5 and 5.11).  The planner is the one copy of the math: nothing here prices a window or a
+prompt itself.
+
+REFERENCE_COUNTS are the tokens and rows per decode window counted on the relay night of 2026-11-24 (setting c, bf16
+rows and chunks of 736, on the LAN), used before a pool has served a request.  REQUESTS are the prompts of the three
+reference requests: a chat turn with its conversation cached, and the bench's "4K" and "30K" prompts at their real
+sizes.  RELAYED_DECODE and RELAYED_PROMPT are how far the measured relay rows ran from the planner (design 5.11).
 """
 from __future__ import annotations
 
 import collections
+import json
 import os
 import re
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
+
+import pool_check
+
+REFERENCE_COUNTS = {"prose": {"window_tokens": 1.846, "window_rows": 2.319},
+                    "code": {"window_tokens": 3.750, "window_rows": 4.779}}
+REQUESTS = {"chat": 50, "4k": 3804, "30k": 30137}
+ANSWER_TOKENS = 300
+RUNS = (("prose", REQUESTS["chat"]), ("prose", REQUESTS["4k"]), ("prose", REQUESTS["30k"]), ("code", REQUESTS["4k"]))
+RELAYED_DECODE = 1.50
+RELAYED_PROMPT = (0.95, 1.35)
+FIGURES = ("prose_tok_s", "code_tok_s", "first_token_s", "prompt_4k_s", "prompt_30k_s")
+PURPOSES = {"balanced": [(p, t) for t in ("prose_tok_s", "code_tok_s")
+                         for p in ("first_token_s", "prompt_4k_s", "prompt_30k_s")],
+            "chat": [("first_token_s", "prose_tok_s")],
+            "code": [(p, "code_tok_s") for p in ("first_token_s", "prompt_4k_s", "prompt_30k_s")],
+            "long prompts": [(p, t) for t in ("prose_tok_s", "code_tok_s") for p in ("prompt_4k_s", "prompt_30k_s")]}
+MARGIN = 1.10
+PLANNER_TIMEOUT_S = 60
+FAILED = "the planner failed"
+BAD_CUTS = "cuts do not match the PCs"
+TWICE = "a PC is in the layout twice"
+SLOW_LINK = "the planner cannot price a slow link between two fast ones yet"
+NOT_FIT = ("needs test", FAILED, BAD_CUTS, TWICE, SLOW_LINK)
+NODE_KEYS = ("vram_room", "ram_room", "kv_host_layer", "pf_layer_ms", "pf_layer_chunk_ms")
 
 
 def say(msg: str) -> None:
@@ -174,6 +207,228 @@ def facts_text(model: dict, pcs: list[dict], links: dict[str, dict], counts: dic
     return "\n".join(lines) + "\n"
 
 
-def plan_split(exe: str, path) -> subprocess.CompletedProcess:
+def plan_split(exe: str, path, timeout: float | None = None) -> subprocess.CompletedProcess:
     """`exe --plan-split PATH`: the planner's answer line on stdout, why the facts are bad on stderr."""
-    return subprocess.run([exe, "--plan-split", str(path)], capture_output=True, text=True)
+    return subprocess.run([exe, "--plan-split", str(path)], capture_output=True, text=True, timeout=timeout)
+
+
+def run_planner(exe: str, facts: str) -> dict:
+    """The planner's answer for the FACTS text `facts` (ok false with its why when nothing fits).  Raises ValueError,
+    with a short text that names no path, when the planner does not start, takes more than PLANNER_TIMEOUT_S, or
+    gives no answer (bad facts, exit 2)."""
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d, "facts.txt")
+        path.write_text(facts, encoding="utf-8")
+        try:
+            r = plan_split(exe, path, PLANNER_TIMEOUT_S)
+        except (OSError, subprocess.TimeoutExpired):
+            raise ValueError("the planner did not start or did not finish") from None
+    try:
+        answer = json.loads(r.stdout)
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict):
+        raise ValueError(f"the planner gave no answer (exit {r.returncode})")
+    return answer
+
+
+def counts(timings: dict) -> dict | None:
+    """A request's tokens and rows per decode window from the server's `timings` (predicted_n, draft_n,
+    draft_n_accepted), as design 5.5 counts them; None when they are not there."""
+    n, drafts, kept = (timings.get(k) for k in ("predicted_n", "draft_n", "draft_n_accepted"))
+    if not n or drafts is None or kept is None or n <= kept:
+        return None
+    return {"window_tokens": n / (n - kept), "window_rows": 1 + drafts / (n - kept)}
+
+
+def link_hop(entry: dict, frm: str, to: str) -> tuple[dict | None, bool]:
+    """A check.json link as a hop for link_facts from `frm` to `to`: the largest size with a number, a direction
+    that has none taken from the other, the median round trip.  None when the link has no usable number; True when
+    a direction was taken from the other."""
+    sizes = sorted((entry.get("mbit") or {}).items(), key=lambda kv: int(kv[0]), reverse=True)
+    pair = next((p for _, p in sizes if p and any(p)), None)
+    median = (entry.get("rtt_ms") or {}).get("median")
+    if pair is None or median is None:
+        return None, False
+    there, back = pair if entry["a"] == frm else pair[::-1]
+    there, back = there or back, back or there
+    if there <= 0 or back <= 0:
+        return None, False
+    return {"from": frm, "to": to, "up_mb_s": there / 8, "down_mb_s": back / 8, "rtt_ms": [median]}, None in pair
+
+
+def needs_test(untested: list[str], band: str, why: str = "needs test") -> dict:
+    """An estimate that cannot be made, saying why."""
+    return {"ok": False, "why": why, **{k: None for k in FIGURES}, "band": band, "working": [],
+            "untested": untested}
+
+
+def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict, now: int,
+             current: dict | None = None) -> dict:
+    """The estimate for exactly `layout` ({"pcs": chain order, "cuts": one fewer than the PCs, rising, "path"}), from
+    check.json `results`, the model's facts and what runs measured.  The planner never picks the members, their
+    order or the cuts here: every run of a pool gives it the cuts.
+
+    `measured` is {"counts": {"prose": {...}, "code": {...}}, "pcs": {ID: {"layer_ms": {"prose": MS, "code": MS},
+    "pf_layer_ms", "pf_layer_chunk_ms", and optionally "vram_room", "ram_room", "kv_host_layer"}}} in the planner's
+    units.  Without counts it uses REFERENCE_COUNTS.  Without rooms a PC gets its total VRAM and RAM from check.json,
+    so a model that does not fit can look as if it does and `needed` can then be missed; a ram_room of 0 means no
+    limit to the planner.  `ok` is false, with `why`: "needs test" for a PC with no measured GPU time or no RAM
+    figure, or a link with no measured number; BAD_CUTS; TWICE for a PC listed twice in the layout; SLOW_LINK for a
+    chain whose slow link sits between two fast ones (FACTS hold one rate per PC); FAILED when the planner gives no
+    answer; or the planner's own reason why the layout does not fit.  The band is "lan" when every link is, "relayed"
+    when any link is, else "direct" (a link of unknown kind included, and listed in `untested`), and "solo" for one
+    PC.  `now` and `current` ({ID or "A-B": what pool_check.stale compares with}) decide what is listed in
+    `untested`; nothing here reads a clock.
+
+    The model's expert profile, calib and at are left out: a measured GPU time already holds its misses, and the
+    cuts are the layout's.  The figures are the requests of REQUESTS, prose and code apart, each a [low, high] range:
+    decode up to RELAYED_DECODE and prompts within RELAYED_PROMPT times the planner's figure on a relayed link, and
+    for three or more PCs with a link that is not "lan", prompts from the lower to the higher of the planner with
+    split_uplink 0 and 1."""
+    current = current or {}
+    pcs, gpu_time, cuts = layout["pcs"], measured.get("pcs") or {}, list(layout.get("cuts") or [])
+    infos = {p: (results["pcs"].get(p) or {}).get("info") or {} for p in pcs}
+    missing = [p for p in pcs if not {"prose", "code"} <= set(gpu_time.get(p, {}).get("layer_ms") or {})
+               or "pf_layer_ms" not in gpu_time.get(p, {})
+               or ("ram_room" not in gpu_time.get(p, {}) and not infos[p].get("ram_mib"))]
+    untested = [p for p in pcs if p in missing or pool_check.stale(results["pcs"].get(p), now, current.get(p))]
+    hops, kinds, links_untested = [], [], []
+    pairs = list(zip(pcs, pcs[1:])) + ([(pcs[-1], pcs[0])] if layout.get("path") == "ring" and len(pcs) > 2 else [])
+    for frm, to in pairs:
+        entry = next((e for e in reversed(results["links"]) if {e["a"], e["b"]} == {frm, to}), None)
+        key = f"{entry['a']}-{entry['b']}" if entry else f"{frm}-{to}"
+        hop, one_way = link_hop(entry, frm, to) if entry and "error" not in entry else (None, False)
+        if hop is None or one_way or entry.get("kind") is None or pool_check.stale(entry, now, current.get(key)):
+            links_untested.append(key)
+        hops.append(hop)
+        kinds.append((entry or {}).get("kind"))
+    untested += links_untested
+    band = "solo" if not pairs else "lan" if all(k == "lan" for k in kinds) else \
+        "relayed" if "relayed" in kinds else "direct"
+    if (len(cuts) != len(pcs) - 1 or not all(type(c) is int for c in cuts) or cuts != sorted(set(cuts))
+            or not all(0 < c < model.get("layers", 0) for c in cuts) or (cuts and cuts[0] < model.get("first_min", 2))):
+        return needs_test(untested, band, BAD_CUTS)
+    if len(set(pcs)) != len(pcs):
+        return needs_test(untested, band, TWICE)
+    if missing or None in hops:
+        return needs_test(untested, band)
+    links = link_facts(hops)
+    if any(min(links[h["from"]]["up_mbit"], links[h["to"]]["down_mbit"]) > round(h["up_mb_s"] * 8)
+           or min(links[h["to"]]["up_mbit"], links[h["from"]]["down_mbit"]) > round(h["down_mb_s"] * 8) for h in hops):
+        return needs_test(untested, band, SLOW_LINK)
+    base = {k: v for k, v in model.items() if k not in ("profile", "calib", "at")}
+    if cuts:
+        base["at"] = ",".join(map(str, cuts))
+    wanted = measured.get("counts") or {}
+
+    def nodes(work: str) -> list[dict]:
+        out = []
+        for p in pcs:
+            gpus = infos[p].get("gpus") or [{}]
+            room = {"vram_room": int((gpus[0].get("vram_mib") or 0) * 2**20),
+                    "ram_room": int((infos[p].get("ram_mib") or 0) * 2**20)}
+            given = {k: gpu_time[p][k] for k in NODE_KEYS if k in gpu_time[p]}
+            out.append({"name": p, **room, **given, "layer_ms": gpu_time[p]["layer_ms"][work]})
+        return out
+
+    splits = (0, 1) if len(pcs) >= 3 and band != "lan" else (0,)
+    answers = {}
+    for split in splits:
+        for work, tokens in RUNS:
+            facts = {**base, "prompt_tokens": tokens, "answer_tokens": ANSWER_TOKENS}
+            text = facts_text(facts, nodes(work), links, wanted.get(work) or REFERENCE_COUNTS[work],
+                              layout.get("path", "chain"), split)
+            try:
+                a = run_planner(exe, text)
+            except ValueError:
+                return needs_test(untested, band, FAILED)
+            if not a.get("ok"):
+                return needs_test(untested, band, a.get("why") or FAILED)
+            answers[work, tokens, split] = a
+    faster = RELAYED_DECODE if band == "relayed" else 1.0
+    low, high = RELAYED_PROMPT if band == "relayed" else (1.0, 1.0)
+
+    def prompt_s(tokens: int) -> list[float]:
+        s = [answers["prose", tokens, split]["prompt_ms"] / 1000 for split in splits]
+        return [round(min(s) * low, 2), round(max(s) * high, 2)]
+
+    def tok_s(work: str) -> list[float]:
+        t = answers[work, REQUESTS["4k"], 0]["decode_tok_s"]
+        return [round(t, 2), round(t * faster, 2)]
+
+    chat = answers["prose", REQUESTS["chat"], 0]
+    n = chat["inputs"]["window_tokens"]
+    gpu = [{"part": "gpu", "pc": x["name"], "ms": round(x["ms"] / n, 2), "source": "measured"} for x in chat["nodes"]]
+    network = (chat["window_ms"] - sum(x["ms"] for x in chat["nodes"])) / n
+    tested = bool(pairs) and not links_untested
+    return {"ok": True, "why": None, "prose_tok_s": tok_s("prose"), "code_tok_s": tok_s("code"),
+            "first_token_s": prompt_s(REQUESTS["chat"]), "prompt_4k_s": prompt_s(REQUESTS["4k"]),
+            "prompt_30k_s": prompt_s(REQUESTS["30k"]), "band": band,
+            "working": gpu + [{"part": "network", "pc": None, "ms": round(network, 2),
+                               "source": "measured" if tested else "assumed"},
+                              {"part": "drive", "pc": None, "ms": 0.0, "source": "assumed"}],
+            "untested": untested}
+
+
+def scores(est: dict, purpose: str) -> tuple[float, float, float]:
+    """An estimate's score for `purpose`: the geometric mean of its request times (prompt + ANSWER_TOKENS at its
+    tok/s) over the purpose's requests, on the planner's figure (the slower where it gave two), then at the fast and
+    at the slow end of its ranges."""
+    slower = RELAYED_PROMPT[1] if est["band"] == "relayed" else 1.0
+
+    def score(prompt, tok) -> float:
+        return statistics.geometric_mean([prompt(est[p]) + ANSWER_TOKENS / tok(est[t]) for p, t in PURPOSES[purpose]])
+
+    return (score(lambda r: r[1] / slower, lambda r: r[0]), score(lambda r: r[0], lambda r: r[1]),
+            score(lambda r: r[1], lambda r: r[0]))
+
+
+def ranked(candidates: list[dict], purpose: str) -> list[dict]:
+    """The best of `candidates` (all estimated) for `purpose` and those tied with it, whose score ranges overlap
+    its or whose scores are within MARGIN of its: the measured ones first, then those with fewer PCs, then by
+    score."""
+    s = [scores(c["estimate"], purpose) for c in candidates]
+    top = min(range(len(candidates)), key=lambda i: s[i][0])
+    tied = [i for i in range(len(candidates))
+            if (s[i][1] <= s[top][2] and s[top][1] <= s[i][2]) or s[i][0] <= s[top][0] * MARGIN]
+    tied.sort(key=lambda i: (not candidates[i].get("measured"), len(candidates[i]["pcs"]), s[i][0]))
+    return [candidates[i] for i in tied]
+
+
+def unfit(candidate: dict) -> bool:
+    """True when the planner said the candidate's layout does not fit, not that something is missing or failed."""
+    return not candidate["estimate"]["ok"] and candidate["estimate"]["why"] not in NOT_FIT
+
+
+def verdicts(estimates: list[dict], purpose: str = "balanced") -> dict:
+    """The member check (design 5.11) over `estimates`, every candidate as {"pcs": [ID, ...], "measured": bool,
+    "estimate": estimate()}: each PC alone and every layout.
+
+    Per member, on `purpose` (a key of PURPOSES): "needed" when no candidate without it fits (the planner said so,
+    not a missing test), "helps" when the best candidate with it scores more than 10% faster than the best without
+    it, "slows it" when more than 10% slower, "no gain" between and when no candidate with it fits, and "needs test"
+    when a side has no estimate for any other reason.
+    For the pool, the winner of each of chat, code and long prompts: "pool" when a pool wins all three, "solo" when
+    it wins none, else "mixed", with "pool_for" naming those it wins.  "best" is the best candidate's PCs for
+    `purpose` and "tied" every candidate tied with it, best first (empty when none is)."""
+    ok = [c for c in estimates if c["estimate"]["ok"]]
+    members = {}
+    for m in dict.fromkeys(p for c in estimates for p in c["pcs"]):
+        holding = [c for c in estimates if m in c["pcs"]]
+        without = [c for c in estimates if m not in c["pcs"]]
+        best_with = min((scores(c["estimate"], purpose)[0] for c in ok if m in c["pcs"]), default=None)
+        best_without = min((scores(c["estimate"], purpose)[0] for c in ok if m not in c["pcs"]), default=None)
+        if best_with is None:
+            members[m] = "no gain" if all(map(unfit, holding)) else "needs test"
+        elif best_without is None:
+            members[m] = "needed" if without and all(map(unfit, without)) else "needs test"
+        else:
+            members[m] = "helps" if best_without > best_with * MARGIN else \
+                "slows it" if best_with > best_without * MARGIN else "no gain"
+    if not ok:
+        return {"members": members, "pool": None, "pool_for": [], "best": None, "tied": []}
+    pool_for = [p for p in ("chat", "code", "long prompts") if len(ranked(ok, p)[0]["pcs"]) > 1]
+    order = ranked(ok, purpose)
+    return {"members": members, "pool": "pool" if len(pool_for) == 3 else "mixed" if pool_for else "solo",
+            "pool_for": pool_for, "best": order[0]["pcs"], "tied": [c["pcs"] for c in order] if len(order) > 1 else []}
