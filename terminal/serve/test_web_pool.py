@@ -144,7 +144,7 @@ class PoolTab(unittest.TestCase):
         self.assertFalse(els["pool-map"]["hidden"])
         self.assertEqual((cells.count("<span"), cells.count('data-node="0"'), cells.count('data-node="1"')), (48, 26, 22))
         self.assertIn("Main PC · layers 0–25 · 54.2%", els["pool-legend"]["innerHTML"])
-        self.assertIn("The other PC · layers 26–47 · 45.8%", els["pool-legend"]["innerHTML"])
+        self.assertIn("Worker PC · layers 26–47 · 45.8%", els["pool-legend"]["innerHTML"])
         self.assertEqual(els["pool-sum"]["textContent"], "2 PCs · 48 layers")
         body = els["pool-body"]["innerHTML"]
         for text in ("overseer + head", "stage", ">v0.2.20<", "18.0 / 24 GB", "9.0 / 10 GB",
@@ -159,7 +159,7 @@ class PoolTab(unittest.TestCase):
         s["local_layers"] = [0, 19]
         s["workers"].append(worker(address="192.0.2.11:7841", host="worker-c", layers=[40, 63]))
         els = self.render(metrics(s))
-        self.assertIn("The other PC · layers 40–63 · 37.5%", els["pool-legend"]["innerHTML"])
+        self.assertIn("Worker PC · layers 40–63 · 37.5%", els["pool-legend"]["innerHTML"])
         self.assertIn("Main PC · layers 0–19 · 31.3%", els["pool-legend"]["innerHTML"])
         self.assertEqual(els["pool-map"]["innerHTML"].count("<span"), 64)
         self.assertIn("The other PCs", els["pool-split-legend"]["innerHTML"])
@@ -178,7 +178,7 @@ class PoolTab(unittest.TestCase):
         els = self.run_page(f"renderPoolState({json.dumps(pool_state())}); renderPool({json.dumps(m)});")
         self.assertIn("Server 2 · layers 26–47 · 45.8%", els["pool-legend"]["innerHTML"])
         self.assertIn(">Server 2<", els["pool-body"]["innerHTML"])
-        self.assertIn("No node agent answered on Server 2. The Monitor tab's Workers card says why.",
+        self.assertIn("No node agent answered on Server 2. See the Monitor tab's Workers card for why.",
                       els["pool-note"]["textContent"])
         for bad in ("worker.example", "7841"):
             self.assertNotIn(bad, json.dumps(els))
@@ -192,8 +192,8 @@ class PoolTab(unittest.TestCase):
         s["workers"].append(worker(address="worker-c.example:7841", layers=[36, 47]))
         els = self.run_page(f"renderPoolState({json.dumps(p)}); renderPool({json.dumps(metrics(s))});")
         html = els["pool-legend"]["innerHTML"] + els["pool-body"]["innerHTML"]
-        self.assertIn("The other PC · layers 20–35", html)
-        self.assertIn("The other PC · layers 36–47", html)
+        self.assertIn("Worker PC · layers 20–35", html)
+        self.assertIn("Worker PC · layers 36–47", html)
         self.assertNotIn("PC 3", html)
 
     def test_link_kind(self):
@@ -277,7 +277,7 @@ class PoolTab(unittest.TestCase):
 
     def test_no_pool_data_keeps_todays_tab(self):
         els = self.run_page(f"renderPool({json.dumps(metrics(two_pc()))}); renderPoolState(null);")
-        self.assertIn("The other PC", els["pool-body"]["innerHTML"])
+        self.assertIn("Worker PC", els["pool-body"]["innerHTML"])
         self.assertFalse(els["pool-none"]["hidden"])
         self.assertTrue(els["pool-pages"]["hidden"])
         self.assertFalse(els["pool-page-overview"]["hidden"])
@@ -563,7 +563,7 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(card.count('<span class="muted">No estimate</span>'), 5)
         self.assertNotIn("Needs test", card)
         self.assertIn("No estimate: cuts do not match the PCs", card)
-        waiting = "No estimate yet. Keep this page open while the pool serves requests: it measures them."
+        waiting = "No estimate yet. Keep this page open while the pool serves requests, so they get measured."
         for est, seen, line in ((estimate(ok=False, why="needs test", **{k: None for k in SEEN}), None, waiting),
                                 (None, {k: None for k in SEEN}, waiting),
                                 (unfit, None, "No estimate: cuts do not match the PCs")):
@@ -579,7 +579,7 @@ class PoolTab(unittest.TestCase):
         p = pool_state()
         p["pools"][0].update(pcs=[S1, PC3], estimate=waiting, measured={**SEEN, "code_tok_s": None})
         card = self.render_state(p)["pool-maps"]["innerHTML"].split(">Standby<")[0]
-        self.assertIn("No estimate yet. Test this pool's links first, on PCs and links.", card)
+        self.assertIn("No estimate yet. Test this pool's links first, on the PCs and links page.", card)
         self.assertNotIn("Keep this page open", card)
         self.assertIn("No estimate yet. Keep this page open", self.figures(waiting, None))
         p["pools"][0].update(pcs=[S1, S2, PC3], cuts=[20, 36])
@@ -590,7 +590,7 @@ class PoolTab(unittest.TestCase):
         card = self.figures(estimate(assumed=["long prompts", "<b>new word"]), SEEN)
         items = card.split('<ul class="pool-list">')[1].split("</ul>")[0]
         self.assertEqual(items.count("<li>"), 2)
-        self.assertIn("No long prompt was measured, so the 30K prompt may read about 9% low.", items)
+        self.assertIn("Prompts past 15K tokens were not measured, so the 30K prompt may read about 9% low.", items)
         self.assertIn("<li>&lt;b&gt;new word</li>", items)
         self.assertNotIn("<b>", card)
         card = self.figures(estimate(ok=False, why="<i>slow", **{k: None for k in SEEN}), None)
@@ -673,9 +673,9 @@ class PoolTab(unittest.TestCase):
                      "<td>GPU work</td><td>PC A</td>", "Assumed, same GPU as Server 2", "<b>26.5</b>",
                      "A made-up PC's GPU time is taken from a measured PC with the same GPU.",
                      "A typed-in link stands in for a tested one.", "<li>&lt;b&gt;odd</li>",
-                     "Not tested yet: PC A, Server 1 and PC A, three or more PCs.",
+                     "Not tested yet: PC A · Server 1 and PC A · three or more PCs.",
                      "<td>Server 1 alone</td><td colspan=\"2\">No estimate: Server 1&#39;s RAM cannot hold the experts (56.7 GiB free)</td>",
-                     "<td>PC A alone</td><td colspan=\"2\">No estimate: it rests on something not measured yet.</td>"):
+                     "<td>PC A alone</td><td colspan=\"2\">No estimate: something it needs has not been measured yet.</td>"):
             self.assertIn(text, html)
         self.assertIn("38.8 to 53.5 tok/s", row(html, "Pooled"))
         self.assertEqual(html.split("pool-outs")[1].split("</div></div>")[0].count("Estimated"), 5)
@@ -714,7 +714,7 @@ class PoolTab(unittest.TestCase):
             "els.kept = {innerHTML: [form === $('pool-est-form').innerHTML, w === poolWhat, $('pool-est-go').disabled, $('pool-est-go').textContent]};\n"
             "await askWhatIf(); els.lines = {innerHTML: lines}; els.sent = {innerHTML: sent[0]};")
         self.assertEqual(els["lines"]["innerHTML"], ["The pool is serving a request. Try again when it is idle.",
-                                                     "Another estimate is being worked out. Try again in a moment.",
+                                                     "Another estimate is running. Try again in a moment.",
                                                      "The server refused the form: send &lt;rows&gt;",
                                                      "No pool data: the server has no pool to estimate for.",
                                                      "The server could not work out an estimate (status 500).",

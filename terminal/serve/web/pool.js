@@ -83,19 +83,19 @@ function renderPool(m) {
       <td>${linkToNext(pc)}${pc.kind ? linkKind(pc.kind) : ""}</td></tr>`).join("");
   const [hint, note] = s ? stageNotes(s, "workers' GPU and VRAM figures") : ["", ""];
   const silent = ws.map((w, i) => (s.agents && w.agent && w.agent.ok === false
-    ? `No node agent answered on ${pcs[i + 1].name}. The Monitor tab's Workers card says why.` : ""));
+    ? `No node agent answered on ${pcs[i + 1].name}. See the Monitor tab's Workers card for why.` : ""));
   $("pool-note").textContent = [hint, s && !s.agents ? note : "", ...silent].filter(Boolean).join(" ");
 }
 
 /**
  * Returns the GET pool name of the PC that runs stage i (0 is this PC) of the serving pool, out of n workers.
- * Stages get names only when the pool's approved PCs match them one to one, else each reads "The other PC".
+ * Stages get names only when the pool's approved PCs match them one to one, else each reads "Worker PC".
  */
 function stageName(i, n) {
   const pool = poolState && (poolState.pools || []).find((x) => x.applied);
   const ok = pool ? poolLinks(pool, poolState.pcs, "chain").ok : [];
   const id = ok.length === n + 1 && ok[i];
-  return id ? pcOf(poolState.pcs, id).name : "The other PC";
+  return id ? pcOf(poolState.pcs, id).name : "Worker PC";
 }
 
 const MIB = 1048576;
@@ -109,16 +109,16 @@ const POOL_FIGURES = [["prose_tok_s", "Prose", "tok/s", 1], ["code_tok_s", "Code
                       ["first_token_s", "First token", "s", 2], ["prompt_4k_s", "4K prompt", "s", 1],
                       ["prompt_30k_s", "30K prompt", "s", 1]];
 const ASSUMED = {"prose counts":
-                   "Prose uses reference token counts: the pool has served fewer than 200 windows of prose.",
-                 "code counts": "Code uses reference token counts: the pool has served fewer than 200 windows of code.",
-                 rows: "The rows per window lie outside what the PCs were measured over.",
+                   "Prose uses reference counts: the pool has served fewer than 200 windows of prose.",
+                 "code counts": "Code uses reference counts: the pool has served fewer than 200 windows of code.",
+                 rows: "The rows per window are outside the range the PCs were measured at.",
                  cut: "A PC holds a different number of layers than it was measured with.",
                  "first token": "The first token is priced as a prompt chunk, not measured.",
-                 "long prompts": "No long prompt was measured, so the 30K prompt may read about 9% low.",
+                 "long prompts": "Prompts past 15K tokens were not measured, so the 30K prompt may read about 9% low.",
                  "same GPU": "A made-up PC's GPU time is taken from a measured PC with the same GPU.",
                  "typed link": "A typed-in link stands in for a tested one."};
-const POOL_NO_ESTIMATE = "No estimate yet. Keep this page open while the pool serves requests: it measures them.";
-const POOL_TEST_FIRST = "No estimate yet. Test this pool's links first, on PCs and links.";
+const POOL_NO_ESTIMATE = "No estimate yet. Keep this page open while the pool serves requests, so they get measured.";
+const POOL_TEST_FIRST = "No estimate yet. Test this pool's links first, on the PCs and links page.";
 const POOL_MAP_MAX = 8;
 const POOL_BUSY = {check_running: "A check is already running.", request_running: "A request is being served. Try again in a moment."};
 const POOL_CANT = "Could not start the test.";
@@ -127,10 +127,10 @@ const POOL_OVERSEER = [96, 32];
 const WHAT_MAX_PCS = 8;
 const WHAT_MAX_NEW = 7;
 const WHAT_BUSY = {request_running: "The pool is serving a request. Try again when it is idle.",
-                   estimate_running: "Another estimate is being worked out. Try again in a moment."};
+                   estimate_running: "Another estimate is running. Try again in a moment."};
 const WHAT_NO_POOL = "No pool data: the server has no pool to estimate for.";
 const WHAT_NO_ANSWER = "No answer from the server.";
-const WHAT_NEEDS_TEST = "No estimate: it rests on something not measured yet.";
+const WHAT_NEEDS_TEST = "No estimate: something it needs has not been measured yet.";
 const WHAT_PARTS = {gpu: "GPU work", network: "Network wait", drive: "Drive wait"};
 const poolPaths = new Map();
 let poolState = null, poolPage = "overview", poolAskedAt = 0, poolAsking = false, poolText, poolRunning = false, poolWatched = false;
@@ -748,7 +748,7 @@ function whatIfFormHtml(w, p) {
   const cuts = on.length < 2 ? `<p class="muted small wk-note">${on.length ? `${esc(on[0].name)} holds every layer.` : "Tick at least one PC."}</p>`
     : `<div class="pool-grid">${on.slice(1).map((pc, i) => `<label class="st-field">${esc(pc.name)} starts at layer
         <input class="st-input" type="number" min="1"${top} step="1" required data-cut="${i}" value="${esc(w.cuts[i])}"></label>`).join("")}</div>
-      <p class="muted small wk-note">Filled in with the serving layout's cuts when as many PCs serve, else split evenly. Each start must be larger than the one before.</p>`;
+      <p class="muted small wk-note">Filled in from the serving layout when it has as many PCs, else split evenly. Each start must be higher than the one before.</p>`;
   const pairs = on.flatMap((a, i) => on.slice(i + 1).map((b) => [a, b]));
   const links = pairs.map(([a, b]) => {
     const key = esc(`${a.id} ${b.id}`), l = whatIfLink(w, p, a, b);
@@ -760,16 +760,16 @@ function whatIfFormHtml(w, p) {
       <td data-source>${l.typed ? "Typed in" : "Last test"}</td></tr>`;
   });
   return `<div class="st-card wk-card"><span class="card-title">1. Model</span><span class="pool-cell-main">${modelText(pool ? pool.model : model.name, model) || "Unknown"}</span>
-      <p class="muted small wk-note">Every what-if is about the model the pool serves.</p></div>
+      <p class="muted small wk-note">Estimates are for the model the pool serves.</p></div>
     <div class="st-card wk-card"><div class="req-head"><span class="card-title">2. PCs</span>
       <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-add${w.pcs.filter((pc) => pc.made).length >= WHAT_MAX_NEW ? " disabled" : ""}>Add a made-up PC</button></div>
       ${pcs.join("")}
-      <p class="muted small wk-note">The ticked PCs make the layout in this order, the first is the head. At most ${WHAT_MAX_PCS} PCs, ${WHAT_MAX_NEW} of them made up.</p></div>
+      <p class="muted small wk-note">Ticked PCs run in this order, the first as the head. Up to ${WHAT_MAX_PCS} PCs, at most ${WHAT_MAX_NEW} of them made up.</p></div>
     <div class="st-card wk-card"><span class="card-title">3. Layers</span>${cuts}</div>
     ${pairs.length ? `<div class="st-card wk-card"><span class="card-title">4. Links</span>
       <div class="table-wrap"><table class="st-table pool-est-links"><thead><tr><th>Between</th><th class="num">Ping (ms)</th>
         <th class="num">Speed each way (Mbit/s)</th><th>Kind</th><th>Source</th></tr></thead><tbody>${links.join("")}</tbody></table></div>
-      <p class="muted small wk-note">Links between tested PCs are filled in from their last test. Speed each way reads the first PC to the second, then back.</p></div>` : ""}
+      <p class="muted small wk-note">Links between tested PCs are filled in from their last test. The two speeds are first PC to second, then second to first.</p></div>` : ""}
     <div><button class="st-btn st-btn--primary" type="submit" id="pool-est-go"${w.busy ? " disabled" : ""}>${w.busy ? "Estimating…" : "Estimate"}</button></div>`;
 }
 
@@ -924,7 +924,7 @@ function whatIfHtml(estimates, body, names, model) {
   const lines = [...ids.map((id, i) => [`${name(id)} alone`, estimates[i + 1]]), ["Pooled", layout]];
   return `<div class="st-card wk-card"><div class="req-head"><span class="card-title">Estimate</span><span class="muted small">${head}</span></div>
       ${figures}${assumedHtml(layout)}
-      ${untested.length ? `<p class="muted small wk-note">Not tested yet: ${untested.join(", ")}.</p>` : ""}</div>
+      ${untested.length ? `<p class="muted small wk-note">Not tested yet: ${untested.join(" · ")}.</p>` : ""}</div>
     ${steps.length ? `<div class="st-card wk-card"><span class="card-title">The working: one prose token</span>
       <div class="table-wrap"><table class="st-table pool-work"><thead><tr><th>Part</th><th>PC</th><th class="num">ms</th><th>From</th></tr></thead>
         <tbody>${steps.join("")}<tr><td><b>Total</b></td><td></td><td class="num"><b>${fmt(total, 1)}</b> ${badgeHtml("e")}</td><td></td></tr></tbody></table></div></div>` : ""}
