@@ -82,10 +82,12 @@ const LINK_KINDS = {lan: "Direct, LAN", direct: "Direct, internet", relayed: "Re
 const KIND_WORDS = {lan: "LAN", direct: "direct", relayed: "relayed"};
 const PC_WHY = {never: "Never tested", age: "Older than 7 days", hardware: "Hardware, driver or engine changed since the test"};
 const POOL_MAP_MAX = 8;
+const POOL_BUSY = {check_running: "A check is already running.", request_running: "A request is being served. Try again in a moment."};
+const POOL_CANT = "Could not start the test.";
 const POOL_BOX = [116, 44];
 const POOL_OVERSEER = [96, 32];
 const poolPaths = new Map();
-let poolState = null, poolPage = "overview", poolAskedAt = 0, poolAsking = false, poolText;
+let poolState = null, poolPage = "overview", poolAskedAt = 0, poolAsking = false, poolText, poolWatched = false;
 
 /**
  * Asks for GET pool at most every 5 s while the Pools tab is open, one request at a time. The pages are drawn again
@@ -103,6 +105,7 @@ async function loadPoolState() {
     if (text !== poolText) {
       poolText = text;
       renderPoolState(text === null ? null : JSON.parse(text));
+      showPoolCheck(poolState && poolState.check);
     }
   } catch (e) {
     console.error(e);
@@ -153,7 +156,56 @@ function renderPoolState(p) {
   $("pool-page-pcs").onclick = (e) => {
     const button = e.target.closest("[data-pc]");
     if (button) showPc(button.dataset.pc);
+    const test = e.target.closest("[data-check]");
+    if (test) startPoolCheck(JSON.parse(test.dataset.check), test);
   };
+}
+
+/** Returns a button that asks POST pool/check for the test body, followed by the place for its short answer. */
+function checkButtonHtml(text, body, label) {
+  return `<button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-check="${esc(JSON.stringify(body))}" aria-label="${esc(label)}">${text}</button><span class="pool-check-note small" role="status"></span>`;
+}
+
+/**
+ * Returns the line for a check: the round a running one is on, else how the last one ended, but only when this page saw
+ * it run: that it stopped, or that it finished and how many of its links could not be tested.
+ */
+function poolCheckText(c) {
+  if (!c) return "";
+  if (c.running) return c.rounds ? `Testing links: round ${Math.min(c.round + 1, c.rounds)} of ${c.rounds}` : "Testing links: reading the PCs";
+  if (!poolWatched) return "";
+  if (c.error) return "The test stopped.";
+  return c.failed ? `Test finished. ${c.failed} of ${c.pairs} links could not be tested.` : "Test finished.";
+}
+
+/** Shows how far a check is, and disables every test button while one runs. */
+function showPoolCheck(c) {
+  poolWatched ||= Boolean(c && c.running);
+  $("pool-check").textContent = poolCheckText(c);
+  for (const b of document.querySelectorAll("[data-check]")) b.disabled = Boolean(c && c.running);
+}
+
+/**
+ * Asks POST pool/check for one test. Once it runs, the polls show its rounds; otherwise the short line after the
+ * button says why not: a check already running, a request being served, nothing to test, or that it could not start.
+ */
+async function startPoolCheck(body, button) {
+  const note = button.nextElementSibling;
+  note.textContent = "";
+  try {
+    const r = await fetch("pool/check", {method: "POST", headers: headers(true), body: JSON.stringify(body), signal: AbortSignal.timeout(10000)});
+    const answer = await r.json().catch(() => ({}));
+    if (r.ok && answer.pairs) {
+      showPoolCheck({running: true, round: 0, rounds: 0, error: null});
+      poolAskedAt = 0;
+      loadPoolState();
+      return;
+    }
+    note.textContent = r.ok ? "Nothing to test." : (r.status === 409 && lookup(POOL_BUSY, (answer.error || {}).type)) || POOL_CANT;
+  } catch (e) {
+    console.error(e);
+    note.textContent = POOL_CANT;
+  }
 }
 
 /** Returns the badge that says how far a number can be trusted: measured, estimated or needs test. Any other key shows Needs test. */
@@ -260,7 +312,7 @@ function linkKindText(l) {
 
 /** Returns the lines shown for a link: its speeds, its kind or how the kind changed, and when it was tested. */
 function linkLines(l) {
-  if (!l || l.why === "never") return [badgeHtml("n"), "Never tested"];
+  if (!l || l.why === "never") return [badgeHtml("n"), l && l.error ? `Test failed: ${esc(l.error)}` : "Never tested"];
   const speed = linkSpeedText(l);
   const [was, now] = [lookup(KIND_WORDS, l.kind), lookup(KIND_WORDS, l.kind_now)];
   const kind = l.why === "kind" && was && now ? `Was ${was}, now ${now}` : linkKindText(l);
@@ -268,10 +320,14 @@ function linkLines(l) {
           `${esc(clock(l.tested_at))} ${badgeHtml(l.state)}`.trim()].filter(Boolean);
 }
 
-/** Returns one cell of the links matrix: the result from the row's PC to the column's PC, or that it needs a test. */
-function linkCellHtml(l) {
+/**
+ * Returns one cell of the links matrix: the result from PC a to PC b, or that it needs a test, and a button that
+ * tests the pair when both PCs are approved.
+ */
+function linkCellHtml(l, a, b) {
   const cls = !l || l.why === "never" ? "pool-todo" : l.state === "n" ? "pool-stale" : "";
-  return `<td${cls ? ` class="${cls}"` : ""}>${linkLines(l).join("<br>")}</td>`;
+  const test = a.approved && b.approved ? checkButtonHtml("Test link", {pair: [a.id, b.id]}, `Test the link from ${a.name} to ${b.name}`) : "";
+  return `<td${cls ? ` class="${cls}"` : ""}>${[...linkLines(l), test].filter(Boolean).join("<br>")}</td>`;
 }
 
 /** Returns the matrix of links between every two PCs: the upper half holds the results, the lower half points to them. */
@@ -280,7 +336,7 @@ function matrixHtml(pcs, links) {
   const rows = pcs.map((pc, i) => `<tr><th>${esc(pc.name)}</th>${pcs.map((other, j) =>
     i === j ? `<td class="pool-self"></td>`
       : i > j ? `<td class="pool-mirror">Same as ${esc(other.name)} to ${esc(pc.name)}</td>`
-        : linkCellHtml(linkBetween(links, pc.id, other.id))).join("")}</tr>`).join("");
+        : linkCellHtml(linkBetween(links, pc.id, other.id), pc, other)).join("")}</tr>`).join("");
   return `${head}<tbody>${rows}</tbody>`;
 }
 
@@ -466,6 +522,7 @@ function showPc(id) {
   panel.innerHTML = `<div class="pool-panel__body"><div class="req-head"><span class="card-title" id="pc-panel-name">${esc(pc.name)}</span>
       <form method="dialog"><button class="st-btn st-btn--secondary pool-btn-sm">Close</button></form></div>
     <p class="muted">${placeText(p, id)}</p>
+    ${pc.approved ? `<div>${checkButtonHtml("Test system", {pcs: [id]}, `Test ${pc.name} and its links`)}</div>` : ""}
     <div class="pool-panel__part"><b>Hardware</b><dl class="pool-specs">${specsHtml(pc)}</dl></div>
     <div class="pool-panel__part"><b>Storage</b><dl class="pool-specs">${storage}</dl>
       <p class="muted small">A pool does not use the drive. It counts only when this PC runs a model alone and the model does not fit in its memory, which is usually slower.</p></div>
@@ -474,6 +531,9 @@ function showPc(id) {
     <div class="pool-panel__part"><b>Links to the other PCs</b><table class="st-table"><tbody>${links}</tbody></table></div></div>`;
   panel.onclick = (e) => {
     if (e.target === panel) panel.close();
+    const test = e.target.closest("[data-check]");
+    if (test) startPoolCheck(JSON.parse(test.dataset.check), test);
   };
   panel.showModal();
+  showPoolCheck(p.check);
 }
