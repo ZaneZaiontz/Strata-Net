@@ -429,11 +429,11 @@ def probed(exe: str, model: dict, layout: dict, results: dict, est: dict, rooms:
 
 
 def gaps(pcs: list[str], links: list[dict]) -> list[str]:
-    """The keys of the pairs of `pcs` that are not neighbours and whose newest link entry is missing or has no
-    number (estimate itself lists the neighbours')."""
+    """The keys of the pairs of two different PCs of `pcs` that are not neighbours and whose newest link entry is
+    missing or has no number (estimate itself lists the neighbours')."""
     out = []
     for i, a in enumerate(pcs):
-        for b in pcs[i + 2:]:
+        for b in (b for b in pcs[i + 2:] if b != a):
             e = next((e for e in reversed(links) if {e["a"], e["b"]} == {a, b}), None)
             if e is None or "error" in e or pool_estimate.link_hop(e, a, b)[0] is None:
                 out.append(f"{e['a']}-{e['b']}" if e else f"{a}-{b}")

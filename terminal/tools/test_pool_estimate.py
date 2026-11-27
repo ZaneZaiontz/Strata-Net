@@ -315,6 +315,8 @@ class EstimateTest(unittest.TestCase):
             self.assertEqual((e["ok"], e["why"]), (False, "cuts do not match the PCs"))
         e = self.estimate(link(S1, S2), link(S2, S1), pcs=(S1, S2, S1), cuts=(16, 32))
         self.assertEqual((e["ok"], e["why"]), (False, "a PC is in the layout twice"))
+        e = self.estimate(pcs=(S1, S1))
+        self.assertEqual((e["why"], e["untested"]), ("a PC is in the layout twice", [S1]))
         self.assertEqual(self.facts, [])
 
     def test_every_measured_pair_gets_a_link_line(self):
