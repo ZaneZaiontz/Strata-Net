@@ -381,6 +381,42 @@ static void test_request_objective() {
     CHECK(prompt.ok && prompt.order.size() == 1 && std::fabs(prompt.prompt_ms - 30000 * 48 * 10 / 1000.0) < 1e-6);
 }
 
+/// A three-PC chain over 20 Mbit/s, 15 ms links (layers 30, 9 and 9, bf16 rows, chunks of 736): the middle PC sends
+/// rows on to the last and back to the main at once.  Its two sends share one upload and its two receives one
+/// download, so the prompt is far slower than with a full upload each way (51.7 s for 4K tokens); half its upload
+/// each way is the high end.  Two PCs, decode and a chain without link facts stay as they were.
+static void test_prompt_shares_a_middle_upload() {
+    SplitModel m;
+    m.prompt_row_bytes = m.drafter_row_bytes = 20480;
+    m.prompt_chunk = 736;
+    NodeCap main_pc{"main", 0, 0, 0.5}, b{"b", 0, 0, 0.5}, c{"c", 0, 0, 0.5};
+    main_pc.pf_layer_ms = 300.0 / 30;
+    main_pc.pf_layer_chunk_ms = 415.0 / 30;
+    b.pf_layer_ms = c.pf_layer_ms = 11.73;
+    const std::vector<NodeCap> lan = {main_pc, b, c};
+    main_pc.delay_ms["b"] = b.delay_ms["c"] = 15;
+    for (NodeCap* n : {&main_pc, &b, &c}) n->up_mbit = n->down_mbit = 20;
+    auto plan = [&](const std::vector<NodeCap>& nodes, int64_t tokens, bool half) {
+        m.prompt_tokens = tokens;
+        m.split_uplink = half;
+        return evaluate_split(m, nodes, nodes.size() == 3 ? std::vector<int64_t>{30, 39} : std::vector<int64_t>{30});
+    };
+    const double low_4k = plan({main_pc, b, c}, 4000, false).prompt_ms / 1000.0;
+    const double low_30k = plan({main_pc, b, c}, 30000, false).prompt_ms / 1000.0;
+    const double high_4k = plan({main_pc, b, c}, 4000, true).prompt_ms / 1000.0;
+    const double high_30k = plan({main_pc, b, c}, 30000, true).prompt_ms / 1000.0;
+    std::printf("three PCs, 20 Mbit/s: 4K prompt %.2f to %.2f s, 30K prompt %.2f to %.2f s\n", low_4k, high_4k, low_30k,
+                high_30k);
+    CHECK(low_4k >= 72 && low_4k <= 78 && low_30k >= 498 && low_30k <= 517);
+    CHECK(std::fabs(high_4k / 90.5 - 1.0) <= 0.02 && std::fabs(high_30k / 516.5 - 1.0) <= 0.02);
+    CHECK(std::fabs(plan({main_pc, b}, 4000, false).prompt_ms - plan({main_pc, b}, 4000, true).prompt_ms) < 0.1);
+    const double decode = 1000.0 / (24.0 + 4.0 * (15 + 1.2 + 51216.0 / 2500.0));
+    CHECK(std::fabs(plan({main_pc, b, c}, 4000, false).decode_tok_s - decode) < 0.01 &&
+          std::fabs(plan({main_pc, b, c}, 4000, true).decode_tok_s - decode) < 0.01);
+    CHECK(std::fabs(plan(lan, 4000, false).prompt_ms - 3985.47) < 0.1 &&
+          std::fabs(plan(lan, 4000, true).prompt_ms - 3985.47) < 0.1);
+}
+
 int main() {
     test_parse_split();
     test_split();
@@ -393,6 +429,7 @@ int main() {
     test_slow_link_measurement();
     test_prompt_measurement();
     test_request_objective();
+    test_prompt_shares_a_middle_upload();
     if (failures) { std::fprintf(stderr, "%d check(s) failed\n", failures); return 1; }
     std::printf("stage_split_test: all checks passed\n");
     return 0;

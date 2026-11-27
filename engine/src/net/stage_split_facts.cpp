@@ -66,10 +66,11 @@ bool parse_split_facts(const std::string& text, SplitFacts& f, std::string& err)
     f = SplitFacts();
     SplitModel& m = f.model;
     m.n_layers = 0;
-    int64_t ring = 0, session_base = 0;
+    int64_t ring = 0, split_uplink = 0, session_base = 0;
     const std::map<std::string, int64_t*> model_ints = {
         {"layers", &m.n_layers},           {"first_min", &m.first_min},         {"kv_copies", &m.kv_copies},
         {"window_rows", &m.window_rows},   {"row_bytes", &m.row_bytes},         {"ring", &ring},
+        {"split_uplink", &split_uplink},
         {"prompt_row_bytes", &m.prompt_row_bytes}, {"prompt_chunk", &m.prompt_chunk},
         {"drafter_row_bytes", &m.drafter_row_bytes},
         {"drafter_rows", &m.drafter_rows}, {"prompt_tokens", &m.prompt_tokens}, {"answer_tokens", &m.answer_tokens},
@@ -167,11 +168,16 @@ bool parse_split_facts(const std::string& text, SplitFacts& f, std::string& err)
         err = m.first_min > m.n_layers ? "first_min is more than layers" : "ring must be 0 or 1";
         return false;
     }
+    if (split_uplink > 1) {
+        err = "split_uplink must be 0 or 1";
+        return false;
+    }
     if (!f.profile.empty() && f.n_expert < 1) {
         err = "a profile needs experts";
         return false;
     }
     m.ring = ring == 1;
+    m.split_uplink = split_uplink == 1;
     std::map<std::string, std::vector<int64_t>> per_layer;
     for (const char* need : {"slot_bytes", "layer_arena_bytes", "session_layer_bytes"})
         if (!layer_facts.count(need)) {
@@ -298,6 +304,7 @@ std::string split_plan_json(const SplitFacts& f, const SplitPlan& p) {
     whole("window_rows", m.window_rows);
     whole("row_bytes", m.row_bytes);
     whole("ring", m.ring ? 1 : 0);
+    whole("split_uplink", m.split_uplink ? 1 : 0);
     real("hop_overhead_ms", m.hop_overhead_ms);
     real("hop_ms", m.hop_ms);
     real("miss_ms", m.miss_ms);
