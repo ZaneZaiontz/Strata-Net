@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="web/tokens.css">
 <link rel="stylesheet" href="web/components.css">
 <link rel="stylesheet" href="web/app.css">
+<link rel="stylesheet" href="web/pool.css">
 <script>
   // the theme before the first paint: the saved choice, else the system's
   try {
@@ -28,7 +29,7 @@
     <button class="st-tab" role="tab" id="tab-btn-monitor" aria-controls="view-monitor" aria-selected="false" data-tab="monitor">
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-activity"/></svg><span data-i18n="tab.monitor">Monitor</span></button>
     <button class="st-tab" role="tab" id="tab-btn-pool" aria-controls="view-pool" aria-selected="false" data-tab="pool">
-      <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-layers"/></svg><span data-i18n="tab.pool">Pool</span></button>
+      <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-layers"/></svg><span data-i18n="tab.pool">Pools</span></button>
     <button class="st-tab" role="tab" id="tab-btn-experts" aria-controls="view-experts" aria-selected="false" data-tab="experts" hidden>
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-experts"/></svg><span>Experts</span></button>
     <button class="st-tab" role="tab" id="tab-btn-about" aria-controls="view-about" aria-selected="false" data-tab="about">
@@ -238,31 +239,69 @@
   </section>
 
   <section class="view view--pool" id="view-pool" role="tabpanel" aria-labelledby="tab-btn-pool" hidden>
-    <div class="monitor">
-      <div class="st-card wk-card">
-        <div class="req-head"><span class="card-title">Pool</span><span class="muted small" id="pool-sum"></span></div>
-        <p class="muted small wk-note" id="pool-speed"></p>
-        <div class="layer-map" id="pool-map" aria-hidden="true" hidden></div>
-        <div class="layer-legend" id="pool-legend"></div>
-      </div>
-
-      <div class="st-card wk-card" id="pool-split-card" hidden>
-        <div class="req-head"><span class="card-title">Average decode window</span>
-          <span class="muted small"><span id="pool-split-sum"></span>, mean of the last 64 windows</span></div>
-        <div class="pool-split" id="pool-split" aria-hidden="true"></div>
-        <div class="layer-legend" id="pool-split-legend"></div>
-      </div>
-
-      <div class="st-card wk-card">
-        <div class="req-head"><span class="card-title">PCs</span><span class="muted small">Read-only: the pool as this server sees it</span></div>
-        <div class="table-wrap" id="pool-wrap">
-          <table class="st-table">
-            <thead><tr><th>PC</th><th>Role</th><th>GPU · VRAM</th><th>Layers</th><th class="num">Share</th><th>State</th>
-              <th title="Mean round trip per decode window from this PC to the next one in the chain (its layers + the link)">Link to next</th></tr></thead>
-            <tbody id="pool-body"></tbody>
-          </table>
+    <div class="monitor" dir="ltr">
+      <nav class="st-tabs pool-pages" id="pool-pages" role="tablist" aria-label="Pool pages" hidden>
+        <button class="st-tab" role="tab" id="pool-btn-overview" aria-controls="pool-page-overview" aria-selected="true" data-tab="pool/overview">Overview</button>
+        <button class="st-tab" role="tab" id="pool-btn-pcs" aria-controls="pool-page-pcs" aria-selected="false" data-tab="pool/pcs">PCs and links</button>
+      </nav>
+      <p class="muted small" id="pool-none" hidden>No pool data yet.</p>
+      <div class="pool-page" id="pool-page-overview" role="tabpanel" aria-labelledby="pool-btn-overview">
+        <div class="st-card wk-card">
+          <div class="req-head"><span class="card-title">Pool</span><span class="muted small" id="pool-sum"></span></div>
+          <p class="muted small wk-note" id="pool-speed"></p>
+          <div class="layer-map" id="pool-map" aria-hidden="true" hidden></div>
+          <div class="layer-legend" id="pool-legend"></div>
         </div>
-        <p class="muted small wk-note" id="pool-note"></p>
+
+        <div class="st-card wk-card" id="pool-split-card" hidden>
+          <div class="req-head"><span class="card-title">Average decode window</span>
+            <span class="muted small"><span id="pool-split-sum"></span>, mean of the last 64 windows</span></div>
+          <div class="pool-split" id="pool-split" aria-hidden="true"></div>
+          <div class="layer-legend" id="pool-split-legend"></div>
+        </div>
+
+        <div class="st-card wk-card">
+          <div class="req-head"><span class="card-title">PCs</span><span class="muted small">Read-only: the pool as this server sees it</span></div>
+          <div class="table-wrap" id="pool-wrap">
+            <table class="st-table">
+              <thead><tr><th>PC</th><th>Role</th><th>GPU · VRAM</th><th>Layers</th><th class="num">Share</th><th>State</th>
+                <th title="Mean round trip per decode window from this PC to the next one in the chain (its layers + the link)">Link to next</th></tr></thead>
+              <tbody id="pool-body"></tbody>
+            </table>
+          </div>
+          <p class="muted small wk-note" id="pool-note"></p>
+        </div>
+      </div>
+
+      <div class="pool-page" id="pool-page-pcs" role="tabpanel" aria-labelledby="pool-btn-pcs" hidden>
+        <div class="st-card wk-card">
+          <span class="card-title">PCs</span>
+          <div class="table-wrap"><table class="st-table pool-pc-table" id="pool-pcs"></table></div>
+        </div>
+
+        <div class="st-card wk-card">
+          <div class="req-head"><span class="card-title">Links between PCs</span>
+            <span class="muted small">Ping · speed each way · direct or relayed · loss · when tested</span></div>
+          <div class="table-wrap"><table class="st-table pool-matrix" id="pool-links"></table></div>
+          <p class="muted small">Speed each way reads row PC to column PC, then back. Shaded cells have no current result.</p>
+        </div>
+
+        <div class="pool-cols2">
+          <div class="st-card wk-card">
+            <span class="card-title">When a result becomes Needs test</span>
+            <ul class="pool-list">
+              <li>It was never tested.</li>
+              <li>The PC's hardware, driver or engine version changed.</li>
+              <li>A link switched between direct and relayed.</li>
+              <li>The result is older than 7 days.</li>
+            </ul>
+          </div>
+          <div class="st-card wk-card">
+            <span class="card-title">The quick test</span>
+            <p class="muted small">Takes seconds, loads no model and stops nothing. It checks each PC's GPU, memory and drive, and
+              each link's ping, speed and loss.</p>
+          </div>
+        </div>
       </div>
     </div>
   </section>
@@ -398,6 +437,7 @@
     </div>
   </div>
 </aside>
+<dialog class="pool-panel" id="pc-panel" aria-labelledby="pc-panel-name"></dialog>
 <div class="scrim" id="scrim" hidden></div>
 <div class="st-toasts" id="toasts" aria-live="polite"></div>
 <script src="web/i18n.js"></script>

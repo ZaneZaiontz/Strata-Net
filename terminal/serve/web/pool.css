@@ -1,0 +1,39 @@
+.pool-pages { align-self: flex-start; max-width: 100%; overflow-x: auto; }
+.pool-page { display: contents; }
+.pool-btn-sm { height: 28px; padding: 0 10px; border-radius: 9px; font-size: var(--st-fs-xs); }
+
+.pool-trust { display: inline-flex; align-items: center; gap: 4px; height: 18px; padding: 0 7px; border-radius: var(--st-r-pill);
+              font-size: 11px; font-weight: 700; line-height: 1; white-space: nowrap; vertical-align: 1px; margin-left: 4px; }
+.pool-trust::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.pool-trust.m { background: var(--st-accent-tint); color: var(--st-accent-text); }
+.pool-trust.e { background: var(--st-info-tint); color: var(--st-info-text); }
+.pool-trust.n { background: var(--st-warn-tint); color: var(--st-warn-text); }
+
+.pool-pc-table th { vertical-align: bottom; }
+.pool-pc-table td { vertical-align: top; }
+.pool-pc-table td:nth-child(-n+3) { white-space: nowrap; }
+.pool-matrix th, .pool-matrix td { font-size: var(--st-fs-xs); vertical-align: top; }
+.pool-matrix td { border: 1px solid var(--st-line-soft); }
+.pool-matrix tbody th { padding-top: 12px; }
+.st-table.pool-matrix td.pool-self, .st-table.pool-matrix td.pool-mirror { background: var(--st-surface-2); }
+.st-table.pool-matrix td.pool-mirror { color: var(--st-ink-muted); }
+.st-table.pool-matrix td.pool-todo { background: var(--st-warn-tint); }
+.st-table.pool-matrix td.pool-stale { background: repeating-linear-gradient(135deg, var(--st-warn-tint) 0 8px, var(--st-surface) 8px 16px); }
+.pool-cell-main { font-size: var(--st-fs-sm); color: var(--st-ink); font-weight: 500; }
+
+.pool-cols2 { display: grid; align-items: start; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--st-s-5); }
+.pool-list { margin: 0; padding-left: 18px; font-size: var(--st-fs-sm); color: var(--st-ink-soft); }
+.pool-list li + li { margin-top: 2px; }
+
+.pool-specs { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 8px; margin: 0; font-size: var(--st-fs-sm); }
+.pool-specs dt { color: var(--st-ink-muted); }
+.pool-specs dd { margin: 0; }
+.pool-panel { margin: 0 0 0 auto; width: min(480px, 100vw); height: 100vh; max-height: none; box-sizing: border-box; border: 0;
+              border-left: 1px solid var(--st-line); background: var(--st-surface); color: var(--st-ink); padding: 0; overflow: auto; }
+.pool-panel::backdrop { background: rgba(0, 0, 0, .5); }
+.pool-panel__body { min-height: 100%; box-sizing: border-box; padding: var(--st-s-5); display: flex; flex-direction: column; gap: var(--st-s-4); }
+.pool-panel__part { display: flex; flex-direction: column; gap: var(--st-s-3); }
+.pool-panel .st-table { font-size: var(--st-fs-sm); }
+.pool-panel td:first-child { white-space: nowrap; }
+
+@media (max-width: 1100px) { .pool-cols2 { grid-template-columns: minmax(0, 1fr); } }

@@ -1,5 +1,6 @@
-"""The Pool tab (read-only): the pool's PCs in layer order from GET /metrics?workers=1's "stages", the layer map sized
-from the real layer total, the average decode window's split, and a one-PC pool when there is no remote stage.
+"""The Pools tab (read-only). Overview: the pool's PCs in layer order from GET /metrics?workers=1's "stages", the layer map
+sized from the real layer total, the average decode window's split, and a one-PC pool when there is no remote stage.
+PCs and links: every PC's hardware and every link's test result from GET /pool, and a PC's details panel.
 Runs pool.js (and the app.js helpers it shares) under node with stand-ins for the page.
 
     python -m pytest serve/test_web_pool.py
@@ -42,17 +43,54 @@ def two_pc(**kw) -> dict:
             "provisional": False, "workers": [worker(**kw)]}
 
 
+S1, S2, PC3 = "a1b2c3d4e5f60718", "0f1e2d3c4b5a6978", "77aa88bb99cc0011"
+
+
+def pool_state() -> dict:
+    """GET /pool: Server 1 with two GPUs and a measured drive, Server 2 from an older agent (no cpu, no drive), PC 3
+    never tested; a measured LAN link, a link whose kind changed, and no result for Server 1 to PC 3."""
+    return {"v": 1, "self": S1, "check": {"running": False, "round": 0, "rounds": 0, "error": None},
+            "pcs": [{"id": S1, "name": "Server 1", "approved": True, "online": True,
+                     "gpus": [{"name": "RTX 3080", "vram_mib": 10240}, {"name": "RTX 3070", "vram_mib": 8192}],
+                     "ram_mib": 63488, "cpu": {"model": "Ryzen 7 3700X", "cores": 8},
+                     "drive": {"kind": "nvme", "pcie_gen": 4, "writable": True, "read_mb_s": 2300.0, "read": "m"},
+                     "state": "m", "why": None, "tested_at": 1764201600,
+                     "solo": [{"model": "Model A", "memory_mib": 86835, "drive_mib": 3277, "prose_tok_s": 46.0, "state": "m"}]},
+                    {"id": S2, "name": "Server 2", "approved": True, "online": True,
+                     "gpus": [{"name": "RTX 5070", "vram_mib": 12288}], "ram_mib": 32768, "cpu": None, "drive": None,
+                     "state": "m", "why": None, "tested_at": 1764201600, "solo": []},
+                    {"id": PC3, "name": "PC 3", "approved": True, "online": True,
+                     "gpus": [{"name": "RTX 4060 Ti", "vram_mib": 16384}], "ram_mib": 32768,
+                     "cpu": {"model": "Core i5", "cores": 10}, "drive": None,
+                     "state": "n", "why": "never", "tested_at": None, "solo": []}],
+            "links": [{"a": S1, "b": S2, "kind": "lan", "region": None, "kind_now": "lan", "ping_ms": 0.41,
+                       "p90_ms": 0.55, "loss": 0.0, "mbit": [949.0, 952.0], "state": "m", "why": None,
+                       "tested_at": 1764201600},
+                      {"a": PC3, "b": S2, "kind": "relayed", "region": "fra", "kind_now": "direct", "ping_ms": 19.2,
+                       "p90_ms": 24.0, "loss": 0.001, "mbit": [85.0, 290.0], "state": "n", "why": "kind",
+                       "tested_at": 1764100000}],
+            "models": [{"name": "Model A", "layers": 48, "bytes": 94489280512}],
+            "pools": [{"name": "Pool A", "model": "Model A", "pcs": [S1, S2], "cuts": [30], "path": "chain",
+                       "applied": True, "estimate": None, "measured": None}],
+            "standby": [PC3], "protection": ["tls", "control"]}
+
+
+def row(html: str, name: str) -> str:
+    return next(r for r in html.split("<tr") if f">{name}<" in r.split("</td>")[0] + "</td>")
+
+
 @unittest.skipUnless(NODE, "node is needed to run the page's own code")
 class PoolTab(unittest.TestCase):
     def run_page(self, calls: str) -> dict:
         app = (WEB / "app.js").read_text(encoding="utf-8")
-        code = ("const els = {}; const $ = (id) => (els[id] ||= {id, textContent: '', innerHTML: '', hidden: false});\n"
+        code = ("const els = {}; const $ = (id) => (els[id] ||= {id, textContent: '', innerHTML: '', hidden: false,\n"
+                "  setAttribute(k, v) { this[k] = v; }, showModal() { this.open = true; }, close() { this.open = false; }});\n"
                 "const fmt = (n, d = 0) => (n == null ? '–' : Number(n).toFixed(d));\n"
                 + block(app, "const esc = ", "\n") + "\n"
                 + block(app, "const gb = ", "\n") + "\n"
                 + block(app, "const WK_STATE", "// #596")
                 + (WEB / "pool.js").read_text(encoding="utf-8") + "\n"
-                + calls + "\nconsole.log(JSON.stringify(els));\n")
+                + f"(async () => {{ {calls} }})().then(() => console.log(JSON.stringify(els)));\n")
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "pool.js"
             path.write_text(code, encoding="utf-8")
@@ -61,6 +99,9 @@ class PoolTab(unittest.TestCase):
 
     def render(self, m: dict) -> dict:
         return self.run_page(f"renderPool({json.dumps(m)});")
+
+    def render_state(self, p, after: str = "") -> dict:
+        return self.run_page(f"renderPoolState({json.dumps(p)}); {after}")
 
     def test_two_pcs(self):
         els = self.render(metrics(two_pc()))
@@ -120,6 +161,110 @@ class PoolTab(unittest.TestCase):
         self.assertIn("overseer + every layer", els["pool-body"]["innerHTML"])
         self.assertIn("100%", els["pool-body"]["innerHTML"])
         self.assertEqual(els["pool-body"]["innerHTML"].count("<tr>"), 1)
+
+    def test_the_pcs_table_shows_specs_and_states(self):
+        els = self.render_state(pool_state())
+        s1 = row(els["pool-pcs"]["innerHTML"], "Server 1")
+        for text in ("RTX 3080", "RTX 3070", "62 GB", "2.3 GB/s", '<span class="pool-trust m">Measured</span>'):
+            self.assertIn(text, s1)
+        self.assertNotIn(S1, els["pool-pcs"]["innerHTML"].replace(f'data-pc="{S1}"', ""))
+        self.assertFalse(els["pool-pages"]["hidden"])
+        self.assertTrue(els["pool-none"]["hidden"])
+
+    def test_a_pc_from_an_older_agent_shows_unknown(self):
+        els = self.render_state(pool_state())
+        html = els["pool-pcs"]["innerHTML"]
+        cells = row(html, "Server 2").split("<td")
+        self.assertIn("Unknown", cells[4])
+        self.assertIn("Unknown", cells[5])
+        pc3 = row(html, "PC 3")
+        self.assertIn("Needs test", pc3)
+        self.assertIn("Never tested", pc3)
+        for bad in ("undefined", "null", "NaN"):
+            self.assertNotIn(bad, html + els["pool-links"]["innerHTML"])
+
+    def test_the_matrix_marks_what_needs_a_test(self):
+        html = self.render_state(pool_state())["pool-links"]["innerHTML"]
+        rows = {r.split("</th>")[0]: r for r in html.split("<tr><th>")[2:]}
+        s1, s2 = rows["Server 1"].split("<td"), rows["Server 2"].split("<td")
+        self.assertIn("0.4 ms · 949 / 952 Mbit/s", s1[2])
+        self.assertIn("Direct, LAN · 0% loss", s1[2])
+        self.assertIn("Measured", s1[2])
+        self.assertIn("Needs test", s1[3])
+        self.assertIn("Never tested", s1[3])
+        self.assertIn("Needs test", s2[3])
+        self.assertIn("Was relayed, now direct", s2[3])
+        self.assertIn("290 / 85 Mbit/s", s2[3])
+
+    def test_the_details_panel_lists_hardware_drive_and_links(self):
+        els = self.render_state(pool_state(), f"showPc({json.dumps(S1)});")
+        panel = els["pc-panel"]
+        self.assertTrue(panel["open"])
+        for text in ("Ryzen 7 3700X · 8 cores", "RTX 3080", "RTX 3070", "18 GB (10 + 8)", "2.3 GB/s",
+                     "Head of Pool A · layers 0–29", "84.8 / 3.2 GB", "46.0 tok/s"):
+            self.assertIn(text, panel["innerHTML"])
+        links = panel["innerHTML"].split("Links to the other PCs")[1]
+        self.assertEqual(links.count("<tr>"), 2)
+        self.assertIn("0.4 ms · 949 / 952 Mbit/s", row(links, "Server 2"))
+        self.assertIn("Never tested", row(links, "PC 3"))
+        links = self.render_state(pool_state(), f"showPc({json.dumps(S2)});")["pc-panel"]["innerHTML"]
+        self.assertIn("Was relayed, now direct", row(links.split("Links to the other PCs")[1], "PC 3"))
+
+    def test_no_pool_data_keeps_todays_tab(self):
+        els = self.run_page(f"renderPool({json.dumps(metrics(two_pc()))}); renderPoolState(null);")
+        self.assertIn("worker-a", els["pool-body"]["innerHTML"])
+        self.assertFalse(els["pool-none"]["hidden"])
+        self.assertTrue(els["pool-pages"]["hidden"])
+        self.assertFalse(els["pool-page-overview"]["hidden"])
+        self.assertTrue(els["pool-page-pcs"]["hidden"])
+        html = (WEB / "index.html").read_text(encoding="utf-8")
+        self.assertIn("No pool data yet.", html)
+        self.assertIn('<div class="monitor" dir="ltr">', html)
+
+    def test_text_from_other_pcs_on_the_pcs_page_is_escaped(self):
+        p = pool_state()
+        p["pcs"][1]["name"] = "<s>pc</s>"
+        p["pcs"][1]["gpus"][0]["name"] = "<i>gpu</i>"
+        p["links"][0]["region"] = "<u>r</u>"
+        els = self.render_state(p, f"showPc({json.dumps(S2)});")
+        html = els["pool-pcs"]["innerHTML"] + els["pool-links"]["innerHTML"] + els["pc-panel"]["innerHTML"]
+        for raw in ("<s>", "<i>", "<u>"):
+            self.assertNotIn(raw, html)
+        for escaped in ("&lt;s&gt;pc&lt;/s&gt;", "&lt;i&gt;gpu&lt;/i&gt;", "&lt;u&gt;r&lt;/u&gt;"):
+            self.assertIn(escaped, html)
+
+    def test_a_number_never_shows_without_its_badge(self):
+        p = pool_state()
+        p["pcs"][0]["drive"]["read"] = "x"
+        p["pcs"][0]["solo"][0].update(state="constructor", drive_mib=None)
+        p["pools"][0]["cuts"] = ["<s>"]
+        els = self.render_state(p, f"showPc({json.dumps(S1)});")
+        s1 = row(els["pool-pcs"]["innerHTML"], "Server 1")
+        self.assertNotIn("2.3 GB/s", s1)
+        self.assertIn('84.8 GB / Unknown <span class="pool-trust n">Needs test</span>', s1)
+        self.assertNotIn("native code", s1)
+        self.assertIn("Head of Pool A<", els["pc-panel"]["innerHTML"])
+        self.assertNotIn("<s>", els["pc-panel"]["innerHTML"])
+
+    def test_the_same_answer_twice_draws_once(self):
+        changed = pool_state()
+        changed["pcs"][0]["name"] = "Server 9"
+        els = self.run_page(
+            f"let body = {json.dumps(json.dumps(pool_state()))}; let asked = 0;\n"
+            "globalThis.headers = () => ({}); globalThis.fetch = async () => { asked++; return {ok: true, text: async () => body}; };\n"
+            "await loadPoolState(); els['pool-pcs'].innerHTML = 'kept'; poolAskedAt = 0; await loadPoolState();\n"
+            "els.first = {innerHTML: els['pool-pcs'].innerHTML};\n"
+            f"body = {json.dumps(json.dumps(changed))}; poolAskedAt = 0; await loadPoolState(); els.asked = {{innerHTML: asked}};")
+        self.assertEqual(els["first"]["innerHTML"], "kept")
+        self.assertIn("Server 9", els["pool-pcs"]["innerHTML"])
+        self.assertEqual(els["asked"]["innerHTML"], 3)
+
+    def test_an_unknown_page_falls_back_to_the_overview(self):
+        els = self.render_state(pool_state(), "els.place = {innerHTML: showPoolPage('nope')};")
+        self.assertEqual(els["place"]["innerHTML"], "pool")
+        self.assertFalse(els["pool-page-overview"]["hidden"])
+        self.assertTrue(els["pool-page-pcs"]["hidden"])
+        self.assertEqual(els["pool-btn-overview"]["aria-selected"], "true")
 
 
 if __name__ == "__main__":

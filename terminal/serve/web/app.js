@@ -75,13 +75,15 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", (e) => {
 let tab = "chat";
 const bootHash = location.hash;                       // the tab asked for in the address, kept for a tab that shows later (Experts)
 function showTab(name) {
-  tab = ["chat", "images", "monitor", "pool", "experts", "about"].includes(name) ? name : "chat";
+  const [first, page] = name.split("/");
+  tab = ["chat", "images", "monitor", "pool", "experts", "about"].includes(first) ? first : "chat";
   if (tab === "experts" && $("tab-btn-experts").hidden) tab = "chat";          // only when the model saves its expert profile (#5723)
   for (const b of document.querySelectorAll(".st-tab")) b.setAttribute("aria-selected", String(b.dataset.tab === tab));
   for (const v of ["chat", "images", "monitor", "pool", "experts", "about"]) $(`view-${v}`).hidden = v !== tab;
   if (tab === "experts") StrataExperts.start($("view-experts")); else StrataExperts.stop();
   if (tab === "images") $("img-prompt").focus();
-  if (location.hash.slice(1) !== tab) history.replaceState(null, "", tab === "chat" ? location.pathname : `#${tab}`);
+  const place = tab === "pool" ? showPoolPage(page) : tab;
+  if (location.hash.slice(1) !== place) history.replaceState(null, "", tab === "chat" ? location.pathname : `#${place}`);
   if (tab === "chat") $("input").focus();
   if (tab === "monitor") { loadMcp(); loadModelControl(); }
   if (tab === "about") loadConfig();
@@ -243,6 +245,7 @@ async function poll() {
   }
   if (tab === "monitor" && ++mcpTick % 10 === 0) loadMcp();       // server states change rarely: every 10 s
   if (tab === "monitor" && mcpTick % 5 === 0) loadModelControl();   // the model card: every 5 s
+  if (tab === "pool") loadPoolState();
   setTimeout(poll, 1000);
 }
 
