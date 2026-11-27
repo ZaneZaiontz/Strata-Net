@@ -120,6 +120,7 @@ import random
 import re
 import shutil
 import signal
+import socket
 import ssl
 import statistics
 import subprocess
@@ -1934,13 +1935,18 @@ def tailnet_links(text: str | None) -> dict:
 def link_kind(host: str) -> dict | None:
     """How this PC reaches `host`: {"kind": "lan"} for a private address off the tailnet, {"kind": "direct"} or
     {"kind": "relayed", "region": ...} for a tailnet peer (this PC's Tailscale asked at most every TAILNET_KEEP_S),
-    {"kind": "direct"} for a public address, None when it cannot tell (a host name, a tailnet peer Tailscale does
-    not list)."""
+    {"kind": "direct"} for a public address, None when it cannot tell (a host name that does not resolve, a tailnet
+    peer Tailscale does not list).  A host name goes by the nearest address it resolves to: a tailnet one, else a
+    private one, else a public one."""
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
-        return None
-    if on_tailnet(host):
+        try:
+            ip = min((ipaddress.ip_address(a[4][0].split("%")[0]) for a in socket.getaddrinfo(host, None)),
+                     key=lambda i: (not on_tailnet(str(i)), not i.is_private, not i.is_global))
+        except (OSError, ValueError, UnicodeError):
+            return None
+    if on_tailnet(str(ip)):
         if time.monotonic() - TAILNET_SEEN["at"] > TAILNET_KEEP_S:
             TAILNET_SEEN.update(at=time.monotonic(), text=read_tailnet())
         return tailnet_links(TAILNET_SEEN["text"]).get(str(ip))

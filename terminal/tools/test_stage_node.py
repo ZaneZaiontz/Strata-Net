@@ -1830,13 +1830,22 @@ class LinkKindTest(unittest.TestCase):
             "b": {"TailscaleIPs": ["100.100.0.3"], "CurAddr": "198.51.100.7:41641", "Relay": "fra"},
             "c": {"TailscaleIPs": ["100.100.0.4"]}}})
         hosts = ("100.100.0.2", "fd7a:115c:a1e0::2", "100.100.0.3", "100.100.0.4", "100.100.0.9", "192.168.1.5",
-                 "8.8.8.8", "worker-a")
+                 "8.8.8.8", "worker-a", "worker-b", "pc-3", "pc-4")
+        names = {"worker-b": "192.168.1.6", "pc-3": "100.100.0.2", "pc-4": "2001:4860:4860::8888 192.168.1.7"}
+
+        def resolve(host, port):
+            if host not in names:
+                raise socket.gaierror("unknown")
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (a, 0)) for a in names[host].split()]
+
         with mock.patch.object(sn, "read_tailnet", return_value=status) as ask, \
-                mock.patch.dict(sn.TAILNET_SEEN, at=float("-inf")):
+                mock.patch.dict(sn.TAILNET_SEEN, at=float("-inf")), \
+                mock.patch.object(sn.socket, "getaddrinfo", side_effect=resolve):
             kinds = [sn.link_kind(h) for h in hosts]
         self.assertEqual(kinds, [{"kind": "relayed", "region": "fra"}, {"kind": "relayed", "region": "fra"},
                                  {"kind": "direct"}, {"kind": "relayed", "region": None}, None, {"kind": "lan"},
-                                 {"kind": "direct"}, None])
+                                 {"kind": "direct"}, None, {"kind": "lan"}, {"kind": "relayed", "region": "fra"},
+                                 {"kind": "lan"}])
         ask.assert_called_once()
 
 
