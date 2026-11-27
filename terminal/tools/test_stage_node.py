@@ -1895,6 +1895,7 @@ class StartTest(unittest.TestCase):
             cfg = json.loads(Path(t, "out", "main.json").read_text())
             self.assertTrue(cfg["stage_agents"])
             self.assertNotIn("STRATA_REMOTE_ROWS", cfg["env"])
+            self.assertEqual(cfg["env"]["STRATA_REMOTE_TIMING"], "1")
             self.assertEqual((st.arg_value(cfg["args"], "--layer-split"), st.arg_value(cfg["args"], "--remote-stage"),
                               cfg["env"]["STRATA_STAGE_TLS"], cfg["exe"]), ("26", "192.0.2.12:7841", t, "/e/strata"))
             self.assertIn("--engine strata --config", say.call_args_list[-2].args[0])
