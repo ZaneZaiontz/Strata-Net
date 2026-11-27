@@ -135,7 +135,7 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(els["pool-sum"]["textContent"], "2 PCs · 48 layers")
         body = els["pool-body"]["innerHTML"]
         for text in ("overseer + head", "stage", "192.0.2.10:7841 · v0.2.20", "18.0 / 24 GB", "9.0 / 10 GB",
-                     "23.0 ms round trip", "Connected", ">54.2%<", ">45.8%<"):
+                     "21.9 ms on the next PC + 1.2 ms network", "Connected", ">54.2%<", ">45.8%<"):
             self.assertIn(text, body)
         self.assertFalse(els["pool-split-card"]["hidden"])
         self.assertEqual(els["pool-split-sum"]["textContent"], "34.1 ms a window")
@@ -153,7 +153,7 @@ class PoolTab(unittest.TestCase):
 
     def test_a_link_that_is_down_shows_no_times(self):
         els = self.render(metrics(two_pc(state="down", error={"text": "connection refused", "at": 1})))
-        self.assertNotIn("round trip", els["pool-body"]["innerHTML"])
+        self.assertNotIn("ms on the next PC", els["pool-body"]["innerHTML"])
         self.assertIn("connection refused", els["pool-body"]["innerHTML"])
         self.assertTrue(els["pool-split-card"]["hidden"])
 

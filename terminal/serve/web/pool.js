@@ -20,7 +20,16 @@ function poolPCs(m) {
             total: g.vram_mib ? g.vram_mib * 1048576 : null, layers: w.layers, cls: c, text: t, tip, error: w.error};
   });
   return [here, ...stages].map((pc, i) => ({...pc, link: ws[i] && ws[i].state === "connected" ? ws[i].round_trip_ms : null,
+                                         work: ws[i] ? ws[i].worker_ms : null, net: ws[i] ? ws[i].link_ms : null,
                                          kind: ws[i] ? ws[i].link_kind : null}));
+}
+
+// A PC's link to the next one: the engine's round trip per window holds the next PC's work, so it is split as the
+// Workers card splits it (work on the next PC, network), or said to include that work when the split is not known.
+function linkToNext(pc) {
+  if (pc.link == null) return "–";
+  return pc.work != null && pc.net != null ? `${fmt(pc.work, 1)} ms on the next PC + ${fmt(pc.net, 1)} ms network`
+    : `${fmt(pc.link, 1)} ms a window, the next PC's work included`;
 }
 
 // A tailnet link's kind from this PC's Tailscale: direct, or relayed through a DERP server (slow).
@@ -70,7 +79,7 @@ function renderPool(m) {
       <td>${s ? span(pc.layers) : "all"}</td>
       <td class="num">${pct(share(pc))}</td>
       <td><span class="st-badge ${pc.cls}"${pc.tip ? ` title="${esc(pc.tip)}"` : ""}>${pc.text}</span>${pc.error ? `<span class="muted small wk-sub">${esc(pc.error.text || "")}</span>` : ""}</td>
-      <td>${pc.link == null ? "–" : `${fmt(pc.link, 1)} ms round trip`}${pc.kind ? linkKind(pc.kind) : ""}</td></tr>`).join("");
+      <td>${linkToNext(pc)}${pc.kind ? linkKind(pc.kind) : ""}</td></tr>`).join("");
   $("pool-note").textContent = s ? stageNotes(s, "workers' GPU and VRAM figures").filter(Boolean).join(" ") : "";
 }
 
