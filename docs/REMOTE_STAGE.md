@@ -758,13 +758,23 @@ It answers `{"ok":true,"at":[31],"nodes":[{"name":"main","first":0,"last":30,...
   speed of 0, falls back to the node lines. Without `lan=1` a link still shares each PC's upload and download with
   the PC's other links while a prompt is read, as node speeds do, and with `split_uplink=1` a PC that sends two ways
   gets half of each link's speed. `lan=1` marks a path of its own, such as a LAN, that shares nothing with the PCs'
-  internet lines. Link lines may come anywhere in the file, each pair only once:
+  internet lines. Link lines may come anywhere in the file, each pair only once. A pair without a link line gets the
+  node lines' speeds and delays, or 940 Mbit/s and no delay where they give none. So give every pair that crosses the
+  slow hop a link line, or give the node lines the internet speeds: with only the three neighbours' lines and no
+  speeds on the nodes, the planner's search left c out and sent b's rows straight to d as a LAN crossing. For a and b
+  in one home and c and d in another:
 
   ```
   link=a:b up_mbit=940 down_mbit=940 lan=1
-  link=b:c up_mbit=22 down_mbit=22 delay=10.5
   link=c:d up_mbit=940 down_mbit=940 lan=1
+  link=a:c up_mbit=22 down_mbit=22 delay=10.5
+  link=a:d up_mbit=22 down_mbit=22 delay=10.5
+  link=b:c up_mbit=22 down_mbit=22 delay=10.5
+  link=b:d up_mbit=22 down_mbit=22 delay=10.5
   ```
+
+  The Pools page's estimate sends a link line for every pair of a pool's PCs with a measured link, with `lan=1` only
+  for a link of kind `lan`. `stage_tune.py plan` sends none.
 - **Prompt speed:** a node's GPU takes `pf_layer_chunk_ms` plus `pf_layer_ms` per 1,000 tokens for each of its
   layers and each prompt chunk. Without the chunk part a fast link's prompt estimate is low at small chunks: a third
   of the real time at chunk 368 on the test pair's LAN. To get both, read one long prompt (10K tokens or more) on the
@@ -1105,11 +1115,12 @@ approved, and its pool's estimate then reads "cuts do not match the PCs" (with `
 them no pool has an estimate). Every PC and link says whether it needs a new test: never tested, older than 7 days, its
 hardware or release changed, or the link's kind changed (seen from here, for this PC's own links). A drive read that
 went through the file cache never shows as measured. Each pool of the serving model gets an estimate from
-`"pool_facts"` and from what the PCs measured while they served, made again only when what it rests on changes. The
-protection the page shows is only what this build does: TLS 1.3 with pinned certificates on every link, a relayed link
-that carries only encrypted data, and the API key when the server has one. The answer holds no address, URL, path or
-error text. A PC goes by the name the cluster file gives it, which for a PC that joined with `stage_join.py` is its host
-name until it is renamed there.
+`"pool_facts"` and from what the PCs measured while they served, made again only when what it rests on changes. Its
+planner facts give each pair of the pool's PCs with a measured link its own speeds and delay, so a slow hop between
+two LAN pairs is priced at its own speed. The protection the page shows is only what this build does: TLS 1.3 with
+pinned certificates on every link, a relayed link that carries only encrypted data, and the API key when the server has
+one. The answer holds no address, URL, path or error text. A PC goes by the name the cluster file gives it, which for a
+PC that joined with `stage_join.py` is its host name until it is renamed there.
 
 While the page is open, the server gathers what a serving chain of two PCs measured: the requests it noted (it keeps the
 last 500) and the main engine's timing lines. That needs the timing lines on (`STRATA_REMOTE_TIMING=1`) and the run

@@ -18,6 +18,7 @@ if sys.platform == "win32":
     sys.modules["_wmi"] = None
 
 import collections
+import itertools
 import json
 import math
 import os
@@ -49,8 +50,7 @@ PLANNER_TIMEOUT_S = 60
 FAILED = "the planner failed"
 BAD_CUTS = "cuts do not match the PCs"
 TWICE = "a PC is in the layout twice"
-SLOW_LINK = "the planner cannot price a slow link between two fast ones yet"
-NOT_FIT = ("needs test", FAILED, BAD_CUTS, TWICE, SLOW_LINK)
+NOT_FIT = ("needs test", FAILED, BAD_CUTS, TWICE)
 NODE_KEYS = ("vram_room", "ram_room", "kv_host_layer", "pf_layer_ms", "pf_layer_chunk_ms")
 
 
@@ -146,8 +146,8 @@ def facts_name(name: str) -> str:
 
 def link_facts(hops: list[dict]) -> dict[str, dict]:
     """Each PC's link facts from the measured hops: its upload and download in Mbit/s, the best it reached toward a
-    neighbour (the planner prices a crossing at the slower of the sender's upload and the receiver's download), and
-    the one-way delay to its next PC, half the median of their round trips."""
+    neighbour (the planner prices a crossing without a link line at the slower of the sender's upload and the
+    receiver's download), and the one-way delay to its next PC, half the median of their round trips."""
     f: dict[str, dict] = collections.defaultdict(dict)
     for h in hops:
         missing = [k for k in ("up_mb_s", "down_mb_s", "rtt_ms") if not h.get(k)]
@@ -181,12 +181,13 @@ def engine_facts(exe: str, cfg: dict, known: set) -> dict:
 
 
 def facts_text(model: dict, pcs: list[dict], links: dict[str, dict], counts: dict, path: str = "chain",
-               split_uplink: int = 0) -> str:
+               split_uplink: int = 0, pairs: list[dict] = ()) -> str:
     """The FACTS text: `model`'s facts as key=value lines in their order (its "calib" as the calib line after them),
     then the counts of a workload (window_tokens and window_rows; rows that are not whole go in as one row of
     row_bytes times the rows, as the planner's tests give them), ring=1 for a "ring" `path`, split_uplink=1 when
-    asked, and one node line per PC of `pcs` in chain order, each PC's facts followed by its `links` facts.  Names go
-    in through facts_name; raises ValueError when a PC would get none or two PCs the same one."""
+    asked, one node line per PC of `pcs` in chain order, each PC's facts followed by its `links` facts, and one link
+    line per hop of `pairs` (link_hop's, with "lan" true for a LAN link), with that pair's own rates and delay.  Names
+    go in through facts_name; raises ValueError when a PC would get none or two PCs the same one."""
     f = {k: v for k, v in model.items() if k != "calib"}
     if counts:
         rows = counts["window_rows"]
@@ -210,6 +211,10 @@ def facts_text(model: dict, pcs: list[dict], links: dict[str, dict], counts: dic
     for pc in pcs:
         node = {k: v for k, v in {**pc, **links.get(pc["name"], {})}.items() if k != "name"}
         lines.append(f"node={facts_name(pc['name'])} " + " ".join(f"{k}={v}" for k, v in node.items()))
+    for h in pairs:
+        lines.append(f"link={facts_name(h['from'])}:{facts_name(h['to'])} up_mbit={round(h['up_mb_s'] * 8)} "
+                     f"down_mbit={round(h['down_mb_s'] * 8)} delay={statistics.median(h['rtt_ms']) / 2:.2f} "
+                     f"lan={int(h['lan'])}")
     return "\n".join(lines) + "\n"
 
 
@@ -297,12 +302,15 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     little more.  Without rooms a PC gets its total VRAM and RAM from check.json, so a model that does not fit can
     look as if it does and `needed` can then be missed; a ram_room of 0 means no limit to the planner.  `ok` is false,
     with `why`: "needs test" for a PC with no measured GPU time or no RAM figure, or a link with no measured number;
-    BAD_CUTS; TWICE for a PC listed twice in the layout; SLOW_LINK for a chain whose slow link sits between two fast
-    ones (FACTS hold one rate per PC); FAILED when the planner gives no answer (its own message goes to the log, never
-    into the estimate); or the planner's own reason why the layout does not fit.  The band is "lan" when every link
-    is, "relayed" when any link is, else "direct" (a link of unknown kind included, and listed in `untested`), and
-    "solo" for one PC.  `now` and `current` ({ID or "A-B": what pool_check.stale compares with}) decide what is
-    listed in `untested`; nothing here reads a clock.
+    BAD_CUTS; TWICE for a PC listed twice in the layout; FAILED when the planner gives no answer (its own message goes
+    to the log, never into the estimate); or the planner's own reason why the layout does not fit.  The band is "lan"
+    when every link is, "relayed" when any link is, else "direct" (a link of unknown kind included, and listed in
+    `untested`), and "solo" for one PC.  `now` and `current` ({ID or "A-B": what pool_check.stale compares with})
+    decide what is listed in `untested`; nothing here reads a clock.
+
+    Every pair of the layout's PCs with a measured link gets a link line with its own rates and delay (lan=1 only for
+    a link of kind "lan"), neighbours or not, so a slow hop between two LAN pairs is priced at its own speed; the
+    node lines keep each PC's best rate, which the planner uses for a pair without a link line.
 
     The model's expert profile, calib and at are left out: a measured GPU time already holds its misses (miss_ms is
     0 unless the model's facts give one), and the cuts are the layout's.  A crossing has no fixed cost
@@ -320,10 +328,14 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     untested = [p for p in pcs if p in missing or pool_check.stale(results["pcs"].get(p), now, current.get(p))]
     hops, kinds, links_untested = [], [], []
     pairs = list(zip(pcs, pcs[1:])) + ([(pcs[-1], pcs[0])] if layout.get("path") == "ring" and len(pcs) > 2 else [])
-    for frm, to in pairs:
+
+    def entry_hop(frm: str, to: str) -> tuple[dict | None, dict | None, bool]:
         entry = next((e for e in reversed(results["links"]) if {e["a"], e["b"]} == {frm, to}), None)
+        return entry, *(link_hop(entry, frm, to) if entry and "error" not in entry else (None, False))
+
+    for frm, to in pairs:
+        entry, hop, one_way = entry_hop(frm, to)
         key = f"{entry['a']}-{entry['b']}" if entry else f"{frm}-{to}"
-        hop, one_way = link_hop(entry, frm, to) if entry and "error" not in entry else (None, False)
         if hop is None or one_way or entry.get("kind") is None or pool_check.stale(entry, now, current.get(key)):
             links_untested.append(key)
         hops.append(hop)
@@ -339,9 +351,8 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     if missing or None in hops:
         return needs_test(untested, band)
     links = link_facts(hops)
-    if any(min(links[h["from"]]["up_mbit"], links[h["to"]]["down_mbit"]) > round(h["up_mb_s"] * 8)
-           or min(links[h["to"]]["up_mbit"], links[h["from"]]["down_mbit"]) > round(h["down_mb_s"] * 8) for h in hops):
-        return needs_test(untested, band, SLOW_LINK)
+    measured_pairs = [{**hop, "lan": entry.get("kind") == "lan"} for entry, hop, _ in
+                      (entry_hop(a, b) for a, b in itertools.combinations(pcs, 2)) if hop]
     base = {k: v for k, v in model.items() if k not in ("profile", "calib", "at")}
     base.setdefault("miss_ms", 0)
     base["hop_overhead_ms"] = 0
@@ -371,7 +382,8 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     for split in splits:
         for work, tokens, counts in jobs:
             facts = {**base, "prompt_tokens": tokens, "answer_tokens": ANSWER_TOKENS}
-            text = facts_text(facts, nodes(counts["window_rows"]), links, counts, layout.get("path", "chain"), split)
+            text = facts_text(facts, nodes(counts["window_rows"]), links, counts, layout.get("path", "chain"), split,
+                              measured_pairs)
             try:
                 a = run_planner(exe, text)
             except ValueError as e:
