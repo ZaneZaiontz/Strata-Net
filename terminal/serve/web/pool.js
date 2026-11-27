@@ -7,17 +7,18 @@ const poolColor = (i) => POOL_COLORS[i] || "var(--st-ink-muted)";
 const POOL_MAX_LAYERS = 256;
 
 // Each PC of the pool as a row: name, role, GPU and its memory in bytes, layers, state badge, and its link to the next PC.
+// A worker goes by its PC's name from GET /pool, never by its host name or address.
 function poolPCs(m) {
   const s = m.stages, ws = (s && s.workers) || [], hw = m.hardware || {}, st = m.hardware_static || {};
   const [cls, text] = HERE_STATE[(m.live || {}).state] || HERE_STATE.idle;
   const here = {name: "Main PC", sub: "", role: s ? "overseer + head" : "overseer + every layer", gpu: st.gpu_name,
                 used: hw.gpu_mem_used, total: hw.gpu_mem_total, layers: s ? s.local_layers : null, cls, text};
-  const stages = ws.map((w) => {
+  const stages = ws.map((w, i) => {
     const g = w.gpu || {};
     const [c, t, tip] = WK_STATE[w.state] || WK_STATE.unknown;
-    return {name: w.host || w.address, sub: [w.host ? w.address : "", w.version ? `v${w.version}` : ""].filter(Boolean).join(" · "),
+    return {name: stageName(i + 1, ws.length), sub: w.version ? `v${w.version}` : "",
             role: "stage", gpu: g.name, used: g.used_mib == null ? null : g.used_mib * 1048576,
-            total: g.vram_mib ? g.vram_mib * 1048576 : null, layers: w.layers, cls: c, text: t, tip, error: w.error};
+            total: g.vram_mib ? g.vram_mib * 1048576 : null, layers: w.layers, cls: c, text: t, tip};
   });
   return [here, ...stages].map((pc, i) => ({...pc, link: ws[i] && ws[i].state === "connected" ? ws[i].round_trip_ms : null,
                                          work: ws[i] ? ws[i].worker_ms : null, net: ws[i] ? ws[i].link_ms : null,
@@ -78,9 +79,23 @@ function renderPool(m) {
       <td>${esc(pc.gpu || "–")}${pc.total ? `<span class="muted small wk-sub">${gb(pc.used)} / ${gb(pc.total, 0)} GB</span>` : ""}</td>
       <td>${s ? span(pc.layers) : "all"}</td>
       <td class="num">${pct(share(pc))}</td>
-      <td><span class="st-badge ${pc.cls}"${pc.tip ? ` title="${esc(pc.tip)}"` : ""}>${pc.text}</span>${pc.error ? `<span class="muted small wk-sub">${esc(pc.error.text || "")}</span>` : ""}</td>
+      <td><span class="st-badge ${pc.cls}"${pc.tip ? ` title="${esc(pc.tip)}"` : ""}>${pc.text}</span></td>
       <td>${linkToNext(pc)}${pc.kind ? linkKind(pc.kind) : ""}</td></tr>`).join("");
-  $("pool-note").textContent = s ? stageNotes(s, "workers' GPU and VRAM figures").filter(Boolean).join(" ") : "";
+  const [hint, note] = s ? stageNotes(s, "workers' GPU and VRAM figures") : ["", ""];
+  const silent = ws.map((w, i) => (s.agents && w.agent && w.agent.ok === false
+    ? `No node agent answered on ${pcs[i + 1].name}. The Monitor tab's Workers card says why.` : ""));
+  $("pool-note").textContent = [hint, s && !s.agents ? note : "", ...silent].filter(Boolean).join(" ");
+}
+
+/**
+ * Returns the GET pool name of the PC that runs stage i (0 is this PC) of the serving pool, out of n workers.
+ * Stages get names only when the pool's approved PCs match them one to one, else each reads "The other PC".
+ */
+function stageName(i, n) {
+  const pool = poolState && (poolState.pools || []).find((x) => x.applied);
+  const ok = pool ? poolLinks(pool, poolState.pcs, "chain").ok : [];
+  const id = ok.length === n + 1 && ok[i];
+  return id ? pcOf(poolState.pcs, id).name : "The other PC";
 }
 
 const MIB = 1048576;

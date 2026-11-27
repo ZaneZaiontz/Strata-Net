@@ -143,10 +143,10 @@ class PoolTab(unittest.TestCase):
         self.assertFalse(els["pool-map"]["hidden"])
         self.assertEqual((cells.count("<span"), cells.count('data-node="0"'), cells.count('data-node="1"')), (48, 26, 22))
         self.assertIn("Main PC · layers 0–25 · 54.2%", els["pool-legend"]["innerHTML"])
-        self.assertIn("worker-a · layers 26–47 · 45.8%", els["pool-legend"]["innerHTML"])
+        self.assertIn("The other PC · layers 26–47 · 45.8%", els["pool-legend"]["innerHTML"])
         self.assertEqual(els["pool-sum"]["textContent"], "2 PCs · 48 layers")
         body = els["pool-body"]["innerHTML"]
-        for text in ("overseer + head", "stage", "192.0.2.10:7841 · v0.2.20", "18.0 / 24 GB", "9.0 / 10 GB",
+        for text in ("overseer + head", "stage", ">v0.2.20<", "18.0 / 24 GB", "9.0 / 10 GB",
                      "21.9 ms on the next PC + 1.2 ms network", "Connected", ">54.2%<", ">45.8%<"):
             self.assertIn(text, body)
         self.assertFalse(els["pool-split-card"]["hidden"])
@@ -158,7 +158,7 @@ class PoolTab(unittest.TestCase):
         s["local_layers"] = [0, 19]
         s["workers"].append(worker(address="192.0.2.11:7841", host="worker-c", layers=[40, 63]))
         els = self.render(metrics(s))
-        self.assertIn("worker-c · layers 40–63 · 37.5%", els["pool-legend"]["innerHTML"])
+        self.assertIn("The other PC · layers 40–63 · 37.5%", els["pool-legend"]["innerHTML"])
         self.assertIn("Main PC · layers 0–19 · 31.3%", els["pool-legend"]["innerHTML"])
         self.assertEqual(els["pool-map"]["innerHTML"].count("<span"), 64)
         self.assertIn("The other PCs", els["pool-split-legend"]["innerHTML"])
@@ -166,8 +166,34 @@ class PoolTab(unittest.TestCase):
     def test_a_link_that_is_down_shows_no_times(self):
         els = self.render(metrics(two_pc(state="down", error={"text": "connection refused", "at": 1})))
         self.assertNotIn("ms on the next PC", els["pool-body"]["innerHTML"])
-        self.assertIn("connection refused", els["pool-body"]["innerHTML"])
+        self.assertIn(">Down<", els["pool-body"]["innerHTML"])
         self.assertTrue(els["pool-split-card"]["hidden"])
+
+    def test_the_older_cards_name_a_worker_by_its_pc(self):
+        w = worker(address="worker.example:7841", host="worker.example:7841", state="down",
+                   error={"text": "worker.example:7841 refused", "at": 1},
+                   agent={"ok": False, "url": "http://worker.example:7842", "error": "timed out"})
+        m = metrics({**two_pc(), "workers": [w]})
+        els = self.run_page(f"renderPoolState({json.dumps(pool_state())}); renderPool({json.dumps(m)});")
+        self.assertIn("Server 2 · layers 26–47 · 45.8%", els["pool-legend"]["innerHTML"])
+        self.assertIn(">Server 2<", els["pool-body"]["innerHTML"])
+        self.assertIn("No node agent answered on Server 2. The Monitor tab's Workers card says why.",
+                      els["pool-note"]["textContent"])
+        for bad in ("worker.example", "7841"):
+            self.assertNotIn(bad, json.dumps(els))
+
+    def test_a_stage_never_carries_another_pcs_name(self):
+        p = pool_state()
+        p["pcs"][1]["approved"] = False
+        p["pools"][0].update(pcs=[S1, S2, PC3], cuts=[20, 36])
+        s = two_pc(layers=[20, 35])
+        s["local_layers"] = [0, 19]
+        s["workers"].append(worker(address="worker-c.example:7841", layers=[36, 47]))
+        els = self.run_page(f"renderPoolState({json.dumps(p)}); renderPool({json.dumps(metrics(s))});")
+        html = els["pool-legend"]["innerHTML"] + els["pool-body"]["innerHTML"]
+        self.assertIn("The other PC · layers 20–35", html)
+        self.assertIn("The other PC · layers 36–47", html)
+        self.assertNotIn("PC 3", html)
 
     def test_link_kind(self):
         body = self.render(metrics(two_pc(link_kind={"kind": "relayed", "region": "fra"})))["pool-body"]["innerHTML"]
@@ -183,8 +209,7 @@ class PoolTab(unittest.TestCase):
         html = els["pool-body"]["innerHTML"] + els["pool-legend"]["innerHTML"] + els["pool-map"]["innerHTML"]
         for raw in ("<b>", "<i>", "<s>", "<img", "<u>"):
             self.assertNotIn(raw, html)
-        for escaped in ("&lt;b&gt;host&lt;/b&gt;", "&lt;i&gt;gpu&lt;/i&gt;", "v&lt;s&gt;1&lt;/s&gt;", "&lt;img src=x&gt;",
-                        "&lt;u&gt;r&lt;/u&gt;"):
+        for escaped in ("&lt;i&gt;gpu&lt;/i&gt;", "v&lt;s&gt;1&lt;/s&gt;", "&lt;u&gt;r&lt;/u&gt;"):
             self.assertIn(escaped, html)
 
     def test_one_pc(self):
@@ -251,7 +276,7 @@ class PoolTab(unittest.TestCase):
 
     def test_no_pool_data_keeps_todays_tab(self):
         els = self.run_page(f"renderPool({json.dumps(metrics(two_pc()))}); renderPoolState(null);")
-        self.assertIn("worker-a", els["pool-body"]["innerHTML"])
+        self.assertIn("The other PC", els["pool-body"]["innerHTML"])
         self.assertFalse(els["pool-none"]["hidden"])
         self.assertTrue(els["pool-pages"]["hidden"])
         self.assertFalse(els["pool-page-overview"]["hidden"])
