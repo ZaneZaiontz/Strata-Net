@@ -99,17 +99,21 @@ const poolPaths = new Map();
 let poolState = null, poolPage = "overview", poolAskedAt = 0, poolAsking = false, poolText, poolRunning = false, poolWatched = false;
 
 /**
- * Asks for GET pool at most every 5 s while the Pools tab is open, one request at a time. The pages are drawn again
- * only when the answer changed apart from its check, so focus and selection survive a running check: of that, only
- * the progress line changes. On a 404 the tab stays as it was, and any other failure keeps the last answer on the page.
+ * Asks for GET pool at most every 5 s while the Pools tab is open, and every second while a check runs (a check on a
+ * LAN takes about a second), one request at a time. The pages are drawn again only when something other than the check
+ * changed, so focus and selection survive a running check, which only updates the progress line. On a 404 the tab stays
+ * as it was, and any other failure keeps the last answer on the page and goes back to the 5 s pace.
  */
 async function loadPoolState() {
-  if (poolAsking || Date.now() - poolAskedAt < 5000) return;
+  if (poolAsking || Date.now() - poolAskedAt < (poolRunning ? 1000 : 5000)) return;
   poolAsking = true;
   poolAskedAt = Date.now();
   try {
     const r = await fetch("pool", {headers: headers(), signal: AbortSignal.timeout(5000)});
-    if (!r.ok && r.status !== 404) return;
+    if (!r.ok && r.status !== 404) {
+      poolRunning = false;
+      return;
+    }
     const text = r.ok ? await r.text() : null;
     const p = text === null ? null : JSON.parse(text);
     const key = p && typeof p === "object" ? JSON.stringify({...p, check: null}) : text;
@@ -121,6 +125,7 @@ async function loadPoolState() {
     }
     showPoolCheck(poolState && poolState.check);
   } catch (e) {
+    poolRunning = false;
     console.error(e);
   } finally {
     poolAsking = false;

@@ -300,6 +300,18 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(els["pool-check"]["textContent"], "Testing links: round 2 of 3")
         self.assertEqual(els["state"]["innerHTML"], 1)
 
+    def test_a_running_check_is_asked_about_every_second(self):
+        running = pool_state()
+        running["check"] = {"running": True, "round": 0, "rounds": 2, "error": None, "failed": 0, "pairs": 1}
+        els = self.run_page(
+            f"let body = {json.dumps(json.dumps(running))}; let asked = 0;\n"
+            "globalThis.fetch = async () => { asked++; return {ok: true, text: async () => body}; };\n"
+            "const after = async (ms) => { poolAskedAt = Date.now() - ms; await loadPoolState(); return asked; };\n"
+            "const counts = [await after(9999), await after(1500)];\n"
+            f"body = {json.dumps(json.dumps(pool_state()))};\n"
+            "counts.push(await after(1500), await after(1500), await after(5500)); els.asked = {innerHTML: counts};")
+        self.assertEqual(els["asked"]["innerHTML"], [1, 2, 3, 3, 4])
+
     def test_closing_the_panel_gives_focus_to_the_pcs_button_on_the_page(self):
         els = self.render_state(pool_state(), f"""const asked = []; const button = {{focus() {{ els.focused = {{innerHTML: true}}; }}}};
             document.querySelector = (q) => {{ asked.push(q); return button; }};
@@ -361,7 +373,8 @@ class PoolTab(unittest.TestCase):
                    [400, {"error": {"message": "x"}}], "down", [200, {"ok": True, "pairs": 0}], [200, {"ok": True, "pairs": 2}]]
         els = self.run_page(
             f"const answers = {json.dumps(answers)}; const sent = []; const notes = [];\n"
-            "globalThis.fetch = async (url, opts) => { if (url === 'pool') return {ok: false, status: 500};\n"
+            "const running = JSON.stringify({pcs: [], check: {running: true, round: 0, rounds: 0}});\n"
+            "globalThis.fetch = async (url, opts) => { if (url === 'pool') return {ok: true, text: async () => running};\n"
             "  sent.push([url, opts.method, opts.headers['Content-Type'], opts.body]); const a = answers.shift();\n"
             "  if (a === 'down') throw new TypeError('network');\n"
             "  return {ok: a[0] === 200, status: a[0], json: async () => a[1]}; };\n"
@@ -487,8 +500,9 @@ class PoolTab(unittest.TestCase):
             "return answer === 'ok' ? {ok: true, status: 200, text: async () => body} : {ok: false, status: answer}; };\n"
             "await loadPoolState(); answer = 'bad'; poolAskedAt = 0; await loadPoolState();\n"
             "els.bad = {innerHTML: poolText, pcs: els['pool-pcs'].innerHTML, maps: els['pool-maps'].innerHTML, state: poolState};\n"
-            "answer = 'down'; poolAskedAt = 0; await loadPoolState();\n"
-            "answer = 500; poolAskedAt = 0; await loadPoolState(); els.kept = {hidden: els['pool-pages'].hidden};\n"
+            "poolRunning = true; answer = 'down'; poolAskedAt = 0; await loadPoolState(); const down = poolRunning;\n"
+            "poolRunning = true; answer = 500; poolAskedAt = 0; await loadPoolState();\n"
+            "els.kept = {hidden: els['pool-pages'].hidden, running: [down, poolRunning]};\n"
             "answer = 404; poolAskedAt = 0; await loadPoolState();")
         bad = els["bad"]
         self.assertEqual(bad["innerHTML"], '{"pcs":5,"check":null}')
@@ -496,6 +510,7 @@ class PoolTab(unittest.TestCase):
         self.assertIn("Pool A", bad["maps"])
         self.assertEqual(bad["state"], pool_state())
         self.assertFalse(els["kept"]["hidden"])
+        self.assertEqual(els["kept"]["running"], [False, False])
         self.assertTrue(els["pool-pages"]["hidden"])
         self.assertEqual(els["pool-maps"]["innerHTML"], "")
 
