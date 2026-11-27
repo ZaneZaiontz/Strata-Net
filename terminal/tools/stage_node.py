@@ -54,10 +54,12 @@ keeps them (a faster restart with the same layers).
 The workers get the folder as STRATA_STAGE_TLS, so they accept the same main processes.  Endpoints (JSON in and
 out, https://):
     GET  /ping                 {"ok": true}: a round trip with no work behind it
-    GET  /info                 the GPU (nvidia-smi; with the driver also its CUDA index and SMs), RAM, CPU
-                               and the workers running here; "idle": the free VRAM and RAM last read while no worker
-                               of this agent ran; "ports": each port's worker - running, restarts so far, its last
-                               exit (code, time) and the next start's time
+    GET  /info                 the GPU (nvidia-smi; with the driver also its CUDA index and SMs), RAM, CPU ("cpu":
+                               its model and physical cores), "drive": the drive under data_dir (its kind, PCIe
+                               generation, whether it can be written, total and free MiB) and the workers running
+                               here; "idle": the free VRAM and RAM last read while no worker of this agent ran;
+                               "ports": each port's worker - running, restarts so far, its last exit (code, time) and
+                               the next start's time
     POST /start                {"begin": K, "end": K2?, "next": "host:port"?, "port": 7841, "prefill": 5888,
                                 "cache": "auto"|slots, "extra": [...], "model"?: {"dir": D, "native": F, "pack": P,
                                 "profile"?: R, "ple"?: G}, "session_dir"?: true}
@@ -711,6 +713,121 @@ def ram_info() -> dict:
         return {}
 
 
+@functools.lru_cache(maxsize=1)
+def cpu_info() -> dict:
+    """The CPU's model and physical cores, read once: /proc/cpuinfo on Linux, the registry and
+    GetLogicalProcessorInformationEx on Windows.  None for what the system does not give."""
+    if os.name == "nt":
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as k:
+                model = winreg.QueryValueEx(k, "ProcessorNameString")[0].strip() or None
+        except OSError:
+            model = None
+        k32, n = ctypes.windll.kernel32, ctypes.c_ulong()
+        k32.GetLogicalProcessorInformationEx(0, None, ctypes.byref(n))
+        buf = ctypes.create_string_buffer(n.value)
+        if not n.value or not k32.GetLogicalProcessorInformationEx(0, buf, ctypes.byref(n)):
+            return {"model": model, "cores": None}
+        cores = at = 0
+        while at < n.value and (size := int.from_bytes(buf.raw[at + 4:at + 8], "little")):
+            cores, at = cores + 1, at + size
+        return {"model": model, "cores": cores or None}
+    try:
+        text = Path("/proc/cpuinfo").read_text()
+    except OSError:
+        text = ""
+    cpus = [dict(map(str.strip, line.split(":", 1)) for line in block.splitlines() if ":" in line)
+            for block in text.split("\n\n")]
+    cores = {(c.get("physical id"), c["core id"]) for c in cpus if "core id" in c}
+    return {"model": next((c["model name"] for c in cpus if c.get("model name")), None), "cores": len(cores) or None}
+
+
+PCIE_GENS = {2.5: 1, 5.0: 2, 8.0: 3, 16.0: 4, 32.0: 5, 64.0: 6}
+WINDOWS_BUSES = {7: "usb", 11: "sata", 17: "nvme"}
+FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING = 1, 2, 3
+IOCTL_STORAGE_QUERY_PROPERTY = 0x2D1400
+STORAGE_DEVICE_PROPERTY, STORAGE_SEEK_PENALTY_PROPERTY = 0, 7
+
+
+@functools.lru_cache(maxsize=None)
+def disk_kind(dev, root: str = "/sys") -> tuple:
+    """(kind, PCIe generation) of the disk under a folder, read once per disk.  Linux: `dev` is the folder's st_dev,
+    and sysfs gives the disk (through partitions and device mapper layers of one slave), its transport from its path,
+    whether it is rotational and an NVMe drive's link speed.  Windows: `dev` is the drive ("C:"), and the volume's
+    storage descriptor gives its bus and seek penalty (no PCIe generation).  The transport comes first: a USB bridge
+    often calls an SSD rotational.  None for what the system does not say."""
+    gen = None
+    if os.name == "nt":
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32")
+        k32.CreateFileW.restype = wintypes.HANDLE
+        h = k32.CreateFileW(f"\\\\.\\{dev}", 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, 0, None)
+        if h in (None, ctypes.c_void_p(-1).value):
+            return None, None
+        try:
+            def query(prop: int) -> bytes | None:
+                out, n = ctypes.create_string_buffer(1024), wintypes.DWORD()
+                ok = k32.DeviceIoControl(wintypes.HANDLE(h), IOCTL_STORAGE_QUERY_PROPERTY,
+                                         prop.to_bytes(4, "little") + bytes(8), 12, out, 1024, ctypes.byref(n), None)
+                return out.raw[:n.value] if ok else None
+            desc, seek = query(STORAGE_DEVICE_PROPERTY), query(STORAGE_SEEK_PENALTY_PROPERTY)
+        finally:
+            k32.CloseHandle(wintypes.HANDLE(h))
+        transport = WINDOWS_BUSES.get(int.from_bytes(desc[28:32], "little")) if desc and len(desc) >= 32 else None
+        rotational = None if not seek or len(seek) < 9 else "1" if seek[8] else "0"
+    else:
+        def read(p: Path) -> str | None:
+            try:
+                return p.read_text().strip()
+            except OSError:
+                return None
+        p = Path(root, "dev", "block", f"{os.major(dev)}:{os.minor(dev)}").resolve()
+        while len(slaves := list(p.glob("slaves/*"))) == 1:
+            p = slaves[0].resolve()
+        if (p / "partition").exists():
+            p = p.parent
+        s = p.as_posix()
+        transport = next((t for t, key in (("nvme", "/nvme/"), ("usb", "/usb"), ("sata", "/ata")) if key in s), None)
+        rotational = read(p / "queue" / "rotational")
+        if transport == "nvme":
+            speed = read(Path(s.split("/nvme/")[0], "current_link_speed")) or ""
+            try:
+                gen = PCIE_GENS.get(float(speed.split(" ")[0]))
+            except ValueError:
+                pass
+    if transport == "sata":
+        transport = {"1": "hdd", "0": "sata"}.get(rotational)
+    return transport, gen
+
+
+@functools.lru_cache(maxsize=None)
+def can_write(folder: str) -> bool:
+    """Whether this agent can make a file in a folder, by making one that is gone again on close (os.access only
+    reads the read-only flag on Windows).  The answer is from the first look: a drive that turns read-only later
+    shows as writable until the agent restarts, so /info does not write to the folder every time it is asked."""
+    try:
+        with tempfile.TemporaryFile(dir=folder):
+            return True
+    except OSError:
+        return False
+
+
+def drive_info(folder: str) -> dict | None:
+    """The drive a folder is on: its kind (disk_kind), whether this agent can write the folder (can_write) and its
+    total and free MiB; None when the folder is missing or its room cannot be read."""
+    if not os.path.isdir(folder):
+        return None
+    try:
+        kind, gen = disk_kind(os.path.splitdrive(os.path.abspath(folder))[0] if os.name == "nt" else
+                              os.stat(folder).st_dev)
+        use = shutil.disk_usage(folder)
+    except OSError:
+        return None
+    return {"kind": kind, "pcie_gen": gen, "writable": can_write(folder), "total_mib": use.total >> 20,
+            "free_mib": use.free >> 20}
+
+
 class Workers:
     """The workers this agent started, by port.
 
@@ -1360,7 +1477,9 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
                 workers.reap()
                 gpus, ram = gpu_info(), ram_info()
                 self.reply(200, {"ok": True, "host": platform.node(), "system": platform.platform(),
-                                 "cpus": os.cpu_count(), "gpus": gpus, "ram": ram, "idle": workers.note_idle(gpus, ram),
+                                 "cpus": os.cpu_count(), "cpu": cpu_info(),
+                                 **({"drive": drive_info(cfg["data_dir"])} if cfg.get("data_dir") else {}),
+                                 "gpus": gpus, "ram": ram, "idle": workers.note_idle(gpus, ram),
                                  "workers": workers.running(), "ports": workers.ports(), "bind": cfg["bind"],
                                  "gpu_clocks": cfg.get("gpu_clocks"), "restart": bool(cfg.get("restart", True))})
             elif u.path == "/source":

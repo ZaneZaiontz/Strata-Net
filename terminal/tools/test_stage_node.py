@@ -1473,6 +1473,96 @@ class GpuInfoTest(unittest.TestCase):
         self.assertEqual((idle["free_mib"], idle["available_mib"]), ([9000], 30000))
 
 
+class PcFactsTest(unittest.TestCase):
+    """/info's CPU (its model and physical cores) and the drive under data_dir (its kind and room)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        for cached in (sn.cpu_info, sn.can_write, sn.disk_kind):
+            cached.cache_clear()
+            self.addCleanup(cached.cache_clear)
+
+    @unittest.skipIf(os.name == "nt", "Windows reads the registry, not /proc/cpuinfo")
+    def test_cpu_info_reads_the_model_and_the_physical_cores(self):
+        cpu = "processor\t: {}\nmodel name\t: Test CPU 3000\nphysical id\t: 0\ncore id\t\t: {}\n"
+        text = "\n".join(cpu.format(i, i % 2) for i in range(4))
+        with mock.patch.object(sn.Path, "read_text", return_value=text):
+            self.assertEqual(sn.cpu_info(), {"model": "Test CPU 3000", "cores": 2})
+
+    @unittest.skipIf(os.name == "nt", "Windows reads the registry, not /proc/cpuinfo")
+    def test_cpu_info_is_empty_when_the_system_gives_nothing(self):
+        with mock.patch.object(sn.Path, "read_text", side_effect=OSError):
+            self.assertEqual(sn.cpu_info(), {"model": None, "cores": None})
+
+    def test_drive_info_reports_room_and_whether_the_folder_can_be_written(self):
+        d = sn.drive_info(self.tmp)
+        self.assertTrue(d["writable"])
+        self.assertGreater(d["total_mib"], 0)
+        self.assertLessEqual(d["free_mib"], d["total_mib"])
+
+    def test_drive_info_says_not_writable_when_no_file_can_be_made(self):
+        with mock.patch.object(sn.tempfile, "TemporaryFile", side_effect=PermissionError):
+            self.assertFalse(sn.drive_info(self.tmp)["writable"])
+
+    def test_drive_info_is_none_for_a_missing_folder(self):
+        self.assertIsNone(sn.drive_info(os.path.join(self.tmp, "gone")))
+
+    @unittest.skipIf(os.name == "nt" or os.geteuid() == 0, "needs a folder this user cannot write")
+    def test_drive_info_says_a_folder_it_cannot_write_is_not_writable(self):
+        folder = os.path.join(self.tmp, "locked")
+        os.mkdir(folder, 0o500)
+        self.addCleanup(os.chmod, folder, 0o700)
+        self.assertFalse(sn.drive_info(folder)["writable"])
+
+    @unittest.skipIf(os.name == "nt", "sysfs is Linux's")
+    def test_disk_kind_from_sysfs(self):
+        """An NVMe partition on a PCIe 4 link, LVM on a USB disk that calls itself rotational, a SATA hard disk."""
+        root = Path(self.tmp)
+
+        def put(rel: str, text: str) -> Path:
+            p = root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text)
+            return p.parent
+
+        nvme = "devices/pci0000:00/0000:01:00.0"
+        put(f"{nvme}/current_link_speed", "16.0 GT/s PCIe\n")
+        put(f"{nvme}/nvme/nvme0/nvme0n1/queue/rotational", "0\n")
+        p5 = put(f"{nvme}/nvme/nvme0/nvme0n1/nvme0n1p5/partition", "5\n")
+        usb = "devices/pci0000:00/0000:0d:00.3/usb4/4-1/host10/target10:0:0/10:0:0:0/block/sda"
+        put(f"{usb}/queue/rotational", "1\n")
+        sda3 = put(f"{usb}/sda3/partition", "3\n")
+        hdd = put("devices/pci0000:00/0000:00:17.0/ata1/host0/target0:0:0/0:0:0:0/block/sdb/queue/rotational",
+                  "1\n").parent
+        dm = root / "devices/virtual/block/dm-1"
+        (dm / "slaves").mkdir(parents=True)
+        os.symlink(sda3, dm / "slaves" / "sda3")
+        (root / "dev/block").mkdir(parents=True)
+        for dev, target in (("259:5", p5), ("252:1", dm), ("8:16", hdd)):
+            os.symlink(target, root / "dev/block" / dev)
+        self.assertEqual(sn.disk_kind(os.makedev(259, 5), str(root)), ("nvme", 4))
+        self.assertEqual(sn.disk_kind(os.makedev(252, 1), str(root)), ("usb", None))
+        self.assertEqual(sn.disk_kind(os.makedev(8, 16), str(root)), ("hdd", None))
+
+    @unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")
+    def test_info_carries_the_cpu_and_the_drive(self):
+        keys = make_keys(Path(self.tmp, "keys"), "pc")
+        cfg = {"_tls": keys, "bind": "127.0.0.1", "data_dir": self.tmp, "drop_cache": False}
+        srv = sn.TlsServer(("127.0.0.1", 0), sn.make_handler(cfg, sn.Workers(cfg), sn.Store(cfg)),
+                           sn.tls_context(keys, True))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        url = f"https://127.0.0.1:{srv.server_address[1]}/info"
+        with mock.patch.object(sys, "stderr", io.StringIO()), \
+                sn.https_opener(sn.tls_context(keys, False)).open(url, timeout=30) as r:
+            info = json.load(r)
+        self.assertIn("model", info["cpu"])
+        self.assertIn("writable", info["drive"])
+
+
 @unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")
 class LinkTestTest(unittest.TestCase):
     """stage_tune's link test both ways through an agent in this process (main -> a -> b, both the same agent)."""

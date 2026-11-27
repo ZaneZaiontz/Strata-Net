@@ -875,7 +875,10 @@ python3 terminal/tools/stage_node.py node.json
   its run listened, so a stall report survives restarts that fail before they listen. `GET /info` has `"ports"`: per
   port, whether it runs, the restarts so far, the last exit
   (code, time) and the next start's time while one is pending (epoch seconds).
-- Other endpoints: `GET /ping`, `GET /info` (GPU with its SMs and highest clock, RAM, the clock setting, and in
+- Other endpoints: `GET /ping`, `GET /info` (GPU with its SMs and highest clock, RAM, `"cpu"` with the CPU's model
+  and physical cores, with data_dir `"drive"`: `"kind"` (`nvme`, `sata`, `usb`, `hdd` or null), `"pcie_gen"` (NVMe
+  on Linux only), `"writable"` (checked once), `"total_mib"` and `"free_mib"`, or null if the folder is missing or
+  its free space can't be read; the clock setting, and in
   `"idle"` the free VRAM and RAM last read while no worker of this agent ran), `POST /stop`, `GET /log`, `POST /sink`,
   `GET /source` and `POST /send` (a link test; `"pings": N` adds N round trips), `POST /put`, `GET /ranges`,
   `GET /sha256` (for `stage_ship.py`), `POST /fetch` and `GET /fetch` (for `stage_fetch.py`,
