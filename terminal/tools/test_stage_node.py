@@ -1815,7 +1815,7 @@ class LinkTestTest(unittest.TestCase):
             text = Path(out, "check.json").read_text()
         got = json.loads(text)
         self.assertEqual(sorted(got["pcs"]), sorted([here, "a" * 16, "b" * 16]))
-        self.assertEqual(sorted(p["name"] for p in got["pcs"].values()), ["PC 1", "PC 2", "this PC"])
+        self.assertEqual(sorted(p["name"] for p in got["pcs"].values()), ["Main PC", "PC 1", "PC 2"])
         self.assertEqual(here, sn.own_id(self.keys))
         with mock.patch.object(sn, "gpu_info", return_value=[]):
             now = st.pool_check.pc_entry(sn.pc_info(), got["pcs"][here]["at"])["info"]

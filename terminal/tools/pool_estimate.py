@@ -214,8 +214,8 @@ def plan_split(exe: str, path, timeout: float | None = None) -> subprocess.Compl
 
 def run_planner(exe: str, facts: str) -> dict:
     """The planner's answer for the FACTS text `facts` (ok false with its why when nothing fits).  Raises ValueError,
-    with a short text that names no path, when the planner does not start, takes more than PLANNER_TIMEOUT_S, or
-    gives no answer (bad facts, exit 2)."""
+    with a short text that names no path of `exe`, when the planner does not start, takes more than PLANNER_TIMEOUT_S,
+    or gives no answer (bad facts, exit 2: then with the last line the planner wrote to stderr)."""
     with tempfile.TemporaryDirectory() as d:
         path = Path(d, "facts.txt")
         path.write_text(facts, encoding="utf-8")
@@ -228,7 +228,10 @@ def run_planner(exe: str, facts: str) -> dict:
     except ValueError:
         answer = None
     if not isinstance(answer, dict):
-        raise ValueError(f"the planner gave no answer (exit {r.returncode})")
+        why = ((r.stderr or "").strip().splitlines() or [""])[-1]
+        if exe:
+            why = why.replace(exe, Path(exe).name)
+        raise ValueError(f"the planner gave no answer (exit {r.returncode})" + (f": {why}" if why else ""))
     return answer
 
 
@@ -276,10 +279,10 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     limit to the planner.  `ok` is false, with `why`: "needs test" for a PC with no measured GPU time or no RAM
     figure, or a link with no measured number; BAD_CUTS; TWICE for a PC listed twice in the layout; SLOW_LINK for a
     chain whose slow link sits between two fast ones (FACTS hold one rate per PC); FAILED when the planner gives no
-    answer; or the planner's own reason why the layout does not fit.  The band is "lan" when every link is, "relayed"
-    when any link is, else "direct" (a link of unknown kind included, and listed in `untested`), and "solo" for one
-    PC.  `now` and `current` ({ID or "A-B": what pool_check.stale compares with}) decide what is listed in
-    `untested`; nothing here reads a clock.
+    answer (its own message goes to the log, never into the estimate); or the planner's own reason why the layout
+    does not fit.  The band is "lan" when every link is, "relayed" when any link is, else "direct" (a link of unknown
+    kind included, and listed in `untested`), and "solo" for one PC.  `now` and `current` ({ID or "A-B": what
+    pool_check.stale compares with}) decide what is listed in `untested`; nothing here reads a clock.
 
     The model's expert profile, calib and at are left out: a measured GPU time already holds its misses, and the
     cuts are the layout's.  The figures are the requests of REQUESTS, prose and code apart, each a [low, high] range:
@@ -341,7 +344,8 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
                               layout.get("path", "chain"), split)
             try:
                 a = run_planner(exe, text)
-            except ValueError:
+            except ValueError as e:
+                say(f"{FAILED}: {e}")
                 return needs_test(untested, band, FAILED)
             if not a.get("ok"):
                 return needs_test(untested, band, a.get("why") or FAILED)

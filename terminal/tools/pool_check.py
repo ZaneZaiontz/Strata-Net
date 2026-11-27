@@ -40,6 +40,12 @@ HARDWARE = ("system", "engine", "cpu", "gpus", "ram_mib")
 REASONS = (("refused", "refused"), ("timed out", "timed out"), ("certificate", "certificate not trusted"),
            ("closed", "connection closed"), ("reset", "connection reset"), ("too old", "agent too old"))
 REPLACE_TRIES = 10
+MAIN = "Main PC"
+
+
+def pc_name(node: dict, place: int) -> str:
+    """A cluster file node's name: its "name", else "PC n" by its place n in the file (from 1)."""
+    return node.get("name") or f"PC {place}"
 
 
 def rounds(ids: list[str]) -> list[list[tuple[str, str]]]:
@@ -192,11 +198,28 @@ def pc_entry(info: dict, now: int) -> dict:
                                 "ram_mib": (info.get("ram") or {}).get("total_mib"), "drive": info.get("drive")}}
 
 
+def entry_ok(e) -> bool:
+    """Whether a check.json entry is an object whose "at", when there, is a whole number."""
+    return isinstance(e, dict) and type(e.get("at", 0)) is int
+
+
+def rates_ok(rates) -> bool:
+    """Whether a link's "mbit" maps sizes in MiB (whole numbers) to pairs."""
+    return isinstance(rates, dict) and all(k.isdecimal() and isinstance(v, list) and len(v) == 2
+                                           for k, v in rates.items())
+
+
 def read_results(path) -> dict:
-    """check.json, or an empty one when it is missing, unreadable or of another version."""
+    """check.json, or an empty one when it is missing, unreadable or of another version.  An entry that is not an
+    object, or whose "at" is not a whole number, is left out, and so are a PC entry whose "info" is not an object
+    and a link without text ids "a" and "b", with an "rtt_ms" that is not an object, or with an "mbit" that is not
+    sizes in MiB to pairs."""
     try:
         r = json.loads(Path(path).read_text(encoding="utf-8"))
         if r.get("v") == 1 and isinstance(r.get("pcs"), dict) and isinstance(r.get("links"), list):
+            r["pcs"] = {k: v for k, v in r["pcs"].items() if entry_ok(v) and isinstance(v.get("info", {}), dict)}
+            r["links"] = [e for e in r["links"] if entry_ok(e) and all(type(e.get(k)) is str for k in "ab")
+                          and isinstance(e.get("rtt_ms", {}), dict) and rates_ok(e.get("mbit", {}))]
             return r
     except (OSError, ValueError, AttributeError):
         pass

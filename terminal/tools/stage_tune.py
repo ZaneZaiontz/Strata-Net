@@ -986,9 +986,9 @@ def check(cluster: dict, outdir: Path) -> None:
     if missing:
         sys.exit(f"stage_tune: no \"fingerprint\" for {', '.join(map(str, missing))} in the cluster file "
                  "(stage_join.py invite --cluster writes it)")
-    here = types.SimpleNamespace(id=stage_node.own_id(tls), name="this PC", agent=None)
+    here = types.SimpleNamespace(id=stage_node.own_id(tls), name=pool_check.MAIN, agent=None)
     nodes, names = [], {}
-    listed = [Node({**s, "name": s.get("name") or f"PC {i}"}, ctx) for i, s in enumerate(cluster["nodes"], 1)]
+    listed = [Node({**s, "name": pool_check.pc_name(s, i)}, ctx) for i, s in enumerate(cluster["nodes"], 1)]
     for n in [here] + listed:
         if n.id in names:
             say(f"{n.name}: left out, it has the fingerprint of {names[n.id]}")
