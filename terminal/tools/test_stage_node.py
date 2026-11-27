@@ -7,6 +7,7 @@ HTTPS and who it takes), the shipper's node paths (tools/stage_ship.py) and the 
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import http.client
 import io
@@ -1546,8 +1547,8 @@ class PcFactsTest(unittest.TestCase):
         self.assertEqual(sn.disk_kind(os.makedev(252, 1), str(root)), ("usb", None))
         self.assertEqual(sn.disk_kind(os.makedev(8, 16), str(root)), ("hdd", None))
 
-    @unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")
-    def test_info_carries_the_cpu_and_the_drive(self):
+    def agent(self) -> tuple[str, ssl.SSLContext]:
+        """An agent in this process with data_dir set (its stderr quiet), and a client context that may drive it."""
         keys = make_keys(Path(self.tmp, "keys"), "pc")
         cfg = {"_tls": keys, "bind": "127.0.0.1", "data_dir": self.tmp, "drop_cache": False}
         srv = sn.TlsServer(("127.0.0.1", 0), sn.make_handler(cfg, sn.Workers(cfg), sn.Store(cfg)),
@@ -1555,12 +1556,111 @@ class PcFactsTest(unittest.TestCase):
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
-        url = f"https://127.0.0.1:{srv.server_address[1]}/info"
-        with mock.patch.object(sys, "stderr", io.StringIO()), \
-                sn.https_opener(sn.tls_context(keys, False)).open(url, timeout=30) as r:
-            info = json.load(r)
+        quiet = mock.patch.object(sys, "stderr", io.StringIO())
+        quiet.start()
+        self.addCleanup(quiet.stop)
+        return f"https://127.0.0.1:{srv.server_address[1]}", sn.tls_context(keys, False)
+
+    def get_info(self, url: str, ctx: ssl.SSLContext) -> dict:
+        with sn.https_opener(ctx).open(url + "/info", timeout=30) as r:
+            return json.load(r)
+
+    def model_file(self, name: str = "m.gguf", mib: int = 96) -> None:
+        """A file of random bytes: zeros could be stored as holes where the file system compresses."""
+        block = os.urandom(1 << 20)
+        with open(os.path.join(self.tmp, name), "wb") as f:
+            for _ in range(mib):
+                f.write(block)
+
+    @unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")
+    def test_info_carries_the_cpu_and_the_drive(self):
+        info = self.get_info(*self.agent())
         self.assertIn("model", info["cpu"])
         self.assertIn("writable", info["drive"])
+
+    def test_the_drive_probe_reads_a_file_in_both_patterns(self):
+        self.model_file()
+        r = sn.drive_probe(self.tmp, seconds=0.05)
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["file_mib"], 96)
+        self.assertGreater(r["decode_mb_s"], 0)
+        self.assertGreater(r["prompt_mb_s"], 0)
+
+    def test_the_drive_probe_says_when_there_is_no_model_file(self):
+        self.assertEqual(sn.drive_probe(self.tmp)["ok"], False)
+
+    def test_the_drive_probe_reads_only_the_stored_ranges_of_a_shipped_file(self):
+        p = os.path.join(self.tmp, "m.gguf")
+        ranges = [[16 << 20, 40 << 20], [(128 << 20) + 123, 30 << 20]]
+        with open(p, "wb") as f:
+            f.truncate(256 << 20)
+            for off, n in ranges:
+                f.seek(off)
+                f.write(os.urandom(1 << 20) * (n >> 20))
+        Path(p + ".ranges.json").write_text(json.dumps({"fp": None, "ranges": ranges}))
+        reads, real = [], sn.timed_reads
+
+        def note(path, threads, size, seconds, offset, together):
+            reads.extend((offset(i, n), size) for i in range(threads) for n in range(50))
+            return real(path, threads, size, seconds, offset, together)
+
+        with mock.patch.object(sn, "timed_reads", side_effect=note):
+            r = sn.drive_probe(self.tmp, seconds=0.05)
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["file_mib"], 70)
+        for off, size in reads:
+            self.assertEqual(off % 4096, 0)
+            self.assertTrue(any(a <= off and off + size <= a + n for a, n in ranges), (off, size))
+
+    @unittest.skipIf(os.name == "nt", "Windows gives no allocated size")
+    def test_the_drive_probe_refuses_a_mostly_empty_file(self):
+        with open(os.path.join(self.tmp, "m.gguf"), "wb") as f:
+            f.truncate(96 << 20)
+        self.assertEqual(sn.drive_probe(self.tmp), {"ok": False, "error": "the model file is mostly empty"})
+
+    def test_the_drive_probe_skips_unfinished_downloads_and_bad_records(self):
+        self.model_file(mib=70)
+        for name in ("big.gguf.part", "odd.gguf"):
+            with open(os.path.join(self.tmp, name), "wb") as f:
+                f.truncate(256 << 20)
+        Path(self.tmp, "odd.gguf.ranges.json").write_text('{"fp": null}')
+        self.assertEqual(sn.drive_probe(self.tmp, seconds=0.05)["file_mib"], 70)
+
+    @unittest.skipIf(os.name == "nt", "O_DIRECT is Linux's")
+    def test_buffered_reads_are_marked(self):
+        self.model_file()
+        real = os.open
+
+        def refuse_direct(path, flags, *args, **kwargs):
+            if flags & os.O_DIRECT:
+                raise OSError(errno.EINVAL, "Invalid argument")
+            return real(path, flags, *args, **kwargs)
+
+        with mock.patch.object(sn.os, "open", side_effect=refuse_direct):
+            self.assertIs(sn.drive_probe(self.tmp, seconds=0.05)["direct"], False)
+
+    @unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")
+    def test_a_second_probe_at_the_same_time_is_refused(self):
+        self.model_file()
+        url, ctx = self.agent()
+        answers = []
+
+        def probe():
+            req = urllib.request.Request(url + "/drive", data=b'{"seconds": 0.5}', method="POST")
+            try:
+                with sn.https_opener(ctx).open(req, timeout=60) as r:
+                    answers.append((r.status, json.load(r)["ok"]))
+            except urllib.error.HTTPError as e:
+                with e:
+                    answers.append((e.code, json.load(e)["error"]))
+
+        both = [threading.Thread(target=probe) for _ in range(2)]
+        for t in both:
+            t.start()
+        for t in both:
+            t.join()
+        self.assertEqual(sorted(answers), [(200, True), (409, "busy")])
+        self.assertGreater(self.get_info(url, ctx)["drive"]["read"]["decode_mb_s"], 0)
 
 
 @unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")

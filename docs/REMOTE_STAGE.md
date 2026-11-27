@@ -877,13 +877,21 @@ python3 terminal/tools/stage_node.py node.json
   (code, time) and the next start's time while one is pending (epoch seconds).
 - Other endpoints: `GET /ping`, `GET /info` (GPU with its SMs and highest clock, RAM, `"cpu"` with the CPU's model
   and physical cores, with data_dir `"drive"`: `"kind"` (`nvme`, `sata`, `usb`, `hdd` or null), `"pcie_gen"` (NVMe
-  on Linux only), `"writable"` (checked once), `"total_mib"` and `"free_mib"`, or null if the folder is missing or
-  its free space can't be read; the clock setting, and in
+  on Linux only), `"writable"` (checked once), `"total_mib"`, `"free_mib"` and after a `POST /drive` its rates in
+  `"read"`, or null if the folder is missing or its free space can't be read; the clock setting, and in
   `"idle"` the free VRAM and RAM last read while no worker of this agent ran), `POST /stop`, `GET /log`, `POST /sink`,
   `GET /source` and `POST /send` (a link test; `"pings": N` adds N round trips), `POST /put`, `GET /ranges`,
   `GET /sha256` (for `stage_ship.py`), `POST /fetch` and `GET /fetch` (for `stage_fetch.py`,
   [Download the model on each PC](#download-the-model-on-each-pc)). A stop waits up
   to 180 s for the worker to exit (a worker with ~30 GB of pinned experts takes more than 30 s to unpin).
+- `POST /drive` (`{"seconds": S}`, 2 by default, at most 10; overseers only): times reads of the model file under
+  data_dir past the page cache, S seconds in decode's pattern (three 768 KiB slices at random places in flight
+  together) and S in prompt's (32 readers of 6 MiB windows). The file is the one with the most stored bytes, skipping
+  unfinished downloads and (on Linux) mostly empty files. It answers `{"ok": true, "decode_mb_s", "prompt_mb_s",
+  "direct", "file_mib", "at"}`: MB/s, `"direct"` false when the file system refused unbuffered reads (the rates are
+  then the page cache's), the stored MiB read from and the time (epoch seconds). A failed probe answers 400 with
+  `{"ok": false, "error": ...}`, and a second probe while one runs answers **409** with `"error": "busy"`. The last
+  good probe's rates show in `GET /info`'s `"drive"` as `"read"` until the agent restarts.
 - `POST /service` (`{"name": NAME, "action": "start" | "stop" | "status"}`, opt-in): runs one of node.json's
   `"services"` - `{"NAME": {"start": [ARG, ...], "stop": [...], "status": [...], "timeout_s": 300}}` - and answers its
   exit code, seconds and the last 40 lines of its output. Only those argument lists run (no shell, nothing taken from
