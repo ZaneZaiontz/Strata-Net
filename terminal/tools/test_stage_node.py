@@ -32,6 +32,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
+import pool_estimate as pp  # noqa: E402
 import stage_fetch  # noqa: E402
 import stage_node as sn  # noqa: E402
 import stage_ship as ss  # noqa: E402
@@ -1951,60 +1952,60 @@ class PlanFactsTest(unittest.TestCase):
                 "0 18 6 0 1000 1 2 3 s.gguf\n1 18 6 4000 1024 1 2 3 s.gguf\n2 18 6 8096 2000 1 2 3 s.gguf\n")
             args = ["--pack", d, "--native", "m.gguf", "--expert-profile", "/p.bin", "--kv-resident", "32768",
                     "--prefill", "368"]
-            with mock.patch.object(st, "qsa_interval", return_value=2):
-                f = st.model_facts(args)
-            self.assertNotIn("layer_kv", st.model_facts(args[:6]))
+            with mock.patch.object(pp, "qsa_interval", return_value=2):
+                f = pp.model_facts(args)
+            self.assertNotIn("layer_kv", pp.model_facts(args[:6]))
         self.assertEqual(f, {"layers": 3, "experts": 4, "profile": "/p.bin", "slot_bytes": "1024,1024,2048",
                              "layer_arena_bytes": "4000,4096,8000", "layer_kv": "0,1,0", "prompt_chunk": 368})
 
     def test_rows_from_the_env(self):
         bf16 = {"row_bytes": 25608, "prompt_row_bytes": 20480, "drafter_row_bytes": 20480}
-        self.assertEqual(st.row_facts({}), {"drafter_row_bytes": 20480})
-        self.assertEqual(st.row_facts({"STRATA_REMOTE_ROWS": "bf16"}), bf16)
-        self.assertEqual(st.row_facts({"STRATA_REMOTE_ROWS": "bf16", "STRATA_REMOTE_ROWS_WINDOW": ""}), bf16)
-        self.assertEqual(st.row_facts({"STRATA_REMOTE_ROWS_DRAFT": "fp32"}), {})
-        self.assertEqual(st.row_facts({"STRATA_REMOTE_ROWS": "bf16", "STRATA_REMOTE_ROWS_PROMPT": "fp32"}),
+        self.assertEqual(pp.row_facts({}), {"drafter_row_bytes": 20480})
+        self.assertEqual(pp.row_facts({"STRATA_REMOTE_ROWS": "bf16"}), bf16)
+        self.assertEqual(pp.row_facts({"STRATA_REMOTE_ROWS": "bf16", "STRATA_REMOTE_ROWS_WINDOW": ""}), bf16)
+        self.assertEqual(pp.row_facts({"STRATA_REMOTE_ROWS_DRAFT": "fp32"}), {})
+        self.assertEqual(pp.row_facts({"STRATA_REMOTE_ROWS": "bf16", "STRATA_REMOTE_ROWS_PROMPT": "fp32"}),
                          {"row_bytes": 25608, "drafter_row_bytes": 20480})
-        self.assertEqual(st.row_facts({}, {"prompt_row_bytes": 61440}), {"drafter_row_bytes": 30720})
+        self.assertEqual(pp.row_facts({}, {"prompt_row_bytes": 61440}), {"drafter_row_bytes": 30720})
 
     def test_pc_from_its_info(self):
         info = {"gpus": [{"cuda": 1, "sms": 46, "max_clock_mhz": 2100, "free_mib": 7900},
                          {"cuda": 0, "sms": 68, "max_clock_mhz": 2100, "free_mib": 9800}],
                 "idle": {"free_mib": [7900, 9800], "available_mib": 60000}}
-        f = st.pc_facts("main", info, {"vram_keep_mib": 800, "ram_keep_mib": 6144})
+        f = pp.pc_facts("main", info, {"vram_keep_mib": 800, "ram_keep_mib": 6144})
         self.assertEqual(f, {"vram_room": 9000 << 20, "ram_room": (60000 - 6144) << 20, "layer_ms": 0.508})
-        with mock.patch.object(st, "say") as say:
-            self.assertEqual(st.pc_facts("main", info, {"ram_keep_mib": 6144}, "800"), f)
+        with mock.patch.object(pp, "say") as say:
+            self.assertEqual(pp.pc_facts("main", info, {"ram_keep_mib": 6144}, "800"), f)
         self.assertRegex(say.call_args.args[0], "main: no vram_keep_mib given.*800 MiB.*pessimistic")
-        self.assertNotIn("layer_ms", st.pc_facts("main", info, {"vram_keep_mib": 0, "ram_keep_mib": 0,
+        self.assertNotIn("layer_ms", pp.pc_facts("main", info, {"vram_keep_mib": 0, "ram_keep_mib": 0,
                                                                 "facts": {"layer_ms": 0.3}}))
         with self.assertRaisesRegex(SystemExit, "no idle memory .* update it"):
-            st.pc_facts("w", {"gpus": info["gpus"]}, {"vram_keep_mib": 0, "ram_keep_mib": 0})
+            pp.pc_facts("w", {"gpus": info["gpus"]}, {"vram_keep_mib": 0, "ram_keep_mib": 0})
         with self.assertRaisesRegex(SystemExit, "no CUDA GPU speed"):
-            st.pc_facts("w", {"gpus": [{"free_mib": 1}], "idle": info["idle"]}, {"vram_keep_mib": 0, "ram_keep_mib": 0})
+            pp.pc_facts("w", {"gpus": [{"free_mib": 1}], "idle": info["idle"]}, {"vram_keep_mib": 0, "ram_keep_mib": 0})
         with self.assertRaisesRegex(SystemExit, "no ram_keep_mib"):
-            st.pc_facts("w", info, {"vram_keep_mib": 0})
+            pp.pc_facts("w", info, {"vram_keep_mib": 0})
 
     def test_links_from_the_hops(self):
         hops = [{"from": "main", "to": "a", "up_mb_s": 117.6, "down_mb_s": 112.5, "rtt_ms": [0.5] * 9 + [3.0]},
                 {"from": "a", "to": "b", "up_mb_s": 2.5, "down_mb_s": 2.4, "rtt_ms": [30.0, 31.0, 40.0]}]
-        f = st.link_facts(hops)
+        f = pp.link_facts(hops)
         self.assertEqual(f["main"], {"up_mbit": 941, "down_mbit": 900, "delay": "a:0.25"})
         self.assertEqual(f["a"], {"down_mbit": 941, "up_mbit": 900, "delay": "b:15.50"})
         self.assertEqual(f["b"], {"down_mbit": 20, "up_mbit": 19})
         with self.assertRaisesRegex(SystemExit, "main -> a: no down_mb_s measured"):
-            st.link_facts([dict(hops[0], down_mb_s=None)])
+            pp.link_facts([dict(hops[0], down_mb_s=None)])
 
     def test_the_plan_delay_is_half_the_median_round_trip(self):
         hops = [{"from": "main", "to": "a", "up_mb_s": 1.0, "down_mb_s": 1.0, "rtt_ms": [10.0] * 4 + [50.0]}]
-        self.assertEqual(st.link_facts(hops)["main"]["delay"], "a:5.00")
+        self.assertEqual(pp.link_facts(hops)["main"]["delay"], "a:5.00")
 
     def test_sizes_from_the_engine(self):
         cfg = {"args": ["--pack", "/p"], "env": {"STRATA_HC_Q8": "1"}, "cwd": "/srv"}
         out = ("strata: a note\nsession_base_bytes=5\nsession_layer_bytes=1,2\nkv_host_layer=7\n"
                "vram_keep_main_mib=4000\nvram_keep_node_mib=3000\n")
-        with mock.patch.object(st.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=out, stderr="")) as run:
-            f = st.engine_facts("/strata", cfg, {"session_base_bytes"})
+        with mock.patch.object(pp.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=out, stderr="")) as run:
+            f = pp.engine_facts("/strata", cfg, {"session_base_bytes"})
             self.assertEqual(f, {"session_base_bytes": "5", "session_layer_bytes": "1,2", "kv_host_layer": "7",
                                  "vram_keep_main_mib": "4000", "vram_keep_node_mib": "3000"})
             self.assertEqual(run.call_args.args[0], ["/strata", "--serve", "--pack", "/p", "--plan-sizes"])
@@ -2013,13 +2014,13 @@ class PlanFactsTest(unittest.TestCase):
             run.reset_mock()
             known = {"session_base_bytes", "session_layer_bytes", "kv_host_layer", "vram_keep_main_mib",
                      "vram_keep_node_mib"}
-            self.assertEqual(st.engine_facts("/strata", cfg, known), {})
+            self.assertEqual(pp.engine_facts("/strata", cfg, known), {})
             run.assert_not_called()
-        with mock.patch.object(st.subprocess, "run", return_value=mock.Mock(returncode=2, stdout="", stderr="bad flag")):
+        with mock.patch.object(pp.subprocess, "run", return_value=mock.Mock(returncode=2, stdout="", stderr="bad flag")):
             with self.assertRaisesRegex(SystemExit, "--plan-sizes failed (?s:.*)bad flag"):
-                st.engine_facts("/strata", cfg, set())
+                pp.engine_facts("/strata", cfg, set())
         with self.assertRaisesRegex(SystemExit, "no-strata --plan-sizes: "):
-            st.engine_facts(str(Path(__file__).with_name("no-strata")), {"args": []}, set())
+            pp.engine_facts(str(Path(__file__).with_name("no-strata")), {"args": []}, set())
 
 
 if __name__ == "__main__":
