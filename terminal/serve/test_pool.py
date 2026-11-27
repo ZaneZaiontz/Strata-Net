@@ -122,6 +122,42 @@ class PureTest(unittest.TestCase):
                                     (args, {**env, "STRATA_REMOTE_TIMING": "1", "PATH": "/b"})):
             self.assertEqual(pool.settings(same_args, same_env), key)
 
+    def test_made_up_pcs_and_typed_links_as_check_json_entries(self):
+        pc = {"id": "new-1", "gpu": "RTX 5070", "vram_mib": 12288, "ram_mib": 32768}
+        entry = {"info": {"gpus": [{"name": "RTX 5070", "vram_mib": 12288}], "ram_mib": 32768}}
+        self.assertEqual(pool.made_up(pc, {"a"}), ("new-1", entry))
+        for bad in ({**pc, "id": "a"}, {**pc, "id": "new 1"}, {**pc, "id": "x" * 33}, {**pc, "gpu": ""},
+                    {**pc, "vram_mib": 0}, {**pc, "ram_mib": 1.5}, {**pc, "ram_mib": True}, "new-1"):
+            self.assertIsNone(pool.made_up(bad, {"a"}), bad)
+        link = {"a": "a", "b": "new-1", "ping_ms": 20, "mbit": [300, 200]}
+        self.assertEqual(pool.typed_link(link, {"a", "new-1"}),
+                         {"a": "a", "b": "new-1", "kind": "direct", "rtt_ms": {"median": 20},
+                          "mbit": {"32": [300, 200]}})
+        self.assertEqual(pool.typed_link({**link, "kind": "relayed"}, {"a", "new-1"})["kind"], "relayed")
+        for bad in ({**link, "b": "a"}, {**link, "b": "c"}, {**link, "ping_ms": -1}, {**link, "mbit": [300, 0]},
+                    {**link, "mbit": [300]}, {**link, "mbit": [300, float("inf")]}, {**link, "kind": "wifi"},
+                    {**link, "a": ["a"]}):
+            self.assertIsNone(pool.typed_link(bad, {"a", "new-1"}), bad)
+
+    def test_the_same_gpu_is_one_card_of_that_name_and_size(self):
+        """Name without nvidia and geforce, VRAM within 10%, exactly one GPU, approved; live facts before saved."""
+        one = {"gpus": [{"name": "NVIDIA GeForce RTX 5070", "vram_mib": 12227}]}
+        two = {"gpus": one["gpus"] + [{"name": "RTX 3080", "vram_mib": 10240}]}
+        g = {"pcs": [("a", "", None, True), ("b", "", {}, True), ("c", "", {}, False), ("d", "", {}, True)],
+             "results": {"pcs": {"a": {"info": two}, "b": {"info": one}, "c": {"info": one}, "d": {"info": {}}}}}
+        self.assertEqual(pool.same_gpu("RTX 5070", 12288, g, {}), ["b"])
+        self.assertEqual(pool.same_gpu("rtx  5070", 11200, g, {"d": one}), ["b", "d"])
+        for gpu, vram in (("RTX 5070 Ti", 12288), ("RTX 5070", 16384), ("RTX 5070", 10900), ("NVIDIA", 12227)):
+            self.assertEqual(pool.same_gpu(gpu, vram, g, {}), [], gpu)
+
+    def test_a_what_if_room_holds_a_keep_and_the_kv_copies(self):
+        kv = {"kv_host_layer": 276825088}
+        self.assertEqual(pool.reserve({"ram_mib": 30623}, {}, kv), {**kv, "ram_room": (30623 - 4096) * 2**20})
+        self.assertEqual(pool.reserve({"ram_mib": 30623}, {"ram_keep_mib": 2048}, {}),
+                         {"ram_room": (30623 - 2048) * 2**20})
+        self.assertEqual(pool.reserve({"ram_mib": 2048}, None, {}), {"ram_room": 1})
+        self.assertEqual(pool.reserve({}, None, kv), kv)
+
 
 @unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")
 class AnswerTest(unittest.TestCase):
@@ -544,6 +580,24 @@ class MeasuredTest(unittest.TestCase):
         p.asked_at = 0.0
         self.answer(p)
         self.assertEqual(len(Path(self.tmp, pool.RESULTS).read_text(encoding="utf-8").splitlines()), 2)
+
+    def test_a_made_up_pc_takes_the_figure_of_a_pc_with_its_gpu(self):
+        """In its role and with "like"; none when no PC of `like` was measured in that role."""
+        p = self.server()
+        self.answer(p)
+        now, current = int(time.time()), p.current(self.g)
+        real = p.measured({"pcs": [S1, S2]}, now, current, {})
+        got = p.measured({"pcs": [S1, "new-1"]}, now, current, {}, {"new-1": [S1, S2]})
+        self.assertEqual(got["pcs"], {S1: real["pcs"][S1], "new-1": {**real["pcs"][S2], "like": S2}})
+        self.assertEqual(got["counts"], real["counts"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            got = p.measured({"pcs": ["new-1", S1]}, now, current, {}, {"new-1": [S2]})
+            said = set(p.said)
+            for pc in ("new-2", "new-3", "new-4"):
+                self.assertEqual(p.measured({"pcs": [pc]}, now, current, {}, {pc: []}), {"pcs": {}})
+        self.assertEqual(list(got["pcs"]), [])
+        self.assertEqual(p.said, said)
+        self.assertFalse([m for m in said if m.startswith("new-")])
 
     def test_what_makes_no_figure_says_why_once(self):
         few = [r for r in RUN_2["history"] if r["output_tokens"] < 300]

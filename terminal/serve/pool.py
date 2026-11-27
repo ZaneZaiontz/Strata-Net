@@ -58,6 +58,9 @@ NEAR = 0.10
 DEEP = 15000
 SERVER_ADDED = ("--draft-costs", "--draft-costs-key", "--conversation-cache-min-tokens")
 LAYOUT = ("--layer-split", "--split-device", "--remote-stage")
+NEW_ID = re.compile(r"[A-Za-z0-9._-]{1,32}")
+KINDS = ("lan", "direct", "relayed")
+RAM_KEEP_MIB = 4096
 
 
 def flags(args) -> dict:
@@ -336,6 +339,66 @@ def read_pools(path: Path, serving: dict, model: str) -> tuple[list[dict], list[
 def layout_of(pool: dict, approved: set[str]) -> dict:
     """A pool's layout for the estimate: its approved PCs in order (the cuts are over those)."""
     return {"pcs": [p for p in pool["pcs"] if p in approved], "cuts": pool["cuts"], "path": pool["path"]}
+
+
+def number(x, low: float = 0.0) -> bool:
+    """Whether `x` is a number (a bool is not) of at least `low` and below 1e12 (so NaN, inf and a huge int are not:
+    comparing an int with a float never overflows)."""
+    return type(x) in (int, float) and low <= x < 1e12
+
+
+def made_up(pc, taken: set) -> tuple[str, dict] | None:
+    """A made-up PC of a POST /pool/estimate body as its id and a check.json PC entry without "at" (so it reads as
+    never tested): {"id": letters, digits, ".", "_" or "-", at most 32, none of `taken`; "gpu": 1 to 64 characters;
+    "vram_mib" and "ram_mib" whole numbers above 0 (by number)}.  None for any other shape."""
+    if not isinstance(pc, dict) or type(pc.get("id")) is not str or not NEW_ID.fullmatch(pc["id"]) \
+            or pc["id"] in taken or type(pc.get("gpu")) is not str or not 1 <= len(pc["gpu"]) <= 64 \
+            or not all(type(pc.get(k)) is int and number(pc[k], 1) for k in ("vram_mib", "ram_mib")):
+        return None
+    return pc["id"], {"info": {"gpus": [{"name": pc["gpu"], "vram_mib": pc["vram_mib"]}], "ram_mib": pc["ram_mib"]}}
+
+
+def typed_link(link, known: set) -> dict | None:
+    """A typed link of a POST /pool/estimate body as a check.json link entry without "at" (so it reads as never
+    tested): {"a", "b": two ids of `known`; "ping_ms": the round trip, a number of 0 or more; "mbit": a to b, then b
+    to a, two numbers above 0; "kind": "lan", "direct" or "relayed", "direct" when left out}.  None for any other
+    shape."""
+    if not isinstance(link, dict) or not all(type(link.get(k)) is str and link[k] in known for k in "ab") \
+            or link["a"] == link["b"] or not number(link.get("ping_ms")) or not isinstance(link.get("mbit"), list) \
+            or len(link["mbit"]) != 2 or not all(number(m) and m > 0 for m in link["mbit"]) \
+            or link.get("kind") not in (None, *KINDS):
+        return None
+    return {"a": link["a"], "b": link["b"], "kind": link.get("kind") or "direct",
+            "rtt_ms": {"median": link["ping_ms"]}, "mbit": {"32": list(link["mbit"])}}
+
+
+def gpu_name(name) -> str:
+    """A GPU's name as same_gpu compares it: lower case, without the words "nvidia" and "geforce"."""
+    return " ".join(w for w in str(name or "").lower().split() if w not in ("nvidia", "geforce"))
+
+
+def same_gpu(gpu: str, vram_mib: int, g: dict, live: dict) -> list[str]:
+    """The approved PCs of `g` (Pool.gather's), in the cluster file's order, whose facts (`live`, else saved) list
+    exactly one GPU, of the name `gpu` (by gpu_name) and with VRAM within 10% of `vram_mib`.  Only one: check.json
+    does not say which card of a two-card PC the engine ran on."""
+    def card(pid: str) -> dict:
+        facts = live.get(pid) or (g["results"]["pcs"].get(pid) or {}).get("info") or {}
+        gpus = facts.get("gpus") if isinstance(facts.get("gpus"), list) else []
+        return gpus[0] if len(gpus) == 1 and isinstance(gpus[0], dict) else {}
+
+    name = gpu_name(gpu)
+    return [pid for pid, _, _, ok in g["pcs"] if ok and name and gpu_name(card(pid).get("name")) == name
+            and number(card(pid).get("vram_mib")) and abs(card(pid)["vram_mib"] - vram_mib) <= vram_mib / 10]
+
+
+def reserve(info: dict, spec, node_facts: dict) -> dict:
+    """A PC's room in a what-if row: its RAM (check.json's "info") less a keep, the cluster file entry's ram_keep_mib
+    (`spec`) or else RAM_KEEP_MIB, as ram_room (at least one byte: 0 would read as no limit), and `node_facts` (the
+    model's kv_host_layer, so its pinned K/V copies count against that room).  No ram_room without a RAM figure."""
+    keep = spec.get("ram_keep_mib") if isinstance(spec, dict) else None
+    keep = keep if number(keep) else RAM_KEEP_MIB
+    ram = info.get("ram_mib")
+    return {**node_facts, **({"ram_room": max(1, int((ram - keep) * 2**20))} if number(ram, 1) else {})}
 
 
 class Pool:
@@ -647,20 +710,25 @@ class Pool:
                                  {"samples": t["samples"], "chunks": t["worker_chunks"], "deepest": t["deepest"]})])
         self.lines = read_lines(path)
 
-    def measured(self, layout: dict, now: int, current: dict, names: dict) -> dict:
+    def measured(self, layout: dict, now: int, current: dict, names: dict, like: dict | None = None) -> dict:
         """What pool_estimate.estimate takes for `layout`: each PC's figure in the role it holds there (the first is
         the main) from the lines of RESULTS that still count, and the main's counts of each kind with MODEL_WINDOWS
-        windows or more.  Nothing while self.blocked says why.  A PC without a figure is said once, with why."""
+        windows or more.  A PC of `like` ({ID: [IDS]}, a made-up PC and the real PCs with its GPU) takes the figure
+        of the first of those measured in that role, with "like" naming it.  Nothing while self.blocked says why.  A
+        real PC without a figure is said once, with why (a made-up one is not, so made-up ids do not pile up)."""
         if self.blocked:
             return {}
         out: dict = {"pcs": {}}
         for i, pc in enumerate(layout["pcs"]):
-            role = "worker" if i else "main"
-            line, why = gathered(self.lines, self.key(pc, role), now, current.get(pc))
-            fig, why = figure(line, role) if line else (None, why)
+            role, fig, line, why = "worker" if i else "main", None, None, "no PC with the same GPU was measured"
+            for src in (like or {}).get(pc, [pc]):
+                line, why = gathered(self.lines, self.key(src, role), now, current.get(src))
+                fig, why = figure(line, role) if line else (None, why)
+                if fig:
+                    break
             if fig:
-                out["pcs"][pc] = fig
-            else:
+                out["pcs"][pc] = fig if src == pc else {**fig, "like": src}
+            elif pc not in (like or {}):
                 self.say(f"{names.get(pc, pc)} has no measured figure as the {role} yet: {why}")
             if line and not i and counts(line["sums"]):
                 out["counts"] = counts(line["sums"])
