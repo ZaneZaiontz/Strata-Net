@@ -39,6 +39,7 @@
 .pool-panel__part { display: flex; flex-direction: column; gap: var(--st-s-3); }
 .pool-panel .st-table { font-size: var(--st-fs-sm); }
 .pool-panel td:first-child { white-space: nowrap; }
+.pool-panel .pool-solo td:first-child { white-space: normal; overflow-wrap: anywhere; }
 
 .pool-cards { display: contents; }
 .pool-defs { position: absolute; }

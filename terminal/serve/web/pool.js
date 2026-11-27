@@ -573,7 +573,7 @@ function showPc(id) {
     <div class="pool-panel__part"><b>Storage</b><dl class="pool-specs">${storage}</dl>
       <p class="muted small">A pool does not use the drive. It counts only when this PC runs a model alone and the model does not fit in its memory, which is usually slower.</p></div>
     <div class="pool-panel__part"><b>This PC alone</b>
-      <table class="st-table"><thead><tr><th>Model</th><th>In memory / from drive</th><th>Prose</th></tr></thead><tbody>${solo}</tbody></table></div>
+      <table class="st-table pool-solo"><thead><tr><th>Model</th><th>In memory / from drive</th><th>Prose</th></tr></thead><tbody>${solo}</tbody></table></div>
     <div class="pool-panel__part"><b>Links to the other PCs</b><table class="st-table"><tbody>${links}</tbody></table></div></div>`;
   panel.onclick = (e) => {
     if (e.target === panel) panel.close();
