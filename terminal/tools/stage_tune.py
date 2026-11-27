@@ -73,26 +73,24 @@ the numbers move a few percent between runs: the report lists every run.
 from __future__ import annotations
 
 import collections
-import http.client
 import ipaddress
 import itertools
 import json
 import os
 import re
 import socket
-import ssl
 import statistics
 import subprocess
 import sys
 import time
 import types
 import urllib.error
-import urllib.parse
 import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pool_check  # noqa: E402
+from pool_check import LINK_TIMEOUT_S, Node  # noqa: E402
 from pool_estimate import (arg_value, engine_facts, facts_text, link_facts, model_facts, pc_facts,  # noqa: E402
                            plan_split, row_facts, say)
 import stage_node  # noqa: E402  (the agents' TLS)
@@ -111,7 +109,6 @@ MODEL_HINT = ("; either name a model in its data folder as its cluster.json entr
               "three in its node.json by hand")
 PROBE_MIB = 1
 LINK_TEST_S = 5.0
-LINK_TIMEOUT_S = 60
 
 
 def with_arg(args: list, flag: str, value: str) -> list:
@@ -146,55 +143,6 @@ def model_layers(native: str | None) -> tuple[int, list[int]]:
 
 
 # ---------------------------------------------------------------- nodes (tools/stage_node.py)
-class Node:
-    def __init__(self, spec: dict, ctx: ssl.SSLContext | None):
-        self.name = spec.get("name", spec["host"])
-        self.id = spec.get("fingerprint", "")[:16]
-        self.agent = stage_node.agent_url(spec["agent"])
-        self.host = spec["host"]
-        self.port = int(spec.get("port", 7841))
-        self.cache = spec.get("cache", "auto")
-        self.extra = list(spec.get("extra", []))
-        self.ship = bool(spec.get("ship", False))
-        self.max_layers = int(spec["max_layers"]) if spec.get("max_layers") else None
-        self.ctx = ctx
-        self.opener = stage_node.https_opener(ctx) if ctx is not None else None
-        self.info: dict = {}
-
-    @property
-    def stage_addr(self) -> str:
-        return f"{self.host}:{self.port}"
-
-    @property
-    def stage_agent(self) -> str:
-        """The agent at the stage link's address (the same port): reachable there when node.json's agent_bind is."""
-        u = urllib.parse.urlparse(self.agent)
-        return f"{u.scheme}://{self.host}:{u.port or 7840}"
-
-    def call(self, path: str, body: dict | None = None, timeout: float = 900, data: bytes | None = None,
-             base: str | None = None) -> dict:
-        headers = {}
-        if data is None and body is not None:
-            data = json.dumps(body).encode()
-            headers["Content-Type"] = "application/json"
-        url = (base or self.agent) + path
-        req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data is not None else "GET")
-        try:
-            with self.opener.open(req, timeout=timeout) as r:
-                return json.load(r)
-        except urllib.error.HTTPError as e:
-            return {"ok": False, "error": f"HTTP {e.code}: {e.read().decode(errors='replace')[:300]}"}
-        except (urllib.error.URLError, OSError) as e:
-            return {"ok": False, "error": f"{base or self.agent}: {e}"}
-
-    def log(self, lines: int = 4000) -> list[str]:
-        return self.call(f"/log?port={self.port}&lines={lines}").get("log", [])
-
-    def fetch(self, path: str, base: str) -> bytes:
-        with self.opener.open(base + path, timeout=LINK_TIMEOUT_S) as r:
-            return r.read()
-
-
 def timed_mb_s(mib: int, fn) -> float | None:
     """`mib` MiB over the seconds `fn` took (MB/s), None when it failed or answered false."""
     t0 = time.perf_counter()
@@ -997,7 +945,8 @@ def stop(cluster: dict, outdir: Path) -> None:
 
 def check(cluster: dict, outdir: Path) -> None:
     """This PC and every node of the cluster checked (its /info) and every pair of them link-tested in rounds
-    (tools/pool_check.py): OUTDIR/check.json written after every round, one line printed per PC and per pair.  A
+    (tools/pool_check.py): OUTDIR/check.json written after every round, one line printed per PC and per pair.  The
+    file's other entries are kept, and so is a measured entry whose new test failed (pool_check.merge).  A
     node with the fingerprint of one before it (or of this PC) is left out, with a line saying so; a node without a
     name is "PC n", n its place in the cluster file.  A PC whose /info got no answer, or one that is not JSON, has its
     pairs saved with that error and is left out of the rounds (one whose /info got an HTTP error is still tested).
@@ -1020,26 +969,23 @@ def check(cluster: dict, outdir: Path) -> None:
     now = int(time.time())
     pcs = {}
     for n in nodes:
-        try:
-            info = {"ok": True, **stage_node.pc_info()} if n is here else n.call("/info", timeout=30)
-            e = pool_check.pc_entry(info, now) if info.get("ok") else {
-                "at": now, "error": pool_check.reason(info.get("error") or "no answer")}
-        except (http.client.HTTPException, ValueError, AttributeError, TypeError) as x:
-            info, e = {"error": x}, {"at": now, "error": "bad answer"}
-        pcs[n.id] = e = {"name": n.name, **e}
+        info, e = pool_check.pc_reading(n, now)
+        pcs[n.id] = e
         say(f"{n.name}: " + (str(info.get("error")) if "error" in e else
                              f"{', '.join(str(g['name']) for g in e['info']['gpus']) or 'no GPU'}, "
                              f"{e['info']['ram_mib']} MiB RAM"))
     outdir.mkdir(parents=True, exist_ok=True)
-    gone = {i for i, p in pcs.items() if "error" in p and not p["error"].startswith("HTTP")}
-    untested = [{"a": x.id, "b": y.id, "at": now, "error": pcs[x.id if x.id in gone else y.id]["error"]}
-                for k, x in enumerate(nodes) for y in nodes[k + 1:] if {x.id, y.id} & gone]
+    gone, untested = pool_check.unreachable(nodes, pcs, now)
+    path = outdir / "check.json"
+
+    def write(links: list) -> None:
+        pool_check.write_results(path, pool_check.merge(pool_check.read_results(path), pcs, untested + links))
 
     def saved(done: int, total: int, links: list) -> None:
-        pool_check.write_results(outdir / "check.json", {"v": 1, "pcs": pcs, "links": untested + links})
+        write(links)
         say(f"round {done} of {total} done")
 
-    pool_check.write_results(outdir / "check.json", {"v": 1, "pcs": pcs, "links": untested})
+    write([])
     links = untested + pool_check.check_links([n for n in nodes if n.id not in gone], on_round=saved)
     for e in links:
         pair = f"{pcs[e['a']]['name']} - {pcs[e['b']]['name']}"
