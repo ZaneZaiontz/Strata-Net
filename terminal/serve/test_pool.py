@@ -915,5 +915,58 @@ class MeasuredTest(unittest.TestCase):
         self.assertLessEqual(abs(est["prompt_30k_s"][0] / 14.733 - 1), 0.12)
 
 
+RUN_3 = json.loads((Path(__file__).parent / "fixtures" / "pool_run_3.json").read_text(encoding="utf-8"))
+
+
+@unittest.skipUnless(os.environ.get("STRATA_PLAN_EXE"), "needs STRATA_PLAN_EXE: a strata that runs --plan-split")
+class WhatIfRun3Test(unittest.TestCase):
+    """What-if rows through the real planner, from the end state of the third pool run of 2026-11-27
+    (fixtures/pool_run_3.json: its RESULTS lines, check.json and model facts, numbers only), with a kv_host_layer of
+    276,825,088 bytes."""
+
+    def test_run_3_what_ifs(self):
+        shift = int(time.time()) - RUN_3["end"]
+        engine = types.SimpleNamespace(spawn=(os.environ["STRATA_PLAN_EXE"], [], None, None, {}, False, None))
+        svc = types.SimpleNamespace(engine=engine, model="m", status_lock=threading.Lock(), status={})
+        p = pool.Pool(svc, "cluster.json", RUN_3["facts"], RUN_3["cuts"], {"pool_node_facts": RUN_3["node_facts"]})
+        p.lines = [{**x, "at": x["at"] + shift, "key": p.key(x["key"]["pc"], x["key"]["role"])} for x in RUN_3["lines"]]
+        check = RUN_3["check"]
+        results = {"v": 1, "pcs": {k: {**v, "at": v["at"] + shift} for k, v in check["pcs"].items()},
+                   "links": [{**e, "at": e["at"] + shift} for e in check["links"]]}
+        serving = {"name": "Pool A", "model": "m", "pcs": [S1, S2], "cuts": [30], "path": "chain"}
+        g = {"here": S1, "pcs": [(S1, "Server 1", None, True), (S2, "Server 2", {}, True)],
+             "serving": {"pcs": [S1, S2], "cuts": [30], "path": "chain"}, "pools": [serving], "approved": {S1, S2},
+             "results": results}
+        new = [{"id": "new-1", "gpu": "RTX 5070", "vram_mib": 12288, "ram_mib": 32768},
+               {"id": "new-3", "gpu": "RTX 5070", "vram_mib": 12288, "ram_mib": 32768},
+               {"id": "new-2", "gpu": "RTX 4090", "vram_mib": 24564, "ram_mib": 65536}]
+        links = [{"a": S1, "b": pc, "ping_ms": 20, "mbit": [300, 300], **({"kind": "relayed"} if pc == "new-3" else {})}
+                 for pc in ("new-1", "new-3", "new-2")]
+        rows = [{"pcs": [S1, S2]}, {"pcs": [S1, "new-1"], "cuts": [30]}, {"pcs": [S1, "new-3"], "cuts": [30]},
+                {"pcs": [S1]}, {"pcs": [S2]}, {"pcs": [S1, "new-2"], "cuts": [30]}]
+        with mock.patch.object(p, "gather", return_value=g), contextlib.redirect_stdout(io.StringIO()):
+            p.make_estimates(g)
+            status, answer = p.what_if({"new": new, "links": links, "rows": rows})
+        same, made, relayed, one, two, unknown = answer["estimates"]
+        for name, est in zip(("serving", "made-up", "relayed", "Server 1", "Server 2", "new GPU"), answer["estimates"]):
+            print(f"run 3 what-if, {name}: " + (", ".join(f"{k} {est[k]}" for k in pool_estimate.FIGURES)
+                                                 if est["ok"] else est["why"]))
+        self.assertEqual((status, same), (200, p.estimates[json.dumps(serving)][1]))
+        figures = {k: same[k][0] for k in pool_estimate.FIGURES}
+        self.assertEqual(figures, {"prose_tok_s": 67.42, "code_tok_s": 81.28, "first_token_s": 0.55,
+                                   "prompt_4k_s": 3.49, "prompt_30k_s": 14.53})
+        self.assertEqual({k: made[k] for k in pool_estimate.FIGURES},
+                         {"prose_tok_s": [37.71, 37.71], "code_tok_s": [48.82, 48.82], "first_token_s": [0.82, 0.82],
+                          "prompt_4k_s": [7.03, 7.03], "prompt_30k_s": [35.88, 35.88]})
+        self.assertEqual((made["assumed"][-2:], made["working"][2]["ms"]), (["same GPU", "typed link"], 13.09))
+        self.assertEqual((relayed["prose_tok_s"], relayed["code_tok_s"]), ([37.71, 56.57], [48.82, 73.23]))
+        self.assertEqual((one["ok"], one["why"]), (False, f"{S1}'s RAM cannot hold the experts and the K/V copies of "
+                                                          "layers 0-47 (56.2 + 3.1 GiB, 56.7 GiB free)"))
+        self.assertEqual((two["ok"], two["why"]), (False, f"{S2}'s RAM cannot hold the experts and the K/V copies of "
+                                                          "layers 0-47 (56.2 + 3.1 GiB, 25.9 GiB free)"))
+        self.assertEqual((unknown["ok"], unknown["why"]), (False, "needs test"))
+        self.assertIn("new-2", unknown["untested"])
+
+
 if __name__ == "__main__":
     unittest.main()
