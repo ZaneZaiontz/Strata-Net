@@ -24,8 +24,8 @@ NAMES = {S1: "Server 1", S2: "Server 2", P3: "PC 3", P4: "PC 4"}
 NOW = 1764201600
 MODEL = {"layers": 48, "experts": 512, "profile": "/p/expert-profile.bin", "slot_bytes": 1, "layer_arena_bytes": 1,
          "session_layer_bytes": 1, "miss_ms": 76}
-MEASURED = {"pcs": {p: {"role": "main" if p == S1 else "worker", "layers": 30, "rows_ms": [12.0, 0.0], "rows": [1.0, 6.0],
-                        "pf_layer_ms": 10.0} for p in NAMES}}
+MEASURED = {"pcs": {p: {"role": "main" if p == S1 else "worker", "layers": 30, "rows_ms": [12.0, 0.0],
+                        "rows": [1.0, 6.0], "pf_layer_ms": 10.0} for p in NAMES}}
 
 
 def link(a: str, b: str, kind: str = "lan", rtt: float = 0.4, mbit=(940.0, 940.0), at: int = NOW) -> dict:
@@ -141,8 +141,8 @@ class EstimateTest(unittest.TestCase):
                                         {"part": "drive", "pc": None, "ms": 0.0, "source": "assumed"}])
         self.assertEqual(len(self.facts), 4)
         for want in ("at=30\n", "miss_ms=76\n", "hop_overhead_ms=0\n", "prompt_tokens=50\n", "prompt_tokens=3804\n",
-                     "prompt_tokens=30137\n", "answer_tokens=300\n", f"window_tokens={n}\n", f"delay={S2}:0.20", "up_mbit=940",
-                     "ram_room=66571993088", "pf_layer_ms=10.0", "layer_ms=0.4"):
+                     "prompt_tokens=30137\n", "answer_tokens=300\n", f"window_tokens={n}\n", f"delay={S2}:0.20",
+                     "up_mbit=940", "ram_room=66571993088", "pf_layer_ms=10.0", "layer_ms=0.4"):
             self.assertTrue(any(want in f for f in self.facts), want)
         self.assertFalse(any("profile" in f or "both" in f or "burst" in f or "split_uplink" in f for f in self.facts))
 
@@ -208,7 +208,7 @@ class EstimateTest(unittest.TestCase):
 
     def test_each_kind_from_the_row_model_and_what_is_assumed(self):
         main = {"role": "main", "layers": 30, "rows_ms": [0.0, 7.5], "rows": [2.0, 4.0], "pf_layer_ms": 10.0,
-                "long_prompts": True}
+                "long_prompts": True, "short_reads": True}
         worker = {"role": "worker", "layers": 18, "rows_ms": [3.6, 0.9], "rows": [1.0, 6.0], "pf_layer_ms": 10.0,
                   "long_prompts": True}
         measured = {"counts": {"prose": {"window_tokens": 2.0, "window_rows": 3.0}}, "pcs": {S1: main, S2: worker}}
@@ -228,6 +228,17 @@ class EstimateTest(unittest.TestCase):
         measured["pcs"][S2] = {**worker, "long_prompts": False}
         self.assertEqual(self.estimate(link(S1, S2), measured=measured, cuts=(24,))["assumed"], ["cut", "long prompts"])
         self.assertEqual(self.estimate(pcs=(S1,), cuts=(), measured=measured)["assumed"], ["cut"])
+
+    def test_a_short_prompt_is_read_as_windows(self):
+        self.assertIn("first token", self.estimate(link(S1, S2))["assumed"])
+        self.facts.clear()
+        measured = {"pcs": {**MEASURED["pcs"], S1: {**MEASURED["pcs"][S1], "short_reads": True}}}
+        e = self.estimate(link(S1, S2), measured=measured)
+        self.assertEqual((e["first_token_s"], len(self.facts)), ([round(9 * 12 / 1000, 2)] * 2, 5))
+        self.assertIn("window_tokens=6\nwindow_rows=6\n", self.facts[4])
+        self.assertNotIn("first token", e["assumed"])
+        e = self.estimate(link(S1, S2, "relayed", 21.0, (22.0, 22.0)), measured=measured)
+        self.assertEqual(e["first_token_s"], [round(0.108 / 1.5, 2), 0.11])
 
     def test_facts_without_miss_ms_get_zero(self):
         pp.estimate("strata", {k: v for k, v in MODEL.items() if k != "miss_ms"},
@@ -332,6 +343,9 @@ class VerdictsTest(unittest.TestCase):
         self.assertAlmostEqual(pp.scores(e, "chat")[0], 11.0)
         self.assertAlmostEqual(pp.scores(est(30.0, 40.0, 1.0, 10.0, 100.0, "relayed"), "chat")[0], 11.0)
         self.assertAlmostEqual(pp.scores({**e, "first_token_s": [1.0, 2.0]}, "chat")[0], 12.0)
+        windows = {**est(13.0, 13.0, 2.0, 10.0, 100.0, "relayed"), "first_token_s": [2.0 / 1.5, 2.0], "assumed": []}
+        self.assertAlmostEqual(pp.scores(windows, "chat")[0], 2.0 + 300 / 13)
+        self.assertAlmostEqual(pp.scores({**windows, "assumed": ["first token"]}, "chat")[0], 2.0 / 1.35 + 300 / 13)
 
     def test_a_member_that_never_fits_is_no_gain(self):
         cands = [cand([S1], self.NO_FIT), cand([S1, S2], self.NO_FIT), cand([S2], est(30, 30, 1, 40, 300))]
@@ -374,6 +388,17 @@ class VerdictsTest(unittest.TestCase):
         self.assertEqual(pp.verdicts([pool, solo])["tied"], [[S1, S2], [S1]])
         self.assertEqual(pp.verdicts([cand([S1, S2], est(70, 80, 1, 3, 15)), solo])["tied"], [])
         self.assertEqual(pp.verdicts([cand([S1, S2], est(31, 31, 1, 39, 290)), solo])["tied"], [[S1], [S1, S2]])
+
+
+def at_tokens(chat: int, model: dict, measured: dict, *links: dict) -> dict:
+    """estimate() by the real planner for Server 1 with layers 0-29 and Server 2 with 30-47, its chat request a prompt
+    of `chat` tokens instead of REQUESTS["chat"]."""
+    runs = tuple((w, chat if t == pp.REQUESTS["chat"] else t) for w, t in pp.RUNS)
+    with mock.patch.dict(pp.REQUESTS, chat=chat), mock.patch.object(pp, "RUNS", runs):
+        e = pp.estimate(os.environ["STRATA_PLAN_EXE"], model, {"pcs": [S1, S2], "cuts": [30], "path": "chain"},
+                        results(*links), measured, NOW)
+    assert e["ok"], e["why"]
+    return e
 
 
 @unittest.skipUnless(os.environ.get("STRATA_PLAN_EXE"), "needs STRATA_PLAN_EXE: a strata that runs --plan-split")
@@ -438,6 +463,35 @@ class RelayNightTest(unittest.TestCase):
                               f"(measured {measured:6.2f})")
                         self.assertTrue(prompt_band(low, high, measured), (path, s, req, low, high))
 
+    FIRST_TOKEN = {"lan": (0.489, 0.470, 0.448), "simulated": (2.526, 1.720, 1.613), "relay": (2.074, 1.139, 1.141)}
+
+    def test_first_token_of_a_short_prompt(self):
+        """The night's 44-token story prompt, read as windows, against the engine's median time to read it.  The row
+        model is a stand-in: the night saved no split per PC, so each set's GPU time of a window is a line in its rows
+        fitted over that set's three LAN workloads and shared out by layers.  On the relay the figure takes decode's
+        range, as it is made of decode windows."""
+        for path, band in (("lan", lambda lo, hi, m: lo == hi and abs(lo / m - 1) <= 0.12),
+                           ("simulated", lambda lo, hi, m: lo == hi and abs(lo / m - 1) <= 0.05),
+                           ("relay", lambda lo, hi, m: lo < hi and lo <= m <= hi)):
+            for s in range(3):
+                lan = self.LAN[s * 3:s * 3 + 3]
+                b, a = statistics.linear_regression([r[4] for r in lan], [r[3] * 1000 / r[2] - 2 * r[4] * self.ROW[s]
+                                                                         / 117500 for r in lan])
+                model = {"layers": 48, "slot_bytes": 1, "layer_arena_bytes": 1, "session_layer_bytes": 1,
+                         "row_bytes": self.ROW[s], "prompt_row_bytes": self.PROMPT_ROW[s], "drafter_row_bytes": 20480,
+                         "prompt_chunk": self.CHUNK[s]}
+                times = {"rows": [1, 6], "vram_room": 0, "ram_room": 0, "pf_layer_ms": 10.0}
+                measured = {"pcs": {S1: {**times, "role": "main", "layers": 30, "rows_ms": [a * 30 / 48, b * 30 / 48],
+                                         "short_reads": True},
+                                    S2: {**times, "role": "worker", "layers": 18,
+                                         "rows_ms": [a * 18 / 48, b * 18 / 48]}}}
+                kind, rtt, mbit = self.LINKS[path]
+                low, high = at_tokens(44, model, measured, link(S1, S2, kind, rtt, (mbit, mbit)))["first_token_s"]
+                print(f"{path:9} set {'abc'[s]}, first token {low:5.2f} to {high:5.2f} s "
+                      f"(measured {self.FIRST_TOKEN[path][s]:5.3f})")
+                with self.subTest(path=path, set="abc"[s]):
+                    self.assertTrue(band(low, high, self.FIRST_TOKEN[path][s]))
+
     def test_lan(self):
         self.check("lan", self.LAN, lambda lo, hi, m: lo == hi and abs(lo / m - 1) <= 0.001,
                    lambda lo, hi, m: lo == hi and abs(lo / m - 1) <= 0.12)
@@ -449,6 +503,37 @@ class RelayNightTest(unittest.TestCase):
     def test_relay(self):
         inside = lambda lo, hi, m: lo < hi and lo <= m <= hi  # noqa: E731
         self.check("relay", self.RELAY, inside, inside)
+
+
+@unittest.skipUnless(os.environ.get("STRATA_PLAN_EXE"), "needs STRATA_PLAN_EXE: a strata that runs --plan-split")
+class PoolRunsTest(unittest.TestCase):
+    """The first token of the two pool runs (2026-11-26 and 11-27, the same two PCs and settings: fp32 rows, chunks of
+    2944) by estimate() and the real planner, with run 2's figures: the worker 3.399 + 0.8159 ms a row over its 18
+    layers (a line through the engine's per-window samples), the main 7.831 ms a row over its 30 (each request's window
+    less the planner's network and the worker, pooled by windows over run 2's 16 requests of 32 windows or more, rows
+    2.59 to 3.83).  Measured: the engine's median time to read the bench's 44-, 46- and 56-token prompts (the cold
+    first request left out).  The 30-token prompt stays out: the rule does not price the fixed cost of about 120 ms a
+    prompt that short carries."""
+
+    MODEL = {"layers": 48, "slot_bytes": 1, "layer_arena_bytes": 1, "session_layer_bytes": 1,
+             "drafter_row_bytes": 20480, "prompt_chunk": 2944}
+    TIMES = {"vram_room": 0, "ram_room": 0, "long_prompts": True}
+    MEASURED = {"pcs": {S1: {**TIMES, "role": "main", "layers": 30, "rows_ms": [0.0, 7.831], "rows": [2.59, 3.83],
+                             "pf_layer_ms": 1000 * 0.2452 / 30, "pf_layer_chunk_ms": 477.3 / 30, "short_reads": True},
+                        S2: {**TIMES, "role": "worker", "layers": 18, "rows_ms": [3.399, 0.8159], "rows": [1, 6],
+                             "pf_layer_ms": 1000 * 0.1053 / 18, "pf_layer_chunk_ms": 177.5 / 18}}}
+
+    RUNS = (("run 2", 0.283, (931.5, 878.8), {44: 0.4916, 46: 0.5255, 56: 0.6099}),
+            ("run 1", 0.271, (930.5, 881.2), {44: 0.4879, 46: 0.5232, 56: 0.6084}))
+
+    def test_first_token_of_a_short_prompt(self):
+        for run, rtt, mbit, rows in self.RUNS:
+            for tokens, measured in rows.items():
+                e = at_tokens(tokens, self.MODEL, self.MEASURED, link(S1, S2, "lan", rtt, mbit))
+                print(f"{run}, {tokens} tokens: first token {e['first_token_s'][0]:5.2f} s (measured {measured:5.3f})")
+                with self.subTest(run=run, tokens=tokens):
+                    self.assertEqual(e["first_token_s"][0], e["first_token_s"][1])
+                    self.assertLessEqual(abs(e["first_token_s"][0] / measured - 1), 0.12)
 
 
 if __name__ == "__main__":
