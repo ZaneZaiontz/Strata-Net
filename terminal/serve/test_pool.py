@@ -599,6 +599,31 @@ class MeasuredTest(unittest.TestCase):
         self.assertEqual(p.said, said)
         self.assertFalse([m for m in said if m.startswith("new-")])
 
+    def test_the_fit_probe_finds_the_planners_reason(self):
+        """A layout without a GPU time asks again with stand-ins and the rooms kept: the planner's no-fit reason, or
+        still "needs test" when it fits; a missing link calls no planner."""
+        calls, room = [], pool.reserve(RUN_2_INFO[S2], {}, {"kv_host_layer": 7})
+        why = f"{S2}'s RAM cannot hold the experts of layers 0-47"
+
+        def planner(exe, path, timeout=None):
+            text = Path(path).read_text(encoding="utf-8")
+            calls.append(text)
+            if f"ram_room={room['ram_room']}" in text and "kv_host_layer=7" in text and "layer_ms=1.0" in text:
+                return subprocess.CompletedProcess([exe], 3, json.dumps({"ok": False, "why": why}), "")
+            return fake_planner(exe, path)
+        results = {"v": 1, "pcs": {p: {"at": self.now, "info": i} for p, i in RUN_2_INFO.items()},
+                   "links": [{**RUN_2_LINK, "at": self.now}]}
+        with mock.patch.object(pool_estimate, "plan_split", planner), contextlib.redirect_stdout(io.StringIO()):
+            for layout, rooms, want in (({"pcs": [S2], "cuts": []}, {S2: room}, why),
+                                        ({"pcs": [S2], "cuts": []}, {}, "needs test"),
+                                        ({"pcs": [S1, "new-1"], "cuts": [30]}, {S1: room}, "needs test")):
+                est = pool_estimate.estimate("strata", MODEL, layout, results, {}, self.now)
+                got = pool.probed("strata", MODEL, layout, results, est, rooms, self.now, {})
+                self.assertEqual((got["ok"], got["why"], got["untested"]), (False, want, est["untested"]))
+        self.assertEqual(len(calls), 1 + len(pool_estimate.RUNS))
+        ok = {"ok": True, "why": None}
+        self.assertIs(pool.probed("strata", MODEL, {"pcs": [S1]}, results, ok, {}, self.now, {}), ok)
+
     def test_what_makes_no_figure_says_why_once(self):
         few = [r for r in RUN_2["history"] if r["output_tokens"] < 300]
         for history, env, args, said in (

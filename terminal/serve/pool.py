@@ -401,6 +401,21 @@ def reserve(info: dict, spec, node_facts: dict) -> dict:
     return {**node_facts, **({"ram_room": max(1, int((ram - keep) * 2**20))} if number(ram, 1) else {})}
 
 
+def probed(exe: str, model: dict, layout: dict, results: dict, est: dict, rooms: dict, now: int,
+           current: dict) -> dict:
+    """`est`, the estimate of `layout`, with the planner's own reason why the layout does not fit when it read "needs
+    test": the layout asked again with a stand-in GPU time for every PC, each keeping its `rooms` entry (reserve's).
+    The cuts are given, so whether it fits rests on RAM and the cuts alone.  A missing link or RAM figure still stops
+    it before the planner, and a planner that fails makes it FAILED."""
+    if est["why"] != "needs test":
+        return est
+    stand = {"pcs": {p: {"role": "worker" if i else "main", "layers": 1, "rows_ms": [1.0, 0.0], "pf_layer_ms": 1.0,
+                         **rooms.get(p, {})} for i, p in enumerate(layout["pcs"])}}
+    got = pool_estimate.estimate(exe, model, layout, results, stand, now, current)
+    no = got["why"] == pool_estimate.FAILED or pool_estimate.unfit({"estimate": got})
+    return {**est, "why": got["why"]} if no else est
+
+
 class Pool:
     """GET /pool for the server `svc`, whose run config names `cluster_file`.  `facts` are the model's planner facts
     that stage_tune.py start saved in the run config ("pool_facts"); without them no pool gets an estimate.  `cuts`
