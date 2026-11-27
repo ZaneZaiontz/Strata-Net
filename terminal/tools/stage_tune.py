@@ -73,13 +73,11 @@ the numbers move a few percent between runs: the report lists every run.
 from __future__ import annotations
 
 import collections
-import hashlib
 import http.client
 import ipaddress
 import itertools
 import json
 import os
-import platform
 import re
 import socket
 import ssl
@@ -988,9 +986,7 @@ def check(cluster: dict, outdir: Path) -> None:
     if missing:
         sys.exit(f"stage_tune: no \"fingerprint\" for {', '.join(map(str, missing))} in the cluster file "
                  "(stage_join.py invite --cluster writes it)")
-    first = stage_node.PEM_CERT.search((tls / "cert.pem").read_text(encoding="ascii")).group(0)
-    here = types.SimpleNamespace(id=hashlib.sha256(ssl.PEM_cert_to_DER_cert(first)).hexdigest()[:16],
-                                 name="this PC", agent=None)
+    here = types.SimpleNamespace(id=stage_node.own_id(tls), name="this PC", agent=None)
     nodes, names = [], {}
     listed = [Node({**s, "name": s.get("name") or f"PC {i}"}, ctx) for i, s in enumerate(cluster["nodes"], 1)]
     for n in [here] + listed:
@@ -1003,8 +999,7 @@ def check(cluster: dict, outdir: Path) -> None:
     pcs = {}
     for n in nodes:
         try:
-            info = {"ok": True, "system": platform.platform(), "gpus": stage_node.gpu_info(),
-                    "ram": stage_node.ram_info()} if n is here else n.call("/info", timeout=30)
+            info = {"ok": True, **stage_node.pc_info()} if n is here else n.call("/info", timeout=30)
             e = pool_check.pc_entry(info, now) if info.get("ok") else {
                 "at": now, "error": pool_check.reason(info.get("error") or "no answer")}
         except (http.client.HTTPException, ValueError, AttributeError, TypeError) as x:

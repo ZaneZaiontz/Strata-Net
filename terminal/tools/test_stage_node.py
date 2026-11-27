@@ -1454,6 +1454,16 @@ class NodePathsTest(unittest.TestCase):
         self.assertEqual(p["pack"], "D:\\stage\\packs\\pk")
         self.assertEqual(p["expert_profile"], "D:\\stage\\data\\prof.bin")
 
+    def test_release_reads_the_packaged_version_first(self):
+        tools = Path(self.tmp.name, "terminal", "tools")
+        tools.mkdir(parents=True)
+        with mock.patch.object(sn, "__file__", str(tools / "stage_node.py")):
+            self.assertIsNone(sn.release())
+            Path(self.tmp.name, "LINK_VERSION").write_text("0.1.66-net.1\n")
+            self.assertEqual(sn.release(), "0.1.66-net.1")
+            Path(self.tmp.name, "terminal", "VERSION").write_text("0.1.66\n")
+            self.assertEqual(sn.release(), "0.1.66")
+
 
 class GpuInfoTest(unittest.TestCase):
     """/info's GPU speed (matched to nvidia-smi's GPUs by PCI address) and its idle memory."""
@@ -1580,6 +1590,7 @@ class PcFactsTest(unittest.TestCase):
         info = self.get_info(*self.agent())
         self.assertIn("model", info["cpu"])
         self.assertIn("writable", info["drive"])
+        self.assertEqual(info["engine"], sn.release())
 
     def test_the_drive_probe_reads_a_file_in_both_patterns(self):
         self.model_file()
@@ -1805,6 +1816,10 @@ class LinkTestTest(unittest.TestCase):
         got = json.loads(text)
         self.assertEqual(sorted(got["pcs"]), sorted([here, "a" * 16, "b" * 16]))
         self.assertEqual(sorted(p["name"] for p in got["pcs"].values()), ["PC 1", "PC 2", "this PC"])
+        self.assertEqual(here, sn.own_id(self.keys))
+        with mock.patch.object(sn, "gpu_info", return_value=[]):
+            now = st.pool_check.pc_entry(sn.pc_info(), got["pcs"][here]["at"])["info"]
+        self.assertIsNone(st.pool_check.stale(got["pcs"][here], got["pcs"][here]["at"], now))
         self.assertNotIn("127.0.0.1", text)
         self.assertEqual(len(got["links"]), 3)
         self.assertTrue(all("mbit" in e and e["kind"] == "lan" for e in got["links"]))

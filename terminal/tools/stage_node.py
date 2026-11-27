@@ -213,6 +213,12 @@ def fingerprints(pem: str) -> set[str]:
     return {hashlib.sha256(ssl.PEM_cert_to_DER_cert(m.group(0))).hexdigest() for m in PEM_CERT.finditer(pem)}
 
 
+def own_id(d: Path) -> str:
+    """This PC's id in a pool: the first 16 hex characters of the SHA-256 of the first certificate in d/cert.pem."""
+    first = PEM_CERT.search((d / "cert.pem").read_text(encoding="ascii")).group(0)
+    return hashlib.sha256(ssl.PEM_cert_to_DER_cert(first)).hexdigest()[:16]
+
+
 def trust_stamp(d: Path):
     """The name, size and change time of every file accepted_certs reads, and whether overseers/ is there, to see
     that the key folder changed; None when it cannot be read whole."""
@@ -844,6 +850,27 @@ def drive_info(folder: str) -> dict | None:
         return None
     return {"kind": kind, "pcie_gen": gen, "writable": can_write(folder), "total_mib": use.total >> 20,
             "free_mib": use.free >> 20}
+
+
+def release() -> str | None:
+    """The release this agent's files come from: a packaged Terminal's VERSION file, else the source tree's
+    LINK_VERSION; None when neither can be read."""
+    here = Path(__file__).resolve().parents
+    for p in (here[1] / "VERSION", here[2] / "LINK_VERSION"):
+        try:
+            text = p.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if text:
+            return text
+    return None
+
+
+def pc_info(folder: str | None = None) -> dict:
+    """This PC's facts as /info gives them: its system, release, CPU, GPUs, RAM and the drive `folder` is on (None
+    without a folder).  The agent, the tuner's check and the server's pool page all read them here."""
+    return {"system": platform.platform(), "engine": release(), "cpu": cpu_info(), "gpus": gpu_info(),
+            "ram": ram_info(), "drive": drive_info(folder) if folder else None}
 
 
 DRIVE_SLICE = 768 << 10
@@ -1669,16 +1696,12 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
                 self.reply(200, {"ok": True}, keep=True)
             elif u.path == "/info":
                 workers.reap()
-                gpus, ram = gpu_info(), ram_info()
-                info = {"ok": True, "host": platform.node(), "system": platform.platform(),
-                        "cpus": os.cpu_count(), "cpu": cpu_info(),
-                        "gpus": gpus, "ram": ram, "idle": workers.note_idle(gpus, ram),
+                info = {"ok": True, "host": platform.node(), "cpus": os.cpu_count(), **pc_info(cfg.get("data_dir")),
                         "workers": workers.running(), "ports": workers.ports(), "bind": cfg["bind"],
                         "gpu_clocks": cfg.get("gpu_clocks"), "restart": bool(cfg.get("restart", True))}
-                if cfg.get("data_dir"):
-                    info["drive"] = drive_info(cfg["data_dir"])
-                    if info["drive"] and "_drive_read" in cfg:
-                        info["drive"]["read"] = cfg["_drive_read"]
+                info["idle"] = workers.note_idle(info["gpus"], info["ram"])
+                if info["drive"] and "_drive_read" in cfg:
+                    info["drive"]["read"] = cfg["_drive_read"]
                 self.reply(200, info)
             elif u.path == "/source":
                 try:
