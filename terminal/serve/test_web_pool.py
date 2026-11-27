@@ -1,11 +1,13 @@
 """The Pools tab (read-only). Overview: the pool's PCs in layer order from GET /metrics?workers=1's "stages", the layer map
 sized from the real layer total, the average decode window's split, and a one-PC pool when there is no remote stage.
+Above those, one card per pool from GET /pool with its map, protection line and links, then the standby PCs.
 PCs and links: every PC's hardware and every link's test result from GET /pool, and a PC's details panel.
 Runs pool.js (and the app.js helpers it shares) under node with stand-ins for the page.
 
     python -m pytest serve/test_web_pool.py
 """
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -73,6 +75,23 @@ def pool_state() -> dict:
             "pools": [{"name": "Pool A", "model": "Model A", "pcs": [S1, S2], "cuts": [30], "path": "chain",
                        "applied": True, "estimate": None, "measured": None}],
             "standby": [PC3], "protection": ["tls", "control"]}
+
+
+def chain_state(n: int) -> dict:
+    """GET /pool with one pool of n made-up PCs in order, no cuts, and a measured LAN link between each two neighbours."""
+    ids = [f"{k:016x}" for k in range(1, n + 1)]
+    pcs = [{"id": i, "name": f"PC {k + 1}", "approved": True, "online": True, "gpus": [], "ram_mib": None, "cpu": None,
+            "drive": None, "state": "n", "why": "never", "tested_at": None, "solo": []} for k, i in enumerate(ids)]
+    links = [{"a": a, "b": b, "kind": "lan", "region": None, "kind_now": "lan", "ping_ms": 0.5, "p90_ms": 0.6, "loss": 0.0,
+              "mbit": [940.0, 941.0], "state": "m", "why": None, "tested_at": 1764201600} for a, b in zip(ids, ids[1:])]
+    return {"v": 1, "self": ids[0], "check": {"running": False, "round": 0, "rounds": 0, "error": None}, "pcs": pcs,
+            "links": links, "models": [{"name": "Model A", "layers": 48, "bytes": 94489280512}],
+            "pools": [{"name": "Pool A", "model": "Model A", "pcs": ids, "cuts": [], "path": "chain", "applied": True,
+                       "estimate": None, "measured": None}], "standby": [], "protection": []}
+
+
+def numbers(tag: str, *names: str) -> list:
+    return [float(re.search(f' {name}="([-0-9.]+)"', tag).group(1)) for name in names]
 
 
 def row(html: str, name: str) -> str:
@@ -236,6 +255,7 @@ class PoolTab(unittest.TestCase):
     def test_a_number_never_shows_without_its_badge(self):
         p = pool_state()
         p["pcs"][0]["drive"]["read"] = "x"
+        p["pcs"][0]["drive"]["kind"] = "constructor"
         p["pcs"][0]["solo"][0].update(state="constructor", drive_mib=None)
         p["pools"][0]["cuts"] = ["<s>"]
         els = self.render_state(p, f"showPc({json.dumps(S1)});")
@@ -265,6 +285,130 @@ class PoolTab(unittest.TestCase):
         self.assertFalse(els["pool-page-overview"]["hidden"])
         self.assertTrue(els["pool-page-pcs"]["hidden"])
         self.assertEqual(els["pool-btn-overview"]["aria-selected"], "true")
+
+    def map_svg(self, p: dict, path: str = "chain") -> str:
+        call = f"const p = {json.dumps(p)}; els.svg = {{innerHTML: poolMapSvg(p.pools[0], p.pcs, p.links, {json.dumps(path)}, p.models, p.protection)}};"
+        return self.run_page(call)["svg"]["innerHTML"]
+
+    def test_a_two_pc_pool_draws_one_link_and_two_control_lines(self):
+        svg = self.map_svg(pool_state())
+        self.assertEqual(svg.count('class="pool-map-data'), 1)
+        self.assertEqual(svg.count('class="pool-map-ctl"'), 2)
+        self.assertIn('marker-start="url(#pool-arrow)"', svg)
+        self.assertEqual(svg.count('href="#pool-lock"'), 1)
+        for text in (">0.4 ms<", ">Server 1<", ">Head · 0–29<", ">Server 2<", ">Stage · 30–47<", ">Overseer<"):
+            self.assertIn(text, svg)
+        cards = self.render_state(pool_state())["pool-maps"]["innerHTML"]
+        for text in ("Pool A", "Model A · 88 GB · 48 layers", "1 encrypted link · only the overseer controls these PCs",
+                     "Server 1 to Server 2", "0.4 ms · 949 / 952 Mbit/s", "Standby", "PC 3"):
+            self.assertIn(text, cards)
+        for text in ("approved", "API key", "relay", 'data-path="ring"', "undefined", "null", "NaN"):
+            self.assertNotIn(text, cards)
+        p = pool_state()
+        p["links"][0]["ping_ms"] = None
+        self.assertIn('<g class="pool-map-pill n">', self.map_svg(p))
+        p["standby"] = ["ffffffffffffffff"]
+        standby = self.render_state(p)["pool-maps"]["innerHTML"].split(">Standby<")[1]
+        self.assertIn("Not in the PC list", standby)
+        self.assertNotIn("PC 3", standby)
+
+    def test_a_relayed_link_is_dashed_and_carries_its_ping(self):
+        p = pool_state()
+        p["pools"][0]["pcs"] = [S2, PC3]
+        p["pcs"][2]["name"] = "<s>pc</s>"
+        p["standby"] = [S1]
+        p["protection"] = ["invite", "tls", "relay", "api_key"]
+        svg = self.map_svg(p)
+        self.assertIn('class="pool-map-data pool-map-relay"', svg)
+        self.assertIn('marker-end="url(#pool-arrow-relay)"', svg)
+        self.assertIn(">19.2 ms<", svg.split('class="pool-map-pill n"')[1])
+        self.assertNotIn("<s>", svg)
+        self.assertIn("&lt;s&gt;pc&lt;/s&gt;", svg)
+        cards = self.render_state(p)["pool-maps"]["innerHTML"]
+        self.assertIn("2 PCs approved · 1 encrypted link · the relay only passes encrypted data on · requests need an API key", cards)
+        self.assertIn("Was relayed, now direct", cards)
+        p["links"][1]["mbit"] = [934, None]
+        els = self.render_state(p, f"showPc({json.dumps(S2)});")
+        for html in (els["pool-maps"]["innerHTML"], els["pool-links"]["innerHTML"], els["pc-panel"]["innerHTML"]):
+            self.assertIn("19.2 ms · not measured / 934 Mbit/s", html)
+            self.assertNotIn("null", html)
+
+    def test_three_pcs_as_a_ring_draw_three_links_and_as_a_chain_two(self):
+        p = pool_state()
+        p["pools"][0]["pcs"] = [S1, S2, PC3]
+        p["pools"][0]["cuts"] = [20, 34]
+        chain, ring = self.map_svg(p, "chain"), self.map_svg(p, "ring")
+        self.assertEqual(chain.count('class="pool-map-data'), 2)
+        self.assertEqual(ring.count('class="pool-map-data'), 3)
+        self.assertNotIn("marker-start", ring)
+        self.assertEqual(ring.count(">Needs test<"), 1)
+        self.assertIn(">Stage · 34–47<", ring)
+        p["pools"][0]["path"] = "loop"
+        cards = self.render_state(p)["pool-maps"]["innerHTML"]
+        self.assertIn('data-path="ring"', cards)
+        self.assertIn("Ring (preview)", cards)
+        self.assertIn('data-path="chain" aria-checked="true"', cards)
+
+    def test_an_unapproved_pc_sits_outside_with_no_link(self):
+        p = pool_state()
+        p["pcs"][2]["approved"] = False
+        p["pools"][0]["pcs"] = [S1, PC3, S2, "ffffffffffffffff"]
+        svg = self.map_svg(p)
+        self.assertIn(">Unknown PC<", svg)
+        self.assertNotIn("ffffffffffffffff", svg)
+        self.assertEqual(svg.count('class="pool-map-data'), 1)
+        self.assertEqual(svg.count('class="pool-map-ctl"'), 2)
+        self.assertIn(">0.4 ms<", svg)
+        self.assertIn(">Stage · 30–47<", svg)
+        wait = svg.split('<g class="pool-map-wait">')[1]
+        self.assertIn(">PC 3<", wait)
+        self.assertIn(">Not approved yet<", wait)
+        self.assertEqual([svg.count(t) for t in (">Not approved yet<", ">Not in the PC list<", "Unknown PC is not in the PC list")], [1, 1, 1])
+        top, height = numbers(re.search(r'<rect class="pool-map-out"[^>]*>', svg).group(0), "y", "height")
+        self.assertGreater(numbers(re.search(r'<rect class="pool-map-box"[^>]*>', wait).group(0), "y")[0], top + height)
+        self.assertIn("Not approved yet", self.render_state(p, f"showPc({json.dumps(PC3)});")["pc-panel"]["innerHTML"])
+        self.assertIn("Stage of Pool A · layers 30–47", self.render_state(p, f"showPc({json.dumps(S2)});")["pc-panel"]["innerHTML"])
+        p["pools"][0]["pcs"] = [S1, S2]
+        self.assertIn("Waiting for approval", self.render_state(p)["pool-maps"]["innerHTML"])
+
+    def test_eight_pcs_fit_and_a_ninth_falls_back_to_the_list(self):
+        svg = self.map_svg(chain_state(8))
+        x0, y0, width, height = map(float, re.search(r'viewBox="([^"]+)"', svg).group(1).split())
+        boxes = re.findall(r'<rect class="pool-map-box"[^>]*>', svg)
+        self.assertEqual(len(boxes), 9)
+        for box in boxes:
+            x, y, w, h = numbers(box, "x", "y", "width", "height")
+            self.assertTrue(x0 <= x and x + w <= x0 + width and y0 <= y and y + h <= y0 + height, box)
+        self.assertEqual(svg.count('class="pool-map-data'), 7)
+        self.assertNotIn("pool-lock", svg)
+        self.assertIn(">Head<", svg)
+        self.assertNotIn("Stage ·", svg)
+        p = chain_state(9)
+        self.assertEqual(self.map_svg(p), "")
+        cards = self.render_state(p)["pool-maps"]["innerHTML"]
+        self.assertNotIn("<svg", cards)
+        self.assertEqual([f"PC {k} to PC {k + 1}" in cards for k in range(1, 9)], [True] * 8)
+
+    def test_a_failed_poll_keeps_the_last_pool_data(self):
+        els = self.run_page(
+            f"const body = {json.dumps(json.dumps(pool_state()))}; let answer = 'ok';\n"
+            "globalThis.headers = () => ({});\n"
+            "globalThis.fetch = async () => { if (answer === 'down') throw new TypeError('network'); "
+            "if (answer === 'bad') return {ok: true, status: 200, text: async () => '{\"pcs\": 5}'}; "
+            "return answer === 'ok' ? {ok: true, status: 200, text: async () => body} : {ok: false, status: answer}; };\n"
+            "await loadPoolState(); answer = 'bad'; poolAskedAt = 0; await loadPoolState();\n"
+            "els.bad = {innerHTML: poolText, pcs: els['pool-pcs'].innerHTML, maps: els['pool-maps'].innerHTML, state: poolState};\n"
+            "answer = 'down'; poolAskedAt = 0; await loadPoolState();\n"
+            "answer = 500; poolAskedAt = 0; await loadPoolState(); els.kept = {hidden: els['pool-pages'].hidden};\n"
+            "answer = 404; poolAskedAt = 0; await loadPoolState();")
+        bad = els["bad"]
+        self.assertEqual(bad["innerHTML"], '{"pcs": 5}')
+        self.assertIn("Server 1", bad["pcs"])
+        self.assertIn("Pool A", bad["maps"])
+        self.assertEqual(bad["state"], pool_state())
+        self.assertFalse(els["kept"]["hidden"])
+        self.assertTrue(els["pool-pages"]["hidden"])
+        self.assertEqual(els["pool-maps"]["innerHTML"], "")
 
 
 if __name__ == "__main__":

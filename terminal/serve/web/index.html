@@ -246,6 +246,8 @@
       </nav>
       <p class="muted small" id="pool-none" hidden>No pool data yet.</p>
       <div class="pool-page" id="pool-page-overview" role="tabpanel" aria-labelledby="pool-btn-overview">
+        <div class="pool-cards" id="pool-maps"></div>
+
         <div class="st-card wk-card">
           <div class="req-head"><span class="card-title">Pool</span><span class="muted small" id="pool-sum"></span></div>
           <p class="muted small wk-note" id="pool-speed"></p>
@@ -438,6 +440,13 @@
   </div>
 </aside>
 <dialog class="pool-panel" id="pc-panel" aria-labelledby="pc-panel-name"></dialog>
+<svg class="pool-defs" width="0" height="0" aria-hidden="true">
+  <symbol id="pool-lock" viewBox="0 0 24 24" fill="none"><rect x="5" y="10.5" width="14" height="10" rx="2.5" fill="currentColor" opacity="0.18"/><rect x="5" y="10.5" width="14" height="10" rx="2.5" stroke="currentColor" stroke-width="2.2"/><path d="M8.5 10.5V7.5A3.5 3.5 0 0 1 15.5 7.5V10.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+  <symbol id="pool-shield" viewBox="0 0 24 24" fill="none"><path d="M12 2.5L19.5 5.5V11C19.5 15.6 16.4 19.4 12 21.5C7.6 19.4 4.5 15.6 4.5 11V5.5L12 2.5Z" fill="currentColor" opacity="0.18"/><path d="M12 2.5L19.5 5.5V11C19.5 15.6 16.4 19.4 12 21.5C7.6 19.4 4.5 15.6 4.5 11V5.5L12 2.5Z" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><path d="M8.8 11.8L11 14L15.2 9.8" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="pool-key" viewBox="0 0 24 24" fill="none"><circle cx="8" cy="15.5" r="4.5" stroke="currentColor" stroke-width="2.2"/><path d="M11.3 12.2L20 3.5M16.5 7L19 9.5M14 9.5L16 11.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+  <marker id="pool-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto-start-reverse"><path class="pool-map-head" d="M0 1L9 5L0 9Z"/></marker>
+  <marker id="pool-arrow-relay" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto-start-reverse"><path class="pool-map-head pool-map-relay" d="M0 1L9 5L0 9Z"/></marker>
+</svg>
 <div class="scrim" id="scrim" hidden></div>
 <div class="st-toasts" id="toasts" aria-live="polite"></div>
 <script src="web/i18n.js"></script>

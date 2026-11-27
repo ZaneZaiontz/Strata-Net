@@ -81,26 +81,31 @@ const DRIVE_KINDS = {nvme: "NVMe", sata: "SATA SSD", usb: "USB drive", hdd: "Har
 const LINK_KINDS = {lan: "Direct, LAN", direct: "Direct, internet", relayed: "Relayed"};
 const KIND_WORDS = {lan: "LAN", direct: "direct", relayed: "relayed"};
 const PC_WHY = {never: "Never tested", age: "Older than 7 days", hardware: "Hardware, driver or engine changed since the test"};
+const POOL_MAP_MAX = 8;
+const POOL_BOX = [116, 44];
+const POOL_OVERSEER = [96, 32];
+const poolPaths = new Map();
 let poolState = null, poolPage = "overview", poolAskedAt = 0, poolAsking = false, poolText;
 
 /**
  * Asks for GET pool at most every 5 s while the Pools tab is open, one request at a time. The pages are drawn again
- * only when the answer changed, so focus and selection survive. A server without it leaves the tab as it was.
+ * only when the answer changed, so focus and selection survive. On a 404 the tab stays as it was, and any other
+ * failure keeps the last answer on the page.
  */
 async function loadPoolState() {
   if (poolAsking || Date.now() - poolAskedAt < 5000) return;
   poolAsking = true;
   poolAskedAt = Date.now();
   try {
-    const r = await fetch("pool", {headers: headers()});
+    const r = await fetch("pool", {headers: headers(), signal: AbortSignal.timeout(5000)});
+    if (!r.ok && r.status !== 404) return;
     const text = r.ok ? await r.text() : null;
     if (text !== poolText) {
       poolText = text;
       renderPoolState(text === null ? null : JSON.parse(text));
     }
   } catch (e) {
-    poolText = null;
-    renderPoolState(null);
+    console.error(e);
   } finally {
     poolAsking = false;
   }
@@ -117,18 +122,34 @@ function showPoolPage(page = poolPage) {
   return poolPage === "overview" ? "pool" : `pool/${poolPage}`;
 }
 
-/** Draws the pages of the Pools tab from one GET pool answer, or only the Overview and a note when there is none. */
+/**
+ * Draws the pages of the Pools tab from one GET pool answer, or only the Overview and a note when there is none. All
+ * the HTML is built before anything on the page changes, so an answer that cannot be drawn leaves the last draw as it was.
+ */
 function renderPoolState(p) {
+  const models = (p && p.models) || [];
+  const maps = p ? (p.pools || []).map((pool, i) => poolCardHtml(p, pool, i)).join("") + standbyHtml(p) : "";
+  const table = p ? `<thead><tr><th>PC</th><th>GPU · VRAM</th><th>RAM</th><th>CPU</th><th>Drive · read rate</th>
+    ${models.map((m) => `<th>${esc(m.name)}: in memory / from drive</th>`).join("")}<th>Speed alone, prose</th><th>Last tested</th><th></th></tr></thead>
+    <tbody>${p.pcs.map((pc) => pcRowHtml(pc, models)).join("")}</tbody>` : "";
+  const matrix = p ? matrixHtml(p.pcs, p.links || []) : "";
   poolState = p;
   $("pool-none").hidden = Boolean(p);
   $("pool-pages").hidden = !p;
+  $("pool-maps").innerHTML = maps;
   showPoolPage();
   if (!p) return;
-  const models = p.models || [];
-  $("pool-pcs").innerHTML = `<thead><tr><th>PC</th><th>GPU · VRAM</th><th>RAM</th><th>CPU</th><th>Drive · read rate</th>
-    ${models.map((m) => `<th>${esc(m.name)}: in memory / from drive</th>`).join("")}<th>Speed alone, prose</th><th>Last tested</th><th></th></tr></thead>
-    <tbody>${p.pcs.map((pc) => pcRowHtml(pc, models)).join("")}</tbody>`;
-  $("pool-links").innerHTML = matrixHtml(p.pcs, p.links || []);
+  $("pool-maps").onclick = (e) => {
+    const button = e.target.closest("[data-path]");
+    if (!button) return;
+    const card = button.closest("[data-pool]");
+    const pool = p.pools[Number(card.dataset.pool)];
+    poolPaths.set(pool.pcs.join(), button.dataset.path);
+    for (const b of button.parentNode.children) b.setAttribute("aria-checked", String(b === button));
+    card.querySelector("[data-draw]").innerHTML = poolDrawHtml(p, pool, button.dataset.path);
+  };
+  $("pool-pcs").innerHTML = table;
+  $("pool-links").innerHTML = matrix;
   $("pool-page-pcs").onclick = (e) => {
     const button = e.target.closest("[data-pc]");
     if (button) showPc(button.dataset.pc);
@@ -139,6 +160,11 @@ function renderPoolState(p) {
 function badgeHtml(key) {
   const k = Object.hasOwn(BADGES, key) ? key : "n";
   return `<span class="pool-trust ${k}">${BADGES[k]}</span>`;
+}
+
+/** Returns the value of key in a lookup table, or undefined when key is not one of the table's own keys. */
+function lookup(table, key) {
+  return Object.hasOwn(table, key) ? table[key] : undefined;
 }
 
 /** Returns a size given in MiB as GB, the way the page shows memory. */
@@ -159,7 +185,7 @@ function cpuText(c) {
 /** Returns the drive's kind in words, such as "NVMe PCIe 4.0", or "Unknown". */
 function driveText(d) {
   if (!d || !d.kind) return "Unknown";
-  const kind = DRIVE_KINDS[d.kind] || esc(d.kind);
+  const kind = lookup(DRIVE_KINDS, d.kind) || esc(d.kind);
   return d.kind === "nvme" && d.pcie_gen ? `${kind} PCIe ${esc(d.pcie_gen)}.0` : kind;
 }
 
@@ -196,7 +222,7 @@ function pcRowHtml(pc, models) {
   const gpus = first ? gpuText(first) + more.map((g) => `<span class="wk-sub muted">+ ${gpuText(g)}</span>`).join("") : "Unknown";
   const solo = models.map((m) => soloHtml(pc, m));
   const speed = models.map((m, i) => `<span class="wk-sub">${esc(m.name)}: ${solo[i][1]}</span>`).join("") || badgeHtml("n");
-  const tested = pc.state === "n" ? `${badgeHtml("n")}<span class="wk-sub muted small">${PC_WHY[pc.why] || ""}</span>`
+  const tested = pc.state === "n" ? `${badgeHtml("n")}<span class="wk-sub muted small">${lookup(PC_WHY, pc.why) || ""}</span>`
                                   : esc(clock(pc.tested_at)) || "–";
   return `<tr><td><span class="wk-name">${esc(pc.name)}</span></td><td>${gpus}</td><td>${pc.ram_mib ? gbText(pc.ram_mib) : "Unknown"}</td>
     <td>${cpuText(pc.cpu)}</td><td>${pc.drive ? `${driveText(pc.drive)}<span class="wk-sub">${readRateText(pc.drive)}</span>` : "Unknown"}</td>
@@ -212,13 +238,23 @@ function linkBetween(links, a, b) {
 
 /** Returns a link's ping and its speed each way, such as "0.4 ms · 949 / 952 Mbit/s". */
 function linkSpeedText(l) {
-  return [l.ping_ms != null ? `${fmt(l.ping_ms, 1)} ms` : "",
-          l.mbit ? `${l.mbit.map((v) => fmt(v)).join(" / ")} Mbit/s` : ""].filter(Boolean).join(" · ");
+  return [l.ping_ms != null ? `${fmt(l.ping_ms, 1)} ms` : "", mbitText(l.mbit || [])].filter(Boolean).join(" · ");
+}
+
+/**
+ * Returns a link's speed each way, such as "949 / 952 Mbit/s". A way that could not be measured reads "not measured",
+ * as in "934 Mbit/s / not measured", and a link with neither way measured has no speed.
+ */
+function mbitText(mbit) {
+  if (mbit.every((v) => v == null)) return "";
+  if (mbit.every((v) => v != null)) return `${mbit.map((v) => fmt(v)).join(" / ")} Mbit/s`;
+  return mbit.map((v) => (v == null ? "not measured" : `${fmt(v)} Mbit/s`)).join(" / ");
 }
 
 /** Returns a link's kind and loss, such as "Direct, LAN · 0% loss". */
 function linkKindText(l) {
-  return [LINK_KINDS[l.kind] ? `${LINK_KINDS[l.kind]}${l.region ? ` via ${esc(l.region)}` : ""}` : "",
+  const kind = lookup(LINK_KINDS, l.kind);
+  return [kind ? `${kind}${l.region ? ` via ${esc(l.region)}` : ""}` : "",
           l.loss != null ? `${+(l.loss * 100).toFixed(1)}% loss` : ""].filter(Boolean).join(" · ");
 }
 
@@ -226,8 +262,8 @@ function linkKindText(l) {
 function linkLines(l) {
   if (!l || l.why === "never") return [badgeHtml("n"), "Never tested"];
   const speed = linkSpeedText(l);
-  const kind = l.why === "kind" && KIND_WORDS[l.kind] && KIND_WORDS[l.kind_now]
-    ? `Was ${KIND_WORDS[l.kind]}, now ${KIND_WORDS[l.kind_now]}` : linkKindText(l);
+  const [was, now] = [lookup(KIND_WORDS, l.kind), lookup(KIND_WORDS, l.kind_now)];
+  const kind = l.why === "kind" && was && now ? `Was ${was}, now ${now}` : linkKindText(l);
   return [speed ? `<span class="pool-cell-main${l.state === "n" ? " muted" : ""}">${speed}</span>` : "", kind,
           `${esc(clock(l.tested_at))} ${badgeHtml(l.state)}`.trim()].filter(Boolean);
 }
@@ -248,15 +284,171 @@ function matrixHtml(pcs, links) {
   return `${head}<tbody>${rows}</tbody>`;
 }
 
-/** Returns where a PC sits: head or stage of a pool and its layers, from the pool's cuts and its model's layer count. */
+/** Returns where a PC sits: head or stage of its pool with its layers, not approved yet, or on standby. */
 function placeText(p, id) {
   const pool = (p.pools || []).find((x) => x.pcs.includes(id));
   if (!pool) return "On standby";
-  const i = pool.pcs.indexOf(id);
-  const model = (p.models || []).find((m) => m.name === pool.model);
+  const {ok} = poolLinks(pool, p.pcs, "chain");
+  const i = ok.indexOf(id);
+  if (i < 0) return `Not approved yet · ${esc(pool.name)}`;
+  const range = layerRanges(pool, p.models || [], ok)[i];
+  return `${i ? "Stage" : "Head"} of ${esc(pool.name)}${range ? ` · layers ${range[0]}–${range[1]}` : ""}`;
+}
+
+/**
+ * Returns the first and last layer of each PC in ids, from the pool's cuts and its model's layer count. A PC whose
+ * ends are not whole numbers gets null, and there are no ranges at all when the cuts do not match the PCs.
+ */
+function layerRanges(pool, models, ids) {
+  const model = models.find((m) => m.name === pool.model);
   const bounds = [0, ...(pool.cuts || []), model ? model.layers : NaN].map(Number);
-  const layers = Number.isInteger(bounds[i]) && Number.isInteger(bounds[i + 1]) ? ` · layers ${bounds[i]}–${bounds[i + 1] - 1}` : "";
-  return `${i ? "Stage" : "Head"} of ${esc(pool.name)}${layers}`;
+  if (bounds.length !== ids.length + 1) return [];
+  return ids.map((_, i) => (Number.isInteger(bounds[i]) && Number.isInteger(bounds[i + 1]) ? [bounds[i], bounds[i + 1] - 1] : null));
+}
+
+/** Returns a PC of GET pool by its id, or a stand-in called "Unknown PC" that is marked missing and is not approved. */
+function pcOf(pcs, id) {
+  return pcs.find((pc) => pc.id === id) || {id, name: "Unknown PC", missing: true};
+}
+
+/** Returns a pool's approved PCs in order and the pairs of them that hold a data link: neighbours, plus last to head in a ring. */
+function poolLinks(pool, pcs, path) {
+  const ok = pool.pcs.filter((id) => pcOf(pcs, id).approved);
+  const pairs = ok.slice(1).map((id, i) => [ok[i], id]);
+  return {ok, pairs: path === "ring" && ok.length > 2 ? [...pairs, [ok.at(-1), ok[0]]] : pairs};
+}
+
+/** Returns the point where a line from the centre p of a box towards q leaves that box. */
+function poolEdge(p, q, halfW, halfH) {
+  const dx = q[0] - p[0];
+  const dy = q[1] - p[1];
+  const t = Math.min(halfW / Math.abs(dx || 1e-9), halfH / Math.abs(dy || 1e-9));
+  return [Math.round(p[0] + dx * t), Math.round(p[1] + dy * t)];
+}
+
+/**
+ * Returns the SVG map of one pool: its approved PCs round an ellipse with the head on the left, the
+ * overseer in the middle with a control line to each, data links between neighbours only with their ping in the colour
+ * of the link's test state (and a lock when the build lists tls in protection), and a PC that is not approved outside
+ * the outline with no link. Past POOL_MAP_MAX PCs it returns "" and the pool's links list stands alone.
+ */
+function poolMapSvg(pool, pcs, links, path, models = [], protection = []) {
+  const {ok, pairs} = poolLinks(pool, pcs, path);
+  const n = ok.length;
+  if (!n || pool.pcs.length > POOL_MAP_MAX) return "";
+  const ring = path === "ring" && n > 2;
+  const ranges = layerRanges(pool, models, ok);
+  const waiting = pool.pcs.filter((id) => !ok.includes(id));
+  const [w, h] = POOL_BOX;
+  const [ow, oh] = POOL_OVERSEER;
+  const [rx, ry] = n === 1 ? [0, 0] : n === 2 ? [150, 0] : n === 4 ? [190, 120] : n > 5 ? [290, 155] : [200, 120];
+  const at = Object.fromEntries(ok.map((id, i) => {
+    const angle = Math.PI + (2 * Math.PI * i) / n;
+    return [id, [Math.round(rx * Math.cos(angle)), Math.round(ry * Math.sin(angle))]];
+  }));
+  const ov = n > 2 ? [0, 0] : [0, 78];
+  const points = Object.values(at);
+  const left = Math.min(...points.map((q) => q[0])) - w / 2 - 18;
+  const right = Math.max(...points.map((q) => q[0])) + w / 2 + 18;
+  const top = Math.min(...points.map((q) => q[1])) - h / 2 - 22;
+  const bottom = Math.max(...points.map((q) => q[1] + h / 2), ov[1] + oh / 2) + 18;
+  const side = waiting.map((_, k) => [right - w / 2 - k * (w + 12), bottom + 14 + h / 2]);
+  const named = (id) => String(pcOf(pcs, id).name);
+  const lock = protection.includes("tls");
+  const short = (s) => esc(s.length > 15 ? `${s.slice(0, 14)}…` : s);
+  const range = (i, sep, to) => (ranges[i] ? `${sep}${ranges[i][0]}${to}${ranges[i][1]}` : "");
+
+  const box = ([x, y], id, sub, color, wait) => {
+    const l = x - w / 2;
+    const t = y - h / 2;
+    return `<g${wait ? ' class="pool-map-wait"' : ""}><title>${esc(named(id))}</title><rect class="pool-map-box" x="${l}" y="${t}" width="${w}" height="${h}" rx="8"/><rect x="${l + 4}" y="${t + 7}" width="4" height="${h - 14}" rx="2" style="fill:${color}"/><text class="pool-map-name" x="${l + 14}" y="${t + 18}">${short(named(id))}</text><text class="pool-map-sub" x="${l + 14}" y="${t + 34}">${sub}</text><use href="#pool-shield" x="${l + w - 18}" y="${t + 5}" width="13" height="13" class="${wait ? "pool-map-amber" : "pool-map-ok"}"/></g>`;
+  };
+  const control = points.map((q) => {
+    const [x1, y1] = poolEdge(ov, q, ow / 2, oh / 2);
+    const [x2, y2] = poolEdge(q, ov, w / 2, h / 2);
+    return `<line class="pool-map-ctl" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"/>`;
+  });
+  const data = pairs.map(([a, b]) => {
+    const l = linkBetween(links, a, b);
+    const relay = l && l.kind === "relayed" ? " pool-map-relay" : "";
+    const arrow = `url(#pool-arrow${relay ? "-relay" : ""})`;
+    const text = l && l.ping_ms != null ? `${fmt(l.ping_ms, 1)} ms` : "Needs test";
+    const state = l && l.ping_ms != null && l.state === "m" ? "m" : "n";
+    const pad = lock ? 20 : 9;
+    const [x1, y1] = poolEdge(at[a], at[b], w / 2 + 5, h / 2 + 5);
+    const [x2, y2] = poolEdge(at[b], at[a], w / 2 + 5, h / 2 + 5);
+    const pw = Math.round(text.length * 5.6 + pad + 8);
+    const px = (x1 + x2) / 2 - pw / 2;
+    const py = (y1 + y2) / 2;
+    return `<line class="pool-map-data${relay}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" marker-end="${arrow}"${ring ? "" : ` marker-start="${arrow}"`}/><g class="pool-map-pill ${state}"><rect class="pool-map-bg" x="${px}" y="${py - 9}" width="${pw}" height="18" rx="9"/><rect class="pool-map-tint" x="${px}" y="${py - 9}" width="${pw}" height="18" rx="9"/>${lock ? `<use href="#pool-lock" x="${px + 7}" y="${py - 5}" width="10" height="10"/>` : ""}<text x="${px + pad}" y="${py + 3.5}">${esc(text)}</text></g>`;
+  });
+  const boxes = ok.map((id, i) => box(at[id], id, `${i ? "Stage" : "Head"}${range(i, " · ", "–")}`, poolColor(i)));
+  const outside = waiting.map((id, k) => box(side[k], id, pcOf(pcs, id).missing ? "Not in the PC list" : "Not approved yet", "var(--st-ink-muted)", true));
+  const roles = ok.map((id, i) => `${named(id)}, ${i ? "stage" : "head"}${range(i, ", layers ", " to ")}`).join("; ");
+  const aria = `${pool.name}: ${n} PC${n === 1 ? "" : "s"} in a ${ring ? "ring, a preview" : "chain"}. ${roles}. ${pairs.length} data link${pairs.length === 1 ? "" : "s"}, between neighbours only. The overseer has a control connection to every PC.${waiting.map((id) => ` ${named(id)} ${pcOf(pcs, id).missing ? "is not in the PC list" : "waits for approval"} and has no link.`).join("")}`;
+  const label = String(pool.name);
+  const x0 = Math.min(left, ...side.map((q) => q[0] - w / 2)) - 2;
+  const y0 = top - 10;
+  const width = right + 2 - x0;
+  const height = (side.length ? side[0][1] + h / 2 : bottom) + 2 - y0;
+  return `<svg viewBox="${x0} ${y0} ${width} ${height}" style="max-width:${Math.round(width * 1.25)}px" role="img" aria-label="${esc(aria)}">
+    <rect class="pool-map-out" x="${left}" y="${top}" width="${right - left}" height="${bottom - top}" rx="18"/>
+    ${control.join("")}${data.join("")}
+    <rect class="pool-map-box" x="${ov[0] - ow / 2}" y="${ov[1] - oh / 2}" width="${ow}" height="${oh}" rx="8"/><use href="#pool-key" class="pool-map-key" x="${ov[0] - ow / 2 + 10}" y="${ov[1] - 7}" width="14" height="14"/><text class="pool-map-name" x="${ov[0] - ow / 2 + 30}" y="${ov[1] + 4.5}">Overseer</text>
+    ${boxes.join("")}${outside.join("")}
+    <rect class="pool-map-bg" x="${left + 12}" y="${top - 8}" width="${Math.round(label.length * 5.7 + 12)}" height="16"/><text class="pool-map-label" x="${left + 18}" y="${top + 4}">${esc(label)}</text>
+  </svg>`;
+}
+
+/** Returns the one-line protection summary under a pool map, made only from the keys this build lists in protection. */
+function protectText(keys, pcs, links, relayed) {
+  const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  const words = {invite: `${count(pcs, "PC")} approved`, tls: count(links, "encrypted link"),
+                 relay: relayed ? "the relay only passes encrypted data on" : "",
+                 neighbours: "each PC takes model data only from its neighbours", control: "only the overseer controls these PCs",
+                 pools_apart: "no links to other pools", api_key: "requests need an API key"};
+  const text = Object.keys(words).filter((k) => keys.includes(k) && words[k]).map((k) => words[k]).join(" · ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** Returns what sits under a pool's switch: the map, the ring's preview note, the protection line and the pool's links in full. */
+function poolDrawHtml(p, pool, path) {
+  const links = p.links || [];
+  const {ok, pairs} = poolLinks(pool, p.pcs, path);
+  const svg = poolMapSvg(pool, p.pcs, links, path, p.models || [], p.protection || []);
+  const relayed = pairs.some(([a, b]) => (linkBetween(links, a, b) || {}).kind === "relayed");
+  const protect = protectText(p.protection || [], ok.length, pairs.length, relayed);
+  const name = (id) => esc(pcOf(p.pcs, id).name);
+  const rows = pairs.map(([a, b]) => `<tr><td>${name(a)} to ${name(b)}</td><td>${linkLines(linkBetween(links, a, b)).join(" · ")}</td></tr>`);
+  return `<div class="pool-stack${ok.length > 5 ? " pool-wide" : ""}">${svg ?`<div class="pool-drawing">${svg}</div>` : ""}
+      ${path === "ring" && ok.length > 2 ? `<p class="muted small wk-note">Ring preview: the engine has only the chain, so the pool still runs as a chain.</p>` : ""}
+      <p class="muted small wk-note">${protect}</p></div>
+    <div class="table-wrap"><table class="st-table"><tbody>${rows.join("")}</tbody></table></div>`;
+}
+
+/** Returns the Overview's card of one pool: its name and model, the chain / ring switch for three or more PCs, and its map. */
+function poolCardHtml(p, pool, i) {
+  const model = (p.models || []).find((m) => m.name === pool.model);
+  const path = poolPaths.get(pool.pcs.join()) || (pool.path === "ring" ? "ring" : "chain");
+  const about = [pool.model ? esc(pool.model) : "", model && model.bytes ? `${gb(model.bytes, 0)} GB` : "",
+                 model && Number.isInteger(model.layers) ? `${model.layers} layers` : ""].filter(Boolean).join(" · ");
+  const pick = poolLinks(pool, p.pcs, path).ok.length > 2
+    ? `<div class="seg pool-path" role="radiogroup" aria-label="Path">${[["chain", "Chain"], ["ring", "Ring (preview)"]].map(([k, text]) =>
+      `<button type="button" role="radio" data-path="${k}" aria-checked="${k === path}">${text}</button>`).join("")}</div>` : "";
+  return `<div class="st-card wk-card" data-pool="${i}">
+    <div class="req-head"><div><span class="card-title">${esc(pool.name)}</span> <span class="muted small">${about}</span></div>${pick}</div>
+    <div class="pool-cols2" data-draw>${poolDrawHtml(p, pool, path)}</div></div>`;
+}
+
+/** Returns the card of the PCs in the answer's standby list, each with its GPUs and RAM, or nothing when that list is empty. */
+function standbyHtml(p) {
+  const rows = (p.standby || []).map((id) => pcOf(p.pcs, id)).map((pc) => {
+    const specs = [(pc.gpus || []).map(gpuText).join(" + "), pc.ram_mib ? `${gbText(pc.ram_mib)} RAM` : ""].filter(Boolean).join(" · ");
+    return `<div class="pool-standby"><div><span class="wk-name">${esc(pc.name)}</span>${specs ? `<span class="wk-sub muted small">${specs}</span>` : ""}</div>
+      <span>${pc.state === "n" ? badgeHtml("n") : ""}${pc.approved ? "" : ` <span class="muted small">${pc.missing ? "Not in the PC list" : "Waiting for approval"}</span>`}</span></div>`;
+  });
+  return rows.length ? `<div class="st-card wk-card"><div class="req-head"><span class="card-title">Standby</span>
+    <span class="muted small">Joined, not in a pool</span></div>${rows.join("")}</div>` : "";
 }
 
 /** Opens the details panel of one PC: its hardware, its drive, how it would run each model alone, and its links. */
