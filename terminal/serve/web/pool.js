@@ -207,13 +207,20 @@ function poolCheckText(c) {
   return c.failed ? `Test finished. ${c.failed} of ${c.pairs} links could not be tested.` : "Test finished.";
 }
 
+/** Empties the short line after every test button. */
+function clearPoolNotes() {
+  for (const note of document.querySelectorAll(".pool-check-note")) note.textContent = "";
+}
+
 /**
  * Shows how far a check is, and marks every test button disabled while one runs. They stay focusable (aria-disabled),
- * so a pressed button keeps the keyboard focus.
+ * so a pressed button keeps the keyboard focus. When a check starts, the buttons' old short lines are cleared.
  */
 function showPoolCheck(c) {
-  poolRunning = Boolean(c && c.running);
-  poolWatched ||= poolRunning;
+  const running = Boolean(c && c.running);
+  if (running && !poolRunning) clearPoolNotes();
+  poolRunning = running;
+  poolWatched ||= running;
   $("pool-check").textContent = poolCheckText(c);
   for (const b of document.querySelectorAll("[data-check]")) b.setAttribute("aria-disabled", String(poolRunning));
 }
@@ -226,7 +233,7 @@ function showPoolCheck(c) {
 async function startPoolCheck(body, button) {
   if (poolRunning) return;
   const note = button.nextElementSibling;
-  note.textContent = "";
+  clearPoolNotes();
   try {
     const r = await fetch("pool/check", {method: "POST", headers: headers(true), body: JSON.stringify(body), signal: AbortSignal.timeout(10000)});
     const answer = await r.json().catch(() => ({}));
