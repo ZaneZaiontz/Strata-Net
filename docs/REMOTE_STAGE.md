@@ -354,7 +354,11 @@ start the server.
 
 The main's settings that a worker must agree on go to it with each start: `--kv`, `--spec` and `--vision` from the
 run config, after the member's own `node.json` `args`, so the main's value wins; the prompt chunk and
-`--max-context` go too. The member's worker runs the model its cluster.json entry names as `"model"` (a model in its
+`--max-context` go too. `pool/main.json` also names the cluster file as `"pool"`, for the [Pools
+page](#the-pools-page-get-pool), with every cut of the chain as `"pool_cuts"` and the model's facts for its estimates
+as `"pool_facts"`. Those are read here, before the server starts, because `strata --plan-sizes` runs the engine's
+PCIe probe, which takes a CUDA context and 256 MiB of VRAM; when they cannot be read `start` says so and goes on
+without them. The member's worker runs the model its cluster.json entry names as `"model"` (a model in its
 data folder, written as a `/start` names one: the `"model"` of its `/fetch` job), else the one its `node.json`
 names (`pack`, `native`, `expert_profile`); with neither, its agent refuses and `start` stops with a line that says
 both ways. When any start is refused, the workers this run already started for other members are stopped again,
@@ -882,18 +886,18 @@ python3 terminal/tools/stage_node.py node.json
   its run listened, so a stall report survives restarts that fail before they listen. `GET /info` has `"ports"`: per
   port, whether it runs, the restarts so far, the last exit
   (code, time) and the next start's time while one is pending (epoch seconds).
-- Other endpoints: `GET /ping`, `GET /info` (GPU with its SMs and highest clock, RAM, `"cpu"` with the CPU's model
-  and physical cores, with data_dir `"drive"`: `"kind"` (`nvme`, `sata`, `usb`, `hdd` or null), `"pcie_gen"` (NVMe
+- Other endpoints: `GET /ping`, `GET /info` (GPU with its SMs and highest clock, RAM, `"cpu"` with the CPU's model and
+  physical cores, `"engine"`: the release the agent's files come from (a packaged Terminal's `VERSION`, else the source
+  tree's `LINK_VERSION`), with data_dir `"drive"`: `"kind"` (`nvme`, `sata`, `usb`, `hdd` or null), `"pcie_gen"` (NVMe
   on Linux only), `"writable"` (checked once), `"total_mib"`, `"free_mib"` and after a `POST /drive` its rates in
-  `"read"`, or null if the folder is missing or its free space can't be read; the clock setting, and in
-  `"idle"` the free VRAM and RAM last read while no worker of this agent ran), `POST /stop`, `GET /log`, `POST /sink`,
-  `GET /source` and `POST /send` (a link test; `"pings": N` adds N round trips, and the answer says how this PC
-  reaches the target: `"kind"` `lan`, `direct` or `relayed` with its `"region"`, or null; `GET /source?mib=0&bytes=B`
-  answers B bytes and `"bursts": [B, ...]` on `/send` answers `"bursts_ms"`, the median of five requests of each size
-  on one warm connection, with B from 1 byte to 1 MiB and up to 16 sizes; `"mib"` on either is 0 to 64 and
-  `"pings"` at most 100, anything else gets 400), `POST /put`, `GET /ranges`,
-  `GET /sha256` (for `stage_ship.py`), `POST /fetch` and `GET /fetch` (for `stage_fetch.py`,
-  [Download the model on each PC](#download-the-model-on-each-pc)). A stop waits up
+  `"read"`, or null if the folder is missing or its free space can't be read; the clock setting, and in `"idle"` the
+  free VRAM and RAM last read while no worker of this agent ran), `POST /stop`, `GET /log`, `POST /sink`, `GET /source`
+  and `POST /send` (a link test; `"pings": N` adds N round trips, and the answer says how this PC reaches the target:
+  `"kind"` `lan`, `direct` or `relayed` with its `"region"`, or null; `GET /source?mib=0&bytes=B` answers B bytes and
+  `"bursts": [B, ...]` on `/send` answers `"bursts_ms"`, the median of five requests of each size on one warm
+  connection, with B from 1 byte to 1 MiB and up to 16 sizes; `"mib"` on either is 0 to 64 and `"pings"` at most 100,
+  anything else gets 400), `POST /put`, `GET /ranges`, `GET /sha256` (for `stage_ship.py`), `POST /fetch` and
+  `GET /fetch` (for `stage_fetch.py`, [Download the model on each PC](#download-the-model-on-each-pc)). A stop waits up
   to 180 s for the worker to exit (a worker with ~30 GB of pinned experts takes more than 30 s to unpin).
 - `POST /drive` (`{"seconds": S}`, 2 by default, at most 10; overseers only): times reads of the model file under
   data_dir past the page cache, S seconds in decode's pattern (three 768 KiB slices at random places in flight
@@ -1017,7 +1021,10 @@ answers `/send` without round trips, so a pair it has to test through its `/send
 pair tested from here, or through a newer PC's `/send`, still gets every number the older agent can give: it says
 nothing about the link's kind, a size it cannot send is null, and a pair with an agent too old for bursts or the
 both-ways test has no `"bursts"` or `"both_mbit"`. `check` exits with 1, after writing the file, when no pair was
-measured. Two nodes can only test their link when each holds the other's certificate in `peers/`.
+measured. Two nodes can only test their link when each holds the other's certificate in `peers/`. For the Pools page
+give `check` the cluster file's own folder as OUTDIR: the server reads `check.json` from there. This PC's entry
+holds the same facts as an agent's `/info`, its release included. An entry saved by an older agent has no release,
+so it reads as needing a test for its hardware until `check` is run again.
 
 ### The Monitor's Workers card
 
@@ -1050,6 +1057,35 @@ is reached only once the two PCs hold each other's `cert.pem` too.
 No proxy, no plain HTTP, and a redirect is not followed. An agent that refuses, or one this PC does not accept, shows
 its TLS error on the card. The run config is read when the server starts. The key folder is read again when it
 changes, so a PC that joined later (`tools/stage_join.py`) or a new key is picked up without a restart.
+
+### The Pools page (`GET /pool`)
+
+The web app's Pools tab draws one answer, `GET /pool` (with the API key when the server has one). The server gives
+it only when the run config names a cluster file as `"pool"` (`stage_tune.py start` writes it; a relative path is
+read from the run config's folder), else it answers 404. Its PCs are this PC and every node of the cluster file
+that has a `"fingerprint"`: a node without one is left out, and the server's log says so. A PC is named by its
+cluster file `"name"`, else "PC n" by its place in the file, and never by its address. From the cluster file's
+folder the server reads:
+
+- `check.json`, the results of `stage_tune.py check`: each PC's saved facts and each pair's link.
+- `pools.json`, the pools: `{"v": 1, "pools": [{"name": "Pool A", "model": "MODEL", "pcs": [ID, ID], "cuts": [30],
+  "path": "chain"}], "standby": []}`, each pool's PCs in chain order. While there is no such file, the answer has one
+  pool that mirrors what serves: this PC, then the cluster file's nodes, with the run config's `"pool_cuts"` (else
+  the engine's last `--layer-split`, the one it uses).
+
+Each PC's facts now come from its agent's `/info` (this PC's are read here), asked at most every 15 s and only while the
+page asks, on threads of their own, so a slow agent never holds the answer. The first request after the server starts
+waits up to 2 s for the first answers; a PC that has not answered shows its saved facts as offline. A PC is approved
+when its certificate is in this PC's `peers/`; one whose certificate is removed from there while it serves shows as not
+approved, and its pool's estimate then reads "cuts do not match the PCs" (with `"pool_facts"` in the run config; without
+them no pool has an estimate). Every PC and link says whether it needs a new test: never tested, older than 7 days, its
+hardware or release changed, or the link's kind changed (seen from here, for this PC's own links). A drive read that
+went through the file cache never shows as measured. Each pool of the serving model gets an estimate from
+`"pool_facts"`, made again only when what it rests on changes. Nothing measures each PC's GPU time per model yet, so
+every estimate reads "needs test" for now. The protection the page shows is only what this build does: TLS 1.3 with
+pinned certificates on every link, a relayed link that carries only encrypted data, and the API key when the server has
+one. The answer holds no address, URL, path or error text. A PC goes by the name the cluster file gives it, which for a
+PC that joined with `stage_join.py` is its host name until it is renamed there.
 
 ## What is turned off or refused
 

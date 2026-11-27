@@ -9828,8 +9828,13 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
               else f"[strata] also answers to the host names {', '.join(svc.allowed_hosts)} (allowed_hosts)", flush=True)
     svc.api_monitor = a.api_monitor or cfg.get("api_monitor") is True
     svc.stages.agents_cfg = cfg.get("stage_agents")     # opt-in: a remote stage's node agents (serve/stages.py)
-    if cfg.get("pool"):
-        svc.pool = Pool(svc, Path(a.config).parent / cfg["pool"], cfg.get("pool_facts"), cfg.get("pool_cuts"))
+    if cfg.get("pool") and isinstance(cfg["pool"], str):
+        facts = cfg.get("pool_facts")
+        if facts is not None and not isinstance(facts, dict):
+            print("[strata] pool: \"pool_facts\" in the run config is not an object, so no pool gets an estimate",
+                  flush=True)
+            facts = None
+        svc.pool = Pool(svc, Path(a.config).parent / cfg["pool"], facts, cfg.get("pool_cuts"))
     if svc.api_monitor:
         print("[strata] API request monitor on (/api-monitor): the last 100 requests' prompts and answers are kept in "
               "memory" + ("" if svc.api_key else "; anyone who can reach this server can read them (no API key)"),

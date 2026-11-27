@@ -920,12 +920,30 @@ def off_lan_rows(env: dict, hosts: list[str]) -> bool:
     return not all(on_lan(h) for h in hosts)
 
 
-def start(cluster: dict, outdir: Path, split: str, config: str | None) -> None:
+def pool_facts(cfg: dict) -> dict:
+    """The model's planner facts for the server's Pools page (serve/pool.py), from the run config `cfg` the main
+    engine is started with (its final args: the prompt chunk, --max-context and the split included); {} with a line
+    saying why when they cannot be read.  They are read here, before the server starts: `strata --plan-sizes` runs
+    the engine's PCIe probe first, which takes a CUDA context and 256 MiB of VRAM, and that must not happen beside a
+    serving engine.  The model's own files are read first, so a config they refuse never pays for that run."""
+    try:
+        model = model_facts(cfg["args"])
+        sizes = engine_facts(cfg["exe"], cfg, set())
+        return {**model, **row_facts({**os.environ, **cfg.get("env", {})}),
+                **{k: sizes[k] for k in ("session_base_bytes", "session_layer_bytes")}}
+    except (SystemExit, OSError, ValueError, AttributeError, IndexError) as e:
+        say(f"no model facts for the Pools page's estimates: {e}")
+        return {}
+
+
+def start(cluster: dict, outdir: Path, split: str, config: str | None, cluster_file: Path | None = None) -> None:
     """A split given by hand, without tuning: the split checked (check_splits) and every node's agent asked for
     /info, then OUTDIR/main.json (with "stage_agents", and bf16 rows when off_lan_rows says so) and OUTDIR/nodes.json
     written as `tune` writes them, and the workers started by `apply` with the main's agreed_flags and a node entry's
     "model" (a model in its data folder, named as /start names one).  The main config is cluster.json's "main"
-    block, or `config` (a run config of its own)."""
+    block, or `config` (a run config of its own).  With `cluster_file` (the file `cluster` was read from), main.json
+    also names it as "pool" and holds every cut of the chain ("pool_cuts") and the model's "pool_facts" (pool_facts),
+    for the server's GET /pool."""
     tls = stage_node.tls_dir(cluster.get("tls_dir"), "stage_tune")
     main = Main({"config": config} if config else cluster["main"], tls, outdir)
     if not (main.spec.get("exe") or main.base.get("exe")):
@@ -949,6 +967,10 @@ def start(cluster: dict, outdir: Path, split: str, config: str | None) -> None:
         cfg["env"]["STRATA_REMOTE_ROWS"] = "bf16"
         say("a member is off the LAN: the rows cross as bf16 (half the bytes); \"STRATA_REMOTE_ROWS\": \"fp32\" in the "
             "run config's env turns that off")
+    if cluster_file is not None:
+        cfg["pool"] = str(cluster_file.resolve())
+        cfg["pool_cuts"] = splits
+        cfg["pool_facts"] = pool_facts(cfg)
     (outdir / "main.json").write_text(json.dumps(cfg, indent=1), encoding="utf-8")
     reqs = []
     for i, (n, spec, lo) in enumerate(zip(nodes, cluster["nodes"], splits)):
@@ -1046,7 +1068,7 @@ def main() -> None:
     if sys.argv[1:2] == ["start"] and len(sys.argv) in (6, 8) and sys.argv[4] == "--layer-split" \
             and sys.argv[6:7] in ([], ["--config"]):
         start(json.loads(Path(sys.argv[2]).read_text(encoding="utf-8")), Path(sys.argv[3]), sys.argv[5],
-              sys.argv[7] if len(sys.argv) == 8 else None)
+              sys.argv[7] if len(sys.argv) == 8 else None, Path(sys.argv[2]))
         return
     if len(sys.argv) != 4 or sys.argv[1] not in ("tune", "apply"):
         sys.exit(__doc__)

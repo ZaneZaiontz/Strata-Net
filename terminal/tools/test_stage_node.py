@@ -1898,6 +1898,33 @@ class StartTest(unittest.TestCase):
             self.assertEqual((st.arg_value(cfg["args"], "--layer-split"), st.arg_value(cfg["args"], "--remote-stage"),
                               cfg["env"]["STRATA_STAGE_TLS"], cfg["exe"]), ("26", "192.0.2.12:7841", t, "/e/strata"))
             self.assertIn("--engine strata --config", say.call_args_list[-2].args[0])
+            self.assertNotIn("pool", cfg)
+
+    def test_names_the_cluster_file_and_the_model_facts_for_the_pool_page(self):
+        with tempfile.TemporaryDirectory() as t:
+            base = Path(t, "run.json")
+            base.write_text(json.dumps({"exe": "/e/strata", "args": ["--native", "m.gguf", "--pack", "p"]}))
+            cluster = {"tls_dir": t, "nodes": [{"name": "w", "agent": "https://192.0.2.12:7840", "host": "192.0.2.12"}]}
+            sizes = {"session_base_bytes": "1", "session_layer_bytes": "2,2", "kv_host_layer": "3",
+                     "vram_keep_main_mib": "4", "vram_keep_node_mib": "5"}
+            with mock.patch.object(st.Node, "call", return_value={"ok": True, "gpus": []}), \
+                    mock.patch.object(st.stage_node, "client_context"), mock.patch.object(st, "say") as say, \
+                    mock.patch.object(st.stage_node, "tls_dir", return_value=Path(t)):
+                with mock.patch.object(st, "engine_facts", return_value=sizes) as sized, \
+                        mock.patch.object(st, "model_facts", return_value={"layers": 2, "experts": 8}) as read:
+                    st.start(cluster, Path(t, "out"), "1", str(base), Path(t, "cluster.json"))
+                    cfg = json.loads(Path(t, "out", "main.json").read_text())
+                self.assertEqual((sized.call_args.args[1]["args"], read.call_args.args[0]), (cfg["args"], cfg["args"]))
+                self.assertEqual(st.arg_value(cfg["args"], "--max-context"), "131072")
+                self.assertEqual((cfg["pool"], cfg["pool_cuts"]), (str(Path(t, "cluster.json").resolve()), [1]))
+                self.assertEqual(cfg["pool_facts"], {"layers": 2, "experts": 8, "session_base_bytes": "1",
+                                                     "session_layer_bytes": "2,2", **st.row_facts(dict(os.environ))})
+                with mock.patch.object(st, "engine_facts") as sized:
+                    st.start(cluster, Path(t, "out"), "1", str(Path(t, "out", "main.json")), Path(t, "cluster.json"))
+                sized.assert_not_called()
+                cfg = json.loads(Path(t, "out", "main.json").read_text())
+            self.assertEqual(cfg["pool_facts"], {})
+            self.assertTrue(any("no model facts" in c.args[0] for c in say.call_args_list))
 
     def two_members(self, t: str, refuse: str | None = None) -> tuple[list, str | None]:
         """start, then stop, with two faked members (w1 relays to w2), /start refused by `refuse`: the calls (None
