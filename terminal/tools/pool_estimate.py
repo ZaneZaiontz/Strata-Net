@@ -51,6 +51,7 @@ FAILED = "the planner failed"
 BAD_CUTS = "cuts do not match the PCs"
 TWICE = "a PC is in the layout twice"
 NOT_FIT = ("needs test", FAILED, BAD_CUTS, TWICE)
+UNTESTED_LAYOUT = "three or more PCs"
 NODE_KEYS = ("vram_room", "ram_room", "kv_host_layer", "pf_layer_ms", "pf_layer_chunk_ms")
 
 
@@ -306,7 +307,8 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     to the log, never into the estimate); or the planner's own reason why the layout does not fit.  The band is "lan"
     when every link is, "relayed" when any link is, else "direct" (a link of unknown kind included, and listed in
     `untested`), and "solo" for one PC.  `now` and `current` ({ID or "A-B": what pool_check.stale compares with})
-    decide what is listed in `untested`; nothing here reads a clock.
+    decide what is listed in `untested`; nothing here reads a clock.  A layout of three or more PCs adds UNTESTED_LAYOUT
+    to it: no run of that many PCs was measured.
 
     Every pair of the layout's PCs with a measured link gets a link line with its own rates and delay (lan=1 only for
     a link of kind "lan"), neighbours or not, so a slow hop between two LAN pairs is priced at its own speed; the
@@ -340,7 +342,7 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
             links_untested.append(key)
         hops.append(hop)
         kinds.append((entry or {}).get("kind"))
-    untested += links_untested
+    untested += links_untested + ([UNTESTED_LAYOUT] if len(pcs) > 2 else [])
     band = "solo" if not pairs else "lan" if all(k == "lan" for k in kinds) else \
         "relayed" if "relayed" in kinds else "direct"
     if (len(cuts) != len(pcs) - 1 or not all(type(c) is int for c in cuts) or cuts != sorted(set(cuts))

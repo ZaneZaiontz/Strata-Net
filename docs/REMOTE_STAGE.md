@@ -1117,7 +1117,8 @@ hardware or release changed, or the link's kind changed (seen from here, for thi
 went through the file cache never shows as measured. Each pool of the serving model gets an estimate from
 `"pool_facts"` and from what the PCs measured while they served, made again only when what it rests on changes. Its
 planner facts give each pair of the pool's PCs with a measured link its own speeds and delay, so a slow hop between
-two LAN pairs is priced at its own speed. The protection the page shows is only what this build does: TLS 1.3 with
+two LAN pairs is priced at its own speed. No run of three or more PCs was measured, so such a pool's estimate lists
+"three or more PCs" in its `"untested"`. The protection the page shows is only what this build does: TLS 1.3 with
 pinned certificates on every link, a relayed link that carries only encrypted data, and the API key when the server has
 one. The answer holds no address, URL, path or error text. A PC goes by the name the cluster file gives it, which for a
 PC that joined with `stage_join.py` is its host name until it is renamed there.

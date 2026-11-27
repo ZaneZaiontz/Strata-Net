@@ -314,7 +314,7 @@ class EstimateTest(unittest.TestCase):
         e = self.estimate(link(S1, S2), link(S2, P3, "direct", 21.0, (22.0, 22.0)), link(P3, P4),
                           link(P4, S1, "relayed", 30.0, (30.0, 40.0)), {"a": S1, "b": P3, "at": NOW, "error": "refused"},
                           pcs=(S1, S2, P3, P4), cuts=(12, 24, 36))
-        self.assertEqual((e["ok"], e["untested"], len(self.facts)), (True, [], 8))
+        self.assertEqual((e["ok"], e["untested"], len(self.facts)), (True, ["three or more PCs"], 8))
         self.assertEqual([x for x in self.facts[0].splitlines() if x.startswith("link=")],
                          [f"link={S1}:{S2} up_mbit=940 down_mbit=940 delay=0.20 lan=1",
                           f"link={S1}:{P4} up_mbit=40 down_mbit=30 delay=15.00 lan=0",
