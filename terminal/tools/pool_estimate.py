@@ -12,13 +12,16 @@ sizes.  RELAYED_DECODE and RELAYED_PROMPT are how far the measured relay rows ra
 """
 from __future__ import annotations
 
+import sys
+if sys.platform == "win32":
+    sys.modules["_wmi"] = None
+
 import collections
 import json
 import os
 import re
 import statistics
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path

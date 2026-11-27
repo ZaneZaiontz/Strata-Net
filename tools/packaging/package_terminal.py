@@ -116,6 +116,8 @@ TOOLS_SUBSET = (
     "gguf_reader.py",
     "dflash2_pack.py",     # the DFlash2 drafter: strata_control/drafting_fetch.py packs the download with it (numpy only)
     "stage_node.py",       # Link: serve/stages.py (the Monitor's Workers card) loads it by path for the agents' TLS (stdlib only)
+    "pool_check.py",
+    "pool_estimate.py",
 )
 
 #: What `strata launch` and the desktop app's installer need on top of the read-only terminal: the model catalog and GPU probe

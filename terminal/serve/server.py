@@ -356,7 +356,6 @@ from serve import responses as responses_api  # noqa: E402
 from serve.responses import ResponsesError, error_body as responses_error_body  # noqa: E402
 from serve import images as images_api  # noqa: E402
 from serve.stages import StageMonitor  # noqa: E402
-from serve.pool import Pool  # noqa: E402
 
 
 def popen(what: str, args: list, role: str = "engine", **kw):
@@ -9829,6 +9828,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     svc.api_monitor = a.api_monitor or cfg.get("api_monitor") is True
     svc.stages.agents_cfg = cfg.get("stage_agents")     # opt-in: a remote stage's node agents (serve/stages.py)
     if cfg.get("pool") and isinstance(cfg["pool"], str):
+        from serve.pool import Pool
         facts = cfg.get("pool_facts")
         if facts is not None and not isinstance(facts, dict):
             print("[strata] pool: \"pool_facts\" in the run config is not an object, so no pool gets an estimate",

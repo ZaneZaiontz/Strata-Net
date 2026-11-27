@@ -17,6 +17,10 @@ null, and "bursts" and "both_mbit" are left out when an agent is too old for the
 """
 from __future__ import annotations
 
+import sys
+if sys.platform == "win32":
+    sys.modules["_wmi"] = None
+
 import concurrent.futures
 import functools
 import http.client
