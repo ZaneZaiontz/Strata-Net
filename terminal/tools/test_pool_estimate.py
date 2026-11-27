@@ -535,6 +535,18 @@ class PoolRunsTest(unittest.TestCase):
                     self.assertEqual(e["first_token_s"][0], e["first_token_s"][1])
                     self.assertLessEqual(abs(e["first_token_s"][0] / measured - 1), 0.12)
 
+    def test_run_2_decode(self):
+        """Run 2's own counts give back its measured 66.72 prose and 81.17 code tok/s within 0.1%.  Circular: the
+        main's 7.831 ms a row was worked out from the same requests."""
+        counts = {"prose": {"window_tokens": 2.0796, "window_rows": 2.8774},
+                  "code": {"window_tokens": 3.2328, "window_rows": 3.7866}}
+        e = pp.estimate(os.environ["STRATA_PLAN_EXE"], self.MODEL, {"pcs": [S1, S2], "cuts": [30], "path": "chain"},
+                        results(link(S1, S2, "lan", 0.283, (931.5, 878.8))), {**self.MEASURED, "counts": counts}, NOW)
+        print(f"run 2 decode: prose {e['prose_tok_s'][0]:.2f} (measured 66.72), code {e['code_tok_s'][0]:.2f} "
+              f"(measured 81.17), assumed {e['assumed']}")
+        self.assertLessEqual(abs(e["prose_tok_s"][0] / 66.72 - 1), 0.001)
+        self.assertLessEqual(abs(e["code_tok_s"][0] / 81.17 - 1), 0.001)
+
 
 if __name__ == "__main__":
     unittest.main()
