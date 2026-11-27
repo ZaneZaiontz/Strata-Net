@@ -1565,6 +1565,18 @@ class LinkTestTest(unittest.TestCase):
         node = self.nodes()[0]
         self.assertLess(statistics.median(sn.ping_ms(node.agent, node.ctx, 20)), 20)
 
+    def test_check_writes_the_results_file(self):
+        url = self.nodes()[0].agent
+        cluster = {"nodes": [{"name": n, "fingerprint": n * 64, "agent": url, "host": "127.0.0.1"} for n in "ab"]}
+        here = min(sn.fingerprints((self.keys / "cert.pem").read_text()))[:16]
+        with tempfile.TemporaryDirectory() as out, mock.patch.dict(os.environ, {"STRATA_STAGE_TLS": str(self.keys)}), \
+                mock.patch.object(st, "say"), mock.patch.object(sn, "gpu_info", return_value=[]):
+            st.check(cluster, Path(out))
+            got = json.loads(Path(out, "check.json").read_text())
+        self.assertEqual(sorted(got["pcs"]), sorted([here, "a" * 16, "b" * 16]))
+        self.assertEqual(len(got["links"]), 3)
+        self.assertTrue(all("mbit" in e and e["kind"] == "lan" for e in got["links"]))
+
 
 class LinkKindTest(unittest.TestCase):
     def test_link_kind_tells_lan_direct_and_relayed(self):

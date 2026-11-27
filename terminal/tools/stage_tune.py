@@ -12,6 +12,9 @@ prompt chunk, and writes the configs that run them.
                                                               "model" names one in its data folder); prints the
                                                               command that serves it
     python3 tools/stage_tune.py stop  cluster.json OUTDIR     stop the workers `start` started (OUTDIR/nodes.json)
+    python3 tools/stage_tune.py check cluster.json OUTDIR     test this PC and every node, and the link of every
+                                                              pair of them, in rounds: OUTDIR/check.json
+                                                              (tools/pool_check.py)
     python3 tools/stage_tune.py plan  cluster.json FACTS [--facts-only]
                                                               gather the facts for strata --plan-split from the
                                                               agents and run it (needs each PC's "ram_keep_mib" and
@@ -70,10 +73,12 @@ the numbers move a few percent between runs: the report lists every run.
 from __future__ import annotations
 
 import collections
+import hashlib
 import ipaddress
 import itertools
 import json
 import os
+import platform
 import re
 import socket
 import ssl
@@ -81,12 +86,14 @@ import statistics
 import subprocess
 import sys
 import time
+import types
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pool_check  # noqa: E402
 import stage_node  # noqa: E402  (the agents' TLS)
 
 N_LAYERS_DEFAULT = 48      # Qwen3.8-Flash-Next (every variant Strata runs), when the GGUF cannot be read
@@ -149,6 +156,7 @@ def model_layers(native: str | None) -> tuple[int, list[int]]:
 class Node:
     def __init__(self, spec: dict, ctx: ssl.SSLContext | None):
         self.name = spec.get("name", spec["host"])
+        self.id = spec.get("fingerprint", "")[:16]
         self.agent = stage_node.agent_url(spec["agent"])
         self.host = spec["host"]
         self.port = int(spec.get("port", 7841))
@@ -204,11 +212,6 @@ def timed_mb_s(mib: int, fn) -> float | None:
     return (mib << 20) / (time.perf_counter() - t0) / 1e6 if ok else None
 
 
-def p90(xs: list[float]) -> float:
-    """The 90th percentile (nearest rank)."""
-    return sorted(xs)[max(0, -(-len(xs) * 9 // 10) - 1)]
-
-
 def link_mib(mb_s: float) -> int:
     """The MiB a link test sends to take about LINK_TEST_S at `mb_s`, from 1 to 64."""
     return max(1, min(64, int(mb_s * LINK_TEST_S * 1e6) >> 20))
@@ -261,7 +264,8 @@ def measure_links(nodes: list[Node], mib: int | None = None, pings: int = 20) ->
             frm = prev.name
         where = "the stage link" if on_stage else (
             f"the agent's address - the stage link to {n.host} is not measured (node.json agent_bind)")
-        trip = f"round trip {min(rtt):.1f} ms, 90% under {p90(rtt):.1f}" if rtt else "no round trip (an older agent)"
+        trip = f"round trip {min(rtt):.1f} ms, 90% under {stage_node.p90(rtt):.1f}" if rtt else \
+            "no round trip (an older agent)"
         say(f"  {frm} -> {n.name}: {up or 0:.0f} MB/s, back {down or 0:.0f} MB/s, {trip} ({where})")
         hops.append({"from": frm, "to": n.name, "up_mb_s": up, "down_mb_s": down, "rtt_ms": rtt})
         prev, prev_base = n, base
@@ -1088,7 +1092,61 @@ def stop(cluster: dict, outdir: Path) -> None:
         say(line)
 
 
+def check(cluster: dict, outdir: Path) -> None:
+    """This PC and every node of the cluster checked (its /info) and every pair of them link-tested in rounds
+    (tools/pool_check.py): OUTDIR/check.json written after every round, one line printed per PC and per pair.  A
+    node with the fingerprint of one before it (or of this PC) is left out, with a line saying so."""
+    tls = stage_node.tls_dir(cluster.get("tls_dir"), "stage_tune")
+    ctx = stage_node.client_context(tls, "stage_tune")
+    missing = [n.get("name") for n in cluster["nodes"] if not n.get("fingerprint")]
+    if missing:
+        sys.exit(f"stage_tune: no \"fingerprint\" for {', '.join(map(str, missing))} in the cluster file "
+                 "(stage_join.py invite --cluster writes it)")
+    first = stage_node.PEM_CERT.search((tls / "cert.pem").read_text(encoding="ascii")).group(0)
+    here = types.SimpleNamespace(id=hashlib.sha256(ssl.PEM_cert_to_DER_cert(first)).hexdigest()[:16],
+                                 name="this PC", agent=None)
+    nodes, names = [], {}
+    for n in [here] + [Node(n, ctx) for n in cluster["nodes"]]:
+        if n.id in names:
+            say(f"{n.name}: left out, it has the fingerprint of {names[n.id]}")
+            continue
+        names[n.id] = n.name
+        nodes.append(n)
+    now = int(time.time())
+    pcs = {}
+    for n in nodes:
+        info = {"ok": True, "system": platform.platform(), "gpus": stage_node.gpu_info(),
+                "ram": stage_node.ram_info()} if n is here else n.call("/info", timeout=30)
+        pcs[n.id] = {"name": n.name, **(pool_check.pc_entry(info, now) if info.get("ok") else
+                                        {"at": now, "error": pool_check.reason(info.get("error") or "no answer")})}
+        e = pcs[n.id]
+        say(f"{n.name}: " + (str(info.get("error")) if "error" in e else
+                             f"{', '.join(g['name'] for g in e['info']['gpus']) or 'no GPU'}, "
+                             f"{e['info']['ram_mib']} MiB RAM"))
+    outdir.mkdir(parents=True, exist_ok=True)
+
+    def saved(done: int, total: int, links: list) -> None:
+        pool_check.write_results(outdir / "check.json", {"v": 1, "pcs": pcs, "links": links})
+        say(f"round {done} of {total} done")
+
+    pool_check.write_results(outdir / "check.json", {"v": 1, "pcs": pcs, "links": []})
+    links = pool_check.check_links(nodes, on_round=saved)
+    for e in links:
+        pair = f"{pcs[e['a']]['name']} - {pcs[e['b']]['name']}"
+        if "error" in e:
+            say(f"{pair}: {e['error']}")
+            continue
+        r = e["rtt_ms"]
+        rates = ", ".join(f"{m} MiB " + "/".join(f"{x:.0f}" if x else "-" for x in ab) for m, ab in e["mbit"].items())
+        say(f"{pair}: {e['kind'] or 'unknown'}, round trip {r['median']:.2f} ms (90% under {r['p90']:.2f}, "
+            f"{r['loss']:.0%} lost), Mbit/s each way: {rates}")
+    say(f"wrote {outdir / 'check.json'}")
+
+
 def main() -> None:
+    if sys.argv[1:2] == ["check"] and len(sys.argv) == 4:
+        check(json.loads(Path(sys.argv[2]).read_text(encoding="utf-8")), Path(sys.argv[3]))
+        return
     if sys.argv[1:2] == ["plan"] and len(sys.argv) in (4, 5) and sys.argv[4:] in ([], ["--facts-only"]):
         plan(json.loads(Path(sys.argv[2]).read_text(encoding="utf-8")), Path(sys.argv[3]), len(sys.argv) == 5)
         return

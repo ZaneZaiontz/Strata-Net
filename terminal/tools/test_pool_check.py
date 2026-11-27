@@ -1,0 +1,193 @@
+"""Tests for the pool check (tools/pool_check.py): the rounds, a pair's link test against agents in this process on
+127.0.0.1, the PC entries and the results file.
+
+    python -m unittest tools.test_pool_check
+"""
+from __future__ import annotations
+
+import os
+import socket
+import sys
+import tempfile
+import threading
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import pool_check as pc  # noqa: E402
+import stage_node as sn  # noqa: E402
+import stage_tune as st  # noqa: E402
+from test_stage_node import OPENSSL, make_keys  # noqa: E402
+
+
+class RoundsTest(unittest.TestCase):
+    def test_five_pcs_take_five_rounds_of_two(self):
+        r = pc.rounds(list("abcde"))
+        self.assertEqual([len(x) for x in r], [2, 2, 2, 2, 2])
+        self.assertEqual(len({frozenset(p) for x in r for p in x}), 10)
+        for x in r:
+            self.assertEqual(len({i for p in x for i in p}), 4)
+
+    def test_ten_pcs_take_nine_rounds_of_five(self):
+        r = pc.rounds([str(i) for i in range(10)])
+        self.assertEqual([len(x) for x in r], [5] * 9)
+
+    def test_one_pc_has_nothing_to_test(self):
+        self.assertEqual(pc.rounds(["a"]), [])
+
+
+@unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")
+class PairTest(unittest.TestCase):
+    """Pairs of agents in this process, one key at every end (a PC's own certificate is accepted)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.keydir = tempfile.TemporaryDirectory()
+        cls.keys = make_keys(Path(cls.keydir.name, "pc"), "pc")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.keydir.cleanup()
+
+    def node(self, name: str, port: int | None = None, old: bool = False) -> st.Node:
+        """A node on an agent of its own (an `old` one has no /source), or on `port` (where nothing listens)."""
+        if port is None:
+            cfg = {"_tls": self.keys, "bind": "127.0.0.1", "_client_ctx": sn.tls_context(self.keys, False)}
+            base = sn.make_handler(cfg, sn.Workers(cfg), sn.Store(cfg))
+
+            class H(base):
+                def log_message(self, fmt, *args):
+                    pass
+
+                def do_GET(self):
+                    if old and self.path.startswith("/source"):
+                        self.reply(404, {"ok": False, "error": "unknown path"})
+                    else:
+                        super().do_GET()
+
+            srv = sn.TlsServer(("127.0.0.1", 0), H, sn.tls_context(self.keys, True))
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            self.addCleanup(srv.server_close)
+            self.addCleanup(srv.shutdown)
+            port = srv.server_address[1]
+        spec = {"name": name, "fingerprint": name * 64, "agent": f"https://127.0.0.1:{port}", "host": "127.0.0.1"}
+        return st.Node(spec, sn.tls_context(self.keys, False))
+
+    def test_a_pair_is_measured_both_ways(self):
+        e = pc.test_pair(self.node("a"), self.node("b"), pings=5, sizes=(1,))
+        self.assertEqual(e["rtt_ms"]["n"], 5)
+        self.assertGreater(e["rtt_ms"]["median"], 0)
+        self.assertEqual(len(e["mbit"]["1"]), 2)
+        self.assertEqual(e["rtt_ms"]["loss"], 0.0)
+        self.assertEqual(e["kind"], "lan")
+
+    def test_from_here_to_an_agent_without_a_way_back(self):
+        here = types.SimpleNamespace(id="h" * 16, name="this PC", agent=None)
+        e = pc.test_pair(here, self.node("a", old=True), pings=3, sizes=(1,))
+        self.assertEqual(e["rtt_ms"]["n"], 3)
+        self.assertGreater(e["mbit"]["1"][0], 0)
+        self.assertIsNone(e["mbit"]["1"][1])
+
+    def test_a_pc_that_stops_answering_leaves_its_pairs_untested(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            free = s.getsockname()[1]
+        rounds = []
+        links = pc.check_links([self.node("a"), self.node("b"), self.node("c", free)],
+                               on_round=lambda done, total, so_far: rounds.append((done, total, len(so_far))))
+        self.assertEqual(sum("error" in e for e in links), 2)
+        self.assertEqual(sum("mbit" in e for e in links), 1)
+        self.assertEqual(rounds, [(1, 3, 1), (2, 3, 2), (3, 3, 3)])
+        for e in links:
+            if "error" in e:
+                self.assertEqual(e["error"], "refused")
+                self.assertNotRegex(e["error"], rf"\d\.\d|{free}")
+
+
+class ResultsTest(unittest.TestCase):
+    def test_a_pair_that_raises_is_saved_as_an_error(self):
+        nodes = [types.SimpleNamespace(id=i) for i in "abc"]
+
+        def test_pair(a, b):
+            if b.id == "c":
+                raise ValueError("Expecting value: line 1 column 1 (char 0)")
+            return {"a": a.id, "b": b.id, "mbit": {}}
+
+        with mock.patch.object(pc, "test_pair", test_pair):
+            links = pc.check_links(nodes)
+        self.assertEqual(sorted((e["a"], e["b"], e.get("error")) for e in links),
+                         [("a", "b", None), ("a", "c", "bad answer"), ("b", "c", "bad answer")])
+        self.assertEqual([pc.reason(x) for x in ("HTTP 404: nope", "https://192.0.2.1:7840: <urlopen error timed out>",
+                                                 "Remote end closed connection without response", "odd",
+                                                 "HTTP Error 403: Forbidden")],
+                         ["HTTP 404", "timed out", "connection closed", "failed", "HTTP 403"])
+
+    def test_an_agent_without_cpu_and_drive_still_gets_an_entry(self):
+        e = pc.pc_entry({"host": "x", "system": "s", "gpus": [], "ram": {"total_mib": 8}}, 100)
+        self.assertIsNone(e["info"]["cpu"])
+        self.assertIsNone(e["info"]["drive"])
+        self.assertNotIn("x", str(e))
+
+    def test_results_survive_a_write_and_a_bad_file_reads_as_empty(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d, "check.json")
+            pc.write_results(p, {"v": 1, "pcs": {}, "links": [{"a": "1", "b": "2"}]})
+            self.assertEqual(pc.read_results(p)["links"][0]["a"], "1")
+            p.write_text("{half")
+            self.assertEqual(pc.read_results(p), {"v": 1, "pcs": {}, "links": []})
+            p.write_text('{"v": 2, "pcs": {}, "links": []}')
+            self.assertEqual(pc.read_results(p)["v"], 1)
+            self.assertEqual(pc.read_results(Path(d, "none.json")), {"v": 1, "pcs": {}, "links": []})
+            self.assertEqual([x.name for x in Path(d).iterdir()], ["check.json"])
+            held = [PermissionError("in use")] * 2
+            real = pc.os.replace
+
+            def replace(a, b):
+                if held:
+                    raise held.pop()
+                real(a, b)
+
+            with mock.patch.object(pc.os, "replace", replace), mock.patch.object(pc.time, "sleep"):
+                pc.write_results(p, {"v": 1, "pcs": {"x": {}}, "links": []})
+                self.assertIn("x", pc.read_results(p)["pcs"])
+                held[:] = [PermissionError("in use")] * pc.REPLACE_TRIES
+                with self.assertRaisesRegex(PermissionError, "held open"):
+                    pc.write_results(p, {"v": 1, "pcs": {}, "links": []})
+            self.assertEqual([x.name for x in Path(d).iterdir()], ["check.json"])
+
+    def test_a_failed_write_leaves_no_temporary_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d, "check.json")
+            with self.assertRaises(TypeError):
+                pc.write_results(p, {"v": 1, "pcs": {}, "links": [object()]})
+            with mock.patch.object(pc.os, "replace", side_effect=OSError("disk full")), self.assertRaises(OSError):
+                pc.write_results(p, {"v": 1, "pcs": {}, "links": []})
+            self.assertEqual(list(Path(d).iterdir()), [])
+
+    @unittest.skipIf(sys.platform == "win32", "Windows has no owner and group modes")
+    def test_the_results_file_gets_the_mode_a_plain_open_gives(self):
+        with tempfile.TemporaryDirectory() as d:
+            old = os.umask(0o022)
+            try:
+                pc.write_results(Path(d, "check.json"), {"v": 1, "pcs": {}, "links": []})
+            finally:
+                os.umask(old)
+            self.assertEqual(Path(d, "check.json").stat().st_mode & 0o777, 0o644)
+
+    def test_when_a_result_needs_a_new_test(self):
+        now = 1_000_000
+        self.assertEqual(pc.stale(None, now), "never")
+        self.assertEqual(pc.stale({"at": now - 8 * 86400}, now), "age")
+        self.assertEqual(pc.stale({"at": now, "kind": "relayed"}, now, {"kind": "direct"}), "kind")
+        self.assertEqual(pc.stale({"at": now, "info": {"gpus": [{"name": "A"}]}}, now, {"gpus": [{"name": "B"}]}),
+                         "hardware")
+        self.assertIsNone(pc.stale({"at": now - 86400, "kind": "lan"}, now, {"kind": "lan"}))
+        self.assertEqual(pc.stale({"at": now, "error": "no ping answered"}, now), "never")
+        self.assertEqual(pc.stale({"at": now + 3600}, now), "age")
+
+
+if __name__ == "__main__":
+    unittest.main()

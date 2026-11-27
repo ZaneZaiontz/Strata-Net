@@ -1,0 +1,208 @@
+"""The pool check (design 5.12): every pair of PCs link-tested in rounds, and the results kept in check.json.
+
+`stage_tune.py check cluster.json OUTDIR` runs it.  A PC's id is the first 16 hex characters of its certificate's
+fingerprint, never an address.  The nodes are the tuner's (tools/stage_tune.py's Node: `id`, `name`, `agent`, `host`,
+`ctx`, `call`, `fetch`); this PC is a node whose `agent` is None and is tested straight from here.
+
+check.json:
+    {"v": 1,
+     "pcs": {ID: {"name": ..., "at": EPOCH_S, "info": {"system", "engine", "cpu", "gpus": [{"name", "vram_mib"}],
+                                                      "ram_mib", "drive"}}},
+     "links": [{"a": ID, "b": ID, "at": EPOCH_S, "kind": "lan" | "direct" | "relayed" | null, "region": ...,
+                "rtt_ms": {"median", "p90", "loss", "n"}, "mbit": {"1": [A_TO_B, B_TO_A], "8": [...], "32": [...]}}]}
+
+A pair that could not be tested has "error" and none of the measured keys.  A size an older agent cannot send is
+null.
+"""
+from __future__ import annotations
+
+import concurrent.futures
+import functools
+import http.client
+import json
+import os
+import re
+import statistics
+import time
+import urllib.error
+from pathlib import Path
+from urllib.parse import urlparse
+
+import stage_node
+
+SIZES_MIB = (1, 8, 32)
+MAX_AGE_S = 7 * 86400
+TIMEOUT_S = 120
+HARDWARE = ("system", "engine", "cpu", "gpus", "ram_mib")
+REASONS = (("refused", "refused"), ("timed out", "timed out"), ("certificate", "certificate not trusted"),
+           ("closed", "connection closed"), ("reset", "connection reset"))
+REPLACE_TRIES = 10
+
+
+def rounds(ids: list[str]) -> list[list[tuple[str, str]]]:
+    """Every pair of `ids` once, in rounds where no id is in two pairs (the circle method): n - 1 rounds for an even
+    count, n for an odd one.  Each pair keeps the order of `ids`."""
+    order = {x: i for i, x in enumerate(ids)}
+    xs = list(ids) + [None] * (len(ids) % 2)
+    out = []
+    for _ in range(len(xs) - 1):
+        half = len(xs) // 2
+        pairs = [tuple(sorted((x, y), key=order.get)) for x, y in zip(xs[:half], reversed(xs[half:]))
+                 if x is not None and y is not None]
+        if pairs:
+            out.append(pairs)
+        xs = [xs[0], xs[-1]] + xs[1:-1]
+    return out
+
+
+def reason(failure) -> str:
+    """A short reason for a failure, an exception or an agent's error text, with no URL, address, host name or port:
+    "HTTP 404", "refused", "timed out", "certificate not trusted", "connection closed", "connection reset", "bad
+    answer", else the exception's class name ("failed" for text)."""
+    if isinstance(failure, urllib.error.HTTPError):
+        return f"HTTP {failure.code}"
+    text = str(failure)
+    code = re.match(r"HTTP (?:Error )?(\d{3})", text)
+    if code:
+        return f"HTTP {code.group(1)}"
+    short = next((s for key, s in REASONS if key in text.lower()), None)
+    if short:
+        return short
+    if isinstance(failure, ValueError):
+        return "bad answer"
+    return type(failure).__name__ if isinstance(failure, BaseException) else "failed"
+
+
+def sink_mb_s(n, mib: int) -> float | None:
+    """`mib` MiB sent from here to node n's /sink, in MB/s."""
+    return stage_node.send_test(n.agent, mib, n.ctx)["mb_s"]
+
+
+def send_mb_s(frm, to, mib: int) -> float | None:
+    """`mib` MiB sent from node `frm` to node `to` (frm's /send), in MB/s; None when frm gave none."""
+    return frm.call("/send", {"url": to.agent, "mib": mib}, timeout=TIMEOUT_S).get("mb_s")
+
+
+def fetch_mb_s(n, mib: int) -> float | None:
+    """`mib` MiB from node n's /source, in MB/s; None when fewer came."""
+    t0 = time.perf_counter()
+    got = len(n.fetch(f"/source?mib={mib}", n.agent))
+    return got / (time.perf_counter() - t0) / 1e6 if got == mib << 20 else None
+
+
+def mbit(send, mib: int) -> float | None:
+    """`send(mib)`'s MB/s as Mbit/s, None when it failed or gave none."""
+    try:
+        mb_s = send(mib)
+    except (OSError, http.client.HTTPException, KeyError, ValueError):
+        return None
+    return round(mb_s * 8, 1) if mb_s else None
+
+
+def test_pair(a, b, pings: int = 20, sizes=SIZES_MIB) -> dict:
+    """One `links` entry for PCs a and b: `pings` round trips from a to b, then each size sent a to b and b to a.
+    Straight from here when a is this PC (it comes first when it is one of the two), else through a's and b's /send.
+    A pair that cannot be reached, or whose pings all got lost, gets "error" (reason) instead of the numbers, and no
+    transfer is tried."""
+    entry = {"a": a.id, "b": b.id, "at": int(time.time())}
+    if a.agent is None:
+        try:
+            rtt = stage_node.ping_ms(b.agent, b.ctx, pings)
+        except (OSError, http.client.HTTPException) as e:
+            return {**entry, "error": reason(e)}
+        kind = stage_node.link_kind(urlparse(b.agent).hostname or "") or {}
+        there, back = functools.partial(sink_mb_s, b), functools.partial(fetch_mb_s, b)
+    else:
+        kind = a.call("/send", {"url": b.agent, "mib": 0, "pings": pings}, timeout=TIMEOUT_S)
+        if not kind.get("ok"):
+            return {**entry, "error": reason(kind.get("error") or "no answer")}
+        rtt = kind.get("ping_ms") or []
+        there, back = functools.partial(send_mb_s, a, b), functools.partial(send_mb_s, b, a)
+    if not rtt:
+        return {**entry, "error": "no ping answered"}
+    return {**entry, "kind": kind.get("kind"), "region": kind.get("region"),
+            "rtt_ms": {"median": round(statistics.median(rtt), 3), "p90": round(stage_node.p90(rtt), 3),
+                       "loss": round(1 - len(rtt) / pings, 3), "n": len(rtt)},
+            "mbit": {str(m): [mbit(there, m), mbit(back, m)] for m in sizes}}
+
+
+def check_links(nodes: list, on_round=None) -> list[dict]:
+    """Every pair of `nodes` tested (test_pair), round after round (rounds), the tests of one round at the same time;
+    `on_round(done, total, links)` after each round, with the entries so far.  A node whose id came before is left
+    out, and a pair whose test raises gets "error" (reason).  The entries in the order they were tested."""
+    by_id = {}
+    for n in nodes:
+        by_id.setdefault(n.id, n)
+    plan = rounds(list(by_id))
+    out = []
+
+    def one(pair: tuple[str, str]) -> dict:
+        try:
+            return test_pair(by_id[pair[0]], by_id[pair[1]])
+        except Exception as e:
+            return {"a": pair[0], "b": pair[1], "at": int(time.time()), "error": reason(e)}
+
+    for done, pairs in enumerate(plan, 1):
+        with concurrent.futures.ThreadPoolExecutor(len(pairs)) as pool:
+            out += pool.map(one, pairs)
+        if on_round:
+            on_round(done, len(plan), out)
+    return out
+
+
+def pc_entry(info: dict, now: int) -> dict:
+    """A `pcs` entry (its "name" aside) from an agent's /info: what a result rests on, never the PC's host name."""
+    return {"at": now, "info": {"system": info.get("system"), "engine": info.get("engine"), "cpu": info.get("cpu"),
+                                "gpus": [{"name": g.get("name"), "vram_mib": g.get("vram_mib")}
+                                         for g in info.get("gpus") or []],
+                                "ram_mib": (info.get("ram") or {}).get("total_mib"), "drive": info.get("drive")}}
+
+
+def read_results(path) -> dict:
+    """check.json, or an empty one when it is missing, unreadable or of another version."""
+    try:
+        r = json.loads(Path(path).read_text(encoding="utf-8"))
+        if r.get("v") == 1 and isinstance(r.get("pcs"), dict) and isinstance(r.get("links"), list):
+            return r
+    except (OSError, ValueError, AttributeError):
+        pass
+    return {"v": 1, "pcs": {}, "links": []}
+
+
+def write_results(path, results: dict) -> None:
+    """`results` as check.json, through a temporary file of its own beside it that replaces it whole.  While another
+    program holds check.json open (Windows refuses the replace), it tries again for about a second, then raises.  The
+    file gets the mode a plain open would give it, and the temporary file never outlives a failure."""
+    path = Path(path)
+    tmp = path.with_name(f"{path.name}.{os.urandom(4).hex()}.tmp")
+    f = open(tmp, "x", encoding="utf-8")
+    try:
+        with f:
+            json.dump(results, f, indent=1)
+        for left in range(REPLACE_TRIES - 1, -1, -1):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError as e:
+                if not left:
+                    raise PermissionError(f"{path} is held open by another program, the results were not saved: "
+                                          f"{e}") from e
+                time.sleep(0.1)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def stale(entry: dict | None, now: int, current: dict | None = None) -> str | None:
+    """Why a PC's or a link's entry needs a new test: "never" (no entry, or one with an error), "age" (older than
+    MAX_AGE_S, or stamped in the future), "hardware" (a PC whose GPUs, RAM, CPU, system or engine differ from
+    `current`, a pc_entry's "info" made now, not a raw /info) or "kind" (a link whose kind differs from `current`'s,
+    when that is known); None when it is current."""
+    if entry is None or "error" in entry:
+        return "never"
+    if not 0 <= now - entry.get("at", 0) <= MAX_AGE_S:
+        return "age"
+    if current is not None and "info" in entry and any(entry["info"].get(k) != current.get(k) for k in HARDWARE):
+        return "hardware"
+    if current is not None and current.get("kind") and entry.get("kind") != current["kind"]:
+        return "kind"
+    return None

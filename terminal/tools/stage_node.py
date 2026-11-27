@@ -1451,10 +1451,14 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
             elif path == "/stop":
                 self.reply(200, {"ok": True, "stopped": workers.stop(req.get("port"))})
             elif path == "/send":
-                r = send_test(req["url"], int(req.get("mib", 64)), cfg["_client_ctx"])
-                if req.get("pings"):
-                    r["ping_ms"] = ping_ms(req["url"], cfg["_client_ctx"], int(req["pings"]))
-                self.reply(200, r)
+                try:
+                    r = send_test(req["url"], int(req.get("mib", 64)), cfg["_client_ctx"])
+                    if req.get("pings"):
+                        r["ping_ms"] = ping_ms(req["url"], cfg["_client_ctx"], int(req["pings"]))
+                except (OSError, http.client.HTTPException) as e:
+                    r = {"ok": False, "error": str(e)}
+                kind = link_kind(urlparse(agent_url(req["url"])).hostname or "") or {}
+                self.reply(200, {**r, "kind": kind.get("kind"), "region": kind.get("region")})
             elif path == "/fetch":
                 self.reply(*fetcher.request(req))
             elif path == "/service":   # one of node.json's named commands (opt-in "services")
@@ -1500,6 +1504,11 @@ def ping_ms(url: str, ctx: ssl.SSLContext, n: int) -> list[float]:
     finally:
         c.close()
     return times
+
+
+def p90(xs: list[float]) -> float:
+    """The 90th percentile (nearest rank)."""
+    return sorted(xs)[max(0, -(-len(xs) * 9 // 10) - 1)]
 
 
 TAILSCALE_TIMEOUT_S = 3.0
@@ -1556,7 +1565,7 @@ def link_kind(host: str) -> dict | None:
     if on_tailnet(host):
         if time.monotonic() - TAILNET_SEEN["at"] > TAILNET_KEEP_S:
             TAILNET_SEEN.update(at=time.monotonic(), text=read_tailnet())
-        return tailnet_links(TAILNET_SEEN["text"]).get(host)
+        return tailnet_links(TAILNET_SEEN["text"]).get(str(ip))
     return {"kind": "lan"} if ip.is_private else {"kind": "direct"} if ip.is_global else None
 
 
