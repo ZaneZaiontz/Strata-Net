@@ -567,28 +567,42 @@ function poolFiguresHtml(pool, untested) {
     : `No estimate: ${esc(est.why)}`;
   const note = why ? `<p class="muted small wk-note">${why}</p>` : "";
   if (!known && !POOL_FIGURES.some(([key]) => seen && seen[key] != null)) return note;
-  const range = ([lo, hi], d) => (fmt(lo, d) === fmt(hi, d) ? fmt(lo, d) : `${fmt(lo, d)} to ${fmt(hi, d)}`);
   const rows = POOL_FIGURES.map(([key, name, unit, d]) => {
-    const e = known && Array.isArray(est[key]) ? `${range(est[key], d)} ${unit} ${badgeHtml("e")}`
+    const e = known && Array.isArray(est[key]) ? `${rangeText(est[key], d)} ${unit} ${badgeHtml("e")}`
       : `<span class="muted">No estimate</span>`;
     const m = seen && seen[key] != null ? `${fmt(seen[key], d)} ${unit} ${badgeHtml("m")}`
       : `Not measured yet ${badgeHtml("n")}`;
     return `<tr><td>${name}</td><td class="num">${e}</td><td class="num">${m}</td></tr>`;
   });
-  const assumed = ((est && est.assumed) || []).map((w) => `<li>${lookup(ASSUMED, w) || esc(w)}</li>`).join("");
   return `<div class="table-wrap"><table class="st-table pool-figures">
       <thead><tr><th></th><th class="num">Estimated</th><th class="num">Measured</th></tr></thead>
       <tbody>${rows.join("")}</tbody></table></div>
     ${note}
-    ${assumed ? `<ul class="pool-list">${assumed}</ul>` : ""}`;
+    ${assumedHtml(est)}`;
+}
+
+/** Returns a figure's [low, high] as one number, or as "low to high" when the two differ once shown. */
+function rangeText([lo, hi], d) {
+  return fmt(lo, d) === fmt(hi, d) ? fmt(lo, d) : `${fmt(lo, d)} to ${fmt(hi, d)}`;
+}
+
+/** Returns what an estimate assumed as a list of sentences (an unknown word as it is), or nothing. */
+function assumedHtml(est) {
+  const items = ((est && est.assumed) || []).map((w) => `<li>${lookup(ASSUMED, w) || esc(w)}</li>`).join("");
+  return items ? `<ul class="pool-list">${items}</ul>` : "";
+}
+
+/** Returns a model as its name, size and layers, such as "Model A · 88 GB · 48 layers", leaving out what is not known. */
+function modelText(name, model) {
+  return [name ? esc(name) : "", model && model.bytes ? `${gb(model.bytes, 0)} GB` : "",
+          model && Number.isInteger(model.layers) ? `${model.layers} layers` : ""].filter(Boolean).join(" · ");
 }
 
 /** Returns the Overview's card of one pool: its name and model, the chain / ring switch for three or more PCs, and its map. */
 function poolCardHtml(p, pool, i) {
   const model = (p.models || []).find((m) => m.name === pool.model);
   const path = poolPaths.get(pool.pcs.join()) || (pool.path === "ring" ? "ring" : "chain");
-  const about = [pool.model ? esc(pool.model) : "", model && model.bytes ? `${gb(model.bytes, 0)} GB` : "",
-                 model && Number.isInteger(model.layers) ? `${model.layers} layers` : ""].filter(Boolean).join(" · ");
+  const about = modelText(pool.model, model);
   const pick = poolLinks(pool, p.pcs, path).ok.length > 2
     ? `<div class="seg pool-path" role="radiogroup" aria-label="Path">${[["chain", "Chain"], ["ring", "Ring (preview)"]].map(([k, text]) =>
       `<button type="button" role="radio" data-path="${k}" aria-checked="${k === path}">${text}</button>`).join("")}</div>` : "";
@@ -600,12 +614,17 @@ function poolCardHtml(p, pool, i) {
 /** Returns the card of the PCs in the answer's standby list, each with its GPUs and RAM, or nothing when that list is empty. */
 function standbyHtml(p) {
   const rows = (p.standby || []).map((id) => pcOf(p.pcs, id)).map((pc) => {
-    const specs = [(pc.gpus || []).map(gpuText).join(" + "), pc.ram_mib ? `${gbText(pc.ram_mib)} RAM` : ""].filter(Boolean).join(" · ");
+    const specs = pcSpecsText(pc);
     return `<div class="pool-standby"><div><span class="wk-name">${esc(pc.name)}</span>${specs ? `<span class="wk-sub muted small">${specs}</span>` : ""}</div>
       <span>${pc.state === "n" ? badgeHtml("n") : ""}${pc.approved ? "" : ` <span class="muted small">${pc.missing ? "Not in the PC list" : "Waiting for approval"}</span>`}</span></div>`;
   });
   return rows.length ? `<div class="st-card wk-card"><div class="req-head"><span class="card-title">Standby</span>
     <span class="muted small">Joined, not in a pool</span></div>${rows.join("")}</div>` : "";
+}
+
+/** Returns a PC's GPUs and RAM on one line, such as "RTX 3080 10 GB + RTX 3070 8 GB · 62 GB RAM". */
+function pcSpecsText(pc) {
+  return [(pc.gpus || []).map(gpuText).join(" + "), pc.ram_mib ? `${gbText(pc.ram_mib)} RAM` : ""].filter(Boolean).join(" · ");
 }
 
 /**
