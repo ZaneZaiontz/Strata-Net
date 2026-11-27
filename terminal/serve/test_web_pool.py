@@ -596,6 +596,8 @@ class PoolTab(unittest.TestCase):
         card = self.figures(estimate(ok=False, why="<i>slow", **{k: None for k in SEEN}), None)
         self.assertIn("No estimate: &lt;i&gt;slow", card)
         self.assertNotIn("<i>", card)
+        card = self.figures(estimate(ok=False, why=f"{S2}'s RAM cannot hold the experts", **{k: None for k in SEEN}), None)
+        self.assertIn("No estimate: Server 2&#39;s RAM cannot hold the experts", card)
 
     def what_if(self, after: str) -> dict:
         return self.render_state(pool_state(), "showPoolPage('estimator'); $('pool-est-form').querySelector = () => ({focus() {}});\n"

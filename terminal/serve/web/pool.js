@@ -561,26 +561,27 @@ function poolDrawHtml(p, pool, path) {
   const relayed = pairs.some(([a, b]) => (linkBetween(links, a, b) || {}).kind === "relayed");
   const protect = protectText(p.protection || [], ok.length, pairs.length, relayed);
   const name = (id) => esc(pcOf(p.pcs, id).name);
+  const names = Object.fromEntries(p.pcs.map((pc) => [pc.id, pc.name]));
   const rows = pairs.map(([a, b]) => `<tr><td>${name(a)} to ${name(b)}</td><td>${linkLines(linkBetween(links, a, b)).join(" · ")}</td></tr>`);
   return `<div class="pool-stack${ok.length > 5 ? " pool-wide" : ""}">${svg ?`<div class="pool-drawing">${svg}</div>` : ""}
       ${path === "ring" && ok.length > 2 ? `<p class="muted small wk-note">Ring preview: the engine has only the chain, so the pool still runs as a chain.</p>` : ""}
       <p class="muted small wk-note">${protect}</p></div>
-    <div class="pool-stack">${poolFiguresHtml(pool, poolLinks(pool, p.pcs, "chain").pairs.some(([a, b]) => (linkBetween(links, a, b) || {}).ping_ms == null))}
+    <div class="pool-stack">${poolFiguresHtml(pool, poolLinks(pool, p.pcs, "chain").pairs.some(([a, b]) => (linkBetween(links, a, b) || {}).ping_ms == null), names)}
       <div class="table-wrap"><table class="st-table"><tbody>${rows.join("")}</tbody></table></div></div>`;
 }
 
 /**
  * Returns a pool's five figures as rows, the estimate (a range when it has one) beside what the pool measured, each
  * with its badge, then why there is no estimate and what the estimate assumed. While a link is untested, the line asks
- * for a link test first. With no estimate and nothing measured only that line is left, and a pool with neither object
- * gets nothing.
+ * for a link test first, and a reason shows PC names from names instead of ids. With no estimate and nothing measured
+ * only that line is left, and a pool with neither object gets nothing.
  */
-function poolFiguresHtml(pool, untested) {
+function poolFiguresHtml(pool, untested, names) {
   const est = pool.estimate, seen = pool.measured;
   if (!est && !seen) return "";
   const known = Boolean(est && est.ok);
   const why = known ? "" : !est || !est.why || est.why === "needs test" ? (untested ? POOL_TEST_FIRST : POOL_NO_ESTIMATE)
-    : `No estimate: ${esc(est.why)}`;
+    : whyText(est.why, names);
   const note = why ? `<p class="muted small wk-note">${why}</p>` : "";
   if (!known && !POOL_FIGURES.some(([key]) => seen && seen[key] != null)) return note;
   const rows = POOL_FIGURES.map(([key, name, unit, d]) => {
