@@ -1968,11 +1968,80 @@ class StartTest(unittest.TestCase):
         self.assertEqual(calls[calls.index(None) + 1:], [("w1", "/stop", {"port": 7841}),
                                                          ("w2", "/stop", {"port": 7841})])
 
+    def test_the_start_command_line(self):
+        """--config and --members in either order; an option given twice, an odd one or a lone flag shows the usage."""
+        with tempfile.TemporaryDirectory() as t:
+            Path(t, "cluster.json").write_text(json.dumps({"nodes": []}))
+            head = ["stage_tune.py", "start", str(Path(t, "cluster.json")), "out", "--layer-split", "30"]
+            with mock.patch.object(st, "start") as start:
+                for tail in (["--members", "Server 2", "--config", "run.json"],
+                             ["--config", "run.json", "--members", "Server 2"]):
+                    with mock.patch.object(sys, "argv", head + tail):
+                        st.main()
+                    self.assertEqual(start.call_args.args[2:], ("30", "run.json", Path(t, "cluster.json"), "Server 2"))
+                with mock.patch.object(sys, "argv", head):
+                    st.main()
+                self.assertEqual(start.call_args.args[3:], (None, Path(t, "cluster.json"), None))
+                for tail in (["--members", "a", "--members", "b"], ["--names", "a"], ["--members"]):
+                    with mock.patch.object(sys, "argv", head + tail), self.assertRaises(SystemExit) as e:
+                        st.main()
+                    self.assertEqual(str(e.exception), st.__doc__)
+                self.assertEqual(start.call_count, 3)
+
     def test_a_bad_split_is_refused(self):
         self.assertEqual(st.check_splits("20,40", 2, 48), [20, 40])
         for text, n in (("2x", None), ("40,20", None), ("0", None), ("48", 48), ("20", None)):
             with self.assertRaises(SystemExit, msg=text):
                 st.check_splits(text, 2 if text == "20" else len(text.split(",")), n)
+        with self.assertRaisesRegex(SystemExit, "1 split\\(s\\) for 2 member\\(s\\), one each; to leave members out, "
+                                                "name the ones that serve with --members"):
+            st.check_splits("30", 2, 48, False)
+        for text, picked in (("30", True), ("20,30,40", False)):
+            with self.assertRaises(SystemExit) as e:
+                st.check_splits(text, 2, 48, picked)
+            self.assertNotIn("--members", str(e.exception))
+
+    def test_members_pick_and_order_the_nodes_that_serve(self):
+        """Only the named members are asked, counted, written and started, in the order named, and main.json lists
+        their ids; a name no member has, or one given twice, is refused before any agent is asked."""
+        with tempfile.TemporaryDirectory() as t:
+            base = Path(t, "run.json")
+            base.write_text(json.dumps({"exe": "/e/strata", "args": ["--native", "m.gguf"]}))
+            cluster = {"tls_dir": t, "nodes": [{"name": w, "fingerprint": fp * 32, "host": f"192.0.2.{i}",
+                                                "agent": f"https://{fp}.example:7840", "port": 7841}
+                                               for i, (w, fp) in enumerate((("Server 2", "AB"), ("PC 3", "cd")), 12)]}
+            calls = []
+
+            def call(node, path, body=None, timeout=900, **kw):
+                calls.append((node.name, path))
+                return {"ok": True, "gpus": []}
+
+            with mock.patch.object(st.Node, "call", call), mock.patch.object(st.stage_node, "client_context"), \
+                    mock.patch.object(st.stage_node, "tls_dir", return_value=Path(t)), mock.patch.object(st, "say"), \
+                    mock.patch.object(st, "pool_facts", return_value=({}, {})):
+                st.start(cluster, Path(t, "out"), "20,40", str(base), Path(t, "cluster.json"), "PC 3,Server 2")
+                self.assertEqual(json.loads(Path(t, "out", "main.json").read_text())["pool_members"],
+                                 ["cdcdcdcdcdcdcdcd", "abababababababab"])
+                started = json.loads(Path(t, "out", "nodes.json").read_text())
+                self.assertEqual([(s["name"], s.get("next")) for s in started],
+                                 [("PC 3", "192.0.2.12:7841"), ("Server 2", None)])
+                calls.clear()
+                st.start(cluster, Path(t, "out"), "30", str(base), Path(t, "cluster.json"), "Server 2")
+                cfg = json.loads(Path(t, "out", "main.json").read_text())
+                self.assertEqual((cfg["pool_members"], cfg["pool_cuts"]), (["abababababababab"], [30]))
+                self.assertEqual(calls, [("Server 2", "/info"), ("Server 2", "/start")])
+                del cluster["nodes"][1]["fingerprint"]
+                st.start(cluster, Path(t, "out"), "20,40", str(base), Path(t, "cluster.json"), "PC 3,Server 2")
+                self.assertEqual(json.loads(Path(t, "out", "main.json").read_text())["pool_members"],
+                                 ["abababababababab"])
+                calls.clear()
+                for names, said in (("Server 2,PC 4", "has no member called PC 4"),
+                                    ("PC 3,PC 3", "each member is named once")):
+                    with self.assertRaisesRegex(SystemExit, said):
+                        st.start(cluster, Path(t, "out"), "20,40", str(base), Path(t, "cluster.json"), names)
+                with self.assertRaisesRegex(SystemExit, "--members NAME"):
+                    st.start(cluster, Path(t, "out"), "30", str(base), Path(t, "cluster.json"))
+            self.assertEqual(calls, [])
 
     def test_bf16_rows_off_the_lan_unless_set(self):
         names = {"lan.example": "192.0.2.12", "far.example": "192.0.2.13"}
