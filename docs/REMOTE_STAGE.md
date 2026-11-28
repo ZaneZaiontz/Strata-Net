@@ -271,7 +271,8 @@ out on, the one the main PC reaches. An empty one or `0.0.0.0` already listens t
 loopback (a tunnel, a test) changes nothing. `join` prints each change; restart the agent afterwards, since it reads
 `node.json` only when it starts. Point the main PC's `STRATA_STAGE_TLS` at the same key folder. `--address` is what
 the worker connects to: a LAN address, a forwarded port or a tailnet address (`HOST:PORT`, IPv4, port 7839 by
-default). The listener runs only while an invite waits.
+default). The listener runs only while an invite waits, and the joining PC must reach it: open the main PC's invite
+port (`JOIN_PORT` in `stage_join.py`, 7839, or the port given in `--address`) in its firewall for the join.
 
 The member tells the main PC where its agent is: the address its join went out on, unless it gives `join --address
 HOST`. A member behind NAT, reached through a forwarded port, passes its public name or address that way; its
@@ -345,29 +346,38 @@ python tools/stage_tune.py start pool/cluster.json pool --layer-split 26 --confi
 ```
 
 `stage_tune.py start` takes the split you give it instead of tuning one. It checks the split first (whole numbers,
-each above the one before, inside the model's layers, one for each member) and that the run config names an engine.
-Then it asks each member's agent for `/info`,
-writes `pool/main.json` (the run config given with `--config`, else cluster.json's `main` block, with
-`--layer-split`, `--remote-stage`, `STRATA_STAGE_TLS` and `"stage_agents": true`) and `pool/nodes.json`, starts each
-member's worker through its agent as `apply` does, and prints the command that serves `pool/main.json`. It does not
-start the server.
+each above the one before, inside the model's layers, one for each member that serves) and that the run config names
+an engine. Then it asks each of those members' agents for `/info`, writes `pool/main.json` (the run config given with
+`--config`, else cluster.json's `main` block, with `--layer-split`, `--remote-stage`, `STRATA_STAGE_TLS` and
+`"stage_agents": true`) and `pool/nodes.json`, starts each member's worker through its agent as `apply` does, and
+prints the command that serves `pool/main.json`. It does not start the server.
+
+Every member of cluster.json serves unless `--members NAME[,NAME...]` names the ones that do, by their names in
+cluster.json and in chain order: `--layer-split 30 --members "PC B"` serves on this PC and PC B only. Only the named
+members are asked for `/info`, counted for the split, written to `nodes.json` and started. The others are standby
+members: a PC that joined, say for its link tests, and holds no layers. They stay in cluster.json, so the Pools page
+still shows their facts and tests their links, and it lists them under Standby. A name cluster.json does not have, or
+one given twice, stops `start` with one line, and so does a split with fewer cuts than members (without `--members`,
+that line names it).
 
 The main's settings that a worker must agree on go to it with each start: `--kv`, `--spec` and `--vision` from the run
 config, after the member's own `node.json` `args`, so the main's value wins; the prompt chunk and `--max-context` go
 too. `pool/main.json` also names the cluster file as `"pool"`, for the [Pools page](#the-pools-page-get-pool), with
-every cut of the chain as `"pool_cuts"`, the model's facts for its estimates as `"pool_facts"` and the K/V copy each PC
-pins per layer as `"pool_node_facts"` (`{"kv_host_layer": N}`, a node fact the planner would refuse as a model fact).
-An older run config has none, and then what-if rows leave the K/V copies out (the server's log says so once) until
-`stage_tune.py start` writes it again. The cuts and facts are read here, before the server starts, because
-`strata --plan-sizes` runs the engine's PCIe probe, which takes a CUDA context and 256 MiB of VRAM; when they cannot be
-read `start` says so and goes on without them. The engine args they were read with are saved beside them as
-`"pool_args"`; when the config's own `"args"` differ from them later by more than the layout flags (`--layer-split`,
-`--split-device`, `--remote-stage`), the server hands no measured figure to the estimates. The member's worker runs the
-model its cluster.json entry names as `"model"` (a model in its data folder, written as a `/start` names one: the
-`"model"` of its `/fetch` job), else the one its `node.json` names (`pack`, `native`, `expert_profile`); with neither,
-its agent refuses and `start` stops with a line that says both ways. When any start is refused, the workers this run
-already started for other members are stopped again, and `start` names each one it stopped (or that still runs, when its
-agent did not stop it).
+every cut of the chain as `"pool_cuts"`, the ids of the members it started, in chain order, as `"pool_members"` (a PC's
+id is the first 16 hex characters of its certificate's fingerprint), the model's facts for its estimates as
+`"pool_facts"` and the K/V copy each PC pins per layer as `"pool_node_facts"` (`{"kv_host_layer": N}`, a node fact the
+planner would refuse as a model fact). A run config without `"pool_members"` (an older one, or one written by hand)
+reads as every member of cluster.json serving. An older run config has no `"pool_node_facts"` either, and then what-if
+rows leave the K/V copies out (the server's log says so once) until `stage_tune.py start` writes it again. The cuts and
+facts are read here, before the server starts, because `strata --plan-sizes` runs the engine's PCIe probe, which takes a
+CUDA context and 256 MiB of VRAM; when they cannot be read `start` says so and goes on without them. The engine args
+they were read with are saved beside them as `"pool_args"`; when the config's own `"args"` differ from them later by
+more than the layout flags (`--layer-split`, `--split-device`, `--remote-stage`), the server hands no measured figure to
+the estimates. The member's worker runs the model its cluster.json entry names as `"model"` (a model in its data folder,
+written as a `/start` names one: the `"model"` of its `/fetch` job), else the one its `node.json` names (`pack`,
+`native`, `expert_profile`); with neither, its agent refuses and `start` stops with a line that says both ways. When any
+start is refused, the workers this run already started for other members are stopped again, and `start` names each one
+it stopped (or that still runs, when its agent did not stop it).
 
 When a member's host, or the address its name resolves to, is not a loopback, private (RFC 1918) or link-local
 address, a tailnet address included, `start` writes `STRATA_REMOTE_ROWS=bf16` into `main.json`'s env and says so:
@@ -1107,8 +1117,10 @@ cluster file `"name"`, else "PC n" by its place in the file, and never by its ad
 - `check.json`, the results of `stage_tune.py check`: each PC's saved facts and each pair's link.
 - `pools.json`, the pools: `{"v": 1, "pools": [{"name": "Pool A", "model": "MODEL", "pcs": [ID, ID], "cuts": [30],
   "path": "chain"}], "standby": []}`, each pool's PCs in chain order. While there is no such file, the answer has one
-  pool that mirrors what serves: this PC, then the cluster file's nodes, with the run config's `"pool_cuts"` while
-  its first cut equals the engine's last `--layer-split` (the one it uses), else that `--layer-split`.
+  pool that mirrors what serves: this PC, then the run config's `"pool_members"` (every node of the cluster file when
+  the run config has no such list), with the run config's `"pool_cuts"` while its first cut equals the engine's last
+  `--layer-split` (the one it uses), else that `--layer-split`. The other nodes are standby members, listed in
+  `"standby"`: the page draws them there, never as a stage, and says they hold no layers.
 
 Each PC's facts come from its agent's `/info` (this PC's are read here), asked at most every 15 s and only while the
 page asks, on threads of their own, so a slow agent never holds the answer. The first request after the server starts
