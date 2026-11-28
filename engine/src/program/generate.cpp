@@ -108,6 +108,7 @@
 #include "strata/net/stage_ckpt_store.hpp"
 #include "strata/net/stage_park_store.hpp"
 #include "strata/net/stage_split_facts.hpp"
+#include "strata/net/request_split.hpp"
 #include "strata/core/mtp.hpp"
 #include "strata/core/gated_proposal.hpp"
 #if defined(STRATA_HAVE_DFLASH2)
@@ -21220,6 +21221,19 @@ int main(int argc, char** argv) {
             cur = ids;
             const Clock::time_point r0 = Clock::now();
             Clock::time_point read_t0 = r0;   // where the prompt pass itself starts (after a park and a restore): the SSD tier's cost rule
+            static const bool remote_timing_on = [] { const char* v = std::getenv("STRATA_REMOTE_TIMING"); return v && v[0] == '1'; }();
+            const bool split_on = remote_main && remote_timing_on;
+            auto split_mark = [&] {
+                const strata::net::StageStats& s = remote_link.stats();
+                return strata::net::SplitMark{(int64_t) s.runs, s.ms_run, s.ms_run_worker, s.ms_between,
+                                              sp.stats().ms_stage_own, (double) src.io_counters().crit_us / 1e3};
+            };
+            strata::net::SplitMark split_start, split_read;
+            double split_chunk_ms = 0, split_chunk_worker_ms = 0, split_chunk_after_ms = 0;
+            if (split_on) {
+                split_start = split_mark();
+                remote_link.new_burst();
+            }
             tr("r0");
             strata::core::conversation_checkpoint_join(nullptr);   // STRATA_CKPT_ASYNC: the last save's copy has landed
             const int64_t streamed0 = sp.chain_experts_streamed();   // the DONE line's experts_streamed= is the difference
@@ -23554,6 +23568,14 @@ int main(int argc, char** argv) {
                 pp_exact = false;   // a batched or pipelined part is in flight: a cancel may leave the state past pp_reached
                 const bool sp_ok = read_to <= at || (win ? read_windows(at, read_to, err) : read_part(at, to, err));
                 if (sp_ok) pp_exact = true;
+                if (split_on) {
+                    if (!win) split_chunk_ms += std::chrono::duration<double, std::milli>(Clock::now() - tsp).count();
+                    if (!win && remote_link.stats().ms_chunk_worker > 0) {
+                        split_chunk_worker_ms += remote_link.stats().ms_chunk_worker;
+                        split_chunk_after_ms += sp.stats().ms_chunk_after;
+                    }
+                    remote_link.new_burst();
+                }
                 if (trace) {
                     const double ms = std::chrono::duration<double, std::milli>(Clock::now() - tsp).count();
                     (win ? req_times.windows_ms : req_times.read_ms) += ms;
@@ -23646,6 +23668,10 @@ int main(int argc, char** argv) {
             }
             const double prompt_ms = std::chrono::duration<double, std::milli>(Clock::now() - r0).count();
             const double read_pass_ms = std::chrono::duration<double, std::milli>(Clock::now() - read_t0).count();
+            if (split_on) {
+                split_read = split_mark();
+                remote_link.new_burst();
+            }
             std::printf("REUSED %lld\n", (long long) resume);   // the prompt is read; the first window comes next
             std::fflush(stdout);
             // the verify windows: the first holds the last prompt token alone (STRATA_ADMIT_MERGE_FIRST: the prompt
@@ -25787,6 +25813,11 @@ int main(int argc, char** argv) {
                          prompt_ms > 0 ? 1000.0 * read_n / prompt_ms : 0.0, (long long) produced_n, decode_ms,
                          decode_ms > 0 ? 1000.0 * produced_n / decode_ms : 0.0, (long long) draft_accepted,
                          (long long) draft_offered, checks.size(), cancelled ? " (cancelled)" : "");
+            if (split_on)
+                std::fprintf(stderr, "%s\n",
+                             strata::net::split_line(strata::net::split_part(split_start, split_read, prompt_ms, split_chunk_ms,
+                                                                             split_chunk_worker_ms, split_chunk_after_ms),
+                                                     strata::net::split_part(split_read, split_mark(), decode_ms)).c_str());
             if (ck_from_pool + ck_fresh > 0)
                 std::fprintf(stderr, "strata serve: checkpoint pool: this request took %zu checkpoint%s ready from the pool and allocated %zu fresh\n",
                              ck_from_pool, ck_from_pool == 1 ? "" : "s", ck_fresh);

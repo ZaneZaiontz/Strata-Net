@@ -4258,6 +4258,7 @@ struct KvaTap {
 
 bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::string& err) {
     err.clear();
+    stats_.ms_chunk_after = 0;
     // force_chunk is for this run only: taken before any early return can leave it to the next one
     const int64_t forced = hand_in_ == nullptr ? std::exchange(force_chunk_, 0) : 0;
     const bool forced_single = force_single_, forced_planned = force_planned_;
@@ -7857,13 +7858,15 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
             }
             // remote-stage, STRATA_REMOTE_TIMING=1: this stage's own time per chunk (the layer-split tuner reads it)
             static const bool rt = [] { const char* v = std::getenv("STRATA_REMOTE_TIMING"); return v && v[0] == '1'; }();
-            if (remote_send && rt)
+            if (remote_send && rt) {
+                const double own = std::chrono::duration<double, std::milli>(t_layers - tsetup).count() +
+                                   std::chrono::duration<double, std::milli>(Clock::now() - t_sent).count();
+                stats_.ms_stage_own += own;
                 std::fprintf(stderr, "strata prefill: layers %lld-%lld, chunk T=%lld at %lld: own %.0f ms, waited %.0f ms "
                                      "for the previous send\n",
-                             (long long) stage_lb_, (long long) stage_le_ - 1, (long long) T, (long long) p0,
-                             std::chrono::duration<double, std::milli>(t_layers - tsetup).count() +
-                                 std::chrono::duration<double, std::milli>(Clock::now() - t_sent).count(),
+                             (long long) stage_lb_, (long long) stage_le_ - 1, (long long) T, (long long) p0, own,
                              std::chrono::duration<double, std::milli>(t_sent - t_layers).count());
+            }
             // Wait only for the DIRECT successor's previous chunk. That successor
             // may already have forwarded its older chunk to later GPUs.
             if (on_stage_chunk && !on_stage_chunk(p0 + T, err)) return false;
@@ -8161,6 +8164,8 @@ bool Prefill::remote_tail(int64_t T, int64_t pos0, int64_t skip, int device, std
     Impl& m = *impl_;
     if (device >= 0) cudaSetDevice(device);
     if (!remote_recv(m.rx_host, T, skip, err)) return false;
+    static const bool rt = [] { const char* v = std::getenv("STRATA_REMOTE_TIMING"); return v && v[0] == '1'; }();
+    const auto t_back = rt ? Clock::now() : Clock::time_point{};
     if (skip < T &&
         (cudaMemcpyAsync(m.rx_dev + skip * D, m.rx_host + skip * D, (size_t) (T - skip) * D * 4, cudaMemcpyHostToDevice,
                          m.rx_stream) != cudaSuccess ||
@@ -8169,7 +8174,9 @@ bool Prefill::remote_tail(int64_t T, int64_t pos0, int64_t skip, int device, std
         return false;
     }
     // the last stage's report of the chunk, on the worker's final rows (the drafter's pass is synchronous)
-    return !on_chunk || on_chunk(m.rx_dev, T, pos0, err);
+    const bool ok = !on_chunk || on_chunk(m.rx_dev, T, pos0, err);
+    if (rt) stats_.ms_chunk_after = ms_since(t_back);
+    return ok;
 }
 
 // ============================================================================================================

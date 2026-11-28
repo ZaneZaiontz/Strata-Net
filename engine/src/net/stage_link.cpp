@@ -1007,10 +1007,16 @@ bool StageClient::run(int T, const int32_t* tokens, int64_t pos0, const float* r
     int64_t wus = 0;
     const bool ok = read_reply_(StageMsg::RunOk, rows_out, reply_bytes, wus, err, f32 ? 0 : (size_t) T, w_out,
                                 &stats_.ms_decode, fmt);
-    const double ms = ms_since(t0);
+    const auto t1 = Clock::now();
+    const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
     ++stats_.runs;
     stats_.ms_run += ms;
     stats_.ms_run_worker += (double) wus / 1000.0;
+    if (remote_timing()) {
+        if (last_reply_ != Clock::time_point{})
+            stats_.ms_between += std::chrono::duration<double, std::milli>(t0 - last_reply_).count();
+        last_reply_ = t1;
+    }
     if (remote_timing() && (stats_.runs & 63) == 0)
         std::fprintf(stderr, "strata remote: %llu windows: mean %.2f ms a round trip = worker %.2f + link %.2f "
                              "(last: T=%d at %lld, %.2f = %.2f + %.2f)\n",
@@ -1097,6 +1103,7 @@ bool StageClient::prefill_recv(float* rows_out, size_t row_floats, int64_t T, in
     const double ms = ms_since(sent.at);
     ++stats_.prefills;
     stats_.ms_prefill += ms;
+    stats_.ms_chunk_worker = (double) wus / 1000.0;
     if (remote_timing()) {
         char conv[96] = "";
         if (rows_[(size_t) StageStream::Prompt] != StageRows::F32 || !f32)
