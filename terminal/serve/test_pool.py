@@ -83,11 +83,11 @@ class PureTest(unittest.TestCase):
         self.assertEqual(pool.size(Path(tempfile.gettempdir(), "no-such-model.gguf")), 0)
         with tempfile.TemporaryDirectory() as t:
             path = Path(t, "pools.json")
-            self.assertEqual(pool.read_pools(path, serving, "m"),
-                             ([{"name": "Pool A", "model": "m", "pcs": ["a", "b"], "cuts": [30], "path": "chain"}], []))
+            mirror = {"name": "Pool A", "model": "m", "pcs": ["a", "b"], "cuts": [30], "path": "chain"}
+            self.assertEqual(pool.read_pools(path, serving, "m", ["c"]), ([mirror], ["c"]))
             path.write_text(json.dumps({"v": 1, "pools": [{"name": "Two", "model": "m", "pcs": ["b", "a"], "cuts": [20]}],
                                         "standby": ["c"]}))
-            self.assertEqual(pool.read_pools(path, serving, "m"),
+            self.assertEqual(pool.read_pools(path, serving, "m", []),
                              ([{"name": "Two", "model": "m", "pcs": ["b", "a"], "cuts": [20], "path": "chain"}], ["c"]))
 
     def test_an_engine_path_is_read_from_the_engine_folder(self):
@@ -514,7 +514,7 @@ class AnswerTest(unittest.TestCase):
 
 
 
-S1, S2 = "9f2c41d07a3be118", "40c1e2aa90b7d355"
+S1, S2, S3 = "9f2c41d07a3be118", "40c1e2aa90b7d355", "c3a1f0e29b7d4c58"
 RUN_2 = json.loads((Path(__file__).parent / "fixtures" / "pool_run_2.json").read_text(encoding="utf-8"))
 RUN_2_LINK = {"a": S1, "b": S2, "at": 0, "kind": "lan", "region": None,
               "rtt_ms": {"median": 0.283, "p90": 0.366, "loss": 0.0, "n": 20},
@@ -618,6 +618,49 @@ class MeasuredTest(unittest.TestCase):
         p.asked_at = 0.0
         self.answer(p)
         self.assertEqual(len(Path(self.tmp, pool.RESULTS).read_text(encoding="utf-8").splitlines()), 2)
+
+    def test_a_member_that_serves_nothing_is_on_standby(self):
+        """A member that joined but serves nothing (made-up ids): the cluster file lists Server 2 and PC 3, and
+        stage_tune.py start started Server 2 alone.  Server 1 and Server 2 are the pool as before, measured and
+        estimated, and PC 3 is on standby with its facts and links kept.  A run config without "pool_members" reads as
+        every PC serving, and a started member that left the cluster file does not break the answer."""
+        p = self.server()
+        nodes = [{"name": name, "fingerprint": pc + "0" * 48, "agent": "https://127.0.0.1:1"}
+                 for name, pc in (("Server 2", S2), ("PC 3", S3))]
+        Path(self.tmp, "cluster.json").write_text(json.dumps({"tls_dir": self.tmp, "nodes": nodes}))
+        results, pc3 = self.g["results"], {"gpus": [{"name": "RTX 5080", "vram_mib": 16303}], "ram_mib": 63081}
+        results["pcs"][S3] = {"name": "PC 3", "at": self.now, "info": {**SAVED, **pc3}}
+        results["links"] += [{**RUN_2_LINK, "a": a, "b": S3, "at": self.now,
+                              "rtt_ms": {**RUN_2_LINK["rtt_ms"], "median": ms}} for a, ms in ((S1, 1.001), (S2, 0.56))]
+        Path(self.tmp, "check.json").write_text(json.dumps(results))
+        p.config["pool_members"] = [S2]
+        p.gather.side_effect = lambda: pool.Pool.gather(p)
+        with mock.patch.object(sn, "own_id", return_value=S1), mock.patch.object(sn, "accepted_certs"), \
+                mock.patch.object(sn, "fingerprints", return_value={n["fingerprint"] for n in nodes}):
+            got, _ = self.answer(p)
+            self.assertEqual(([x["id"] for x in got["pcs"]], len(got["links"]), got["standby"]),
+                             ([S1, S2, S3], 3, [S3]))
+            [serving] = got["pools"]
+            self.assertEqual((serving["pcs"], serving["cuts"], serving["applied"]), ([S1, S2], [30], True))
+            self.assertEqual((serving["estimate"]["ok"], serving["estimate"]["assumed"]), (True, []))
+            lines = pool.read_lines(Path(self.tmp, pool.RESULTS))
+            self.assertEqual([(x["key"]["pc"], x["layout"]["pcs"]) for x in lines], [(S1, [S1, S2]), (S2, [S1, S2])])
+            del p.config["pool_members"]
+            p.asked_at = 0.0
+            got, _ = self.answer(p)
+            self.assertEqual((got["pools"][0]["pcs"], got["pools"][0]["estimate"]["why"], got["standby"]),
+                             ([S1, S2, S3], "cuts do not match the PCs", []))
+            p.config["pool_members"], p.cuts = [S2, "ffffffffffffffff"], [30, 40]
+            got, _ = self.answer(p)
+            self.assertEqual((got["pools"][0]["pcs"], got["pools"][0]["cuts"], got["standby"]),
+                             ([S1, S2, "ffffffffffffffff"], [30, 40], [S3]))
+            p.cuts = [30]
+            for name, members in (("upper case", [S2.upper()]), ("this PC's own id", [S1, S2, S2]),
+                                  ("empty or not text", ["", 5, None, S2])):
+                with self.subTest(name):
+                    p.config["pool_members"] = members
+                    got = p.view()
+                    self.assertEqual((got["pools"][0]["pcs"], got["standby"]), ([S1, S2], [S3]))
 
     def test_a_made_up_pc_takes_the_figure_of_a_pc_with_its_gpu(self):
         """In its role and with "like"; none when no PC of `like` was measured in that role."""

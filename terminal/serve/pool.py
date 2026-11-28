@@ -2,12 +2,12 @@
 
 The run config's "pool" names the cluster file (tools/stage_tune.py's).  Its PCs are this PC and every node with a
 "fingerprint"; their links come from check.json beside it (tools/pool_check.py) and the pools from pools.json beside
-it, or one pool that mirrors what is serving while there is none.  Each PC's facts come from its node agent's /info
-(this PC's are read here), asked on threads of their own at most every stages.AGENT_EVERY_S and only while the page
-asks, so a slow or dead agent is never on a request's path.  The first request after a start waits up to
-FIRST_WAIT_S for the first answers.  The estimates (tools/pool_estimate.py) are made on that thread as well, and only
-again when what they rest on changed.  Nothing in the answer names an address, a host, a path or an error's text: a
-PC is its id and its name.
+it, or one pool that mirrors what is serving, with the PCs that serve nothing on standby, while there is none.  Each
+PC's facts come from its node agent's /info (this PC's are read here), asked on threads of their own at most every
+stages.AGENT_EVERY_S and only while the page asks, so a slow or dead agent is never on a request's path.  The first
+request after a start waits up to FIRST_WAIT_S for the first answers.  The estimates (tools/pool_estimate.py) are made
+on that thread as well, and only again when what they rest on changed.  Nothing in the answer names an address, a
+host, a path or an error's text: a PC is its id and its name.
 
 What the serving two-PC chain measured is gathered on that thread too: the requests the server noted and the main
 engine's timing lines (serve/stages.py, MainLog.take) are summed into two lines of RESULTS beside check.json, one per
@@ -333,10 +333,10 @@ def kept(items, kind: type) -> list:
     return [x for x in items if type(x) is kind]
 
 
-def read_pools(path: Path, serving: dict, model: str) -> tuple[list[dict], list[str]]:
-    """pools.json's pools and standby, or one pool that mirrors `serving` when the file is missing, of another
-    version or of another shape.  A pool keeps only its text ids and whole-number cuts, and an entry that is not
-    an object is skipped."""
+def read_pools(path: Path, serving: dict, model: str, idle: list[str]) -> tuple[list[dict], list[str]]:
+    """pools.json's pools and standby, or one pool that mirrors `serving` and the PCs `idle` (the ones that do not
+    serve) on standby when the file is missing, of another version or of another shape.  A pool keeps only its text
+    ids and whole-number cuts, and an entry that is not an object is skipped."""
     try:
         saved = json.loads(path.read_text(encoding="utf-8"))
         if saved.get("v") == 1:
@@ -345,7 +345,7 @@ def read_pools(path: Path, serving: dict, model: str) -> tuple[list[dict], list[
                     for p in kept(saved.get("pools"), dict)], kept(saved.get("standby") or [], str)
     except (OSError, ValueError, AttributeError, TypeError):
         pass
-    return [{"name": "Pool A", "model": model, **serving}], []
+    return [{"name": "Pool A", "model": model, **serving}], idle
 
 
 def layout_of(pool: dict, approved: set[str]) -> dict:
@@ -529,9 +529,12 @@ class Pool:
 
     def gather(self) -> dict | None:
         """What an answer and the estimates are made of, read now: the PCs as (id, name, cluster entry, approved),
-        this PC first with no entry, the serving layout, the pools, the standby list and check.json.  None when the
-        cluster file or this PC's key folder cannot be read.  A node that is not an object reads as one without a
-        fingerprint."""
+        this PC first with no entry, the serving layout, the pools, the standby list and check.json.  The serving
+        layout is this PC and the run config's "pool_members" (the ids stage_tune.py start started, in chain order,
+        kept even when one left the cluster file; read in lower case, each once, leaving out this PC's own id, an
+        empty one and one that is not text), or every PC without that list; the other PCs are on standby.  None
+        when the cluster file or this PC's key folder cannot be read.  A node that is not an object reads as one
+        without a fingerprint."""
         _, args, env, _ = self.spawn()
         try:
             cluster = json.loads(self.file.read_text(encoding="utf-8"))
@@ -553,8 +556,12 @@ class Pool:
                 self.say(f"{name} is left out: the cluster file gives no fingerprint for it")
             elif fp[:16] not in [p[0] for p in pcs]:
                 pcs.append((fp[:16], name, n, fp in peers))
-        serving = serving_layout([p[0] for p in pcs], args, self.cuts)
-        pools, standby = read_pools(self.file.parent / "pools.json", serving, self.svc.model)
+        members = self.config.get("pool_members")
+        ids = [here, *dict.fromkeys(m.lower() for m in kept(members, str) if m and m.lower() != here)] \
+            if isinstance(members, list) else [p[0] for p in pcs]
+        serving = serving_layout(ids, args, self.cuts)
+        pools, standby = read_pools(self.file.parent / "pools.json", serving, self.svc.model,
+                                    [p[0] for p in pcs if p[0] not in ids])
         return {"keys": str(keys), "here": here, "main": cluster.get("main"), "pcs": pcs, "serving": serving,
                 "pools": pools,
                 "standby": standby, "approved": {p[0] for p in pcs if p[3]},
