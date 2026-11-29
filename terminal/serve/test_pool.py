@@ -997,6 +997,45 @@ class Run5Test(unittest.TestCase):
         got = p.measured({"pcs": [S1, S2], "cuts": [32]}, now, {}, {})
         self.assertEqual([f["layers"] for f in got["pcs"].values()], [30, 18])
 
+    def other_cut(self, measured_at: int, cut: int) -> tuple[dict, dict]:
+        """The estimate of `cut` by the real planner from the figures measured at `measured_at` (cut 32's prompt fit
+        from cut 30's chunks, as its lines hold one chunk size), and what `cut` itself measured."""
+        exe, now = os.environ["STRATA_PLAN_EXE"], int(time.time())
+        p, g = saved_pool(RUN_5)
+        got = {"pcs": {}}
+        for pc, role in ((S1, "main"), (S2, "worker")):
+            line, chunks = (pool.gathered(p.lines, p.key(pc, role), now, None, {"pcs": [S1, S2], "cuts": [c]})[0]
+                            for c in (measured_at, 30))
+            sums = {**line["sums"], **{k: chunks["sums"][k] for k in ("chunks", "deepest")}}
+            got["pcs"][pc] = pool.figure({**line, "sums": sums}, role)[0]
+            got["counts"] = got.get("counts") or pool.counts(sums)
+        est = pool_estimate.estimate(exe, RUN_5["facts"], {"pcs": [S1, S2], "cuts": [cut], "path": "chain"},
+                                     g["results"], got, now)
+        main, _ = pool.gathered(p.lines, p.key(S1, "main"), now, None, {"pcs": [S1, S2], "cuts": [cut]})
+        seen = pool.seen(main["sums"])
+        print(f"run 5, cut {cut} from cut {measured_at}'s figures: " + ", ".join(
+            f"{k} {est[k][0]} (measured {seen[k]})" for k in pool_estimate.FIGURES) + f", assumed {est['assumed']}")
+        return est, seen
+
+    @unittest.skipUnless(os.environ.get("STRATA_PLAN_EXE"), "needs STRATA_PLAN_EXE: a strata that runs --plan-split")
+    def test_cut_32_from_cut_30s_figures(self):
+        """The planner's 65.19 / 80.80 tok/s, 0.56, 3.49 and 15.13 s (the prompts with 0.115 s added); decode within
+        5% and the first token and 4K prompt within 12% of what cut 32 measured."""
+        est, seen = self.other_cut(30, 32)
+        self.assertEqual({k: est[k][0] for k in pool_estimate.FIGURES},
+                         {"prose_tok_s": 65.19, "code_tok_s": 80.8, "first_token_s": 0.56, "prompt_4k_s": 3.61,
+                          "prompt_30k_s": 15.25})
+        for k, band in (("prose_tok_s", 0.05), ("code_tok_s", 0.05), ("first_token_s", 0.12), ("prompt_4k_s", 0.12)):
+            self.assertLessEqual(abs(est[k][0] / seen[k] - 1), band, k)
+
+    @unittest.skipUnless(os.environ.get("STRATA_PLAN_EXE"), "needs STRATA_PLAN_EXE: a strata that runs --plan-split")
+    def test_cut_30_from_cut_32s_figures(self):
+        """The planner's 67.17 / 81.36 tok/s, within 5% of what cut 30 measured."""
+        est, seen = self.other_cut(32, 30)
+        self.assertEqual((est["prose_tok_s"][0], est["code_tok_s"][0]), (67.17, 81.36))
+        for k in ("prose_tok_s", "code_tok_s"):
+            self.assertLessEqual(abs(est[k][0] / seen[k] - 1), 0.05, k)
+
 
 @unittest.skipUnless(os.environ.get("STRATA_PLAN_EXE"), "needs STRATA_PLAN_EXE: a strata that runs --plan-split")
 class WhatIfRun3Test(unittest.TestCase):

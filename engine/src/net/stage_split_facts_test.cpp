@@ -151,6 +151,23 @@ static void test_calib() {
     CHECK(searched.ok && searched.measured && searched.order == std::vector<int>({0, 1}));
 }
 
+/// first_min without at: a slow first PC would keep 2 or 4 layers, and keeps at least 5 when told, over two PCs and
+/// over four whose workers hold 2 layers each at most.
+static void test_first_min() {
+    const std::string main = "node=a vram_room=1 ram_room=0 layer_ms=2.0\n";
+    const std::string two = main + "node=b vram_room=1 ram_room=0 layer_ms=0.2\n";
+    std::string four = main;
+    for (const char* n : {"b", "c", "d"})
+        four += std::string("node=") + n + " vram_room=1 ram_room=2684354560 layer_ms=0.2\n";
+    for (const std::string& pcs : {two, four}) {
+        SplitFacts f;
+        const SplitPlan loose = plan_of(kModel + pcs, f);
+        const SplitPlan kept = plan_of(kModel + "first_min=5\n" + pcs, f);
+        CHECK(loose.ok && !loose.at.empty() && loose.at[0] < 5);
+        CHECK(kept.ok && !kept.at.empty() && kept.at[0] >= 5);
+    }
+}
+
 /// Facts the mode refuses, each with an error that says what is wrong; and facts that fit nowhere give ok false.
 static void test_bad_facts() {
     const std::string node = "node=a vram_room=1 ram_room=0 layer_ms=0.5\n";
@@ -213,6 +230,7 @@ int main() {
     test_fixed_split();
     test_prompt_facts();
     test_calib();
+    test_first_min();
     test_bad_facts();
     if (failures) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
