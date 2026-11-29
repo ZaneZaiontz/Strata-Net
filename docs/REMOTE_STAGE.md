@@ -1733,8 +1733,8 @@ user to save and post himself; the app sends it nowhere. 400 without a whole-num
 Every field comes from a fixed list: `bench` is the benchmark's version (it changes when the requests do); `date` the
 row's UTC date (no time); `engine` the release, kept only when it is 1 to 32 letters, digits and `.+-`; `model.name`
 the model file name's last part without `.gguf` and a shard's `-00001-of-00004`, kept only when it is 1 to 96 letters,
-digits, spaces and `()._+-`; each PC by its place in the chain, never by its name or id, with its layers, its GPUs as
-`check.json` saved them ("NVIDIA" and "GeForce" dropped, "unknown" for a name that is not 1 to 40 of the
+digits, spaces and `()._+-`; each PC by its place in the chain, never by its name or id, with its layers, its GPUs
+("NVIDIA" and "GeForce" dropped, "unknown" for a name that is not 1 to 40 of the
 characters above), its RAM to the GiB and its
 drive's kind (`nvme`, `sata`, `hdd`, `usb`), PCIe generation and read rate (two significant figures); no CPU; each
 link's kind, ping (to 0.1 ms) and rates in chain order (two significant figures), never its region. Then every string
@@ -1742,8 +1742,9 @@ of the file is checked: the redactor of `strata_bench.py` (this PC's host and us
 private addresses), given the API key and every PC's id, fingerprint, name, host and agent address and every saved
 pool's name, must change nothing; no string may hold `/`, `\`, `@` or `:`, nor, but the release, a dotted IPv4 form.
 A field that fails is null and named in `left_out` by its path (`engine`, `model.name`, `layout.0.gpus.1.name`), and
-so is a release or model name left out by its rule. The PCs' GPUs, RAM and drive are what `check.json` holds when the
-file is built, also for an older row: a row keeps no hardware.
+so is a release or model name left out by its rule. The PCs' GPUs, RAM and drive are taken as `GET /pool` takes them
+when the file is built (read now from a PC that answers, else what `check.json` holds), also for an older row: a row
+keeps no hardware.
 
 One PC alone is not benchmarked in this build, and nothing schedules a benchmark: it runs only when asked.
 

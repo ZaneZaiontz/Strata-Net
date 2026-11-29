@@ -640,7 +640,8 @@ def history(p) -> tuple[int, dict]:
 
 def share(p, at) -> tuple[int, dict]:
     """GET /pool/share?at=AT: (status, body), the result file of the benchmark row whose "at" is AT (result_file),
-    the newest that holds figures when two have it, else the newest.  400 BAD_AT, 404 without pool data or such a
+    the newest that holds figures when two have it, else the newest.  Each PC's facts are taken as GET /pool takes
+    them: read now when it answered, else as check.json saved them.  400 BAD_AT, 404 without pool data or such a
     row."""
     g = p.gather()
     if g is None:
@@ -652,7 +653,8 @@ def share(p, at) -> tuple[int, dict]:
                same[0] if same else None)
     if row is None:
         return 404, {"error": {"message": NO_ROW}}
-    return 200, result_file(row, g["results"]["pcs"], secrets(g), p.svc.api_key)
+    facts = {**g["results"]["pcs"], **{pid: {"info": info} for pid, info in dict(p.live).items() if info}}
+    return 200, result_file(row, facts, secrets(g), p.svc.api_key)
 
 
 def secrets(g: dict) -> list[str]:
@@ -683,12 +685,12 @@ def gpu(name) -> str:
 def result_file(row: dict, facts: dict, extra: list[str], key) -> dict:
     """The result file of one benchmark row, every field from a fixed list: the UTC date, the release, the model's
     name (its file name's last part without .gguf and a shard's "-00001-of-00004"), layers and bytes, each PC by its
-    place in the chain with its layers, GPUs, RAM (to the GiB) and drive as check.json saved them (`facts`; no CPU, no
-    name, no id), each neighbour link (kind, ping, rates to two figures), the estimate taken before the run, the five
-    measured figures and the differences.  A name that is not plain text is left out (the model's) or reads "unknown"
-    (a GPU's).  Then every string is proved: strata_bench.redactor, given `extra` (secrets) and the API key `key`, must
-    change nothing, and no string but the release may hold a dotted IPv4 form, none "/", "\\", "@" or ":".  A field the
-    proof refuses, or a name left out, is null and named in "left_out"."""
+    place in the chain with its layers, GPUs, RAM (to the GiB) and drive from `facts` (check.json's "pcs" shape; no
+    CPU, no name, no id), each neighbour link (kind, ping, rates to two figures), the estimate taken before the run,
+    the five measured figures and the differences.  A name that is not plain text is left out (the model's) or reads
+    "unknown" (a GPU's).  Then every string is proved: strata_bench.redactor, given `extra` (secrets) and the API key
+    `key`, must change nothing, and no string but the release may hold a dotted IPv4 form, none "/", "\\", "@" or
+    ":".  A field the proof refuses, or a name left out, is null and named in "left_out"."""
     import strata_bench
     left, model = [], row.get("model") if isinstance(row.get("model"), dict) else {}
     pcs, cuts = row["layout"]["pcs"], row["layout"]["cuts"]

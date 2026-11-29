@@ -760,6 +760,9 @@ class ShareTest(Route):
         self.assertEqual(self.call("/pool/share?at=1764288000")[1]["measured"], EXPECTED)
         (self.tmp / pool_bench.ROWS_FILE).write_text(json.dumps(refused) + "\n")
         self.assertEqual(self.call("/pool/share?at=1764288000")[1]["measured"], refused["measured"])
+        self.p.live[HERE] = {"ram_mib": 65536, "drive": {"kind": "nvme", "pcie_gen": 4}}
+        self.assertEqual(self.call("/pool/share?at=1764288000")[1]["layout"][0]["drive"],
+                         {"kind": "nvme", "pcie_gen": 4, "read_mb_s": None})
         self.svc.pool = None
         for path in ("/pool/share?at=1764288000", "/pool/history"):
             self.assertEqual(self.call(path), (404, {"error": {"message": "no pool data"}}))
