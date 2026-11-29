@@ -1338,8 +1338,9 @@ class PoolTab(unittest.TestCase):
 
     def test_the_members_page_from_get_pool(self):
         """Every PC with its place and whether it answers, Rename and Remove for all but this PC, and the protection
-        line; the waiting PC with its id, when it joined and its three buttons; and the open invite without its text.
-        With none of them the page says so, and with nothing serving the protection line still says what holds."""
+        line; the waiting PC with its id, when it joined and its three buttons; the open invite without its text; the
+        Overview's "1 waiting" linking here, and no waiting PC on the PCs page.  With none of them the page says so, and
+        with nothing serving the protection line still says what holds."""
         els = self.members("els.when = {innerHTML: [clock(1764201600), clock(1764205200)]};")
         joined, until = els["when"]["innerHTML"]
         body, wait = els["pool-mem-body"]["innerHTML"], els["pool-mem-wait"]["innerHTML"]
@@ -1361,13 +1362,15 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(re.findall(r'data-act="(\w+)" data-id="([0-9a-f]+)"', wait), [("approve", W4), ("refuse", W4), ("rename", W4)])
         self.assertEqual([els[k]["hidden"] for k in ("pool-inv-form", "pool-inv-new", "pool-inv-open")], [True, True, False])
         self.assertEqual(els["pool-inv-until"]["textContent"], f"An invite is open until {until}. {OPEN}")
+        self.assertEqual(els["pool-wait"]["innerHTML"], ' · <a href="#pool/members">1 waiting</a>')
+        self.assertNotIn("PC 4", els["pool-pcs"]["innerHTML"] + els["pool-links"]["innerHTML"])
         p = apply_state()
         p["waiting"], p["invite"], p["protection"] = [], None, []
         p["pcs"][1]["name"] = "<i>Server 2</i>"
         els = self.members("", p)
         self.assertIn("No PC is waiting.", els["pool-mem-wait"]["innerHTML"])
         self.assertEqual([els[k]["hidden"] for k in ("pool-inv-form", "pool-inv-new", "pool-inv-open")], [False, True, True])
-        self.assertEqual(els["pool-mem-protect"]["textContent"], "")
+        self.assertEqual((els["pool-wait"]["innerHTML"], els["pool-mem-protect"]["textContent"]), ("", ""))
         idle = members_state()
         del idle["serving"]
         self.assertEqual(self.members("", idle)["pool-mem-protect"]["textContent"],

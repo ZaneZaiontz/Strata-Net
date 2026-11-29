@@ -222,13 +222,15 @@ function focusedPoolButton() {
 /**
  * Draws the pages of the Pools tab from one GET pool answer, or only the Overview and a note when there is none. All
  * the HTML is built before anything on the page changes, so an answer that cannot be drawn leaves the last draw as it was.
- * A focused button of the PCs page hands its focus to its new copy.
+ * A focused button of the PCs page hands its focus to its new copy. The Overview's counts line says how many PCs wait
+ * for approval, with a link to the Members page.
  */
 function renderPoolState(p) {
   const focused = focusedPoolButton();
   const models = (p && p.models) || [];
   const cards = p ? overviewPools(p) : [];
   const maps = p ? cards.map((pool, i) => poolCardHtml(p, pool, i)).join("") + standbyHtml(p) : "";
+  const waiting = (p && p.waiting) || [];
   const table = p ? `<thead><tr><th>PC</th><th>GPU · VRAM</th><th>RAM</th><th>CPU</th><th>Drive · read rate</th>
     ${models.map((m) => `<th>${esc(m.name)}: in memory / from drive</th>`).join("")}<th>Speed alone, prose</th><th>Last tested</th><th></th></tr></thead>
     <tbody>${p.pcs.map((pc) => pcRowHtml(pc, models)).join("")}</tbody>` : "";
@@ -237,6 +239,7 @@ function renderPoolState(p) {
   $("pool-none").hidden = Boolean(p);
   $("pool-pages").hidden = !p;
   $("pool-maps").innerHTML = maps;
+  $("pool-wait").innerHTML = waiting.length ? ` · <a href="#pool/members">${waiting.length} waiting</a>` : "";
   showPoolPage();
   if (!p) return;
   $("pool-maps").onclick = (e) => {
