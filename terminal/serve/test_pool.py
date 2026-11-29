@@ -833,6 +833,13 @@ class MeasuredTest(unittest.TestCase):
                      {"links": [{**link, "ping_ms": 1e300}], "rows": [{"pcs": [S1, S2]}]}):
             self.assertEqual(p.what_if(body), (400, {"error": {"message": pool.BAD_ESTIMATE}}))
 
+    def test_one_best_row_a_call(self):
+        """A second best row, or cuts of another word, answers 400."""
+        p = self.server()
+        for rows in ([{"pcs": [S1, S2], "cuts": "best"}, {"pcs": [S2, S1], "cuts": "best"}],
+                     [{"pcs": [S1, S2], "cuts": "worst"}]):
+            self.assertEqual(p.what_if({"rows": rows}), (400, {"error": {"message": pool.BAD_ESTIMATE}}))
+
     def test_what_makes_no_figure_says_why_once(self):
         few = [r for r in RUN_2["history"] if r["output_tokens"] < 300]
         for history, env, args, said in (
@@ -1035,6 +1042,47 @@ class Run5Test(unittest.TestCase):
         self.assertEqual((est["prose_tok_s"][0], est["code_tok_s"][0]), (67.17, 81.36))
         for k in ("prose_tok_s", "code_tok_s"):
             self.assertLessEqual(abs(est[k][0] / seen[k] - 1), 0.05, k)
+
+    def best(self, body: dict) -> list[dict]:
+        """POST /pool/estimate's rows for `body` by the real planner, from cut 30's lines, Server 1 and Server 2
+        serving at cut 30."""
+        p, g = saved_pool(RUN_5, 30, os.environ["STRATA_PLAN_EXE"])
+        p.lines = [x for x in p.lines if x["layout"]["cuts"] == [30]]
+        with mock.patch.object(p, "gather", return_value=g), contextlib.redirect_stdout(io.StringIO()):
+            status, answer = p.what_if(body)
+        self.assertEqual(status, 200)
+        for est in answer["estimates"]:
+            print(f"run 5 best row: {est.get('layout')} " + (", ".join(f"{k} {est[k]}" for k in pool_estimate.FIGURES)
+                                                              if est["ok"] else est["why"]) + f", assumed {est['assumed']}")
+        return answer["estimates"]
+
+    @unittest.skipUnless(os.environ.get("STRATA_PLAN_EXE"), "needs STRATA_PLAN_EXE: a strata that runs --plan-split")
+    def test_the_best_row_of_the_two_servers_is_what_serves(self):
+        """With the 6 GiB keep the search picks cut 30, and the row equals the serving layout's: the planner's 67.04
+        / 83.33 tok/s, 0.55 s, 3.464 and 14.375 s (the prompts with 0.115 s added)."""
+        best, fixed = self.best({"rows": [{"pcs": [S1, S2], "cuts": "best"}, {"pcs": [S1, S2], "cuts": [30]}]})
+        self.assertEqual(best.pop("layout"), {"pcs": [S1, S2], "cuts": [30]})
+        self.assertEqual(best, fixed)
+        self.assertEqual({k: best[k][0] for k in pool_estimate.FIGURES},
+                         {"prose_tok_s": 67.04, "code_tok_s": 83.33, "first_token_s": 0.55, "prompt_4k_s": 3.58,
+                          "prompt_30k_s": 14.49})
+
+    @unittest.skipUnless(os.environ.get("STRATA_PLAN_EXE"), "needs STRATA_PLAN_EXE: a strata that runs --plan-split")
+    def test_the_best_row_with_a_made_up_5070(self):
+        """A made-up 5070 on the LAN: Server 1 and the 5070 at cut 28, Server 2 dropped, as the planner gives it:
+        68.90 / 85.94 tok/s, 0.53, 3.442 and 13.625 s (the prompts with 0.115 s added).  Behind a slow link the 5070
+        is dropped instead, and the row says nothing of it."""
+        new = [{"id": "new-1", "gpu": "RTX 5070", "vram_mib": 12288, "ram_mib": 32768}]
+        links = [{"a": pc, "b": "new-1", "ping_ms": 0.3, "mbit": [900, 900], "kind": "lan"} for pc in (S1, S2)]
+        [est] = self.best({"new": new, "links": links, "rows": [{"pcs": [S1, S2, "new-1"], "cuts": "best"}]})
+        self.assertEqual(est["layout"], {"pcs": [S1, "new-1"], "cuts": [28]})
+        self.assertEqual({k: est[k][0] for k in pool_estimate.FIGURES},
+                         {"prose_tok_s": 68.9, "code_tok_s": 85.94, "first_token_s": 0.53, "prompt_4k_s": 3.56,
+                          "prompt_30k_s": 13.74})
+        self.assertEqual((est["untested"], est["assumed"][-2:]), (["new-1", f"{S1}-new-1"], ["same GPU", "typed link"]))
+        slow = [{**x, "ping_ms": 40, "mbit": [20, 20], "kind": "relayed"} for x in links]
+        [est] = self.best({"new": new, "links": slow, "rows": [{"pcs": [S1, S2, "new-1"], "cuts": "best"}]})
+        self.assertEqual((est["layout"], est["assumed"]), ({"pcs": [S1, S2], "cuts": [30]}, []))
 
 
 @unittest.skipUnless(os.environ.get("STRATA_PLAN_EXE"), "needs STRATA_PLAN_EXE: a strata that runs --plan-split")
