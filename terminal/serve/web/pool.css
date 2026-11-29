@@ -103,6 +103,7 @@
 .pool-lane-on, .pool-lane-over { border-style: solid; border-color: var(--st-accent); }
 .pool-lane-row { display: flex; flex-wrap: wrap; align-items: stretch; gap: var(--st-s-2); }
 .pool-lane-row > .pool-hop { align-self: center; }
+.pool-lay-figures td:first-child, .pool-lay-figures td.num { white-space: nowrap; }
 .pool-lane-name { width: 11rem; max-width: 100%; height: 32px; padding: 0 10px; font-weight: 700; }
 .pool-card { display: flex; flex-direction: column; gap: 6px; width: 190px; box-sizing: border-box; padding: 10px 12px; border: 1px solid var(--st-line);
              border-left: 4px solid var(--c); border-radius: var(--st-r-md); background: var(--st-surface); font-size: var(--st-fs-sm); cursor: grab; }
@@ -120,5 +121,6 @@
 .pool-hop.n::after { background: var(--st-warn); }
 .pool-drop { display: flex; align-items: center; justify-content: center; width: 150px; min-height: 40px; border: 1px dashed var(--st-line);
              border-radius: var(--st-r-md); font-size: var(--st-fs-xs); color: var(--st-ink-muted); }
+.pool-lay-wait { opacity: .5; }
 
 @media (max-width: 1100px) { .pool-cols2, .pool-est, .pool-layout { grid-template-columns: minmax(0, 1fr); } }

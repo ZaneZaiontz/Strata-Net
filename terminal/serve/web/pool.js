@@ -116,7 +116,8 @@ const ASSUMED = {"prose counts":
                  "first token": "The first token is priced as a prompt chunk, not measured.",
                  "long prompts": "Prompts past 15K tokens were not measured, so the 30K prompt may read about 9% low.",
                  "same GPU": "A made-up PC's GPU time is taken from a measured PC with the same GPU.",
-                 "typed link": "A typed-in link stands in for a tested one."};
+                 "typed link": "A typed-in link stands in for a tested one.",
+                 "near cut": "The planner searched only within 3 layers of the cut the main was measured with. A wider search was not tried."};
 const POOL_NO_ESTIMATE = "No estimate yet. Keep this page open while the pool serves requests, so they get measured.";
 const POOL_TEST_FIRST = "No estimate yet. Test this pool's links first, on the PCs and links page.";
 const POOL_NOT_MEASURED = "No estimate yet. This build does not measure a pool of three or more PCs while it serves, so it cannot work one out.";
@@ -176,7 +177,7 @@ async function loadPoolState() {
 /**
  * Shows one page of the Pools tab (the Overview while there is no pool data) and returns the tab's place for the address.
  * The Estimator starts over each time it is shown after another page. The Layout keeps its draft: shown after another
- * page it is drawn again.
+ * page it is drawn again and asks for its estimate again.
  */
 function showPoolPage(page = poolPage) {
   poolPage = POOL_PAGES.includes(page) ? page : "overview";
@@ -190,6 +191,7 @@ function showPoolPage(page = poolPage) {
   if (shown === "layout" && poolShown !== "layout") {
     if (poolLayout) {
       drawLayout();
+      askLayoutSoon();
     } else {
       startLayout();
     }
@@ -1012,10 +1014,16 @@ function aloneHtml(ids, alone, pooled, names) {
         <tbody>${lines.map(([label, est]) => `<tr><td>${label}</td>${speeds(est)}</tr>`).join("")}</tbody></table></div></div>`;
 }
 
+const LAY_DELAY = 600;
+const LAY_RETRY = 5000;
 const LAY_MAX_POOLS = 8;
+const LAY_COLUMNS = ["This layout", "Planner's best", "Best PC alone"];
 const LAY_EMPTY = "Drag a PC onto this pool.";
+const LAY_NONE_APPROVED = "No PC of this pool is approved yet, so it has no estimate.";
 const LAY_NO_POOL = "Add a pool with New pool.";
 const LAY_NO_NAME = "Every pool needs a name.";
+const LAY_WORKING = "Working out the estimate…";
+const LAY_RING = "Ring preview: the estimate is for a ring, which the engine does not have yet. A ring can never be applied.";
 const LAY_FULL = `A pool holds at most ${WHAT_MAX_PCS} PCs.`;
 const LAY_GONE = "A PC of the saved layout is no longer in the PC list and was left out.";
 const LAY_SAVED = "Saved as a draft.";
@@ -1037,7 +1045,8 @@ function startLayout() {
     gone = true;
     return {...pool, cuts: layoutCuts(pool)};
   });
-  poolLayout = {pools, selected: 0, dragged: null};
+  if (poolLayout) clearTimeout(poolLayout.timer);
+  poolLayout = {pools, selected: 0, n: 0, est: {}, busy: false, pending: false, timer: null, dragged: null};
   layoutNote(gone ? LAY_GONE : "");
   $("pool-lay-moved").textContent = "";
   const lanes = $("pool-lanes");
@@ -1049,9 +1058,11 @@ function startLayout() {
   lanes.ondragend = layoutDragEnd;
   $("pool-lay-map").onclick = layoutPath;
   $("pool-lay-new").onclick = newLayoutPool;
+  $("pool-lay-best").onclick = useLayoutBest;
   $("pool-lay-reset").onclick = startLayout;
   $("pool-lay-save").onclick = saveLayout;
   drawLayout();
+  askLayoutSoon();
 }
 
 /** Returns the model the Layout's pools are for: the one that serves. */
@@ -1069,7 +1080,7 @@ function cutsUnfit(pool) {
   return pool.cuts.length !== Math.max(0, poolLinks(pool, poolState.pcs, "chain").ok.length - 1);
 }
 
-/** Returns the path a pool is saved with: its ring only with more than two approved PCs (the only case the page shows the switch for), else the chain. */
+/** Returns the path a pool is estimated and saved with: its ring only with more than two approved PCs (the only case the page shows the switch for), else the chain. */
 function sentPath(pool) {
   return poolLinks(pool, poolState.pcs, "chain").ok.length > 2 ? pool.path : "chain";
 }
@@ -1087,9 +1098,9 @@ function layoutNote(html, ok = false) {
 }
 
 /**
- * Draws the Layout: one lane per pool, the standby lane, then the selected pool's map. Cuts that no longer fit their
- * pool's approved PCs are filled in again first (layoutCuts), and a line says which pools changed, so the boxes always
- * show what is saved.
+ * Draws the Layout: one lane per pool, the standby lane, then the selected pool's map and estimate. Cuts that no longer
+ * fit their pool's approved PCs are filled in again first (layoutCuts), and a line says which pools changed, so the
+ * boxes always show what is asked for and saved.
  */
 function drawLayout() {
   const w = poolLayout, p = poolState, refit = w.pools.filter(cutsUnfit);
@@ -1152,7 +1163,7 @@ function hopHtml(p, a, b) {
   return `<span class="pool-hop ${known && l.state === "m" ? "m" : "n"}" title="${esc(text)}" aria-hidden="true"></span>`;
 }
 
-/** Draws the selected pool's map card (its chain or ring, the switch for three or more PCs, its links). */
+/** Draws the selected pool's map card (its chain or ring, the switch for three or more PCs, its links) and its estimate. */
 function drawLayoutSide() {
   const w = poolLayout, p = poolState, pool = w.pools[w.selected];
   if (!pool) {
@@ -1163,14 +1174,148 @@ function drawLayoutSide() {
     $("pool-lay-map").innerHTML = `<div class="req-head"><span class="card-title">${esc(pool.name)} map</span>${pick}</div>
       ${pool.pcs.length ? map + links : `<p class="muted small wk-note">${LAY_EMPTY}</p>`}`;
   }
+  drawLayoutEstimate();
 }
 
-/** Returns why the cuts of pool cannot be saved (a start that is not a whole number, not above the one before, or outside the model), or "". */
+/** Returns why the cuts of pool cannot be estimated or saved (a start that is not a whole number, not above the one before, or outside the model), or "". */
 function cutsReason(pool) {
   const top = (layoutModel().layers || 0) - 1, cuts = pool.cuts.map(Number);
   const bad = cuts.some((c, i) => !Number.isInteger(c) || c < 1 || (top > 0 && c > top) || (i > 0 && c <= cuts[i - 1]));
   if (!bad) return "";
   return top > 0 ? `Each start must be higher than the one before and at most ${top}.` : "Each start must be higher than the one before.";
+}
+
+/**
+ * Returns what the selected pool's estimate asks POST pool/estimate for, {rows}: the layout, then the planner's best
+ * and each PC alone when it has more than one approved PC; or {reason} when it asks nothing. Cuts that no longer fit
+ * are filled in again and drawn first (drawLayout), so the rows match the boxes.
+ */
+function layoutAsk(w) {
+  const pool = w.pools[w.selected];
+  if (!pool) return {reason: LAY_NO_POOL};
+  if (!pool.pcs.length) return {reason: LAY_EMPTY};
+  const ids = poolLinks(pool, poolState.pcs, "chain").ok;
+  if (!ids.length) return {reason: LAY_NONE_APPROVED};
+  if (w.pools.some(cutsUnfit)) drawLayout();
+  const reason = cutsReason(pool);
+  if (reason) return {reason};
+  const row = {pcs: ids, cuts: pool.cuts.map(Number), path: sentPath(pool)};
+  return {rows: ids.length > 1 ? [row, {pcs: ids, cuts: "best"}, ...ids.map((id) => ({pcs: [id]}))] : [row]};
+}
+
+/** Marks the selected pool's estimate as due and asks for it LAY_DELAY ms after the last change; a layout that asks nothing shows its reason at once. */
+function askLayoutSoon() {
+  const w = poolLayout, ask = layoutAsk(w);
+  clearTimeout(w.timer);
+  w.n++;
+  w.est = {...w.est, reason: ask.reason || "", waiting: !ask.reason, error: ""};
+  drawLayoutEstimate();
+  if (!ask.reason) w.timer = setTimeout(() => askLayoutEstimate(w), LAY_DELAY);
+}
+
+/**
+ * Sends the selected pool's rows as one POST pool/estimate, one call at a time (a change during a call asks again when
+ * it ends), and keeps the answer, or the line of a failed call beside the last answer, which stays greyed when it was
+ * asked for another layout than this one. An answer for an older draft is dropped. While the pool is busy (409) it
+ * asks again after LAY_RETRY ms while the Layout is shown.
+ */
+async function askLayoutEstimate(w) {
+  if (w.busy) {
+    w.pending = true;
+    return;
+  }
+  const ask = layoutAsk(w), n = w.n;
+  if (!ask.rows) return;
+  w.busy = true;
+  w.pending = false;
+  let answer = null, line = WHAT_NO_ANSWER, status = 0;
+  try {
+    const r = await fetch("pool/estimate", {method: "POST", headers: headers(true), body: JSON.stringify({rows: ask.rows}), signal: AbortSignal.timeout(60000)});
+    const got = await r.json().catch(() => ({}));
+    status = r.status;
+    if (r.ok && Array.isArray(got.estimates) && got.estimates.length === ask.rows.length) answer = got.estimates;
+    else line = whatIfError(r.status, got);
+  } catch (e) {
+    console.error(e);
+  }
+  w.busy = false;
+  if (poolLayout !== w) return;
+  if (w.n !== n) {
+    if (w.pending) askLayoutEstimate(w);
+    return;
+  }
+  const current = JSON.stringify(w.est.ask) === JSON.stringify(ask);
+  w.est = answer ? {ask, answer, reason: "", waiting: false, error: ""} : {...w.est, waiting: Boolean(w.est.answer) && !current, error: line};
+  if (status === 409) w.timer = setTimeout(() => poolLayout === w && poolShown === "layout" && askLayoutEstimate(w), LAY_RETRY);
+  drawLayoutEstimate();
+}
+
+/** Returns the planner's best layout of the last answer, {pcs, cuts}, when it is current, has figures and differs from the selected pool; else null. */
+function layoutBest() {
+  const w = poolLayout, e = w.est, pool = w.pools[w.selected];
+  const best = e.answer && !e.waiting && !e.reason && e.answer[1];
+  if (!pool || !best || !best.ok || !best.layout) return null;
+  const same = JSON.stringify(best.layout) === JSON.stringify({pcs: e.ask.rows[0].pcs, cuts: e.ask.rows[0].cuts});
+  return same ? null : best.layout;
+}
+
+/** Returns why the selected pool can never be applied as it is (its head is not this PC, a ring) and which of its PCs hold no layers, as lines. */
+function layoutFactsHtml(p, pool) {
+  const ok = poolLinks(pool, p.pcs, "chain").ok;
+  const head = ok.length && ok[0] !== p.self
+    ? `This pool can be saved but never applied: its first PC must be ${esc(pcOf(p.pcs, p.self).name)}, which holds the first layers.` : "";
+  const lines = [head, pool.path === "ring" && ok.length > 2 ? LAY_RING : "",
+                 ...pool.pcs.filter((id) => !ok.includes(id)).map((id) => `${esc(pcOf(p.pcs, id).name)} waits for approval and holds no layers.`)];
+  return lines.filter(Boolean).map((x) => `<p class="muted small wk-note">${x}</p>`).join("");
+}
+
+/**
+ * Draws the selected pool's estimate: why it cannot be applied and who holds no layers, the line of a failed call, then
+ * the reason no estimate is asked for, else the last answer (greyed while a newer one is due) and the Alone and pooled
+ * card. Use planner's best is on only for a current answer whose best layout differs from the draft.
+ */
+function drawLayoutEstimate() {
+  const w = poolLayout, p = poolState, pool = w.pools[w.selected], e = w.est;
+  $("pool-lay-best").disabled = !layoutBest();
+  if (!pool) {
+    $("pool-lay-est").innerHTML = "";
+    return;
+  }
+  const names = Object.fromEntries(p.pcs.map((pc) => [pc.id, pc.name]));
+  const [result, alone] = e.answer && !e.reason ? layoutResultHtml(e.ask, e.answer, names) : ["", ""];
+  const wait = e.waiting ? " pool-lay-wait" : "";
+  const body = e.reason ? `<p class="muted small wk-note">${e.reason}</p>` : result ? `<div class="pool-stack${wait}">${result}</div>`
+    : e.waiting ? `<p class="muted small wk-note">${LAY_WORKING}</p>` : "";
+  $("pool-lay-est").innerHTML = `<div class="st-card wk-card"><div class="req-head"><span class="card-title">${esc(pool.name)} estimates</span>${badgeHtml("e")}</div>
+      ${layoutFactsHtml(p, pool)}${e.error ? `<p class="pool-est-note">${e.error}</p>` : ""}${body}</div>
+    ${alone ? `<div class="pool-stack${wait}">${alone}</div>` : ""}`;
+}
+
+/**
+ * Returns the selected pool's estimate from the answers to ask's rows, and the Alone and pooled card: the five figures
+ * (all estimated, as the card's badge says) of this layout beside the planner's best and the best PC alone (the one
+ * with the highest prose figure), why a column has none, what this layout assumed and what is untested, the planner's
+ * best with each PC's layers and whom it leaves out, and which PC is best alone. One PC has this layout only.
+ */
+function layoutResultHtml(ask, answer, names) {
+  const ids = ask.rows[0].pcs, [mine, best, ...alone] = answer, model = layoutModel();
+  const name = (id) => esc(Object.hasOwn(names, id) ? names[id] : "Unknown PC");
+  const prose = (est) => (est.ok && Array.isArray(est.prose_tok_s) ? est.prose_tok_s[0] : -1);
+  const top = alone.reduce((k, est, i) => (prose(est) >= 0 && (k < 0 || prose(est) > prose(alone[k])) ? i : k), -1);
+  const cols = ids.length > 1 ? [[LAY_COLUMNS[0], mine], [LAY_COLUMNS[1], best], [LAY_COLUMNS[2], top < 0 ? null : alone[top]]] : [[LAY_COLUMNS[0], mine]];
+  const cell = (est, key, unit, d) => (est && est.ok ? figureText(est, key, unit, d) : `<span class="muted">No estimate</span>`);
+  const rows = POOL_FIGURES.map(([key, label, unit, d]) => `<tr><td>${label}</td>${cols.map(([, est]) => `<td class="num">${cell(est, key, unit, d)}</td>`).join("")}</tr>`);
+  const whys = cols.filter(([, est]) => est && !est.ok).map(([label, est]) => `<b>${label}.</b> ${whyText(est.why, names)}`);
+  if (ids.length > 1 && top < 0) whys.push(`<b>${LAY_COLUMNS[2]}.</b> No PC has an estimate alone.`);
+  const left = best && best.layout ? ids.filter((id) => !best.layout.pcs.includes(id)) : [];
+  const notes = [best && best.layout ? `Planner's best: ${layersText(best.layout.pcs, best.layout.cuts, model, names)}.` : "",
+                 left.length ? `It leaves out ${left.map(name).join(", ")}.` : "",
+                 best && (best.assumed || []).includes("near cut") ? ASSUMED["near cut"] : "",
+                 top < 0 ? "" : `Best PC alone: ${name(ids[top])}.`].filter(Boolean).join(" ");
+  return [`<div class="table-wrap"><table class="st-table pool-lay-figures"><thead><tr><th></th>${cols.map(([label]) => `<th class="num">${label}</th>`).join("")}</tr></thead>
+      <tbody>${rows.join("")}</tbody></table></div>
+    ${whys.map((x) => `<p class="muted small wk-note">${x}</p>`).join("")}${assumedHtml(mine)}${untestedHtml(mine, names)}
+    ${notes ? `<p class="muted small wk-note">${notes}</p>` : ""}`, aloneHtml(ids, alone, mine, names)];
 }
 
 /**
@@ -1192,14 +1337,16 @@ function moveLayoutPc(id, lane, at = null) {
   for (const pool of new Set([from, to])) if (pool) pool.cuts = layoutCuts(pool);
   if (to && w.pools.indexOf(to) !== w.selected) {
     w.selected = w.pools.indexOf(to);
+    w.est = {};
   }
   layoutNote("");
   return true;
 }
 
-/** Draws the Layout again after a change. */
+/** Draws the Layout again after a change and asks for the estimate soon. */
 function layoutChanged() {
   drawLayout();
+  askLayoutSoon();
 }
 
 /** Starts dragging a PC's card. */
@@ -1248,6 +1395,7 @@ function layoutClick(e) {
     const i = Number(remove.dataset.removePool);
     w.pools.splice(i, 1);
     w.selected = Math.min(i < w.selected ? w.selected - 1 : w.selected, w.pools.length - 1);
+    w.est = {};
     layoutChanged();
     $("pool-lay-new").focus();
     return;
@@ -1259,12 +1407,13 @@ function layoutClick(e) {
   const lane = e.target.closest("[data-lane]");
   if (!lane || lane.dataset.lane === "standby" || e.target.closest("input, button") || Number(lane.dataset.lane) === w.selected) return;
   w.selected = Number(lane.dataset.lane);
+  w.est = {};
   layoutChanged();
 }
 
 /**
  * Keeps what is typed in the lanes: a pool's name (the side is drawn again), or a stage's start (the last layers on the
- * cards follow and the pool is selected). The lanes are not drawn again, so focus stays.
+ * cards follow, the pool is selected, and the estimate is asked for soon). The lanes are not drawn again, so focus stays.
  */
 function layoutInput(e) {
   const w = poolLayout, t = e.target;
@@ -1281,9 +1430,11 @@ function layoutInput(e) {
     });
     if (w.selected !== i) {
       w.selected = i;
+      w.est = {};
       for (const lane of $("pool-lanes").querySelectorAll("[data-lane]")) lane.classList.toggle("pool-lane-on", lane.dataset.lane === String(i));
     }
     drawLayoutSide();
+    askLayoutSoon();
   }
 }
 
@@ -1293,6 +1444,7 @@ function layoutPath(e) {
   if (!button || !pool) return;
   pool.path = button.dataset.path;
   drawLayoutSide();
+  askLayoutSoon();
   $("pool-lay-map").querySelector(`[data-path="${pool.path}"]`).focus();
 }
 
@@ -1302,8 +1454,22 @@ function newLayoutPool() {
   if (w.pools.length >= LAY_MAX_POOLS) return;
   w.pools.push({name: `Pool ${[..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].find((c) => !taken.includes(`Pool ${c}`))}`, pcs: [], cuts: [], path: "chain"});
   w.selected = w.pools.length - 1;
+  w.est = {};
   layoutChanged();
   $("pool-lanes").querySelector(`[data-name="${w.selected}"]`).focus();
+}
+
+/**
+ * Copies the planner's best layout into the selected pool: its PCs in its order, its cuts and the chain it was searched
+ * as. The PCs it leaves out go to standby; one waiting for approval stays at the end. Nothing is applied.
+ */
+function useLayoutBest() {
+  const best = layoutBest(), pool = poolLayout.pools[poolLayout.selected];
+  if (!best) return;
+  pool.pcs = [...best.pcs, ...pool.pcs.filter((id) => !pcOf(poolState.pcs, id).approved)];
+  pool.cuts = [...best.cuts];
+  pool.path = "chain";
+  layoutChanged();
 }
 
 /** Returns why the draft cannot be saved as it is (no pool, a name missing or used twice, a pool with no PCs, cuts that do not fit), or "". */
