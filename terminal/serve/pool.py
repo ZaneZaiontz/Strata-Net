@@ -534,6 +534,14 @@ def probed(exe: str, model: dict, layout: dict, results: dict, est: dict, rooms:
     return {**est, "why": got["why"]} if no else est
 
 
+def with_names(why, names: dict[str, str]):
+    """A planner's reason (it names a PC by the id it was given) with each id of `names` in it replaced by that PC's
+    name; anything that is not text comes back as it is."""
+    if not isinstance(why, str) or not names:
+        return why
+    return re.sub("|".join(map(re.escape, sorted(names, key=len, reverse=True))), lambda m: names[m.group()], why)
+
+
 def gaps(pcs: list[str], links: list[dict]) -> list[str]:
     """The keys of the pairs of two different PCs of `pcs` that are not neighbours and whose newest link entry is
     missing or has no number (estimate itself lists the neighbours')."""
@@ -1315,7 +1323,8 @@ class Pool:
                     w.update(source="assumed", like=donors[w["pc"]])
             neighbours = pairs & set(map(frozenset, zip(kept, kept[1:])))
             words = [w for w, why in ((SAME_GPU, donors), (TYPED_LINK, neighbours)) if why and est["ok"]]
-            out.append({**est, "assumed": est.get("assumed", []) + words})
+            out.append({**est, "why": with_names(est["why"], {p[0]: p[1] for p in g["pcs"]}),
+                        "assumed": est.get("assumed", []) + words})
         return 200, {"v": 1, "estimates": out}
 
     def run_check(self, g: dict, wanted: set) -> None:

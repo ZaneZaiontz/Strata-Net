@@ -245,7 +245,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False) -> tuple[str | None
         log("the planner could not tell whether the layout fits")
         return FIT_UNKNOWN, None
     if why != "needs test":
-        return NO_FIT.format(why=why), None
+        return NO_FIT.format(why=pools.with_names(why, names)), None
     latest = {frozenset((e["a"], e["b"])): e for e in p.links(g)}
     for a, b in zip(pool["pcs"], pool["pcs"][1:]):
         e = latest.get(frozenset((a, b)))

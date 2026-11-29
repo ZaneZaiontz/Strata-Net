@@ -642,6 +642,14 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual((est["ok"], est["why"]), (False, "needs test"))
         self.assertIn(why, log)
 
+    def test_a_drafts_reason_names_each_pc(self):
+        """The planner names a PC by its id; a draft's reason in GET /pool names it as the cluster file does."""
+        Path(self.tmp, "pools.json").write_text(json.dumps({"v": 1, "pools": [
+            {"name": "Pool B", "model": "m", "pcs": [self.here, self.id], "cuts": [32], "path": "chain"}]}))
+        why = "{}'s RAM cannot hold the experts of layers 32-47 (40.0 GiB, 24.0 GiB free)"
+        got, _, _ = self.estimated({"ok": False, "why": why.format(self.id)})
+        self.assertEqual(got["pools"][0]["estimate"]["why"], why.format("Server 2"))
+
     def test_a_failed_planner_says_only_so(self):
         said = "strata: --plan-split FACTS: line 3: layer_ms must be one whole number"
         got, _, log = self.estimated(None, f"loading\n{said}\n")
@@ -1324,9 +1332,9 @@ class WhatIfRun3Test(unittest.TestCase):
                           "prompt_4k_s": [7.15, 7.15], "prompt_30k_s": [36.0, 36.0]})
         self.assertEqual((made["assumed"][-2:], made["working"][2]["ms"]), (["same GPU", "typed link"], 13.09))
         self.assertEqual((relayed["prose_tok_s"], relayed["code_tok_s"]), ([37.71, 56.57], [48.82, 73.23]))
-        self.assertEqual((one["ok"], one["why"]), (False, f"{S1}'s RAM cannot hold the experts and the K/V copies of "
+        self.assertEqual((one["ok"], one["why"]), (False, "Server 1's RAM cannot hold the experts and the K/V copies of "
                                                           "layers 0-47 (56.2 + 3.1 GiB, 54.7 GiB free)"))
-        self.assertEqual((two["ok"], two["why"]), (False, f"{S2}'s RAM cannot hold the experts and the K/V copies of "
+        self.assertEqual((two["ok"], two["why"]), (False, "Server 2's RAM cannot hold the experts and the K/V copies of "
                                                           "layers 0-47 (56.2 + 3.1 GiB, 23.9 GiB free)"))
         self.assertEqual((unknown["ok"], unknown["why"]), (False, "needs test"))
         self.assertIn("new-2", unknown["untested"])

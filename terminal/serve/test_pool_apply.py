@@ -234,7 +234,7 @@ class RefusalTest(Setup):
              "PC 3 already runs a worker on its port that this pool did not start."),
             ("Pool C", moved, pool_apply.OUTSIDE),
             ("Pool B", relinked, pool_apply.OUTSIDE),
-            ("Pool C", lambda: setattr(self, "why", "PC 3's RAM cannot hold the experts"),
+            ("Pool C", lambda: setattr(self, "why", f"{S3}'s RAM cannot hold the experts"),
              "This layout does not fit: PC 3's RAM cannot hold the experts."),
             ("Pool C", lambda: setattr(self.p, "facts", {}), pool_apply.NO_FACTS),
             ("Pool C", no_ram, "PC 3's RAM is not known yet, so the fit cannot be checked: run a link test first."),
