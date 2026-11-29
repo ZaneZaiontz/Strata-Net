@@ -497,6 +497,59 @@ class InviteCommandTest(unittest.TestCase):
                                                         sj.fingerprint((keys / "cert.pem").read_text())))
             self.assertIn("expired", outs[0])
             self.assertTrue(re.search(r"waiting on port \d+", outs[0]))
+            cluster = Path(t) / "cluster.json"
+            self.assertEqual(json.loads(cluster.read_text()), {"tls_dir": str(keys.resolve()), "nodes": []})
+            pem = (make_keys(Path(t) / "pc2", "pc2") / "cert.pem").read_text()
+            pm.add_waiting(cluster, keys, pem, "192.0.2.12:7840")
+            with mock.patch.object(sys, "argv", ["stage_join.py", "approve", sj.fingerprint(pem)[:16], str(cluster)]), \
+                    mock.patch.dict("os.environ", {"STRATA_STAGE_TLS": ""}), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                sj.main()
+            self.assertIn("PC 2 approved", out.getvalue())
+
+    def test_the_new_cluster_file_is_written_under_the_lock(self):
+        """So an approve in another process cannot write the file between the check and the write."""
+        with tempfile.TemporaryDirectory() as t:
+            make_keys(Path(t) / "stage-tls", "admin")
+            cluster, held, writes = Path(t) / "cluster.json", [], []
+            real_lock, real_write, real_invite = pm.locked, sj.write_json, sj.Invite
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                port = s.getsockname()[1]
+
+            @contextlib.contextmanager
+            def watched(c):
+                with real_lock(c):
+                    held.append(c)
+                    yield
+                    held.pop()
+
+            def write(path, obj):
+                writes.append((path, bool(held)))
+                real_write(path, obj)
+
+            with mock.patch.object(pm, "locked", watched), mock.patch.object(sj, "write_json", write), \
+                    mock.patch.object(sj, "Invite", lambda: real_invite(hours=0)), \
+                    mock.patch.dict("os.environ", {"STRATA_STAGE_TLS": ""}), contextlib.redirect_stdout(io.StringIO()):
+                sj.invite_command(f"127.0.0.1:{port}", Path(t) / "node.json", cluster)
+            self.assertEqual(writes, [(cluster.resolve(), True)])
+
+    def test_a_cluster_file_with_another_key_folder_is_refused(self):
+        """The join checks one key folder and approve writes to the cluster file's: they must be the same one."""
+        with tempfile.TemporaryDirectory() as t:
+            keys = make_keys(Path(t) / "stage-tls", "admin").resolve()
+            cluster = Path(t) / "cluster.json"
+            for given in ({"tls_dir": str(Path(t) / "other")}, {}):
+                cluster.write_text(json.dumps({**given, "nodes": []}))
+                with mock.patch.dict("os.environ", {"STRATA_STAGE_TLS": ""}), \
+                        self.assertRaises(ValueError) as e:
+                    sj.invite_command("127.0.0.1:7839", Path(t) / "node.json", cluster)
+                self.assertEqual(str(e.exception), f"{cluster.resolve()} names the key folder "
+                                                   f"{given.get('tls_dir', '(none)')} (its \"tls_dir\"; "
+                                                   f"STRATA_STAGE_TLS wins), but this PC's is {keys}: make both the "
+                                                   "same folder, so approve trusts the PC in the folder the join "
+                                                   "checked")
+            self.assertFalse((keys / "overseers").exists())
 
 
 if __name__ == "__main__":

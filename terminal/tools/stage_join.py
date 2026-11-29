@@ -443,8 +443,17 @@ def invite_command(address: str | None, node_json: Path, cluster: Path, exe: Pat
     except ValueError as e:
         raise ValueError(f"{cluster}: {e}") from None
     cfg, d, exe = node_paths(node_json, exe)
+    if cluster.exists():
+        named = os.environ.get("STRATA_STAGE_TLS") or json.loads(cluster.read_text(encoding="utf-8")).get("tls_dir")
+        if not named or Path(named).resolve() != d:
+            raise ValueError(f"{cluster} names the key folder {named or '(none)'} (its \"tls_dir\"; STRATA_STAGE_TLS "
+                             f"wins), but this PC's is {d}: make both the same folder, so approve trusts the PC in the "
+                             "folder the join checked")
     ensure_key(d, exe, cfg)
     make_overseers(d, "this PC")
+    with pool_members.locked(cluster):
+        if not cluster.exists():
+            write_json(cluster, {"tls_dir": str(d), "nodes": []})
     for line in pool_members.recover(cluster, d):
         print(f"stage_join: {line}")
     addr = f"{host}:{port}"
@@ -576,7 +585,7 @@ def main() -> None:
     inv = sub.add_parser("invite", help="print an invite and wait for one PC to join")
     inv.add_argument("--address", help="HOST[:PORT] the joining PC reaches (default: this PC's LAN address)")
     inv.add_argument("--cluster", type=Path, required=True,
-                     help="cluster.json of the pool; the joined PC waits in members.json beside it")
+                     help="cluster.json of the pool (made when missing); the joined PC waits in members.json beside it")
     join = sub.add_parser("join", help="join the pool an invite is from")
     join.add_argument("invite")
     join.add_argument("--address", help="HOST the other PCs reach this one at (default: the address the join goes "
