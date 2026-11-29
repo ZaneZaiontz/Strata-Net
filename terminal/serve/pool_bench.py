@@ -22,6 +22,7 @@ import time
 import pool_estimate
 import stage_node
 from serve import pool as pools
+from serve import pool_apply
 
 SHORT = {"story": "Write a short story about a lighthouse keeper.",
          "explain": "Explain how a refrigerator keeps food cold, step by step.",
@@ -43,6 +44,16 @@ REQUEST_CAP = "Request {n} of {total} took longer than {request_s:g} s, so the b
 RUN_CAP = "The benchmark took longer than {run_s:g} s, so it stopped at request {n} of {total}."
 CANCELLED = "The benchmark was cancelled at request {n} of {total}."
 THREE = "Measured on the whole chain only: no estimate can rest on it yet."
+NO_BENCH = {"running": False, "kind": None, "pool": None, "step": None, "request": 0, "requests": 0, "layout": 0,
+            "layouts": 0, "result": None, "line": None, "at": None}
+SERVING_NOW = "Serving now"
+BAD_BENCH = 'send {} to benchmark the layout that serves'
+ONE_PC = "A layout of one PC alone is not benchmarked in this build."
+NOT_LOADED = "The model is not loaded: send it a request, then run the benchmark."
+SWITCHING = "The model is being switched."
+IDLE = "No benchmark is running."
+DONE_ONE = "The benchmark of {pool} ran."
+BROKEN = "The benchmark stopped on an error: the server's log says why."
 
 
 def log(msg: str) -> None:
@@ -249,3 +260,130 @@ def collected(p) -> None:
                 p.collect(g)
         except Exception as e:
             log(f"what the benchmark measured could not be gathered: {e!r}")
+
+
+class Run:
+    """A benchmark that runs: the pool's busy token it holds, its cancel, the request that runs now (its cancel
+    event) and when it started."""
+
+    def __init__(self, token: dict):
+        self.token, self.cancel, self.request, self.started = token, threading.Event(), None, time.time()
+
+
+def refused(kind: str, line: str) -> tuple[int, dict]:
+    """A 409 of the type `kind` with its fixed line."""
+    return 409, {"error": {"type": kind, "message": line}}
+
+
+def asked(p, req, g: dict) -> tuple[int, dict] | list[dict]:
+    """The layouts a POST /pool/bench body asks for, in the order they run, each {"name", "pcs", "cuts"}, or the
+    answer that refuses the body: {} is the layout that serves (named as the saved pool equal to it, else
+    SERVING_NOW); 400 BAD_BENCH for another body; 409 ONE_PC for a layout of one PC."""
+    if req != {}:
+        return 400, {"error": {"message": BAD_BENCH}}
+    serving = g["serving"]
+    name = next((x["name"] for x in g["pools"] if p.applied(x, g)), SERVING_NOW)
+    if len(serving["pcs"]) < 2:
+        return refused("bench_refused", ONE_PC)
+    return [{"name": name, "pcs": serving["pcs"], "cuts": serving["cuts"]}]
+
+
+def flagged(p, one: bool) -> tuple[int, dict] | None:
+    """svc.applying set to the benchmark's words (pool.BENCH_WORDS) in the lock a request counts itself under, or the
+    409 that refuses it: the server shutting down, a model switch, a request reserved, running or queued (refused, not
+    waited for), or for one benchmark an engine that is not loaded (under the flag its requests could not start it)."""
+    svc, loaded = p.svc, p.svc.loaded()
+    with svc.status_lock:
+        if svc.draining:
+            return refused("bench_refused", pool_apply.DRAINING)
+        if svc.switching:
+            return refused("switching", SWITCHING)
+        if svc.admission_reserved or svc.status.get("busy") or svc.status.get("queued"):
+            return refused("request_running", pools.SERVING)
+        if one and not loaded:
+            return refused("bench_refused", NOT_LOADED)
+        svc.applying = pools.BENCH_WORDS
+    return None
+
+
+def start(p, req) -> tuple[int, dict]:
+    """POST /pool/bench: (status, body).  202 {"ok": true} once the benchmark holds the pool (Pool.occupy) and the
+    flag (flagged), and it runs on a thread of its own (GET /pool's "bench" follows it); else 404 without pool data,
+    asked's refusals, the pool's busy answer, "settings_saving" during a Settings save, or flagged's refusals.  Nothing
+    is sent and no file is written before 202."""
+    g = p.gather()
+    if g is None:
+        return 404, {"error": {"message": "no pool data"}}
+    layouts = asked(p, req, g)
+    if isinstance(layouts, tuple):
+        return layouts
+    token = p.occupy("bench")
+    if token is None:
+        return p.busy_answer()
+    if not p.svc.config_lock.acquire(blocking=False):
+        answer = refused("settings_saving", pool_apply.SAVING)
+    else:
+        try:
+            answer = flagged(p, True)
+        finally:
+            p.svc.config_lock.release()
+    if answer:
+        p.free(token)
+        return answer
+    run = p.bench_run = Run(token)
+    p.bench_state = {**NO_BENCH, "running": True, "kind": "one", "pool": layouts[0]["name"], "layout": 1,
+                     "layouts": 1}
+    threading.Thread(target=one, args=(p, run, layouts[0]), daemon=True, name="pool-bench").start()
+    return 202, {"ok": True}
+
+
+def one(p, run: Run, x: dict) -> None:
+    """One benchmark of the layout that serves, `x`: the estimate taken first (estimates), the requests (measure),
+    what they measured gathered (collected), its row saved, then the flag cleared and the pool freed."""
+    try:
+        g = p.gather()
+        (est, own), found = estimates(p, g, [x])[0], links(p, g, x["pcs"])
+        part = measure(p, run, long_ok(p, found, g["here"]))
+        collected(p)
+        row = made(p, g, x["name"], x, est, own, int(run.started), part, found)
+        save(p, row)
+        ended(p, row["result"], row["line"] or DONE_ONE.format(pool=x["name"]))
+    except Exception as e:
+        log(f"the benchmark stopped: {e!r}")
+        ended(p, "failed", BROKEN)
+    finally:
+        released(p, run)
+
+
+def ended(p, result: str, line: str) -> None:
+    """The run's end in GET /pool's "bench" and the server's log."""
+    p.bench_state = {**p.bench_state, "running": False, "step": None, "result": result, "line": line,
+                     "at": int(time.time())}
+    log(line)
+
+
+def released(p, run: Run) -> None:
+    """The flag cleared and the pool freed."""
+    with p.svc.status_lock:
+        p.svc.applying = None
+    p.bench_run = None
+    p.free(run.token)
+
+
+def cancel(p) -> tuple[int, dict]:
+    """POST /pool/bench/cancel: the request that runs is cancelled at once, an apply that runs is never cut (the run
+    stops after it).  200 {"ok": true}, or 409 "bench_idle" when no benchmark runs."""
+    run = p.bench_run
+    if run is None:
+        return refused("bench_idle", IDLE)
+    run.cancel.set()
+    request = run.request
+    if request is not None:
+        request.set()
+    return 200, {"ok": True}
+
+
+def shown(p) -> dict:
+    """GET /pool's "bench": the run's state, with the seconds since it started while it runs."""
+    run, s = p.bench_run, p.bench_state
+    return {**s, "seconds": int(time.time() - run.started) if run and s["running"] else None}

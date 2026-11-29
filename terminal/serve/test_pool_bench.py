@@ -8,6 +8,7 @@ import json
 import re
 import tempfile
 import threading
+import time
 import types
 import unittest
 import urllib.error
@@ -18,7 +19,7 @@ from unittest import mock
 
 from serve.frontend import ChatTemplate
 from serve.server import ByteTokenizer, MockEngine, Service, serve
-from serve import pool, pool_bench
+from serve import pool, pool_apply, pool_bench
 from serve.test_pool_apply import HERE, S2, S3, Setup
 
 TEMPLATE = Path(__file__).parent / "chat_template.jinja"
@@ -200,6 +201,149 @@ class MeasureTest(Setup):
         self.assertEqual((row["diff"], row["line"], row["measured"], row["layout"]),
                          (dict.fromkeys(pool_bench.FIGURES), pool_bench.THREE, EXPECTED, layout))
         self.assertEqual([(x["a"], x["b"], x["kind"]) for x in row["links"]], [(HERE, S2, "lan"), (S2, S3, None)])
+
+
+EST = {"ok": True, "why": None, "prose_tok_s": [60.0, 70.0], "code_tok_s": [70.0, 80.0], "first_token_s": [0.5, 0.5],
+       "prompt_4k_s": [3.0, 3.2], "prompt_30k_s": [15.0, 16.0], "band": "lan", "working": [], "untested": []}
+
+
+class Route(Setup):
+    """The routes on a served pool, with stand-in requests, estimates and gathering."""
+
+    def setUp(self):
+        super().setUp()
+        self.engine.max_context = 131072
+        self.requests = Requests(self.svc)
+        self.collects = []
+        for patch in (mock.patch.object(pool.Pool, "what_if_rows", lambda p, g, made, typed, layouts:
+                                        (200, {"v": 1, "estimates": [dict(EST) for _ in layouts]})),
+                      mock.patch.object(pool.Pool, "collect",
+                                        lambda p, g: self.collects.append(g["serving"]["cuts"]))):
+            patch.__enter__()
+            self.addCleanup(patch.__exit__, None, None, None)
+        self.httpd = serve(self.svc, port=0)
+        self.addCleanup(self.httpd.server_close)
+        self.addCleanup(self.httpd.shutdown)
+
+    def call(self, path: str, body=None) -> tuple[int, dict]:
+        url = f"http://127.0.0.1:{self.httpd.server_address[1]}{path}"
+        req = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read())
+
+    def wait(self, test=None) -> dict:
+        """GET /pool's "bench" once `test` holds for it (by default: the run ended)."""
+        for _ in range(1000):
+            got = self.call("/pool")[1]["bench"]
+            if (test or (lambda b: not b["running"]))(got):
+                return got
+            time.sleep(0.02)
+        raise AssertionError(got)
+
+    def rows(self) -> list[dict]:
+        return [json.loads(x) for x in (self.tmp / pool_bench.ROWS_FILE).read_text().splitlines()]
+
+
+class BenchTest(Route):
+    """POST /pool/bench {} on the layout that serves, and its refusals."""
+
+    def test_a_benchmark_of_the_serving_layout(self):
+        self.assertEqual(self.call("/pool/bench", {}), (202, {"ok": True}))
+        got = self.wait()
+        self.assertEqual({k: got[k] for k in ("running", "kind", "pool", "result", "line", "seconds")},
+                         {"running": False, "kind": "one", "pool": "Pool A", "result": "ok",
+                          "line": "The benchmark of Pool A ran.", "seconds": None})
+        (row,) = self.rows()
+        self.assertEqual({k: row[k] for k in ("v", "pool", "layout", "estimate", "own_lines", "measured", "requests",
+                                              "result", "line")},
+                         {"v": 1, "pool": "Pool A", "layout": {"pcs": [HERE, S2], "cuts": [30]}, "estimate": EST,
+                          "own_lines": False, "measured": EXPECTED, "requests": [12, 12], "result": "ok",
+                          "line": None})
+        self.assertEqual(row["diff"], {"prose_tok_s": 0.0, "code_tok_s": 4.2, "first_token_s": 0.0,
+                                       "prompt_4k_s": 12.5, "prompt_30k_s": 0.0})
+        self.assertLessEqual(row["run"], row["at"])
+        self.assertEqual((row["model"]["name"], row["links"], row["settings"]),
+                         ("m", [{"a": HERE, "b": S2, "kind": "lan", "ping_ms": 0.4, "mbit": [940.0, 940.0]}],
+                          self.p.key(HERE, "main")["engine"]))
+        self.assertEqual(sorted(row), sorted(["v", "at", "run", "pool", "model", "engine", "settings", "layout", "links",
+                                              "estimate", "own_lines", "measured", "diff", "requests", "wall_s",
+                                              "result", "line"]))
+        text = json.dumps(row)
+        for private in ("Server 2", "example", "192.0.2", "Request ", "lighthouse", str(self.tmp)):
+            self.assertNotIn(private, text)
+        self.assertEqual((self.collects, self.svc.applying, self.p.doing), ([[30], [30]], None, None))
+
+    def test_every_refusal_sends_nothing_and_writes_nothing(self):
+        def status(key, value):
+            return lambda: self.svc.status.__setitem__(key, value)
+
+        def held(lock):
+            lock.acquire()
+            self.addCleanup(lock.release)
+
+        def alone():
+            self.cfg["pool_members"] = []
+            self.p.config = self.cfg
+
+        rows = [
+            ([], 400, {"error": {"message": pool_bench.BAD_BENCH}}, None),
+            ({"layout": 1}, 400, {"error": {"message": pool_bench.BAD_BENCH}}, None),
+            ({}, 409, {"error": {"type": "check_running", "message": pool.RUNNING}},
+             lambda: setattr(self.p, "doing", {"what": "check"})),
+            ({}, 409, {"error": {"type": "bench_running", "message": pool.BENCH_RUNNING}},
+             lambda: setattr(self.p, "doing", {"what": "bench"})),
+            ({}, 409, {"error": {"type": "apply_running", "message": pool.APPLY_RUNNING}},
+             lambda: setattr(self.p, "doing", {"what": "apply"})),
+            ({}, 409, {"error": {"type": "members_running", "message": pool.MEMBERS_RUNNING}},
+             lambda: setattr(self.p, "doing", {"what": "members"})),
+            ({}, 409, {"error": {"type": "request_running", "message": pool.SERVING}}, status("busy", True)),
+            ({}, 409, {"error": {"type": "request_running", "message": pool.SERVING}}, status("queued", 1)),
+            ({}, 409, {"error": {"type": "request_running", "message": pool.SERVING}},
+             lambda: setattr(self.svc, "admission_reserved", 1)),
+            ({}, 409, {"error": {"type": "switching", "message": pool_bench.SWITCHING}},
+             lambda: setattr(self.svc, "switching", {"to": "n", "at": 0, "pid": None})),
+            ({}, 409, {"error": {"type": "settings_saving", "message": pool_apply.SAVING}},
+             lambda: held(self.svc.config_lock)),
+            ({}, 409, {"error": {"type": "bench_refused", "message": pool_apply.DRAINING}},
+             lambda: setattr(self.svc, "draining", True)),
+            ({}, 409, {"error": {"type": "bench_refused", "message": pool_bench.NOT_LOADED}},
+             lambda: setattr(self.engine, "up", False)),
+            ({}, 409, {"error": {"type": "bench_refused", "message": pool_bench.ONE_PC}}, alone),
+        ]
+        self.svc.pool = None
+        self.assertEqual(self.call("/pool/bench", {}), (404, {"error": {"message": "no pool data"}}))
+        for body, code, answer, change in rows:
+            with self.subTest(answer=answer, body=body):
+                self.setUp()
+                if change:
+                    change()
+                doing, before = self.p.doing, self.files()
+                self.assertEqual(pool_bench.start(self.p, body), (code, answer))
+                self.assertEqual((self.requests.asked, self.files(), self.svc.applying, self.p.doing),
+                                 ([], before, None, doing))
+                self.doCleanups()
+
+    def test_a_client_meanwhile_and_a_cancel_in_a_request(self):
+        self.requests.hang = {3}
+        self.assertEqual(self.call("/pool/bench", {}), (202, {"ok": True}))
+        self.wait(lambda b: b["request"] == 3)
+        chat = self.call("/v1/chat/completions", {"model": "m", "messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(chat, (503, {"error": {"type": "server_error", "code": "pool_benchmarking",
+                                                "message": pool.BENCH_WORDS}}))
+        self.assertEqual(self.call("/pool/check", {})[1]["error"]["type"], "bench_running")
+        self.assertEqual(self.call("/pool/bench/cancel", {}), (200, {"ok": True}))
+        got = self.wait()
+        self.assertEqual((got["result"], got["line"]), ("cancelled", "The benchmark was cancelled at request 3 of 12."))
+        (row,) = self.rows()
+        self.assertEqual((row["result"], row["requests"], row["measured"]["prose_tok_s"]), ("cancelled", [2, 3], 66.67))
+        self.assertEqual((self.svc.applying, self.p.doing), (None, None))
+        self.assertEqual(self.call("/pool/bench/cancel", {}), (409, {"error": {"type": "bench_idle",
+                                                                               "message": pool_bench.IDLE}}))
 
 
 if __name__ == "__main__":

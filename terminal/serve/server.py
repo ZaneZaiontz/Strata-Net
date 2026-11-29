@@ -8117,9 +8117,11 @@ def make_handler(svc: Service):
             if path == "/config":
                 self._config_post()
                 return
-            if path in ("/pool/check", "/pool/estimate", "/pool/layout", "/pool/apply", "/pool/members"):
+            if path in ("/pool/check", "/pool/estimate", "/pool/layout", "/pool/apply", "/pool/members", "/pool/bench",
+                        "/pool/bench/cancel"):
                 if not self._own_page("a layout can be applied" if path == "/pool/apply" else
                                       "members can be managed" if path == "/pool/members" else
+                                      "a benchmark can be run" if path.startswith("/pool/bench") else
                                       "a pool check, estimate or layout can be asked for"):
                     return
                 if path == "/pool/members":
@@ -8133,7 +8135,8 @@ def make_handler(svc: Service):
                     req = None
                 run = svc.pool and {"/pool/check": svc.pool.start_check, "/pool/estimate": svc.pool.what_if,
                                     "/pool/layout": svc.pool.save_layout, "/pool/apply": svc.pool.start_apply,
-                                    "/pool/members": svc.pool.manage_members}[path]
+                                    "/pool/members": svc.pool.manage_members, "/pool/bench": svc.pool.start_bench,
+                                    "/pool/bench/cancel": svc.pool.cancel_bench}[path]
                 self._json(*(run(req) if run else (404, {"error": {"message": "no pool data"}})),
                            {"Cache-Control": "no-store"} if path == "/pool/members" else None)
                 return

@@ -659,6 +659,8 @@ class Pool:
         self.removed_seen: tuple | None = None
         self.recovered = False
         self.apply_state, self.step_at = dict(NO_APPLY), 0.0
+        from serve import pool_bench
+        self.bench_state, self.bench_run = dict(pool_bench.NO_BENCH), None
         line = cut_off(run_config, self.file) if run_config else None
         if line:
             self.apply_state = {**NO_APPLY, "result": "down", "line": line, "at": int(time.time())}
@@ -758,7 +760,7 @@ class Pool:
     def view(self) -> dict | None:
         """The answer of GET /pool, None when there is no pool data.  "serving" is the layout that serves now, in a
         pool's shape without a name, also when no saved pool equals it."""
-        from serve import pool_apply
+        from serve import pool_apply, pool_bench
         g = self.gather()
         if g is None:
             return None
@@ -778,6 +780,7 @@ class Pool:
                 "serving": {**serving, **self.found(serving, g)},
                 "standby": g["standby"],
                 "apply": pool_apply.shown(self),
+                "bench": pool_bench.shown(self),
                 "waiting": members.waiting(self),
                 "invite": {"until": invite["until"]} if invite else None,
                 "protection": ["tls", *members.proven(self, g), "relay", *(["api_key"] if self.svc.api_key else [])]}
@@ -807,6 +810,16 @@ class Pool:
         """POST /pool/apply (serve/pool_apply.py's start)."""
         from serve import pool_apply
         return pool_apply.start(self, req)
+
+    def start_bench(self, req) -> tuple[int, dict]:
+        """POST /pool/bench (serve/pool_bench.py's start)."""
+        from serve import pool_bench
+        return pool_bench.start(self, req)
+
+    def cancel_bench(self, req) -> tuple[int, dict]:
+        """POST /pool/bench/cancel (serve/pool_bench.py's cancel); the body is not read."""
+        from serve import pool_bench
+        return pool_bench.cancel(self)
 
     def manage_members(self, req) -> tuple[int, dict]:
         """POST /pool/members (serve/members.py's act)."""
