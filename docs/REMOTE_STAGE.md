@@ -1439,7 +1439,7 @@ started or stopped:
 |---|---|
 | A ring | A ring cannot be applied: the engine runs only a chain. |
 | The first PC is not this PC | Its first PC must be Main PC, which holds the first layers and the head. |
-| It serves already | This layout is already serving. |
+| It serves already (not while the last apply's `down` stands and the engine has not been loaded since: the files still name that layout, but it does not serve) | This layout is already serving. |
 | A member not approved | PC 3 is not approved yet: approve it or move it to standby. |
 | A member's agent does not answer `/info` | PC 3 does not answer: start its agent, then try again. |
 | Another release (the agent's `"engine"` against this PC's; two unknown ones count as the same) | PC 3 runs release A, this PC runs B: update it first. |
@@ -1506,13 +1506,18 @@ start`, `Main PC's engine did not start`, `its files could not be written`, `an 
 agent's or the engine's own words go only to the server's log. A new worker that does not stop on the way back is
 named in the log and at the end of the line ("A worker of the new layout may still run on PC 3."). When the way back
 fails too, nothing serves: the engine is ended (it may still have run on the new layout), the result is `down`,
-`apply.json` stays, and the server's log names the command that starts the old workers. The next request starts this
+`apply.json` stays, and the server's log names the command that starts the old workers, with the Python the server
+runs under and `stage_tune.py`'s full path, so it works from any folder; start the agent of every worker that does not
+answer first. The line says the same: "Pool B could not start, and the old layout did not come back either: REASON.
+Nothing serves now: start the agent of every worker that does not answer, then start the old workers with
+stage_tune.py apply (the server's log gives the whole command), then send a request." The next request starts this
 PC's engine again on its old arguments, as after any crash. When Main PC's start does not reach READY in 300 s and then
 cannot be ended either, on the apply or on the way back, that start still holds the engine, so it is not started
 again: the result is `down` with its own line, "Pool B could not start, and the old layout did not come back either:
-REASON. Nothing serves now, and the engine cannot start again until this server is restarted: start the old workers
-with stage_tune.py apply, the pool's cluster file and the run config's folder, then restart the server. Its files
-still hold the old layout, so it comes up on it." On the apply, REASON is that Main PC's engine did not stop.
+REASON. Nothing serves now, and the engine cannot start again until this server is restarted: start the agent of
+every worker that does not answer, then start the old workers with stage_tune.py apply (the server's log gives the whole
+command), then restart the server. Its files still hold the old layout, so it comes up on it." On the apply, REASON is
+that Main PC's engine did not stop.
 An error nobody expected ends the apply as `down` too, with the reason that an agent's answer could not be read.
 
 What is on disk:
@@ -1540,12 +1545,12 @@ its run config, it reads it against the files, and writes only files:
 - the run config is the old one but `nodes.json` holds the new layout (cut off between the two writes): the old
   `nodes.json` is written back from `apply.json`, and the log says so;
 - otherwise an apply was cut off: the log says so, that the old workers may be down, and the command that starts them
-  again, and names every PC whose worker of the new layout may still run. `GET /pool`'s `"apply"` reads `down` with
-  that line.
+  again (as above, with the server's own Python and the tool's full path), and names every PC whose worker of the new
+  layout may still run. `GET /pool`'s `"apply"` reads `down` with that line.
 
-The old run config and `nodes.json` are then whole on disk, so `python tools/stage_tune.py apply CLUSTER OUTDIR` starts
-the old workers and removes `apply.json` (and so does `stage_tune.py start`); the next request then starts this PC's
-engine. A worker of the new layout that still runs is stopped through its agent (`/stop` with its port).
+The old run config and `nodes.json` are then whole on disk, so `stage_tune.py apply CLUSTER OUTDIR` starts the old
+workers and removes `apply.json` (and so does `stage_tune.py start`); the next request then starts this PC's engine. A
+worker of the new layout that still runs is stopped through its agent (`/stop` with its port).
 
 ### Members (`POST /pool/members`)
 

@@ -432,6 +432,22 @@ class ApplyTest(Setup):
         self.assertNotIn((pool_check.MAIN, "restart", "192.0.2.12:7841"), self.after_checks())
         self.assertEqual((self.svc.applying, self.p.view()["apply"]["result"]), (None, "down"))
 
+    def test_after_down_the_old_pool_is_not_called_serving(self):
+        """The files still name the old layout after "down", so it was refused as serving; now it gets the real reason
+        until the engine is loaded again.  The log names the command with this Python and the tool's full path."""
+        self.agents.say[("PC 3", "/start")] = {"ok": False, "error": "no model"}
+        self.agents.say[("Server 2", "/start")] = {"ok": False, "error": "no model"}
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.applied("Pool C")[0], "down")
+        command = pool.restart_command(self.tmp / "cluster.json", self.tmp)
+        self.assertIn("start the agent of every worker that does not answer, then run: " + command, out.getvalue())
+        for part in (sys.executable, str(Path(pool_check.__file__).resolve().with_name("stage_tune.py")),
+                     f"apply {self.tmp / 'cluster.json'} {self.tmp}"):
+            self.assertIn(part, command)
+        self.assertEqual(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool A")), (pool_apply.OUTSIDE, None))
+        self.engine.up = True
+        self.assertEqual(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool A")), (pool_apply.SERVES, None))
+
     def test_down_goes_once_the_engine_is_loaded_again(self):
         """After "down" GET /pool says so while the engine is not loaded; once it is loaded again (the old workers
         started by hand and a request sent) the result is gone, also when the engine is unloaded later."""
@@ -662,9 +678,10 @@ class ApplyTest(Setup):
             got = self.applied("Pool C")
         self.assertEqual(got, ("down", "Pool C could not start, and the old layout did not come back either: Main PC's "
                                        "engine did not stop. Nothing serves now, and the engine cannot start again "
-                                       "until this server is restarted: start the old workers with stage_tune.py "
-                                       "apply, the pool's cluster file and the run config's folder, then restart the "
-                                       "server. Its files still hold the old layout, so it comes up on it."))
+                                       "until this server is restarted: start the agent of every worker that does not "
+                                       "answer, then start the old workers with stage_tune.py apply (the server's log "
+                                       "gives the whole command), then restart the server. Its files still hold the "
+                                       "old layout, so it comes up on it."))
         self.assertEqual([c[1] for c in self.after_checks() if c[0] == pool_check.MAIN],
                          ["unload", "restart", "unload"])
         self.assertTrue((self.tmp / "apply.json").exists())

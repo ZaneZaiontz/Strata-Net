@@ -35,8 +35,11 @@ import json
 import math
 import os
 import re
+import shlex
 import ssl
 import statistics
+import subprocess
+import sys
 import threading
 import time
 import types
@@ -92,7 +95,16 @@ NO_APPLY = {"running": False, "pool": None, "step": None, "pc": None, "done": 0,
             "line": None, "at": None}
 APPLY_FILE = "apply.json"
 CUT_OFF = ("An apply was cut off when the server stopped: the old layout's files are whole, but its workers may be "
-           "down. Start them again with stage_tune.py apply, the pool's cluster file and the run config's folder.")
+           "down. Start the agent of every worker that does not answer, then start the old workers with stage_tune.py "
+           "apply (the server's log gives the whole command).")
+
+
+def restart_command(cluster_file: Path, folder: Path) -> str:
+    """The command that starts the old workers again from any folder: the Python this server runs under and
+    stage_tune.py's full path, quoted for this system's shell."""
+    parts = [sys.executable, str(Path(pool_check.__file__).resolve().with_name("stage_tune.py")), "apply",
+             str(cluster_file), str(folder)]
+    return subprocess.list2cmdline(parts) if os.name == "nt" else shlex.join(parts)
 
 
 def cut_off(run_config: Path, cluster_file: Path) -> str | None:
@@ -134,8 +146,8 @@ def cut_off(run_config: Path, cluster_file: Path) -> str | None:
     pcs = [n["name"] for n in new.get("nodes") or [] if isinstance(n, dict) and isinstance(n.get("name"), str)]
     still = f" Workers of the new layout may still run on {', '.join(pcs)}." if pcs else ""
     print(f"[strata] pool: an apply was cut off ({record}): the old layout's files are whole, but its workers may be "
-          f"down; start them again with: python tools/stage_tune.py apply {cluster_file} {run_config.parent}."
-          f"{still}", flush=True)
+          "down; start the agent of every worker that does not answer, then start them again with: "
+          f"{restart_command(cluster_file, run_config.parent)}.{still}", flush=True)
     return CUT_OFF + still
 
 

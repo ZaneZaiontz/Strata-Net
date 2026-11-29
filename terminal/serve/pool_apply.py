@@ -46,12 +46,12 @@ DRAINED = "Nothing was changed: a request still ran after 5 minutes. Try again w
 NOT_RECORDED = "Nothing was changed: apply.json could not be written beside the run config."
 BACK = "{pool} could not start: {why}. The old layout serves again."
 DOWN = ("{pool} could not start, and the old layout did not come back either: {why}. Nothing serves now: start the "
-        "old workers with stage_tune.py apply, the pool's cluster file and the run config's folder, then send a "
-        "request.")
+        "agent of every worker that does not answer, then start the old workers with stage_tune.py apply (the "
+        "server's log gives the whole command), then send a request.")
 STUCK = ("{pool} could not start, and the old layout did not come back either: {why}. Nothing serves now, and the "
-         "engine cannot start again until this server is restarted: start the old workers with stage_tune.py apply, "
-         "the pool's cluster file and the run config's folder, then restart the server. Its files still hold the old "
-         "layout, so it comes up on it.")
+         "engine cannot start again until this server is restarted: start the agent of every worker that does not "
+         "answer, then start the old workers with stage_tune.py apply (the server's log gives the whole command), "
+         "then restart the server. Its files still hold the old layout, so it comes up on it.")
 WHY_UNLOAD = f"{pool_check.MAIN}'s engine did not stop"
 WHY_STOP = "{pc}'s worker did not stop"
 WHY_START = "{pc}'s worker did not start"
@@ -133,7 +133,8 @@ def member_node(g: dict, spec: dict) -> pool_check.Node:
 
 def refusal(p, g: dict, pool: dict) -> tuple[str | None, dict | None]:
     """Why the saved pool `pool` cannot be applied by the server of `p` (a Pool; `g` its gather()), checked in this
-    order, the first that holds: a ring; a first PC that is not this PC; already serving; a member that is not
+    order, the first that holds: a ring; a first PC that is not this PC; already serving (not while the last apply's
+    "down" stands, see shown: its files still name the old layout, which does not serve); a member that is not
     approved, does not answer /info or runs another release; the new run config and nodes.json entries
     (stage_tune.prepare from the run config as its file holds it) cannot be made; a member whose model is set in its
     own node.json, or that does not hold every byte of its new layers (stage_tune.check_held); a member's new port
@@ -153,7 +154,7 @@ def refusal(p, g: dict, pool: dict) -> tuple[str | None, dict | None]:
         return RING, None
     if pool["pcs"][:1] != [g["here"]]:
         return HEAD, None
-    if p.applied(pool, g):
+    if p.applied(pool, g) and shown(p)["result"] != "down":
         return SERVES, None
     for pid in members:
         if pid not in g["approved"]:
@@ -576,5 +577,6 @@ def back(p, plan: dict, started: list, old_spawn: tuple, why: str, workers: bool
             unrecord(plan["outdir"])
             return ended(p, "back", BACK.format(pool=name, why=why) + still)
         stuck = got == WHY_UNLOAD
-    log(f"to start the old workers: python tools/stage_tune.py apply {p.file} {plan['outdir']}")
+    log("to start the old workers, start the agent of every worker that does not answer, then run: "
+        f"{pools.restart_command(p.file, plan['outdir'])}")
     return ended(p, "down", (STUCK if stuck else DOWN).format(pool=name, why=why) + still)
