@@ -586,6 +586,13 @@ function protectText(keys, pcs, links, relayed) {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+/** Returns a pool's protection line for its approved PCs and the data links between them on path. */
+function poolProtect(p, pool, path) {
+  const links = p.links || [], {ok, pairs} = poolLinks(pool, p.pcs, path);
+  const relayed = pairs.some(([a, b]) => (linkBetween(links, a, b) || {}).kind === "relayed");
+  return protectText(p.protection || [], ok.length, pairs.length, relayed);
+}
+
 /** Returns what sits under a pool's switch: the map with the ring's preview note and the protection line, then the figures beside the pool's links in full. */
 function poolDrawHtml(p, pool, path) {
   const [map, links] = poolMapParts(p, pool, path);
@@ -600,8 +607,7 @@ function poolMapParts(p, pool, path) {
   const links = p.links || [];
   const {ok, pairs} = poolLinks(pool, p.pcs, path);
   const svg = poolMapSvg(pool, p.pcs, links, path, p.models || [], p.protection || []);
-  const relayed = pairs.some(([a, b]) => (linkBetween(links, a, b) || {}).kind === "relayed");
-  const protect = protectText(p.protection || [], ok.length, pairs.length, relayed);
+  const protect = poolProtect(p, pool, path);
   const name = (id) => esc(pcOf(p.pcs, id).name);
   const rows = pairs.map(([a, b]) => `<tr><td>${name(a)} to ${name(b)}</td><td>${linkLines(linkBetween(links, a, b)).join(" · ")}</td></tr>`);
   return [`<div class="pool-stack${ok.length > 5 ? " pool-wide" : ""}">${svg ?`<div class="pool-drawing">${svg}</div>` : ""}
