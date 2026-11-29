@@ -514,6 +514,14 @@ Each PC needs the certificates of the PCs it links with: here B holds A's and C'
 clients count too: a PC that ships or tunes needs its certificate on every node). Holding every PC's on every PC is
 also fine.
 
+A PC that joined with an invite holds only the main PC's certificate in its `peers/`; the other members' certificates
+that the server hands out go into its `link-test/`, which no engine reads. So before two joined PCs serve next to each
+other, copy each one's `cert.pem` into the other's `peers/` by hand. The Pools page's Apply and a comparison refuse a
+layout until they do, before anything stops. A PC in a member's `peers/` may also drive that member's worker as its main
+process, so the Pools page then no longer shows the line that members take orders only from this PC and themselves. A
+later removal does not take such a copy out, so it has to be deleted there by hand, and the page does not show that line
+while it is there.
+
 ## Images (`--vision`)
 
 Pictures work on a split as on one card ([DETAILS.md](DETAILS.md#images-vision)): the main PC's server config has its
@@ -1457,6 +1465,7 @@ started or stopped:
 | A member not approved | PC 3 is not approved yet: approve it or move it to standby. |
 | A member's agent does not answer `/info` | PC 3 does not answer: start its agent, then try again. |
 | Another release (the agent's `"engine"` against this PC's; two unknown ones count as the same) | PC 3 runs release A, this PC runs B: update it first. |
+| Two neighbouring members, neither of them this PC, of whom one does not hold the other in its `peers/` (the `"peers"` of its agent's `"trust"` in `/info`; an agent too old to report it is not checked), so their workers cannot link ([More than two PCs](#more-than-two-pcs-relay-workers)) | Server 2 and PC 3 are neighbours in this layout, but their workers cannot link: copy each one's cert.pem into the other's peers/ folder where it is missing, then try again. Nothing was changed. |
 | The new run config cannot be made (`stage_tune.py`'s own checks of the split, the members and their trust) | The new run config could not be made: the server's log says why. |
 | A member's model is set in its own `node.json` | PC 3's model is set in its node.json, so this server cannot see its files: name the model in the cluster file. |
 | A member's agent would refuse a flag its new worker gets (the agent's `/info` lists what it allows in `"extra_allow"`; an agent too old to list them is not checked, and refuses at the start as before) | PC 3's agent would refuse --bad-flag: add each to extra_allow in its node.json, or take it out of the cluster file. |

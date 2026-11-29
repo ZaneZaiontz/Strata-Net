@@ -29,7 +29,7 @@ import pool_check
 import pool_estimate
 import stage_node
 import stage_tune
-from serve.members import node as pinned_node
+from serve.members import node as pinned_node, report
 from serve import pool as pools
 
 WORDS = "The pool is changing its layout. Try again in a minute or two."
@@ -68,6 +68,8 @@ SERVES = "This layout is already serving."
 NOT_APPROVED = "{pc} is not approved yet: approve it or move it to standby."
 SILENT = "{pc} does not answer: start its agent, then try again."
 RELEASE = "{pc} runs release {theirs}, this PC runs {mine}: update it first."
+NEIGHBOURS = ("{a} and {b} are neighbours in this layout, but their workers cannot link: copy each one's cert.pem into "
+              "the other's peers/ folder where it is missing, then try again. Nothing was changed.")
 NOT_MADE = "The new run config could not be made: the server's log says why."
 OWN_MODEL = ("{pc}'s model is set in its node.json, so this server cannot see its files: name the model in the "
              "cluster file.")
@@ -139,8 +141,9 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False) -> tuple[str | None
     """Why the saved pool `pool` cannot be applied by the server of `p` (a Pool; `g` its gather()), checked in this
     order, the first that holds: a ring; a first PC that is not this PC; already serving (not while the last apply's
     "down" stands, see shown: its files still name the old layout, which does not serve; never with `serves_ok`, for a
-    caller that checks the layout it will put back later); a member that is not
-    approved, does not answer /info or runs another release; the new run config and nodes.json entries
+    caller that checks the layout it will put back later); a member that is not approved, does not answer /info or runs
+    another release; two neighbouring members of whom one does not hold the other in the peers/ its worker reads (its
+    /info's "trust"; an agent too old to report it is not checked); the new run config and nodes.json entries
     (stage_tune.prepare from the run config as its file holds it) cannot be made; a member whose model is set in its
     own node.json, whose agent would refuse a flag of its new worker (its /info's "extra_allow"; an agent too old to
     list them is not checked), or that does not hold every byte of its new layers (stage_tune.check_held); a member's
@@ -183,6 +186,14 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False) -> tuple[str | None
         if info.get("engine") != mine:
             return RELEASE.format(pc=names[pid], theirs=info.get("engine") or "unknown", mine=mine or "unknown"), None
         infos[pid] = info
+
+    def lacks(pid: str, other: str) -> bool:
+        trust = report(infos[pid])["trust"]
+        return trust is not None and other not in trust["peers"]
+
+    for a, b in zip(members, members[1:]):
+        if lacks(a, b) or lacks(b, a):
+            return NEIGHBOURS.format(a=names[a], b=names[b]), None
     if p.run_config is None:
         log("this server was started without a run config")
         return NOT_MADE, None

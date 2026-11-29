@@ -39,12 +39,13 @@ ARGS = ["--native", "m.gguf", "--pack", "pk", "--expert-profile", "p.bin", "--pr
 
 
 class Agents:
-    """Stand-in node agents by PC name: /info with the release and the ports, /fetch with no job, /start and /stop
-    changing the ports, or what `say` holds for (PC, path).  Every call goes into `calls` as (PC, path, body), but one
-    of a node pinned to no certificate, which fails before any connection as members.node's does."""
+    """Stand-in node agents by PC name: /info with the release, the ports and the trust report `trust` holds for the
+    PC (none without one), /fetch with no job, /start and /stop changing the ports, or what `say` holds for (PC, path).
+    Every call goes into `calls` as (PC, path, body), but one of a node pinned to no certificate, which fails before
+    any connection as members.node's does."""
 
     def __init__(self, calls: list):
-        self.calls, self.say, self.timeouts = calls, {}, []
+        self.calls, self.say, self.timeouts, self.trust = calls, {}, [], {}
         self.ports = {"Server 2": {"7841": {"running": True, "supervised": True, "begin": 30, "end": None}},
                       "PC 3": {}}
 
@@ -61,7 +62,8 @@ class Agents:
             return said
         ports = self.ports.setdefault(node.name, {})
         if path == "/info":
-            return {"ok": True, "engine": sn.release(), "ports": copy.deepcopy(ports)}
+            trust = {"trust": self.trust[node.name]} if node.name in self.trust else {}
+            return {"ok": True, "engine": sn.release(), "ports": copy.deepcopy(ports), **trust}
         if path == "/start":
             ports[str(body["port"])] = {"running": True, "supervised": True, "begin": body["begin"],
                                         "end": body.get("end")}
@@ -294,6 +296,49 @@ class RefusalTest(Setup):
         self.assertEqual(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool C")),
                          (pool_apply.SILENT.format(pc="Server 2"), None))
         self.assertNotIn("Server 2", [who for who, _, _ in self.calls])
+
+
+class NeighbourTest(Setup):
+    """Pool D, a chain of Main PC, Server 2 and PC 3: its two workers link with each other, so each must hold the
+    other in its peers/ as its agent's trust report says."""
+
+    def setUp(self):
+        super().setUp()
+        self.pools.append({"name": "Pool D", "model": "m", "pcs": [HERE, S2, S3], "cuts": [24, 36], "path": "chain"})
+        self.save_pools()
+        self.links.append({**self.links[1], "a": S2, "b": S3})
+        (self.tmp / "check.json").write_text(json.dumps({"v": 1, "pcs": self.facts, "links": self.links}))
+
+    def held(self, s2: list, s3: list) -> None:
+        for name, peers in (("Server 2", s2), ("PC 3", s3)):
+            self.agents.trust[name] = {"peers": peers, "link_test": [], "drivers": None}
+
+    def test_workers_that_do_not_hold_each_other_are_refused_before_anything_stops(self):
+        line = ("Server 2 and PC 3 are neighbours in this layout, but their workers cannot link: copy each one's "
+                "cert.pem into the other's peers/ folder where it is missing, then try again. Nothing was changed.")
+        for s2, s3 in (([HERE], [HERE]), ([HERE, S3], [HERE]), ([HERE], [HERE, S2])):
+            with self.subTest(s2=s2, s3=s3):
+                self.setUp()
+                self.held(s2, s3)
+                before = self.files()
+                self.assertEqual(pool_apply.apply(self.p, "Pool D", [HERE, S2, S3], [24, 36]), ("unchanged", line))
+                self.assertEqual({c[1] for c in self.calls}, {"/info"})
+                self.assertEqual(self.files(), before)
+                self.doCleanups()
+
+    def test_workers_that_hold_each_other_pass(self):
+        self.held([HERE, S3], [HERE, S2])
+        line, plan = pool_apply.refusal(self.p, self.p.gather(), self.named("Pool D"))
+        self.assertEqual((line, [(r["name"], r["begin"]) for r in plan["reqs"]]),
+                         (None, [("Server 2", 24), ("PC 3", 36)]))
+
+    def test_an_agent_without_a_trust_report_is_not_checked(self):
+        self.assertIsNone(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool D"))[0])
+
+    def test_a_pool_of_two_is_not_checked(self):
+        self.held([HERE], [HERE])
+        for name in ("Pool B", "Pool C"):
+            self.assertIsNone(pool_apply.refusal(self.p, self.p.gather(), self.named(name))[0])
 
 
 def start(name: str, port: int = 7841, begin: int = 30) -> tuple:
