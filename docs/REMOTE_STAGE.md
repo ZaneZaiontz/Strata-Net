@@ -1487,7 +1487,9 @@ Then the apply, in this order:
 4. **Starting Main PC**: the engine starts again on its own arguments with only `--layer-split`, `--split-device`,
    `--remote-stage` and `STRATA_REMOTE_ROWS` changed, with one try. Its READY is waited for at most 300 s, whatever
    `engine_ready_s` says; then the server does what follows any load (a saved conversation comes back, the VRAM
-   reserve a client asked for is applied again). No `--plan-sizes` run happens: the saved facts are kept.
+   reserve a client asked for is applied again). No `--plan-sizes` run happens: the saved facts are kept. From this
+   start on, `GET /pool`'s `"serving"` already holds the new cuts (the engine's own split wins), while `"apply"` still
+   runs, so the page reads the pool as not serving until the apply ends.
 5. **Done**: `nodes.json` is written, then the run config (every Settings edit and the saved facts kept), then
    `apply.json` is deleted, and `GET /pool` reads the new layout as serving. When only that delete fails, the result is
    still `applied` and the log says so.

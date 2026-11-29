@@ -583,6 +583,15 @@ class PoolTab(unittest.TestCase):
             await loadPoolState(); body = {json.dumps(json.dumps(after))}; poolAskedAt = 0; await loadPoolState();""")
         self.assertIn("Not serving now: see the line above", els["pool-maps"]["innerHTML"])
 
+    def test_the_new_cut_does_not_read_as_serving_while_main_starts(self):
+        """GET /pool's serving holds the new cut once Main PC starts on it; the apply still runs, so it reads as not
+        serving."""
+        p = apply_state()
+        p["serving"]["cuts"] = [32]
+        p["apply"] = {**NO_APPLY, "running": True, "pool": "Pool C", "step": "main", "done": 3, "steps": 4, "step_s": 9}
+        cards = self.render_state(p)["pool-maps"]["innerHTML"]
+        self.assertEqual(re.search(r'card-title">([^<]+)<', cards).group(1), "Not serving now")
+
     def test_the_overview_says_what_the_agents_say_of_the_workers(self):
         """A worker known gone: the card no longer reads "Serving now" (a saved pool is marked "Not serving now") and
         shows the server's line, escaped; an agent that does not answer: "Serving now" stays, with the server's
