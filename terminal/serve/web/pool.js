@@ -941,28 +941,52 @@ function untestedText(x, names) {
 function whatIfHtml(estimates, body, names, model) {
   const [layout] = estimates, ids = body.rows[0].pcs;
   const name = (id) => esc(Object.hasOwn(names, id) ? names[id] : "Unknown PC");
-  const ranges = layerRanges({model: model.name, cuts: body.rows[0].cuts || []}, [model], ids);
-  const head = ids.map((id, i) => `${name(id)}${ranges[i] ? ` layers ${ranges[i][0]}–${ranges[i][1]}` : ""}`).join(", ");
-  const figure = (est, key, unit, d) => (Array.isArray(est[key]) ? `${rangeText(est[key], d)} ${unit}` : "–");
-  const badge = (est, key) => (Array.isArray(est[key]) ? badgeHtml("e") : "");
+  const head = layersText(ids, body.rows[0].cuts || [], model, names);
   const figures = layout.ok ? `<div class="pool-outs">${POOL_FIGURES.map(([key, label, unit, d]) => `<div class="pool-out">
-      <span class="muted small">${label}</span><span class="pool-big">${figure(layout, key, unit, d)}</span>${badge(layout, key)}</div>`).join("")}</div>`
+      <span class="muted small">${label}</span><span class="pool-big">${figureText(layout, key, unit, d)}</span>${figureBadge(layout, key)}</div>`).join("")}</div>`
     : `<p class="pool-cell-main">${whyText(layout.why, names)}</p>`;
-  const untested = (layout.untested || []).map((x) => untestedText(x, names));
   const work = layout.working || [];
   const total = work.reduce((sum, x) => sum + (Number(x.ms) || 0), 0);
   const steps = work.map((x) => `<tr><td>${lookup(WHAT_PARTS, x.part) || esc(x.part)}</td><td>${x.pc == null ? "–" : name(x.pc)}</td>
     <td class="num">${x.ms == null ? "–" : `${fmt(x.ms, 1)} ${badgeHtml("e")}`}</td><td>${x.like ? `Assumed, same GPU as ${name(x.like)}` : x.source === "measured" ? "Measured" : "Assumed"}</td></tr>`);
-  const speeds = (est) => (est.ok ? ["prose_tok_s", "code_tok_s"].map((k) => `<td class="num">${figure(est, k, "tok/s", 1)} ${badge(est, k)}</td>`).join("")
-    : `<td colspan="2">${whyText(est.why, names)}</td>`);
-  const lines = [...ids.map((id, i) => [`${name(id)} alone`, estimates[i + 1]]), ["Pooled", layout]];
   return `<div class="st-card wk-card"><div class="req-head"><span class="card-title">Estimate</span><span class="muted small">${head}</span></div>
-      ${figures}${assumedHtml(layout)}
-      ${untested.length ? `<p class="muted small wk-note">Not tested yet: ${untested.join(" · ")}.</p>` : ""}</div>
+      ${figures}${assumedHtml(layout)}${untestedHtml(layout, names)}</div>
     ${steps.length ? `<div class="st-card wk-card"><span class="card-title">The working: one prose token</span>
       <div class="table-wrap"><table class="st-table pool-work"><thead><tr><th>Part</th><th>PC</th><th class="num">ms</th><th>From</th></tr></thead>
         <tbody>${steps.join("")}<tr><td><b>Total</b></td><td></td><td class="num"><b>${fmt(total, 1)}</b> ${badgeHtml("e")}</td><td></td></tr></tbody></table></div></div>` : ""}
-    ${ids.length > 1 ? `<div class="st-card wk-card"><span class="card-title">Alone and pooled</span>
+    ${aloneHtml(ids, estimates.slice(1), layout, names)}`;
+}
+
+/** Returns one figure of an estimate as its value and unit (a range when it has one), or "–" when it has none. */
+function figureText(est, key, unit, d) {
+  return Array.isArray(est[key]) ? `${rangeText(est[key], d)} ${unit}` : "–";
+}
+
+/** Returns the Estimated badge of one figure of an estimate, or nothing when it has none. */
+function figureBadge(est, key) {
+  return Array.isArray(est[key]) ? badgeHtml("e") : "";
+}
+
+/** Returns a layout's PCs with their layers, such as "Server 1 layers 0–29, Server 2 layers 30–47". */
+function layersText(ids, cuts, model, names) {
+  const ranges = layerRanges({model: model.name, cuts}, [model], ids);
+  return ids.map((id, i) => `${esc(Object.hasOwn(names, id) ? names[id] : "Unknown PC")}${ranges[i] ? ` layers ${ranges[i][0]}–${ranges[i][1]}` : ""}`).join(", ");
+}
+
+/** Returns the line of what an estimate rests on that was not tested yet, or nothing. */
+function untestedHtml(est, names) {
+  const untested = (est.untested || []).map((x) => untestedText(x, names));
+  return untested.length ? `<p class="muted small wk-note">Not tested yet: ${untested.join(" · ")}.</p>` : "";
+}
+
+/** Returns the card of each PC of ids alone (the estimates alone, in that order) beside the pooled estimate, or nothing for one PC. */
+function aloneHtml(ids, alone, pooled, names) {
+  if (ids.length < 2) return "";
+  const name = (id) => esc(Object.hasOwn(names, id) ? names[id] : "Unknown PC");
+  const speeds = (est) => (est.ok ? ["prose_tok_s", "code_tok_s"].map((k) => `<td class="num">${figureText(est, k, "tok/s", 1)} ${figureBadge(est, k)}</td>`).join("")
+    : `<td colspan="2">${whyText(est.why, names)}</td>`);
+  const lines = [...ids.map((id, i) => [`${name(id)} alone`, alone[i]]), ["Pooled", pooled]];
+  return `<div class="st-card wk-card"><span class="card-title">Alone and pooled</span>
       <div class="table-wrap"><table class="st-table pool-alone"><thead><tr><th></th><th class="num">Prose</th><th class="num">Code</th></tr></thead>
-        <tbody>${lines.map(([label, est]) => `<tr><td>${label}</td>${speeds(est)}</tr>`).join("")}</tbody></table></div></div>` : ""}`;
+        <tbody>${lines.map(([label, est]) => `<tr><td>${label}</td>${speeds(est)}</tr>`).join("")}</tbody></table></div></div>`;
 }
