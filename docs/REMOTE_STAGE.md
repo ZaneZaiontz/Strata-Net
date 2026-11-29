@@ -1279,9 +1279,10 @@ went through the file cache never shows as measured. Each pool of the serving mo
 from `"pool_facts"` and from what the PCs measured while they served, made again only when what it rests on changes;
 pools with the same PCs and cuts share one, so a renamed pool keeps its estimate. A draft's estimate is the one
 `POST /pool/estimate` answers for a row of its approved PCs, cuts and path (keep included), so the page's live
-estimate and the draft's are the same numbers. It is made only while no request is served: until then a draft keeps
-the estimate it had, or has none, and a served request never waits on it. A pool without an approved PC has none. Its
-planner facts give each pair of the pool's PCs with a measured link its own speeds and delay, so a slow hop between
+estimate and the draft's are the same numbers; the Layout page asks for its own again whenever the server's estimates
+change, since both move with every new measured prompt. It is made only while no request is served: until then a draft
+keeps the estimate it had, or has none, and a served request never waits on it. A pool without an approved PC has none.
+Its planner facts give each pair of the pool's PCs with a measured link its own speeds and delay, so a slow hop between
 two LAN pairs is priced at its own speed. No run of three or more PCs was measured, so such a pool's estimate lists
 "three or more PCs" in its `"untested"`. The protection the page shows is only what this build does: TLS 1.3 with
 pinned certificates on every link, a relayed link that carries only encrypted data, the API key when the server has one,

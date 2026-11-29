@@ -1082,6 +1082,17 @@ class PoolTab(unittest.TestCase):
         self.assertIn("The server could not work out an estimate (status 500).", els["older"]["innerHTML"])
         self.assertTrue(els["older"]["best"])
 
+    def test_the_layout_asks_again_when_the_servers_estimates_change(self):
+        """On a real run on two PCs the Layout's 30K figure (17.0 s) was asked between two long prompts at another cut
+        and kept, while the server's estimate of the same draft moved on to 17.31 s.  An answer with the same
+        estimates asks nothing; one whose estimates changed asks the Layout's estimate again."""
+        p = pool_state()
+        changed = pool_state()
+        changed["pools"][0]["estimate"] = estimate(prompt_30k_s=[17.31, 17.31])
+        els = self.layout(f"""const n = [poolLayout.n]; renderPoolState({json.dumps(p)}); n.push(poolLayout.n);
+            renderPoolState({json.dumps(changed)}); n.push(poolLayout.n, poolLayout.est.waiting); els.n = {{innerHTML: n}};""", p)
+        self.assertEqual(els["n"]["innerHTML"], [1, 1, 2, True])
+
     def test_a_failed_first_call_says_why_and_waits_no_longer(self):
         """The first call fails: its line shows and "Working out the estimate…" goes."""
         els = self.layout("globalThis.fetch = async () => ({ok: false, status: 500, json: async () => ({})}); await askLayoutEstimate(poolLayout);")

@@ -227,10 +227,13 @@ function focusedPoolButton() {
  * Draws the pages of the Pools tab from one GET pool answer, or only the Overview and a note when there is none. All
  * the HTML is built before anything on the page changes, so an answer that cannot be drawn leaves the last draw as it was.
  * A focused button of the PCs page hands its focus to its new copy. The Overview's counts line says how many PCs wait
- * for approval, with a link to the Members page.
+ * for approval, with a link to the Members page. While the Layout is shown, an answer whose estimates changed (the
+ * server worked them out again from new measurements) makes it ask for its own estimate again, so its figures and the
+ * server's come from the same measurements.
  */
 function renderPoolState(p) {
   const focused = focusedPoolButton();
+  const fresh = Boolean(p && poolLayout && poolShown === "layout") && estimatesOf(p) !== estimatesOf(poolState);
   const models = (p && p.models) || [];
   const cards = p ? overviewPools(p) : [];
   const maps = p ? cards.map((pool, i) => poolCardHtml(p, pool, i)).join("") + standbyHtml(p) : "";
@@ -266,6 +269,12 @@ function renderPoolState(p) {
   };
   drawMembers();
   drawSecurity(p);
+  if (fresh) askLayoutSoon();
+}
+
+/** Returns GET pool's estimates as one text, to tell when the server worked one out again from new measurements. */
+function estimatesOf(p) {
+  return JSON.stringify(p ? [p.serving && p.serving.estimate, ...(p.pools || []).map((x) => x.estimate)] : null);
 }
 
 /** Returns a button that asks POST pool/check for the test body, followed by the place for its short answer. */
