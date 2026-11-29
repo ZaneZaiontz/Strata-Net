@@ -1335,8 +1335,8 @@ class TrustListsTest(unittest.TestCase):
 
     def serve(self) -> None:
         cfg = {"_tls": self.node, "bind": "127.0.0.1", "data_dir": self.tmp.name, "drop_cache": False,
-               "_stamp": sn.trust_stamp(self.node),
-               "_server_ctx": sn.tls_context(self.node, True), "_client_ctx": sn.tls_context(self.node, False)}
+               "_stamp": sn.trust_stamp(self.node)}
+        cfg["_server_ctx"], cfg["_client_ctx"] = sn.agent_contexts(self.node)
         srv = sn.TlsServer(("127.0.0.1", 0), sn.make_handler(cfg, sn.Workers(cfg), sn.Store(cfg)),
                            cfg["_server_ctx"], cfg)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -1357,6 +1357,10 @@ class TrustListsTest(unittest.TestCase):
     def oversee(self, who: Path) -> None:
         (self.node / "overseers").mkdir(exist_ok=True)
         shutil.copyfile(who / "cert.pem", self.node / "overseers" / f"{who.name}.pem")
+
+    def link(self, who: Path) -> None:
+        (self.node / sn.LINK_DIR).mkdir(exist_ok=True)
+        shutil.copyfile(who / "cert.pem", self.node / sn.LINK_DIR / f"{who.name}.pem")
 
     def test_without_overseers_every_peer_drives(self):
         self.serve()
@@ -1424,6 +1428,30 @@ class TrustListsTest(unittest.TestCase):
         (self.node / "peers" / "neighbour.pem").unlink()
         self.assertEqual(put("b.bin"), 403)
         self.assertFalse((Path(self.tmp.name) / "b.bin").exists())
+
+    def test_a_link_test_certificate_runs_link_tests_alone(self):
+        self.serve()
+        with self.assertRaises((ssl.SSLError, urllib.error.URLError, ConnectionError)):
+            self.call(self.stranger, "/ping")
+        self.link(self.stranger)
+        self.link(self.neighbour)
+        for overseers in (False, True):
+            if overseers:
+                self.oversee(self.boss)
+                self.link(self.boss)
+            for path, body in (("/ping", None), ("/source?mib=1", None), ("/sink", b"x" * 1000)):
+                self.assertEqual(self.call(self.stranger, path, body), 200, (path, overseers))
+            for path in ("/info", "/log", "/ranges?path=a", "/sha256?path=a", "/fetch"):
+                self.assertEqual(self.call(self.stranger, path), 403, (path, overseers))
+            for path in ("/send", "/start", "/stop", "/put?path=a&offset=0&total=1", "/trust", "/service", "/fetch",
+                         "/drive"):
+                self.assertEqual(self.call(self.stranger, path, b"{}"), 403, (path, overseers))
+            self.assertEqual(self.call(self.neighbour, "/info"), 403 if overseers else 200)
+            self.assertEqual(self.call(self.boss, "/info"), 200)
+        stranger = min(sn.fingerprints((self.stranger / "cert.pem").read_text()))
+        for ctx in (sn.tls_context(self.node, True), sn.tls_context(self.node, False)):
+            self.assertNotIn(stranger, ctx.pinned)
+        self.assertNotIn(stranger, sn.fingerprints(sn.accepted_certs(self.node, ("peers", "overseers"))))
 
 
 class GgufItemsTest(unittest.TestCase):

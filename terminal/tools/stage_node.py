@@ -39,9 +39,10 @@ node.json (paths are this PC's):
 Who may drive it: the agent speaks HTTPS, TLS 1.3 only, and takes a connection only from a PC whose certificate is
 this PC's own or one in tls_dir/peers/ or tls_dir/overseers/ (docs/REMOTE_STAGE.md, "Security").  Without an
 overseers/ folder every such PC drives it, as before; with one, only this PC and those in overseers/ do, and a PC
-only in peers/ (a stage link neighbour) gets the link tests (LINK_TEST_PATHS) and 403 elsewhere.  The folders are
-read again when they change, without a restart.  The tuner and the shipper show their PC's certificate, and check
-the agent's in turn.  A PC that drives it can start and stop this PC's workers with the engine and model files
+only in peers/ (a stage link neighbour) gets the link tests (LINK_TEST_PATHS) and 403 elsewhere.  A PC only in
+tls_dir/link-test/ gets the link tests alone, also without an overseers/ folder; no engine reads that folder.  The
+folders are read again when they change, without a restart.  The tuner and the shipper show their PC's certificate,
+and check the agent's in turn.  A PC that drives it can start and stop this PC's workers with the engine and model files
 node.json names, and the flags in EXTRA_ALLOWED (or "extra_allow"); with "data_dir", write files under it; with
 "allow_put_bin", also the engine there (that is running code of their choice - for a node you ship the engine to).
 
@@ -150,6 +151,7 @@ RESTART_STABLE_S = 600.0   # ... back to RESTART_FIRST_S after a run at least th
 
 HANDSHAKE_TIMEOUT_S = 10  # a peer's TLS handshake, as a worker allows its main process
 LINK_TEST_PATHS = {"/ping", "/sink", "/source"}
+LINK_DIR = "link-test"
 MAX_LINK_MIB = 64
 MAX_PINGS = 100
 MAX_BURSTS = 16
@@ -187,12 +189,15 @@ class PinnedSocket(ssl.SSLSocket):
             # Two arguments: with one, str() of an SSLError is its args tuple.
             raise ssl.SSLError(ssl.SSL_ERROR_SSL,
                                f"{peer_name(self) or 'a peer without a certificate'} is not this PC's nor in its "
-                               "peers/ or overseers/ folder (an accepted certificate signed it, but it is not one of "
-                               "them)")
+                               "peers/, overseers/ or link-test/ folder (an accepted certificate signed it, but it is "
+                               "not one of them)")
 
 
 class PinnedContext(ssl.SSLContext):
+    """A context of PinnedSockets.  `link_only`: the accepted fingerprints that may run the link tests and nothing
+    more (agent_contexts sets them)."""
     sslsocket_class = PinnedSocket
+    link_only = frozenset()
 
 
 def accepted_certs(d: Path, folders=("peers",)) -> str:
@@ -224,7 +229,8 @@ def trust_stamp(d: Path):
     """The name, size and change time of every file accepted_certs reads, and whether overseers/ is there, to see
     that the key folder changed; None when it cannot be read whole."""
     try:
-        files = [d / "cert.pem"] + [p for f in ("peers", "overseers") if (d / f).is_dir() for p in (d / f).iterdir()]
+        files = [d / "cert.pem"] + [p for f in ("peers", "overseers", LINK_DIR) if (d / f).is_dir()
+                                    for p in (d / f).iterdir()]
         return sorted((str(p), p.stat().st_size, p.stat().st_mtime_ns) for p in files) + [(d / "overseers").is_dir()]
     except OSError:
         return None
@@ -232,7 +238,7 @@ def trust_stamp(d: Path):
 
 def trust_note(ctx: ssl.SSLContext) -> str:
     """How many certificates a context accepts, and how many of them drive the agent."""
-    who = "all of them" if ctx.drivers is None else str(len(ctx.drivers))
+    who = len(ctx.pinned) - len(ctx.link_only) if ctx.drivers is None else len(ctx.drivers)
     return f"{len(ctx.pinned)} certificate(s) accepted, {who} may drive this agent"
 
 
@@ -248,7 +254,7 @@ def reload_tls(cfg: dict) -> ssl.SSLContext:
         if stamp != cfg.get("_stamp"):
             cfg["_stamp"] = stamp
             try:
-                cfg["_server_ctx"], cfg["_client_ctx"] = tls_context(d, True), tls_context(d, False)
+                cfg["_server_ctx"], cfg["_client_ctx"] = agent_contexts(d)
                 sys.stderr.write(f"stage_node: the key folder changed: {trust_note(cfg['_server_ctx'])}\n")
             except (OSError, ssl.SSLError, ValueError) as e:
                 who = "only this PC is"
@@ -289,6 +295,15 @@ def tls_context(d: Path, server: bool, folders=None) -> ssl.SSLContext:
     if server:
         ctx.num_tickets = 0   # no resumption: every connection shows its certificate
     return ctx
+
+
+def agent_contexts(d: Path) -> tuple[ssl.SSLContext, ssl.SSLContext]:
+    """The agent's server and client contexts: tls_context's, and on the server side also the certificates in
+    LINK_DIR/, those that are only there in `link_only` (the link tests and nothing more, also without overseers/).
+    No engine and no other tool reads LINK_DIR/."""
+    server = tls_context(d, True, ("peers", "overseers", LINK_DIR))
+    server.link_only = server.pinned - fingerprints(accepted_certs(d, ("peers", "overseers")))
+    return server, tls_context(d, False)
 
 
 def tls_dir(given: str | None, who: str) -> Path:
@@ -652,7 +667,8 @@ def load_config(path: str) -> dict:
     d = tls_dir(cfg.get("tls_dir"), "stage_node")
     try:
         cfg["_stamp"] = trust_stamp(d)
-        cfg["_tls"], cfg["_server_ctx"], cfg["_client_ctx"] = d, tls_context(d, True), tls_context(d, False)
+        cfg["_tls"] = d
+        cfg["_server_ctx"], cfg["_client_ctx"] = agent_contexts(d)
     except (OSError, ssl.SSLError, ValueError) as e:
         sys.exit(f"stage_node: the key folder {d}: {e}")
     return cfg
@@ -1680,13 +1696,16 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
 
         def authorized(self, path: str) -> bool:
             """A peer the key folder accepts now (not only when it connected) that may drive this agent, or any
-            accepted one for a link test."""
+            accepted one for a link test.  A peer only in LINK_DIR/ runs the link tests alone."""
             ctx = reload_tls(cfg)
             accepted = bool(self.peer) and self.peer_fp in ctx.pinned
-            if accepted and (ctx.drivers is None or self.peer_fp in ctx.drivers or path in LINK_TEST_PATHS):
+            link_only = self.peer_fp in ctx.link_only
+            drives = not link_only and (ctx.drivers is None or self.peer_fp in ctx.drivers)
+            if accepted and (drives or path in LINK_TEST_PATHS):
                 return True
             self.reply(403, {"ok": False, "error": "no TLS peer certificate" if not self.peer else
                              f"{self.peer} is not accepted here any more" if not accepted else
+                             f"{self.peer} is only in this PC's {LINK_DIR}/: link tests only" if link_only else
                              f"{self.peer} is not in this PC's overseers/: link tests only"})
             return False
 
