@@ -328,6 +328,24 @@ class BenchTest(Route):
                                  ([], before, None, doing))
                 self.doCleanups()
 
+    def test_the_line_keeps_the_names_and_the_row_the_ids(self):
+        """A PC named like a word of a line: GET /pool's line reads as said, the kept row holds the PC's id only where
+        the name stands alone, and the history gives the names back."""
+        cluster = json.loads((self.tmp / "cluster.json").read_text())
+        cluster["nodes"][0]["name"] = "Request"
+        (self.tmp / "cluster.json").write_text(json.dumps(cluster))
+        self.requests.fail = {3}
+        self.assertEqual(self.call("/pool/bench", {}), (202, {"ok": True}))
+        line = "Request 3 of 12 failed: the server's log says why."
+        self.assertEqual(self.wait()["line"], line)
+        self.assertEqual(self.rows()[0]["line"], line.replace("Request", S2))
+        g = self.p.gather()
+        g["pcs"][1] = (S2, "run", *g["pcs"][1][2:])
+        said = "Wide could not start: run's worker did not start. A worker still runs on run."
+        kept = pool_bench.unnamed(g, said)
+        self.assertEqual(kept, f"Wide could not start: {S2}'s worker did not start. A worker still runs on {S2}.")
+        self.assertEqual(pool_bench.named(g, kept), said)
+
     def test_a_client_meanwhile_and_a_cancel_in_a_request(self):
         self.requests.hang = {3}
         self.assertEqual(self.call("/pool/bench", {}), (202, {"ok": True}))
@@ -400,9 +418,14 @@ class CompareTest(Route):
                                if plan["pool"]["name"] == "Wide" else real(p, plan)):
             got = self.compared([WIDE, OTHER])
         back = "Other could not start: PC 3's worker did not start. The old layout serves again."
-        self.assertEqual(self.ends(), [("Wide", "refused", fetching), ("Other", "did not start", back),
-                                       ("Pool A", "ok", None)])
+        self.assertEqual(self.ends(), [("Wide", "refused", fetching.replace("Server 2", S2)),
+                                       ("Other", "did not start", back.replace("PC 3", S3)), ("Pool A", "ok", None)])
         self.assertEqual((got["result"], self.applies()), ("ok", [("192.0.2.12:7841", "30")]))
+        kept = (self.tmp / pool_bench.ROWS_FILE).read_text()
+        self.assertEqual([x for x in ("Server 2", "PC 3", pool.pool_check.MAIN) if x in kept], [])
+        rows = self.call("/pool/history")[1]["rows"]
+        self.assertEqual({r["pool"]: r["line"] for r in rows if r["type"] == "bench"},
+                         {"Wide": fetching, "Other": back, "Pool A": None})
 
     def test_down_stops_at_once(self):
         self.agents.say[("PC 3", "/start")] = {"ok": False, "error": "no model"}
@@ -439,6 +462,9 @@ class CompareTest(Route):
                                                                                     "Other serves now."))
                 self.assertEqual(self.ends()[0][:2], ("Other", "ok"))
                 self.assertEqual(self.ends()[1][:2], ("Pool A", "refused" if refuse else "did not start"))
+                if how == "back":
+                    self.assertEqual(self.ends()[1][2], f"Pool A could not start: {S2}'s worker did not start. The old "
+                                                        "layout serves again.")
                 self.assertEqual((self.svc.applying, self.p.doing, (self.tmp / "bench.json").exists()),
                                  (None, None, True))
                 self.doCleanups()
@@ -645,7 +671,9 @@ class ShareTest(Route):
         now = int(time.time())
         (self.tmp / pool_bench.ROWS_FILE).write_text("".join(json.dumps(r) + "\n" for r in (
             bench_row(at=now - 9 * 86400, engine=pool.stage_node.release()), "not a row",
-            bench_row(at=now - 60, engine=pool.stage_node.release()), bench_row(at=now - 30))))
+            bench_row(at=now - 60, engine=pool.stage_node.release()),
+            bench_row(at=now - 30, line=f"Wide could not start: {S2}'s worker did not start. A worker of the new "
+                                        f"layout may still run on {'ab' * 8}."))))
         line = {"v": 1, "at": now - 100, "key": self.p.key(HERE, "main"), "layers": 30,
                 "layout": {"pcs": [HERE, S2], "cuts": [30]},
                 "sums": {"windows": 300, "counts": {"prose": {"n": 400, "w": 300, "o": 200, "ms": 6000.0}},
@@ -658,6 +686,8 @@ class ShareTest(Route):
         self.assertEqual(got, [("link", self.links[0]["at"], None), ("link", self.links[1]["at"], None),
                                ("bench", now - 30, True), ("bench", now - 60, False), ("served", now - 100, None),
                                ("bench", now - 9 * 86400, True)])
+        self.assertEqual(body["rows"][2]["line"], "Wide could not start: Server 2's worker did not start. A worker of "
+                                                  "the new layout may still run on a removed PC.")
         served = body["rows"][4]
         self.assertEqual(served, {"type": "served", "at": now - 100, "model": "m", "layout": line["layout"],
                                   "measured": {"prose_tok_s": 66.67, "code_tok_s": None, "first_token_s": 0.5,

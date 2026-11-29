@@ -211,10 +211,26 @@ def long_ok(p, found: list[dict], here: str) -> bool:
         and p.svc.reported_ctx() >= pool_estimate.REQUESTS["30k"] + LONG_ROOM
 
 
+def unnamed(g: dict, line: str | None) -> str | None:
+    """`line` with every PC's name (in `g`, Pool.gather's) replaced by its id where it stands whole (no letter or digit
+    on either side), the longest name first."""
+    ids = {name: pid for pid, name, _, _ in g["pcs"]}
+    pattern = "|".join(re.escape(name) for name in sorted(ids, key=len, reverse=True))
+    return re.sub(rf"(?<!\w)(?:{pattern})(?!\w)", lambda m: ids[m.group()], line) if line else line
+
+
+def named(g: dict, line: str | None) -> str | None:
+    """`line` with every PC's id replaced by its name in `g` now, REMOVED for an id it no longer holds."""
+    names = {pid: name for pid, name, _, _ in g["pcs"]}
+    return re.sub(r"(?<!\w)[0-9a-f]{16}(?!\w)", lambda m: names.get(m.group(), REMOVED), line) \
+        if isinstance(line, str) else line
+
+
 def made(p, g: dict, name: str, layout: dict, est: dict | None, own: bool, run_at: int, part: dict,
          found: list[dict]) -> dict:
     """One row of ROWS_FILE: the layout `name` benchmarked (or not: `part` then holds no figures), with the estimate
-    `est` taken before the run, whether it rested on that layout's own lines, and `found` (links)."""
+    `est` taken before the run, whether it rested on that layout's own lines, and `found` (links).  A PC that its line
+    names is kept by its id (unnamed)."""
     three = len(layout["pcs"]) > 2
     measured = part.get("measured") or dict.fromkeys(FIGURES)
     return {"v": 1, "at": int(time.time()), "run": run_at, "pool": name,
@@ -223,7 +239,8 @@ def made(p, g: dict, name: str, layout: dict, est: dict | None, own: bool, run_a
             "layout": {"pcs": layout["pcs"], "cuts": layout["cuts"]}, "links": found, "estimate": est,
             "own_lines": own, "measured": measured, "diff": dict.fromkeys(FIGURES) if three else
             difference(est, measured), "requests": part.get("requests", [0, 0]), "wall_s": part.get("wall_s", 0.0),
-            "result": part["result"], "line": part.get("line") or (THREE if three and part["result"] == "ok" else None)}
+            "result": part["result"],
+            "line": unnamed(g, part.get("line")) or (THREE if three and part["result"] == "ok" else None)}
 
 
 def save(p, row: dict) -> None:
@@ -438,7 +455,7 @@ def one(p, run: Run, x: dict) -> None:
         collected(p)
         row = made(p, g, x["name"], x, est, own, int(run.started), part, found)
         save(p, row)
-        ended(p, row["result"], row["line"] or DONE_ONE.format(pool=x["name"]))
+        ended(p, row["result"], part["line"] or row["line"] or DONE_ONE.format(pool=x["name"]))
     except Exception as e:
         log(f"the benchmark stopped: {e!r}")
         ended(p, "failed", BROKEN)
@@ -596,12 +613,14 @@ def history(p) -> tuple[int, dict]:
     "bench", "old" when it is older than 7 days or of another release; for each layout and key of the main's lines in
     the results file whose figures still count (pool.gathered), one "served" row {"at", "model", "layout", "measured"}
     (as pools[].measured reads them, nothing new kept); each link test of check.json as "link" (GET /pool's link,
-    with its "at").  404 without pool data."""
+    with its "at").  A bench row's line names its PCs as the cluster file names them now (named).  404 without pool
+    data."""
     g = p.gather()
     if g is None:
         return 404, {"error": {"message": "no pool data"}}
     now, release, current, ids = int(time.time()), stage_node.release(), p.current(g), {x[0] for x in g["pcs"]}
-    out = [{**r, "type": "bench", "old": bool(pool_check.stale(r, now)) or r.get("engine") != release} for r in rows(p)]
+    out = [{**r, "type": "bench", "old": bool(pool_check.stale(r, now)) or r.get("engine") != release,
+            "line": named(g, r.get("line"))} for r in rows(p)]
     lines, done = pools.read_lines(p.file.parent / pools.RESULTS), set()
     for line in reversed(lines):
         key, layout = line["key"], line.get("layout")
