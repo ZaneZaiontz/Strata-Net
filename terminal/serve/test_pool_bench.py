@@ -711,6 +711,11 @@ class ShareTest(Route):
                                "prompt_30k_s": 0.0},
             "left_out": []})
 
+    def test_a_negative_difference_is_kept(self):
+        diff = {**dict.fromkeys(pool_bench.FIGURES, 0.5), "first_token_s": -10.9, "prompt_4k_s": -2.2}
+        got = pool_bench.result_file(bench_row(diff=diff), FACTS_OF, [], "")
+        self.assertEqual((got["difference_pct"], got["left_out"]), (diff, []))
+
     def test_nothing_personal_comes_out(self):
         import strata_bench
         key = "sk-secret-12345678"

@@ -696,8 +696,8 @@ def result_file(row: dict, facts: dict, extra: list[str], key) -> dict:
     name = name[:-5] if name.lower().endswith(".gguf") else name
     ends = [*cuts, layers]
 
-    def number(x):
-        return x if pools.number(x) else None
+    def number(x, low: float = 0.0):
+        return x if pools.number(x, low) else None
 
     def drive(info: dict) -> dict:
         d = pools.drive_view(info.get("drive")) or {}
@@ -731,7 +731,7 @@ def result_file(row: dict, facts: dict, extra: list[str], key) -> dict:
            "estimated": {f: [round(x, 2) for x in est[f]] if isinstance(est.get(f), list) and len(est[f]) == 2
                          and all(pools.number(x) for x in est[f]) else None for f in FIGURES},
            "measured": {f: number((row.get("measured") or {}).get(f)) for f in FIGURES},
-           "difference_pct": {f: number((row.get("diff") or {}).get(f)) for f in FIGURES}}
+           "difference_pct": {f: number((row.get("diff") or {}).get(f), -1e12) for f in FIGURES}}
     left += [k for k, v in (("engine", out["engine"] if row.get("engine") else ""),
                             ("model.name", out["model"]["name"] if name else "")) if v is None]
     red = strata_bench.redactor(extra, key)
