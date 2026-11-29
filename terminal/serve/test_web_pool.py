@@ -2234,6 +2234,76 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(els["during"]["sent"], [])
         self.assertEqual(els["after"]["innerHTML"], [busy, "The pool changed since this page read it. Reload the page and try again.", busy])
 
+    def share(self, after: str, rows: list, answer: list, p: dict | None = None) -> dict:
+        """Tests and results on `p` with `rows` in the history and GET pool/share answering [status, body]; open(i) opens
+        a row's figures and press(i) its "Show the file to share", urls holds every request after the page opened, and
+        the browser's download is stood in for (saved holds what was saved)."""
+        return self.results(f"""const urls = [], saved = [];
+            globalThis.fetch = async (url) => {{ urls.push(url); return {{ok: {answer[0]} === 200, status: {answer[0]}, json: async () => ({json.dumps(answer[1])})}}; }};
+            globalThis.URL = {{createObjectURL: (b) => {{ saved.push(b); return 'blob:file'; }}, revokeObjectURL: () => {{}}}};
+            document.createElement = (tag) => ({{tag, click() {{ saved.push(this.download, this.href); }}}});
+            $('pool-share-text').focus = () => {{ els.focused = {{innerHTML: 'file'}}; }};
+            const open = (fig) => $('pool-hist').onclick({{target: {{closest: () => ({{dataset: {{fig: String(fig)}}}})}}}});
+            const press = (share) => $('pool-hist').onclick({{target: {{closest: () => ({{dataset: {{share: String(share)}}}})}}}});
+            {after}""", p, rows)
+
+    def test_the_result_file_is_shown_as_text_and_saved(self):
+        """The file the server built, shown whole as text, never as HTML; what was left out in words above it, that it
+        holds nothing personal and is sent nowhere, and whose hardware it shows (and that an old row's may have changed);
+        Save the file saves it as strata-net-result.json through the browser with no request."""
+        answer = {"strata_net_result": 1, "bench": 1, "date": "2026-11-28", "engine": None,
+                  "model": {"name": None, "layers": 48, "bytes": 94489280512},
+                  "layout": [{"pc": 1, "role": "head", "layers": [0, 29], "gpus": [{"name": "<b>RTX</b> 3080", "vram_mib": 10240}]}],
+                  "links": [], "estimated": {}, "measured": {}, "difference_pct": {},
+                  "left_out": ["engine", "model.name", "layout.1.gpus.0.name", "links.0.<kind>"]}
+        rows = [bench_row(), bench_row(at=1764100000, old=True)]
+        els = self.share("""open(0); press(0); await settle(); els.first = {innerHTML: [$('pool-share-hw').textContent, urls.at(-1)]};
+            $('pool-share-save').onclick(); await settle(); els.saved = {innerHTML: [saved[1], saved[2], await saved[0].text(), saved[0].type, urls.length]};
+            open(1); press(1); await settle();""", rows, [200, answer])
+        text = json.dumps(answer, indent=2)
+        self.assertEqual(els["pool-share-text"]["textContent"], text)
+        self.assertEqual(els["pool-share-text"]["innerHTML"], "")
+        self.assertEqual(els["first"]["innerHTML"], ["The hardware in it is what the PCs report now, not what they had when this benchmark ran.",
+                                                     "pool/share?at=1764201600"])
+        self.assertEqual(els["pool-share-left"]["innerHTML"], "Left out, because it could not be proved to hold nothing personal: the engine's "
+                         "release, the model's name, the name of GPU 1 of PC 2 and links.0.&lt;kind&gt;.")
+        self.assertEqual(els["saved"]["innerHTML"], ["strata-net-result.json", "blob:file", text, "application/json", 1])
+        self.assertEqual(els["pool-share-hw"]["textContent"], "The hardware in it is what the PCs report now, not what they had when this "
+                                                              "benchmark ran. This benchmark is old, so the hardware may have changed since.")
+        self.assertEqual((els["pool-share-out"]["hidden"], els["pool-share-hint"]["hidden"], els["focused"]["innerHTML"]), (False, True, "file"))
+        html = " ".join((WEB / "index.html").read_text(encoding="utf-8").split())
+        self.assertIn("It holds no address, host name, user name, prompt or answer, and nothing is sent anywhere: save it and post it where you choose.", html)
+
+    def test_a_file_the_server_does_not_build_says_why(self):
+        """No row of that time, or no answer: the server's line or a plain one, and no file; nothing left out reads so."""
+        els = self.share("open(0); press(0); await settle();", [bench_row()],
+                         [404, {"error": {"message": "no benchmark row has <that> time"}}])
+        self.assertEqual(els["pool-share-note"]["innerHTML"], "no benchmark row has &lt;that&gt; time")
+        self.assertTrue(els["pool-share-out"]["hidden"])
+        clean = {"strata_net_result": 1, "left_out": []}
+        self.assertEqual(self.share("open(0); press(0); await settle();", [bench_row()], [200, clean])["pool-share-left"]["innerHTML"],
+                         "Nothing was left out.")
+
+    def test_nothing_from_the_server_reaches_the_page_unescaped(self):
+        """Markup in a PC's name, a saved pool's name, a benchmark's pool, model and line, served requests' model, a link
+        test's error, the benchmark's progress and a refusal shows as text everywhere on the page."""
+        p = apply_state()
+        running = {**NO_BENCH, "running": True, "kind": "compare", "pool": "<u>Pool A</u>", "step": "apply", "layout": 1, "layouts": 2, "seconds": 5}
+        p["pcs"][1]["name"] = "<i>Server 2</i>"
+        p["pools"][0]["name"] = "<b>Pool B</b>"
+        model = {"name": "<s>Model</s>", "layers": 48, "bytes": 1}
+        rows = [bench_row(pool="<u>Pool A</u>", model=model, result="failed", line="<em>line</em> of Server 2"),
+                {**SERVED, "model": "<s>Model</s>"}, {**link_row(), "error": "<q>err</q>"}]
+        els = self.compare(f"""els.cmp = {{innerHTML: $('pool-cmp').innerHTML}}; pick(1); act('run');
+            $('pool-hist').onclick({{target: {{closest: () => ({{dataset: {{fig: '0'}}}})}}}});
+            poolState.bench = {json.dumps(running)}; showPoolBench(poolState.bench);""", p, rows)
+        html = json.dumps({k: v.get("innerHTML") for k, v in els.items()})
+        for raw in ("<i>Server 2", "<b>Pool B", "<u>Pool A", "<s>Model", "<em>line", "<q>err"):
+            self.assertNotIn(raw, html)
+        for shown in ("&lt;i&gt;Server 2&lt;/i&gt;", "&lt;b&gt;Pool B&lt;/b&gt;", "&lt;u&gt;Pool A&lt;/u&gt;", "&lt;s&gt;Model&lt;/s&gt;",
+                      "&lt;em&gt;line&lt;/em&gt;", "&lt;q&gt;err&lt;/q&gt;"):
+            self.assertIn(shown, html)
+
 
 if __name__ == "__main__":
     unittest.main()

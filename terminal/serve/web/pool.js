@@ -2001,14 +2001,60 @@ function historyRowHtml(p, r, i) {
       ${share ? `<div>${share}</div>` : ""}</div></td></tr>` : ""}`;
 }
 
-/** Opens or closes the five figures of the History row whose button was pressed (drawHistory keeps focus on it). */
+/** Opens or closes the five figures of the History row whose button was pressed (drawHistory keeps focus on it), or asks for a benchmark's result file. */
 function historyClick(e) {
-  const b = e.target.closest("[data-fig]");
+  const b = e.target.closest("[data-fig], [data-share]");
   if (!b) return;
+  if (b.dataset.share) return askShare(poolHistory.rows[Number(b.dataset.share)]);
   const i = Number(b.dataset.fig);
   if (poolOpen.has(i)) poolOpen.delete(i);
   else poolOpen.add(i);
   drawHistory();
+}
+
+const SHARE_LEFT = {engine: "the engine's release", "model.name": "the model's name"};
+
+/**
+ * Asks GET pool/share for the result file of a benchmark row and shows it whole, set as text, with what was left out in
+ * words, whose hardware it shows (and that an old row's may have changed since), and its Save button; focus goes to the
+ * file. When there is none, the server's line or a plain one says why.
+ */
+async function askShare(row) {
+  let line = WHAT_NO_ANSWER, file = null;
+  try {
+    const r = await fetch(`pool/share?at=${encodeURIComponent(row.at)}`, {headers: headers(), signal: AbortSignal.timeout(10000)});
+    const got = await r.json().catch(() => ({}));
+    if (r.ok) file = got;
+    else line = esc((got.error || {}).message || `The server could not build the file (status ${r.status}).`);
+  } catch (e) {
+    console.error(e);
+  }
+  $("pool-share-note").innerHTML = file ? "" : line;
+  $("pool-share-out").hidden = !file;
+  $("pool-share-hint").hidden = Boolean(file);
+  if (!file) return;
+  const left = (file.left_out || []).map(leftText);
+  $("pool-share-left").innerHTML = !left.length ? "Nothing was left out."
+    : `Left out, because it could not be proved to hold nothing personal: ${left.length > 1 ? `${left.slice(0, -1).join(", ")} and ${left.at(-1)}` : left[0]}.`;
+  $("pool-share-hw").textContent = `The hardware in it is what the PCs report now, not what they had when this benchmark ran.${row.old ? " This benchmark is old, so the hardware may have changed since." : ""}`;
+  $("pool-share-text").textContent = JSON.stringify(file, null, 2);
+  $("pool-share-save").onclick = saveShare;
+  $("pool-share-text").focus();
+}
+
+/** Returns a field of left_out in words: the engine's release, the model's name, a PC's GPU name, else the field's path as it is. */
+function leftText(path) {
+  const gpu = /^layout\.(\d+)\.gpus\.(\d+)\.name$/.exec(path);
+  return lookup(SHARE_LEFT, path) || (gpu ? `the name of GPU ${Number(gpu[2]) + 1} of PC ${Number(gpu[1]) + 1}` : esc(path));
+}
+
+/** Saves the shown result file as strata-net-result.json through the browser's own download, with no request. */
+function saveShare() {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([$("pool-share-text").textContent], {type: "application/json"}));
+  a.download = "strata-net-result.json";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 0);
 }
 
 const BENCH_ONE_PC = "One PC alone is not benchmarked in this build.";
