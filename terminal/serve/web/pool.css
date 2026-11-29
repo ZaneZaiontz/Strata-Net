@@ -135,4 +135,8 @@
              border-radius: var(--st-r-md); font-size: var(--st-fs-xs); color: var(--st-ink-muted); }
 .pool-lay-wait { opacity: .5; }
 
+#pool-mem-busy:empty, #pool-mem-note:empty { display: none; }
+.pool-members td:first-child, .pool-members .st-badge { white-space: nowrap; }
+.pool-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+
 @media (max-width: 1100px) { .pool-cols2, .pool-est, .pool-layout { grid-template-columns: minmax(0, 1fr); } }

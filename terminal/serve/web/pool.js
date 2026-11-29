@@ -99,7 +99,7 @@ function stageName(i, n) {
 }
 
 const MIB = 1048576;
-const POOL_PAGES = ["overview", "pcs", "layout", "estimator"];
+const POOL_PAGES = ["overview", "pcs", "layout", "estimator", "members"];
 const BADGES = {m: "Measured", e: "Estimated", n: "Needs test"};
 const DRIVE_KINDS = {nvme: "NVMe", sata: "SATA SSD", usb: "USB drive", hdd: "Hard disk"};
 const LINK_KINDS = {lan: "Direct, LAN", direct: "Direct, internet", relayed: "Relayed"};
@@ -148,7 +148,8 @@ let poolWhat = null, poolLayout = null, poolShown = "overview";
  * the check or the apply changed, so focus and selection survive them, which only update their lines. On a 404 the tab
  * stays as it was, and any other failure keeps the last answer on the page and goes back to the 5 s pace (a running
  * apply keeps the 1 s pace). An answer to a request sent before this page's apply started keeps the page's own apply
- * state, so it cannot show the old one again.
+ * state, so it cannot show the old one again, and an answer to a request sent before the last members answer came is
+ * dropped, so it cannot draw the members as they were before that action.
  */
 async function loadPoolState() {
   if (poolAsking || Date.now() - poolAskedAt < (poolRunning || poolApplying() ? 1000 : 5000)) return;
@@ -157,6 +158,7 @@ async function loadPoolState() {
   poolAskedAt = Date.now();
   try {
     const r = await fetch("pool", {headers: headers(), signal: AbortSignal.timeout(5000)});
+    if (asked <= poolMemAt) return;
     if (!r.ok && r.status !== 404) {
       poolRunning = false;
       return;
@@ -254,6 +256,7 @@ function renderPoolState(p) {
     const test = e.target.closest("[data-check]");
     if (test) startPoolCheck(JSON.parse(test.dataset.check), test);
   };
+  drawMembers();
 }
 
 /** Returns a button that asks POST pool/check for the test body, followed by the place for its short answer. */
@@ -1626,7 +1629,8 @@ function poolApplying() {
 
 /**
  * Marks Apply, Save and the dialog's Apply disabled while an apply runs, and each while its own request is out (Cancel
- * too while the apply's is). They stay focusable (aria-disabled), so a pressed button keeps the keyboard focus.
+ * too while the apply's is), then the Members page's buttons. They stay focusable (aria-disabled), so a pressed button
+ * keeps the keyboard focus.
  */
 function poolButtons() {
   const running = poolApplying();
@@ -1635,6 +1639,7 @@ function poolButtons() {
   }
   $("pool-apply-cancel").setAttribute("aria-disabled", String(poolSending));
   $("pool-apply-go").textContent = poolSending ? "Checking…" : "Apply";
+  memberButtons();
 }
 
 /** Returns whether the Layout's pools differ from the saved ones as a save would send them, or hold cuts that no longer fit. */
@@ -1767,4 +1772,189 @@ function showPoolApply(a) {
   }
   if (a && a.running && !poolSending && $("pool-apply").open) $("pool-apply").close();
   poolButtons();
+}
+
+const MEM_TESTING = "A link test is running. Try again when it ends.";
+const MEM_ONLY_HERE = "Members are managed on the main PC itself: open this page there (localhost) or through an ssh tunnel.";
+const MEM_NO_ANSWER = "No answer from the server. The change may still have been made: the lists below show what is true now.";
+const MEM_LOCAL = "That is this same address with localhost as its host name, opened on the main PC or through an ssh tunnel to it.";
+let poolMemSending = false, poolMemAt = 0;
+
+/**
+ * Draws the Members page from GET pool: every PC with its place, whether it answers, and Rename and Remove for each but
+ * this one; the protection line of what serves, or with nothing serving what holds without its links (every approved
+ * PC counted, no encrypted links); and each waiting PC with its id, when it joined, Approve, Refuse and Rename. A
+ * focused button hands its focus to its new copy, or to the Members page's tab when it is gone (an approved or removed
+ * PC's).
+ */
+function drawMembers() {
+  const p = poolState, a = document.activeElement, page = $("pool-page-members");
+  const focus = a && a.dataset && a.dataset.act && page.contains(a) ? memberSelector(a) : null;
+  const pool = servingOf(p).pool, keys = (p.protection || []).filter((k) => k !== "tls");
+  const protect = pool ? poolProtect(p, pool, "chain") : protectText(keys, p.pcs.filter((pc) => pc.approved).length, 0, false);
+  const waiting = (p.waiting || []).map((w) => `<tr><td><span class="wk-name">${esc(w.name)}</span></td><td><code>${esc(w.id)}</code></td>
+    <td>${esc(clock(w.at))}</td><td><div class="pool-acts">${memberButtonHtml("approve", w, "Approve", true)}${memberButtonHtml("refuse", w, "Refuse")}${memberButtonHtml("rename", w, "Rename")}</div></td></tr>`);
+  $("pool-mem-body").innerHTML = p.pcs.map((pc) => memberRowHtml(p, pc)).join("");
+  $("pool-mem-protect").textContent = protect && `Protection now: ${protect}`;
+  $("pool-mem-wait").innerHTML = waiting.join("") || `<tr><td colspan="4" class="muted">No PC is waiting.</td></tr>`;
+  page.onclick = membersClick;
+  if (focus) (page.querySelector(focus) || $("pool-btn-members")).focus();
+}
+
+/** Returns a selector for the Members page button that does the same action for the same PC as button b. */
+function memberSelector(b) {
+  return `[data-act="${b.dataset.act}"][data-id="${CSS.escape(b.dataset.id || "")}"]`;
+}
+
+/** Returns one row of the Members table: the PC, its place as the details panel says it, whether it answers, and Rename and Remove unless it is this PC. */
+function memberRowHtml(p, pc) {
+  const here = pc.id === p.self;
+  const answers = pc.online ? `<span class="st-badge st-badge--generating">Answers</span>` : `<span class="st-badge">No answer</span>`;
+  return `<tr><td><span class="wk-name">${esc(pc.name)}</span>${here ? `<span class="muted small wk-sub">This PC</span>` : ""}</td>
+    <td>${placeText(p, pc.id)}</td><td>${answers}</td>
+    <td><div class="pool-acts">${here ? "" : memberButtonHtml("rename", pc, "Rename") + memberButtonHtml("remove", pc, "Remove")}</div></td></tr>`;
+}
+
+/** Returns a Members page button that does act for a member or a waiting PC, marked as memberBlocked says. */
+function memberButtonHtml(act, pc, text, primary = false) {
+  return `<button class="st-btn st-btn--${primary ? "primary" : "secondary"} pool-btn-sm" type="button" data-act="${act}" data-id="${esc(pc.id)}"
+    aria-label="${text} ${esc(pc.name)}" aria-disabled="${memberBlocked()}">${text}</button>`;
+}
+
+/** Returns why the server refuses every members action now (an apply or a link test runs), or "". */
+function membersRefusal() {
+  return poolApplying() ? LAY_APPLYING : poolRunning ? MEM_TESTING : "";
+}
+
+/** Returns whether the Members page's buttons are disabled: while a members request is out, and while the pool is busy. */
+function memberBlocked() {
+  return poolMemSending || Boolean(membersRefusal());
+}
+
+/** Marks the Members page's buttons and its dialog's as memberBlocked says, and shows why the pool refuses actions now. The line is written only when it changes. */
+function memberButtons() {
+  const why = membersRefusal();
+  for (const b of $("pool-page-members").querySelectorAll("[data-act]")) b.setAttribute("aria-disabled", String(memberBlocked()));
+  $("pool-mem-go").setAttribute("aria-disabled", String(memberBlocked()));
+  $("pool-mem-cancel").setAttribute("aria-disabled", String(poolMemSending));
+  if ($("pool-mem-busy").textContent !== why) $("pool-mem-busy").textContent = why;
+}
+
+/**
+ * Handles a click on the Members page: Refuse sends at once; Approve, Remove and Rename open the dialog first. A
+ * disabled button, or one for a PC no longer in the lists, does nothing.
+ */
+function membersClick(e) {
+  const b = e.target.closest("[data-act]"), act = b && b.dataset.act;
+  if (!act || memberBlocked()) return;
+  const pc = [...poolState.pcs, ...(poolState.waiting || [])].find((x) => x.id === b.dataset.id);
+  if (act === "refuse" && pc) sendMembers({refuse: pc.id});
+  else if (pc) openMemberDialog(b, ...memberDialog(act, pc));
+}
+
+/**
+ * Returns the dialog of an action on one PC as [title, text, its button, the request body]: Approve with the PC's id,
+ * Remove with what it takes away and what may still trust the PC, or Rename with the new name's field.
+ */
+function memberDialog(act, pc) {
+  const name = esc(pc.name);
+  if (act === "approve") {
+    return [`Approve ${name}?`, `<p>Its id is <code>${esc(pc.id)}</code>. Approve it only when ${name} printed this same id when it joined.</p>
+      <p>${name} then becomes a member of the pool: it can be given layers and its links can be tested.</p>`, "Approve", () => ({approve: pc.id})];
+  }
+  if (act === "remove") {
+    return [`Remove ${name}?`, `<p>This PC stops trusting ${name}: its certificate leaves this PC's key folder, its entry leaves the cluster file,
+      and the other members are told to drop it from their link tests.</p>
+      <p>Engines started before now still accept it until they restart, and a member that does not answer or keeps a copy made by hand
+      may still trust it: this page lists those after the removal.</p>`, "Remove", () => ({remove: pc.id})];
+  }
+  return [`Rename ${name}`, `<label class="st-field">New name<input class="st-input" id="pool-mem-name" maxlength="32" value="${name}" autocomplete="off"></label>
+    <p>A name is 1 to 32 letters, digits, spaces, dots, dashes or underscores.</p>`, "Rename", () => ({rename: pc.id, name: $("pool-mem-name").value.trim()})];
+}
+
+/**
+ * Opens the members dialog with its title and text (HTML) and the button go, which sends body() once (or says why the
+ * pool refuses it now) and closes the dialog when the answer came, which shows on the page. A fresh Enter in its field
+ * presses go; a held one (repeat) or one that ends a composition does not. Escape and Cancel close it, except while its
+ * request is out, and focus goes back to the button that opened it, or to that button's copy when a redraw replaced it,
+ * else to the Members page's tab.
+ */
+function openMemberDialog(opener, title, html, go, body) {
+  const dialog = $("pool-mem-dialog");
+  $("pool-mem-title").innerHTML = title;
+  $("pool-mem-text").innerHTML = html;
+  $("pool-mem-go").textContent = go;
+  $("pool-mem-why").textContent = "";
+  dialog.oncancel = (e) => {
+    if (poolMemSending) e.preventDefault();
+  };
+  dialog.onclose = () => {
+    const same = opener.isConnected ? opener : $("pool-page-members").querySelector(memberSelector(opener));
+    (same || $("pool-btn-members")).focus();
+  };
+  dialog.onkeydown = (e) => {
+    if (e.key === "Enter" && !e.repeat && !e.isComposing && e.target.id === "pool-mem-name") $("pool-mem-go").onclick();
+  };
+  $("pool-mem-cancel").onclick = () => poolMemSending || dialog.close();
+  $("pool-mem-go").onclick = async () => {
+    if (poolMemSending) return;
+    $("pool-mem-why").textContent = membersRefusal();
+    if (membersRefusal()) return;
+    await sendMembers(body());
+    dialog.close();
+  };
+  dialog.showModal();
+  memberButtons();
+}
+
+/**
+ * Sends one POST pool/members (none while one is out) and shows its answer on the page until the next action: the
+ * server's message with a removal's still lines under it, else the server's line (membersError), or a plain line when no
+ * answer came. Every button waits until a GET pool asked after the answer was drawn, so no button of the old lists can
+ * send again.
+ */
+async function sendMembers(body) {
+  if (poolMemSending) return;
+  poolMemSending = true;
+  membersNote("", true);
+  memberButtons();
+  let line = MEM_NO_ANSWER, ok = false;
+  try {
+    const r = await fetch("pool/members", {method: "POST", headers: headers(true), body: JSON.stringify(body), signal: AbortSignal.timeout(120000)});
+    const got = await r.json().catch(() => ({}));
+    const still = r.ok && Array.isArray(got.still) ? got.still : [];
+    ok = r.ok && !still.length;
+    line = r.ok ? esc(got.message || "") + (still.length ? `<ul class="pool-list">${still.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "")
+      : membersError(r.status, got);
+  } catch (e) {
+    console.error(e);
+  }
+  poolMemAt = poolPolls;
+  membersNote(line, ok);
+  await pollAgain();
+  poolMemSending = false;
+  memberButtons();
+}
+
+/** Waits for the GET pool that is out, if one is, then asks it once more and waits for that answer to be drawn. */
+async function pollAgain() {
+  while (poolAsking) await new Promise((r) => setTimeout(r, 50));
+  poolAskedAt = 0;
+  await loadPoolState();
+}
+
+/**
+ * Returns the line for a POST pool/members that failed: the server's line, else one with the status. The members
+ * guard's 403 is followed by how to open the page on the main PC; it is told by its type and its fixed line, since
+ * the Host check's 403 has the same type.
+ */
+function membersError(status, answer) {
+  const e = (answer && answer.error) || {}, line = esc(e.message || `The server could not do it (status ${status}).`);
+  return status === 403 && e.type === "forbidden" && e.message === MEM_ONLY_HERE ? `${line} ${MEM_LOCAL}` : line;
+}
+
+/** Shows the Members page's answer line (HTML: any server text in it is escaped), as a warning unless ok. */
+function membersNote(html, ok) {
+  $("pool-mem-note").innerHTML = html;
+  $("pool-mem-note").className = ok ? "muted small" : "pool-est-note";
 }

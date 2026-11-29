@@ -245,6 +245,7 @@
         <button class="st-tab" role="tab" id="pool-btn-pcs" aria-controls="pool-page-pcs" aria-selected="false" data-tab="pool/pcs">PCs and links</button>
         <button class="st-tab" role="tab" id="pool-btn-layout" aria-controls="pool-page-layout" aria-selected="false" data-tab="pool/layout">Layout</button>
         <button class="st-tab" role="tab" id="pool-btn-estimator" aria-controls="pool-page-estimator" aria-selected="false" data-tab="pool/estimator">Estimator</button>
+        <button class="st-tab" role="tab" id="pool-btn-members" aria-controls="pool-page-members" aria-selected="false" data-tab="pool/members">Members</button>
       </nav>
       <p class="muted small" id="pool-none" hidden>No pool data yet.</p>
       <div class="pool-page" id="pool-page-overview" role="tabpanel" aria-labelledby="pool-btn-overview">
@@ -339,6 +340,25 @@
         <div class="pool-est">
           <form class="pool-stack" id="pool-est-form" aria-label="What if"></form>
           <div class="pool-stack"><p class="pool-est-note" id="pool-est-note" role="status"></p><div class="pool-stack" id="pool-est-out"></div></div>
+        </div>
+      </div>
+
+      <div class="pool-page" id="pool-page-members" role="tabpanel" aria-labelledby="pool-btn-members" hidden>
+        <p class="pool-est-note" id="pool-mem-busy" role="status"></p>
+        <p class="pool-est-note" id="pool-mem-note" role="status"></p>
+        <div class="st-card wk-card">
+          <span class="card-title">Members</span>
+          <div class="table-wrap"><table class="st-table pool-members">
+            <thead><tr><th>PC</th><th>Place</th><th>Answers</th><th></th></tr></thead><tbody id="pool-mem-body"></tbody></table></div>
+          <p class="muted small wk-note" id="pool-mem-protect"></p>
+        </div>
+        <div class="pool-cols2">
+          <div class="st-card wk-card">
+            <span class="card-title">Waiting to be approved</span>
+            <p class="muted small">Compare each id with the one the new PC printed when it joined, and approve it only when the two match.</p>
+            <div class="table-wrap"><table class="st-table pool-members">
+              <thead><tr><th>PC</th><th>Id</th><th>Joined</th><th></th></tr></thead><tbody id="pool-mem-wait"></tbody></table></div>
+          </div>
         </div>
       </div>
     </div>
@@ -482,6 +502,13 @@
   <p class="pool-est-note" id="pool-apply-note" role="alert"></p>
   <div class="pool-apply-buttons"><button class="st-btn st-btn--secondary pool-btn-sm" type="button" id="pool-apply-cancel">Cancel</button>
     <button class="st-btn st-btn--primary pool-btn-sm" type="button" id="pool-apply-go">Apply</button></div>
+</dialog>
+<dialog class="pool-apply" id="pool-mem-dialog" aria-labelledby="pool-mem-title" aria-describedby="pool-mem-text">
+  <span class="card-title" id="pool-mem-title"></span>
+  <div class="pool-stack muted small" id="pool-mem-text"></div>
+  <p class="pool-est-note" id="pool-mem-why" role="alert"></p>
+  <div class="pool-apply-buttons"><button class="st-btn st-btn--secondary pool-btn-sm" type="button" id="pool-mem-cancel">Cancel</button>
+    <button class="st-btn st-btn--primary pool-btn-sm" type="button" id="pool-mem-go"></button></div>
 </dialog>
 <svg class="pool-defs" width="0" height="0" aria-hidden="true">
   <symbol id="pool-lock" viewBox="0 0 24 24" fill="none"><rect x="5" y="10.5" width="14" height="10" rx="2.5" fill="currentColor" opacity="0.18"/><rect x="5" y="10.5" width="14" height="10" rx="2.5" stroke="currentColor" stroke-width="2.2"/><path d="M8.5 10.5V7.5A3.5 3.5 0 0 1 15.5 7.5V10.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>

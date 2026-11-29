@@ -109,6 +109,26 @@ def apply_state() -> dict:
     return p
 
 
+W4, UNTIL = "5e6f7a8b9c0d1e2f", 1764205200
+ONLY_HERE = "Members are managed on the main PC itself: open this page there (localhost) or through an ssh tunnel."
+NO_ANSWER = "No answer from the server. The change may still have been made: the lists below show what is true now."
+LOCALHOST = "That is this same address with localhost as its host name, opened on the main PC or through an ssh tunnel to it."
+
+
+def members_state(**kw) -> dict:
+    """apply_state() with PC 4 waiting since its join, an open invite, PC 3 not answering, and control and invite among
+    the protection lines."""
+    p = apply_state()
+    p["pcs"][2]["online"] = False
+    p.update(waiting=[{"id": W4, "name": "PC 4", "at": 1764201600}], invite={"until": UNTIL},
+             protection=["tls", "control", "invite"])
+    return {**p, **kw}
+
+
+def esc(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;").replace("'", "&#39;")
+
+
 def estimate(**kw) -> dict:
     """An estimate object with numbers: ranges for prose and the 30K prompt, one number for the rest."""
     e = {"ok": True, "why": None, "prose_tok_s": [38.8, 53.5], "code_tok_s": [70.0, 70.0],
@@ -138,7 +158,8 @@ class PoolTab(unittest.TestCase):
     def run_page(self, calls: str) -> dict:
         app = (WEB / "app.js").read_text(encoding="utf-8")
         code = ("const els = {}; const $ = (id) => (els[id] ||= {id, textContent: '', innerHTML: '', hidden: false,\n"
-                "  setAttribute(k, v) { this[k] = v; }, showModal() { this.open = true; }, close() { this.open = false; }});\n"
+                "  setAttribute(k, v) { this[k] = v; }, showModal() { this.open = true; }, close() { this.open = false; },\n"
+                "  querySelectorAll() { return []; }});\n"
                 "const fmt = (n, d = 0) => (n == null ? '–' : Number(n).toFixed(d));\n"
                 "globalThis.buttons = []; globalThis.document = {querySelectorAll: () => buttons, querySelector: () => null};\n"
                 "globalThis.CSS = {escape: (s) => s};\n"
@@ -1303,6 +1324,178 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(els["kept"]["running"], [False, False])
         self.assertTrue(els["pool-pages"]["hidden"])
         self.assertEqual(els["pool-maps"]["innerHTML"], "")
+
+    def members(self, after: str, p: dict | None = None) -> dict:
+        """The Members page drawn from `p` (members_state() by default), then `after`, which can press(act, id) one of
+        its buttons and settle() until what that sent is answered."""
+        return self.render_state(p or members_state(), "const press = (act, id) => $('pool-page-members').onclick("
+                                 "{target: {closest: () => ({dataset: {act, id}, isConnected: true, focus() {}})}});\n"
+                                 "const settle = (ms = 5) => new Promise((r) => setTimeout(r, ms));\n"
+                                 "showPoolPage('members');\n" + after)
+
+    def test_the_members_page_from_get_pool(self):
+        """Every PC with its place and whether it answers, Rename and Remove for all but this PC, and the protection
+        line; and the waiting PC with its id, when it joined and its three buttons.  With none of them the page says so,
+        and with nothing serving the protection line still says what holds."""
+        els = self.members("els.when = {innerHTML: [clock(1764201600), clock(1764205200)]};")
+        joined, until = els["when"]["innerHTML"]
+        body, wait = els["pool-mem-body"]["innerHTML"], els["pool-mem-wait"]["innerHTML"]
+        s1, s2, pc3 = row(body, "Server 1"), row(body, "Server 2"), row(body, "PC 3")
+        self.assertFalse(els["pool-page-members"]["hidden"])
+        for text in ("This PC", "Head of Serving now · layers 0–29", ">Answers<"):
+            self.assertIn(text, s1)
+        self.assertNotIn("data-act", s1)
+        for text in ("Stage of Serving now · layers 30–47", 'data-act="rename"', 'aria-label="Remove Server 2"'):
+            self.assertIn(text, s2)
+        self.assertIn("On standby", pc3)
+        self.assertIn(">No answer<", pc3)
+        self.assertFalse(any(i in re.sub(r' data-id="[^"]*"', "", body) for i in (S1, S2, PC3)))
+        self.assertEqual(els["pool-mem-protect"]["textContent"],
+                         "Protection now: 2 PCs approved · 1 encrypted link · only the overseer controls these PCs")
+        self.assertIn(">PC 4<", wait)
+        self.assertIn(f"<code>{W4}</code>", wait)
+        self.assertIn(f">{joined}<", wait)
+        self.assertEqual(re.findall(r'data-act="(\w+)" data-id="([0-9a-f]+)"', wait), [("approve", W4), ("refuse", W4), ("rename", W4)])
+        p = apply_state()
+        p["waiting"], p["invite"], p["protection"] = [], None, []
+        p["pcs"][1]["name"] = "<i>Server 2</i>"
+        els = self.members("", p)
+        self.assertIn("No PC is waiting.", els["pool-mem-wait"]["innerHTML"])
+        self.assertEqual(els["pool-mem-protect"]["textContent"], "")
+        idle = members_state()
+        del idle["serving"]
+        self.assertEqual(self.members("", idle)["pool-mem-protect"]["textContent"],
+                         "Protection now: 3 PCs approved · only the overseer controls these PCs")
+        self.assertIn('aria-label="Remove &lt;i&gt;Server 2&lt;/i&gt;"', els["pool-mem-body"]["innerHTML"])
+        self.assertNotIn("<i>", els["pool-mem-body"]["innerHTML"])
+        html = " ".join((WEB / "index.html").read_text(encoding="utf-8").split())
+        for text in ('data-tab="pool/members">Members</button>',
+                     "Compare each id with the one the new PC printed when it joined, and approve it only when the two match."):
+            self.assertIn(text, html)
+
+    def test_each_request_the_page_builds(self):
+        """Approve and Remove open their dialog and send nothing before its button; Rename sends the typed name from its
+        dialog; Refuse sends at once, once for two quick clicks."""
+        els = self.members("""const sent = [], seen = [];
+            globalThis.fetch = async (url, opts) => { if (url === 'pool') return {ok: false, status: 500};
+              sent.push([url, opts.method, opts.headers['Content-Type'], JSON.parse(opts.body)]);
+              return {ok: true, status: 200, json: async () => ({ok: true, message: 'done'})}; };
+            const dialog = () => [sent.length, $('pool-mem-dialog').open, $('pool-mem-title').innerHTML, $('pool-mem-go').textContent];
+            press('approve', '5e6f7a8b9c0d1e2f'); seen.push(dialog(), $('pool-mem-text').innerHTML); await $('pool-mem-go').onclick();
+            press('remove', '77aa88bb99cc0011'); seen.push(dialog(), $('pool-mem-text').innerHTML); await $('pool-mem-go').onclick();
+            press('rename', '5e6f7a8b9c0d1e2f'); seen.push(dialog()); $('pool-mem-name').value = '  Server 4 '; await $('pool-mem-go').onclick();
+            press('refuse', '5e6f7a8b9c0d1e2f'); press('refuse', '5e6f7a8b9c0d1e2f'); await settle();
+            els.seen = {innerHTML: seen, sent, open: $('pool-mem-dialog').open};""")
+        seen, sent = els["seen"]["innerHTML"], els["seen"]["sent"]
+        self.assertEqual([seen[0], seen[2], seen[4]], [[0, True, "Approve PC 4?", "Approve"], [1, True, "Remove PC 3?", "Remove"],
+                                                       [2, True, "Rename PC 4", "Rename"]])
+        approve, remove = " ".join(seen[1].split()), " ".join(seen[3].split())
+        self.assertIn(f"Its id is <code>{W4}</code>. Approve it only when PC 4 printed this same id when it joined.", approve)
+        self.assertIn("PC 4 then becomes a member of the pool: it can be given layers and its links can be tested.", approve)
+        self.assertIn("its certificate leaves this PC's key folder, its entry leaves the cluster file", remove)
+        self.assertIn("Engines started before now still accept it until they restart", remove)
+        self.assertEqual([s[:3] for s in sent], [["pool/members", "POST", "application/json"]] * 4)
+        self.assertEqual([s[3] for s in sent], [{"approve": W4}, {"remove": PC3}, {"rename": W4, "name": "Server 4"},
+                                                {"refuse": W4}])
+        self.assertFalse(els["seen"]["open"])
+
+    def test_a_held_enter_in_the_rename_field_sends_nothing(self):
+        """Enter held on Rename opens the dialog and its repeats reach the name field: neither a repeat nor an Enter that
+        ends a composition sends; a fresh Enter sends the typed name once."""
+        els = self.members("""const sent = [];
+            globalThis.fetch = async (url, opts) => { if (url === 'pool') return {ok: false, status: 500};
+              sent.push(JSON.parse(opts.body)); return {ok: true, status: 200, json: async () => ({ok: true, message: 'ok'})}; };
+            press('rename', '5e6f7a8b9c0d1e2f'); $('pool-mem-name').value = 'Server 4';
+            const key = (more) => $('pool-mem-dialog').onkeydown({key: 'Enter', target: {id: 'pool-mem-name'}, ...more});
+            key({repeat: true}); key({isComposing: true}); await settle(); const before = sent.length;
+            key({}); await settle(); els.sent = {innerHTML: [before, sent]};""")
+        self.assertEqual(els["sent"]["innerHTML"], [0, [{"rename": W4, "name": "Server 4"}]])
+
+    def test_a_poll_sent_before_an_answer_draws_nothing_old(self):
+        """Refuse is answered while a GET pool is out: that poll's answer, from before the refusal, is not drawn, and no
+        second Refuse can leave until a GET asked after the answer is drawn, which shows PC 4 gone."""
+        old = members_state()
+        old["pcs"][1]["name"] = "Old name"
+        els = self.members(f"""let release, gets = 0; const out = new Promise((r) => {{ release = r; }}), sent = [], seen = [];
+            globalThis.fetch = async (url, opts) => {{ if (url === 'pool') {{ if (++gets === 1) {{ await out; return {{ok: true, text: async () => {json.dumps(json.dumps(old))}}}; }}
+                return {{ok: true, text: async () => {json.dumps(json.dumps(members_state(waiting=[])))}}}; }}
+              sent.push(JSON.parse(opts.body)); return {{ok: true, status: 200, json: async () => ({{ok: true, message: 'PC 4 refused: nothing of it is kept here.'}})}}; }};
+            poolAskedAt = 0; const poll = loadPoolState();
+            press('refuse', '5e6f7a8b9c0d1e2f'); await settle(); press('refuse', '5e6f7a8b9c0d1e2f'); seen.push(sent.length, poolMemSending);
+            release(); await poll; seen.push($('pool-mem-body').innerHTML.includes('Old name'));
+            await settle(200); press('refuse', '5e6f7a8b9c0d1e2f'); await settle();
+            els.seen = {{innerHTML: seen, sent, gets, wait: $('pool-mem-wait').innerHTML, busy: poolMemSending, note: $('pool-mem-note').innerHTML}};""")
+        seen = els["seen"]
+        self.assertEqual(seen["innerHTML"], [1, True, False])
+        self.assertEqual((seen["sent"], seen["gets"], seen["busy"]), ([{"refuse": W4}], 2, False))
+        self.assertIn("No PC is waiting.", seen["wait"])
+        self.assertEqual(seen["note"], "PC 4 refused: nothing of it is kept here.")
+
+    def test_each_answer_and_the_buttons_after_it(self):
+        """200 shows the message escaped; a removal's still lines are listed under it and stay through a redraw until
+        the next action; the members guard's 403 adds how to open the page on the main PC, and no other 403 does; 409
+        and 400 show the server's line; no answer has a plain line.  Every button waits while a request is out and is
+        usable after each answer."""
+        bad = 'send one of {"invite": {"address": "HOST[:PORT]"}}'
+        still = ["Server 2 did not answer and may still trust it: it is told when it answers.",
+                 "Server 2 keeps a copy in its peers/ that this PC cannot delete: delete it there by hand."]
+        answers = [[200, {"ok": True, "message": "PC 4 is now <b>Server 4</b>. A --members list with the old name stops working."}],
+                   [200, {"ok": True, "message": "PC 3 removed. Engines started before now still accept it until they restart.",
+                          "still": still}],
+                   [403, {"error": {"type": "forbidden", "message": ONLY_HERE}}],
+                   [409, {"error": {"type": "members_refused", "message": "That name is taken."}}],
+                   [400, {"error": {"message": bad}}], None,
+                   [403, {"error": {"message": "members can be managed only from Strata's own page"}}],
+                   [403, {"error": {"type": "forbidden", "message": "Host 'pc.example' is not allowed"}}], [403, {}]]
+        els = self.members(f"""const answers = {json.dumps(answers)}, seen = [], during = [];
+            const button = {{dataset: {{act: 'refuse'}}, setAttribute(k, v) {{ this[k] = v; }}}};
+            $('pool-page-members').querySelectorAll = () => [button];
+            let n = 0; globalThis.fetch = async (url) => {{ if (url === 'pool') return {{ok: true, text: async () => JSON.stringify({{...poolState, n: n++}})}};
+              during.push([button['aria-disabled'], $('pool-mem-go')['aria-disabled'], $('pool-mem-note').innerHTML]);
+              const a = answers.shift(); if (!a) throw new TypeError('timed out'); return {{ok: a[0] < 300, status: a[0], json: async () => a[1]}}; }};
+            for (let i = 0; i < 9; i++) {{ await sendMembers({{refuse: '5e6f7a8b9c0d1e2f'}}); await settle();
+              seen.push([$('pool-mem-note').innerHTML, $('pool-mem-note').className, button['aria-disabled'], $('pool-mem-go')['aria-disabled']]); }}
+            els.seen = {{innerHTML: seen, during}};""")
+        seen = els["seen"]["innerHTML"]
+        lines = [esc(answers[0][1]["message"]),
+                 f'{answers[1][1]["message"]}<ul class="pool-list">{"".join(f"<li>{x}</li>" for x in still)}</ul>',
+                 f"{ONLY_HERE} {LOCALHOST}", "That name is taken.", esc(bad), NO_ANSWER,
+                 "members can be managed only from Strata&#39;s own page", "Host &#39;pc.example&#39; is not allowed",
+                 "The server could not do it (status 403)."]
+        self.assertEqual([s[0] for s in seen], lines)
+        self.assertEqual([s[1] for s in seen], ["muted small"] + ["pool-est-note"] * 8)
+        self.assertEqual({(s[2], s[3]) for s in seen}, {("false", "false")})
+        self.assertEqual(els["seen"]["during"], [["true", "true", ""]] * 9)
+        self.assertIn(f'ONLY_HERE = "{ONLY_HERE}"', (WEB.parent / "members.py").read_text(encoding="utf-8"))
+
+    def test_the_buttons_while_the_pool_is_busy(self):
+        """A link test or an apply, as GET pool says: every action is marked disabled with the reason above, and a press
+        sends nothing (also the dialog's button, which says why).  Once the pool is idle again every button is usable."""
+        testing = members_state(check={"running": True, "round": 0, "rounds": 2, "error": None})
+        applying = members_state(apply={**NO_APPLY, "running": True, "pool": "Pool B", "step": "waiting", "steps": 4})
+        els = self.members(f"""const sent = [], seen = [];
+            const buttons = ['approve'].map((act) => ({{dataset: {{act}}, setAttribute(k, v) {{ this[k] = v; }}}}));
+            $('pool-page-members').querySelectorAll = () => buttons;
+            let body = {json.dumps(json.dumps(testing))};
+            globalThis.fetch = async (url, opts) => {{ if (url === 'pool') return {{ok: true, text: async () => body}};
+              sent.push(JSON.parse(opts.body)); return {{ok: true, status: 200, json: async () => ({{ok: true, message: 'ok'}})}}; }};
+            const state = () => [$('pool-mem-busy').textContent, ...buttons.map((b) => b['aria-disabled']), $('pool-mem-go')['aria-disabled']];
+            press('approve', '5e6f7a8b9c0d1e2f');
+            poolAskedAt = 0; await loadPoolState(); seen.push(state()); renderPoolState(poolState);
+            seen.push(/data-act="approve"[^>]*aria-disabled="true"/.test($('pool-mem-wait').innerHTML));
+            await $('pool-mem-go').onclick(); seen.push($('pool-mem-why').textContent);
+            press('refuse', '5e6f7a8b9c0d1e2f'); await settle();
+            body = {json.dumps(json.dumps(applying))}; poolAskedAt = 0; await loadPoolState(); seen.push(state());
+            seen.push(JSON.stringify(sent));
+            body = {json.dumps(json.dumps(members_state()))}; poolAskedAt = 0; await loadPoolState(); seen.push(state());
+            els.seen = {{innerHTML: seen}};""")
+        seen = els["seen"]["innerHTML"]
+        self.assertEqual(seen[0], ["A link test is running. Try again when it ends.", "true", "true"])
+        self.assertTrue(seen[1])
+        self.assertEqual(seen[2], "A link test is running. Try again when it ends.")
+        self.assertEqual(seen[3], ["An apply is running. Try again when it ends.", "true", "true"])
+        self.assertEqual(json.loads(seen[4]), [])
+        self.assertEqual(seen[5], ["", "false", "false"])
 
 
 if __name__ == "__main__":
