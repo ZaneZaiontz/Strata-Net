@@ -287,6 +287,8 @@ python tools/stage_join.py rename 0123456789abcdef "Server 2" pool/cluster.json
 python tools/stage_join.py remove 0123456789abcdef pool/cluster.json --config pool/main.json
 ```
 
+The server does each of these as well, for the main PC itself only: see [Members](#members-post-poolmembers).
+
 Both sides use `~/strata-node/node.json` unless given another (its `tls_dir`, else `stage-tls/` next to it) and make
 the key with this install's engine when there is none: node.json's `exe`, else `terminal/engine/`. For an engine
 somewhere else, give it to either command as `--exe ENGINE`; `join` writes it into a new `node.json`. `list`,
@@ -330,8 +332,8 @@ its entry in `cluster.json`. A member that serves is refused: give the run confi
 member in its `"pool_members"` is not removed, or give `--not-serving` when no running layout uses it. A run config
 without `"pool_members"` does not say who serves, so `remove` stops and says so. The main PC itself cannot be removed.
 Engines that run now read `peers/` when they started, so they still accept the removed PC until they restart, and the
-other members keep their own copy of its certificate until it is deleted there by hand. A removed PC cannot join again
-with the same certificate.
+other members keep their own copy of its certificate until it is deleted there by hand (a removal from the server also
+takes it out of their `link-test/`). A removed PC cannot join again with the same certificate.
 
 **Names.** `rename` takes 1 to 32 letters, digits, spaces, dots, dashes or underscores, not starting or ending with a
 space, not 16 hex characters (that reads as an id), not `Main PC` and not a name another member or waiting PC has. A
@@ -1273,9 +1275,10 @@ the estimate it had, or has none, and a served request never waits on it. A pool
 planner facts give each pair of the pool's PCs with a measured link its own speeds and delay, so a slow hop between
 two LAN pairs is priced at its own speed. No run of three or more PCs was measured, so such a pool's estimate lists
 "three or more PCs" in its `"untested"`. The protection the page shows is only what this build does: TLS 1.3 with
-pinned certificates on every link, a relayed link that carries only encrypted data, and the API key when the server has
-one. The answer holds no address, URL, path or error text. A PC goes by the name the cluster file gives it, which for a
-PC that joined with `stage_join.py` is `PC 2`, `PC 3` and so on until it is renamed (`stage_join.py rename`).
+pinned certificates on every link, a relayed link that carries only encrypted data, the API key when the server has one,
+and `control` and `invite` only while the members' own reports prove them (see [Members](#members-post-poolmembers)).
+The answer holds no address, URL, path or error text. A PC goes by the name the cluster file gives it, which for a PC
+that joined with `stage_join.py` is `PC 2`, `PC 3` and so on until it is renamed (`stage_join.py rename`).
 
 While the page is open, the server gathers what a serving chain of two PCs measured: the requests it noted (it keeps the
 last 500) and the main engine's timing lines. That needs the timing lines on (`STRATA_REMOTE_TIMING=1`) and the run
@@ -1543,6 +1546,121 @@ its run config, it reads it against the files, and writes only files:
 The old run config and `nodes.json` are then whole on disk, so `python tools/stage_tune.py apply CLUSTER OUTDIR` starts
 the old workers and removes `apply.json` (and so does `stage_tune.py start`); the next request then starts this PC's
 engine. A worker of the new layout that still runs is stopped through its agent (`/stop` with its port).
+
+### Members (`POST /pool/members`)
+
+`POST /pool/members` does on the server what `stage_join.py invite`, `approve`, `refuse`, `remove` and `rename` do
+(see [Join with an invite](#join-with-an-invite)), with the same code, under the same `members.lock`, and each action
+but `cancel` first finishes a change a crash cut off, as the command line does. The body is one action:
+
+```json
+{"invite": {"address": "HOST[:PORT]"}}
+{"cancel": true}
+{"approve": "0123456789abcdef"}
+{"refuse": "0123456789abcdef"}
+{"remove": "0123456789abcdef"}
+{"rename": "0123456789abcdef", "name": "Server 2"}
+```
+
+**Who may call it: the main PC itself.** On top of the guard of `POST /pool/check` (JSON from the server's own page,
+else 415; the API key when there is one), a request must come from a loopback address (`::ffff:127.0.0.1` counts), carry
+no `Forwarded`, `X-Forwarded-For`, `X-Real-IP` or `CF-Connecting-IP` header, have a `Host` of `localhost`, `127.0.0.1`
+or `[::1]` (any port), and an `Origin` that is absent or that same host. This holds whatever the API key or
+`allowed_hosts` say: without the `Host` rule, a web page opened on the main PC under a name that points at 127.0.0.1
+could make an invite, join its own PC and approve it. Any other request gets 403 "Members are managed on the main PC
+itself: open this page there (localhost) or through an ssh tunnel." Loopback lets in anyone who can open a connection on
+the main PC: its other users, programs the server runs (model tools), and whatever forwards a port to loopback without a
+header (`ssh -R`, socat, `netsh portproxy`, WSL's forwarding; the client sets the `Host` then). A reverse proxy in front
+of the server must add `X-Forwarded-For` or not end on loopback. The command line stays a second way to do each action.
+
+**The key folder.** The server's key folder (`STRATA_STAGE_TLS` in the engine's environment, the run config's `"env"`
+included, else the cluster file's `tls_dir`) must be the cluster file's `tls_dir`, as `invite` checks on the command
+line, so the join is checked against the `peers/` an approval writes to. Otherwise every action but `cancel` gets 409
+and the log names both folders.
+
+**The answers.** 200 `{"ok": true, "message": LINE}` (an invite and a removal answer more, below); 400 for another
+body; 404 without a pool; 409 `{"error": {"type": "members_refused", "message": LINE}}` with the command line's own
+line ("No PC with this id is waiting.", "PC 3 serves now. Apply a layout without it first, then remove it.", "The main
+PC cannot be removed.", "That name is taken." and the others), or `check_running`, `apply_running` or
+`members_running` ("The members are being changed. Try again in a moment.") while a link test, an apply or another
+action runs, since every action but `cancel` waits for none to run; 500 when a file cannot be written (why, in the
+log only). The route's own answers are sent with `Cache-Control: no-store` (the guard's refusals hold nothing to
+keep).
+
+**An invite** runs `stage_join.py`'s listener inside the server, with its limits, on the port of `address` (7839 when
+it has none), for one join and at most an hour. `address` is what goes in the invite, the address the new PC reaches:
+IPv4 or a name; left out, this PC's address on the default route. The new PC must reach it there: open that port in
+the main PC's firewall. The main PC gets an `overseers/` folder when it has none, as with `invite`. The answer,
+`{"ok": true, "invite": "strata-net:...", "until": EPOCH}`, is the only place the invite ever is: it never goes into
+the log, `GET /pool`, an error line or a URL, and the server keeps only its expiry time. A second invite while one is
+open gets 409 "An invite is already open. Cancel it first.", a port in use 409 "Port 7839 is in use on this PC
+(another invite?).", and an address that is not `HOST[:PORT]`, or is IPv6, 400 "Not an address the new PC can reach:
+give an IPv4 address or a name, with :PORT if not 7839." A join, the expiry or `{"cancel": true}` closes the listener
+(the answer to a cancel comes after it closed: "The invite is cancelled.", or 409 "No invite is open.").
+
+**A waiting PC** is read from `members.json` alone. It is never in `"pcs"`, is not asked for `/info`, tested or
+looked up for a link kind: the main PC opens no connection to the address it gave.
+
+**The handout.** Members test their links with each other's certificates in their `link-test/` folder, which allows
+link tests and nothing else (the agent's `POST /trust`). At every look at the PCs (while the page asks, at most every
+15 s), and right after an approval or a removal before the answer, the server reads each approved member's `/info`
+and, where its `"trust"` differs from what it should hold, posts the difference to its `/trust`: its `link-test/`
+holds every other approved member's certificate (taken from this PC's `peers/`) and none of a removed PC's. A
+member that does not answer is brought up to date the first time it answers again. A member whose agent is too old to
+report `"trust"` is left alone, and so is one whose agent this PC does not drive (no `overseers/` folder, or this PC
+not in it: its agent refuses `/trust`; the log names it once). The first look after the server starts also finishes
+an approval or removal a crash cut off, as the command line does (each later look tries again until it could), and a
+removed PC is never handed out.
+
+**Every call to a member is pinned.** Each call the server's pool code makes to a member's agent (the Pools page's
+`/info`, the handout's `/trust`, a link test's calls, and an apply's checks, stops, starts and way back) accepts only
+the certificate of that member's own cluster entry (its `"fingerprint"`), never all of `peers/`, and follows no
+redirect. A cluster entry that gives another member's agent address, or this PC's, reaches nobody: that PC reads as
+offline, its link test fails, and an apply that needs it is refused as "PC 5 does not answer". A worker of the old
+`nodes.json` is pinned to the one cluster entry with its agent address, and named as that entry is now (so a member
+renamed since the start is still stopped); when no entry or more than one has that address, it gets no call. A
+cluster entry without a `"fingerprint"` gets no call at all, so a pool started by hand whose `nodes.json` names such a
+member cannot be applied to from the page: give the entry its `"fingerprint"` (what `approve` writes, see
+[Join with an invite](#join-with-an-invite)), start the pool again with `stage_tune.py start`, then apply. The
+Monitor's Workers card is the one place that still reads the workers' agents with any certificate this PC's key
+folder accepts, not pinned to each member: it only reads (`GET /info` and `GET /log`), and only from the addresses in
+the main's own run config ([The Monitor's Workers card](#the-monitors-workers-card)).
+
+**A removal** is refused for a PC of the serving layout (this PC and the run config's `"pool_members"`), for this PC,
+and while a link test or an apply runs. A run config without `"pool_members"` (one an older `stage_tune.py start` wrote)
+does not say which members serve, so every member counts as serving and every removal is refused: start the pool once
+more with `stage_tune.py start`, or remove the PC on the command line with `--not-serving` when no running layout uses
+it. It writes in the command line's order (`"removed"`, `peers/`, the cluster entry), then the handout drops the PC from
+every member. Running workers are not restarted. The message is "PC 3 removed. Engines started before now still accept
+it until they restart.", and `"still"` lists, from each member's own report after the handout, every member that may
+still trust the removed PC:
+
+- "PC 2 did not answer and may still trust it: it is told when it answers."
+- "PC 2's agent is too old to say what it trusts: look in its peers/ and link-test/ by hand."
+- "PC 2 keeps a copy in its peers/ that this PC cannot delete: delete it there by hand." (a copy made by hand; the
+  same for its `link-test/` when this PC does not drive its agent)
+- "PC 2 still trusts it: it is told again when it answers." (its `/trust` refused the drop)
+
+`GET /pool` gains, for this:
+
+- `"waiting"`: `[{"id": ID, "name": "PC 3", "at": EPOCH}]`, the PCs that joined and wait, from `members.json` alone.
+- `"invite"`: `{"until": EPOCH}` while an invite is open, else `null`. Never the invite.
+- Two lines of `"protection"`, each only while its proof holds, from each approved member's own `/info` (pinned, as
+  above) at the last look, after `tls` and before `relay`:
+  - `control`, "a PC takes control only from the overseer": this PC's own agent takes orders from this PC alone (it
+    has an `overseers/` folder with no other certificate), and every approved member reports exactly itself and this
+    PC as the PCs that drive its agent, and this PC alone in its `peers/` (a PC there drives the member's worker as a
+    main process). A member that did not answer or does not report, a second overseer, and a copy made by hand in a
+    member's `peers/` each leave it out. It rests on each member's word, which is enough for a line about members
+    that tell the truth: a member that lies misstates only its own PC.
+  - `invite`, "removing a member removes its certificate from every PC": every approved member answered with its lists
+    and has this PC among its drivers (so it can be told), no member and not this PC holds a removed PC's certificate in
+    `peers/`, `link-test/` or `overseers/`, and after a removal every member was seen with no worker running and no
+    removed PC in its `peers/` since then (a worker reads `peers/` when it starts, so one started before, or while a
+    copy by hand was there, may still accept the removed PC). That last part is known only to the running server: after
+    its restart, once any PC was ever removed, a member that runs a worker leaves the line out until it is seen without
+    one.
+  - `neighbours` is never listed: every member gets every other member's certificate, not only its neighbours'.
 
 ## What is turned off or refused
 
