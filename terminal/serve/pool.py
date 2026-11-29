@@ -801,23 +801,41 @@ class Pool:
                                  {"samples": t["samples"], "chunks": t["worker_chunks"], "deepest": t["deepest"]})])
         self.lines = read_lines(path)
 
-    def measured(self, layout: dict, now: int, current: dict, names: dict, like: dict | None = None) -> dict:
+    def figure_of(self, pc: str, role: str, now: int, current: dict,
+                  exact: dict) -> tuple[dict | None, dict | None, str]:
+        """A PC's figure in `role` from the lines of RESULTS that still count, with its line, or (None, a line or
+        None, why): the lines of the `exact` layout first, then those of each other layout of its key, newest first,
+        the first that gives a figure."""
+        key = self.key(pc, role)
+        shapes = [exact]
+        for x in reversed(self.lines):
+            if x["key"] == key and x.get("layout") not in shapes:
+                shapes.append(x.get("layout"))
+        tried = []
+        for shape in shapes:
+            line, why = gathered(self.lines, key, now, current.get(pc), shape)
+            fig, why = figure(line, role) if line else (None, why)
+            if fig:
+                return fig, line, ""
+            tried.append((line, why))
+        return None, *next((t for t in tried if t[0]), tried[0])
+
+    def measured(self, layout: dict, now: int, current: dict, names: dict, like: dict | None = None,
+                 exact: dict | None = None) -> dict:
         """What pool_estimate.estimate takes for `layout`: each PC's figure in the role it holds there (the first is
-        the main) from the lines of RESULTS that still count, those of that very layout when it has any, else the
-        newest, and the main's counts of each kind with MODEL_WINDOWS windows or more.  A PC of `like` ({ID: [IDS]}, a made-up PC and the real PCs with its GPU) takes the figure
-        of the first of those measured in that role, with "like" naming it.  Nothing while self.blocked says why.  A
-        real PC without a figure is said once, with why (a made-up one is not, so made-up ids do not pile up)."""
+        the main, see figure_of, from the lines of `exact`, the layout itself when not given), and the main's counts
+        of each kind with MODEL_WINDOWS windows or more.  A PC of `like` ({ID: [IDS]}, a made-up PC and the real PCs
+        with its GPU) takes the figure of the first of those measured in that role, with "like" naming it.  Nothing
+        while self.blocked says why.  A real PC without a figure is said once, with why (a made-up one is not, so
+        made-up ids do not pile up)."""
         if self.blocked:
             return {}
         out: dict = {"pcs": {}}
-        exact = {"pcs": layout["pcs"], "cuts": layout.get("cuts")}
+        exact = exact or {"pcs": layout["pcs"], "cuts": layout.get("cuts")}
         for i, pc in enumerate(layout["pcs"]):
             role, fig, line, why = "worker" if i else "main", None, None, "no PC with the same GPU was measured"
             for src in (like or {}).get(pc, [pc]):
-                line, why = gathered(self.lines, self.key(src, role), now, current.get(src), exact)
-                if line is None:
-                    line, why = gathered(self.lines, self.key(src, role), now, current.get(src))
-                fig, why = figure(line, role) if line else (None, why)
+                fig, line, why = self.figure_of(src, role, now, current, exact)
                 if fig:
                     break
             if fig:
@@ -920,10 +938,11 @@ class Pool:
         (probed), except the serving layout with nothing made up: that row is GET /pool's estimate, the planner's
         no-fit included.  Every pair of any other row must have a link with numbers (gaps), else it reads "needs
         test".  A best row (cuts None) is searched by pool_estimate.estimate, which checks every pair itself and keeps
-        "layout", the PCs it kept and their cuts; it is never the serving layout and never probed, and SAME_GPU and
-        TYPED_LINK count only the PCs it kept.  After the planner fails, the later rows read FAILED without asking it.  404 without a pool or the
-        model's facts, 400 for a body what_if_body refuses, 409 while a request is served or queued (asked before
-        each row) or another estimate runs.  Nothing is written and no agent is asked."""
+        "layout", the PCs it kept and their cuts; its figures come from the serving layout's lines first, it is never
+        the serving layout and never probed, and SAME_GPU and TYPED_LINK count only the PCs it kept.  After the
+        planner fails, the later rows read FAILED without asking it.  404 without a pool or the model's facts, 400 for
+        a body what_if_body refuses, 409 while a request is served or queued (asked before each row) or another
+        estimate runs.  Nothing is written and no agent is asked."""
         g = self.gather()
         if g is None or not self.facts:
             return 404, {"error": {"message": "no pool data"}}
@@ -957,7 +976,8 @@ class Pool:
             plain = layout == serving and not pairs & {frozenset(x) for x in itertools.combinations(pcs, 2)}
             rooms = {} if plain else {p: reserve((results["pcs"].get(p) or {}).get("info") or {}, specs.get(p),
                                                  self.node_facts) for p in pcs}
-            got = self.measured(layout, now, current, names, like)
+            got = self.measured(layout, now, current, names, like,
+                                {k: serving[k] for k in ("pcs", "cuts")} if best else None)
             for p, room in rooms.items():
                 got.setdefault("pcs", {}).setdefault(p, {}).update(room)
             holes = [] if plain or best else gaps(pcs, results["links"])

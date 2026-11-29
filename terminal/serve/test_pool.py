@@ -991,18 +991,14 @@ class Run5Test(unittest.TestCase):
     hold prompt chunks of one size only."""
 
     def test_a_served_cut_is_priced_from_its_own_lines(self):
-        """The serving cut 30 takes its own lines though cut 32's are newer; a cut never served takes the newest."""
+        """The serving cut 30 takes its own lines though cut 32's are newer.  Cut 32's own lines give no figure and a
+        cut never served (31) has none, so both take the newest layout that gives one: cut 30's."""
         p, g = saved_pool(RUN_5)
         now = int(time.time())
-        with contextlib.redirect_stdout(io.StringIO()) as log:
-            got = p.measured({"pcs": [S1, S2], "cuts": [30]}, now, {}, {})
+        for cut in (30, 32, 31):
+            got = p.measured({"pcs": [S1, S2], "cuts": [cut]}, now, {}, {})
             self.assertEqual([(f["layers"], f["rows_ms"]) for f in got["pcs"].values()],
-                             [(30, [0.0, 7.7443]), (18, [3.1104, 0.8831])])
-            self.assertEqual(p.measured({"pcs": [S1, S2], "cuts": [31]}, now, {}, {})["pcs"], {})
-        self.assertIn("no prompt chunks of two sizes", log.getvalue())
-        p.lines = [x for x in p.lines if x["layout"]["cuts"] == [30]]
-        got = p.measured({"pcs": [S1, S2], "cuts": [32]}, now, {}, {})
-        self.assertEqual([f["layers"] for f in got["pcs"].values()], [30, 18])
+                             [(30, [0.0, 7.7443]), (18, [3.1104, 0.8831])], cut)
 
     def other_cut(self, measured_at: int, cut: int) -> tuple[dict, dict]:
         """The estimate of `cut` by the real planner from the figures measured at `measured_at` (cut 32's prompt fit
@@ -1043,29 +1039,57 @@ class Run5Test(unittest.TestCase):
         for k in ("prose_tok_s", "code_tok_s"):
             self.assertLessEqual(abs(est[k][0] / seen[k] - 1), 0.05, k)
 
-    def best(self, body: dict) -> list[dict]:
-        """POST /pool/estimate's rows for `body` by the real planner, from cut 30's lines, Server 1 and Server 2
-        serving at cut 30."""
-        p, g = saved_pool(RUN_5, 30, os.environ["STRATA_PLAN_EXE"])
-        p.lines = [x for x in p.lines if x["layout"]["cuts"] == [30]]
-        with mock.patch.object(p, "gather", return_value=g), contextlib.redirect_stdout(io.StringIO()):
+    def best(self, body: dict, run: dict = RUN_5) -> list[dict]:
+        """POST /pool/estimate's rows for `body` by the real planner, from `run`'s lines (all of RUN_5's by default),
+        Server 1 and Server 2 serving at cut 30.  The search's FACTS go in self.search."""
+        p, g = saved_pool(run, 30, os.environ["STRATA_PLAN_EXE"])
+        real, self.search = pool_estimate.plan_split, []
+
+        def planner(exe, path, timeout=None):
+            text = Path(path).read_text(encoding="utf-8")
+            self.search += [text] if "first_min=" in text else []
+            return real(exe, path, timeout)
+        with mock.patch.object(p, "gather", return_value=g), mock.patch.object(pool_estimate, "plan_split", planner), \
+                contextlib.redirect_stdout(io.StringIO()):
             status, answer = p.what_if(body)
         self.assertEqual(status, 200)
         for est in answer["estimates"]:
-            print(f"run 5 best row: {est.get('layout')} " + (", ".join(f"{k} {est[k]}" for k in pool_estimate.FIGURES)
-                                                              if est["ok"] else est["why"]) + f", assumed {est['assumed']}")
+            print(f"run 5 row: {est.get('layout')} " + (", ".join(f"{k} {est[k]}" for k in pool_estimate.FIGURES)
+                                                         if est["ok"] else est["why"]) + f", assumed {est['assumed']}")
         return answer["estimates"]
 
     @unittest.skipUnless(os.environ.get("STRATA_PLAN_EXE"), "needs STRATA_PLAN_EXE: a strata that runs --plan-split")
     def test_the_best_row_of_the_two_servers_is_what_serves(self):
-        """With the 6 GiB keep the search picks cut 30, and the row equals the serving layout's: the planner's 67.04
-        / 83.33 tok/s, 0.55 s, 3.464 and 14.375 s (the prompts with 0.115 s added)."""
+        """With the 6 GiB keep the search from cut 30 (first_min 27) picks cut 30, though cut 32's lines are newer,
+        and the row equals the serving layout's: the planner's 67.04 / 83.33 tok/s, 0.55 s, 3.464 and 14.375 s (the
+        prompts with 0.115 s added)."""
         best, fixed = self.best({"rows": [{"pcs": [S1, S2], "cuts": "best"}, {"pcs": [S1, S2], "cuts": [30]}]})
         self.assertEqual(best.pop("layout"), {"pcs": [S1, S2], "cuts": [30]})
+        self.assertEqual([("first_min=27" in x, "at=" in x) for x in self.search], [(True, False)])
         self.assertEqual(best, fixed)
         self.assertEqual({k: best[k][0] for k in pool_estimate.FIGURES},
                          {"prose_tok_s": 67.04, "code_tok_s": 83.33, "first_token_s": 0.55, "prompt_4k_s": 3.58,
                           "prompt_30k_s": 14.49})
+
+    @unittest.skipUnless(os.environ.get("STRATA_PLAN_EXE"), "needs STRATA_PLAN_EXE: a strata that runs --plan-split")
+    def test_the_best_row_after_a_later_cut_still_searches_from_the_serving_cut(self):
+        """Lines of a cut 36 measured after the pool went back to cut 30 (cut 30's own, moved) leave the search on
+        cut 30: first_min 27, and it picks cut 30."""
+        later = [{**x, "at": x["at"] + 600, "layers": 36 if x["key"]["role"] == "main" else 12,
+                  "layout": {"pcs": [S1, S2], "cuts": [36]}} for x in RUN_5["lines"] if x["layout"]["cuts"] == [30]]
+        run = {**RUN_5, "end": RUN_5["end"] + 600, "lines": RUN_5["lines"] + later}
+        [best] = self.best({"rows": [{"pcs": [S1, S2], "cuts": "best"}]}, run)
+        self.assertEqual(best["layout"], {"pcs": [S1, S2], "cuts": [30]})
+        self.assertIn("first_min=27\n", self.search[0])
+
+    @unittest.skipUnless(os.environ.get("STRATA_PLAN_EXE"), "needs STRATA_PLAN_EXE: a strata that runs --plan-split")
+    def test_a_what_if_at_cut_32_takes_cut_30s_figures(self):
+        """Cut 32's own lines give no figure, so the row is priced from cut 30's: the same as cut 32 from cut 30's
+        figures, marked cut."""
+        [est] = self.best({"rows": [{"pcs": [S1, S2], "cuts": [32]}]})
+        self.assertEqual(({k: est[k][0] for k in pool_estimate.FIGURES}, est["assumed"]),
+                         ({"prose_tok_s": 65.19, "code_tok_s": 80.8, "first_token_s": 0.56, "prompt_4k_s": 3.61,
+                           "prompt_30k_s": 15.25}, ["cut"]))
 
     @unittest.skipUnless(os.environ.get("STRATA_PLAN_EXE"), "needs STRATA_PLAN_EXE: a strata that runs --plan-split")
     def test_the_best_row_with_a_made_up_5070(self):
