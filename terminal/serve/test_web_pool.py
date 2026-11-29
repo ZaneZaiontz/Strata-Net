@@ -191,6 +191,7 @@ class PoolTab(unittest.TestCase):
                 "globalThis.CSS = {escape: (s) => s}; globalThis.handlers = {};\n"
                 "globalThis.addEventListener = (k, f) => { handlers[k] = f; };\n"
                 "globalThis.headers = (json) => (json ? {'Content-Type': 'application/json'} : {});\n"
+                "globalThis.fetch = () => new Promise(() => {});\n"
                 + block(app, "const esc = ", "\n") + "\n"
                 + block(app, "const gb = ", "\n") + "\n"
                 + block(app, "const WK_STATE", "// #596")
@@ -387,7 +388,8 @@ class PoolTab(unittest.TestCase):
         changed["pcs"][0]["name"] = "Server 9"
         els = self.run_page(
             f"let body = {json.dumps(json.dumps(pool_state()))}; let asked = 0;\n"
-            "globalThis.headers = () => ({}); globalThis.fetch = async () => { asked++; return {ok: true, text: async () => body}; };\n"
+            "globalThis.headers = () => ({}); globalThis.fetch = async (url) => { if (url === 'pool/history') return new Promise(() => {});\n"
+            "  asked++; return {ok: true, text: async () => body}; };\n"
             "await loadPoolState(); els['pool-pcs'].innerHTML = 'kept'; poolAskedAt = 0; await loadPoolState();\n"
             "els.first = {innerHTML: els['pool-pcs'].innerHTML};\n"
             f"body = {json.dumps(json.dumps(changed))}; poolAskedAt = 0; await loadPoolState(); els.asked = {{innerHTML: asked}};")
@@ -413,7 +415,8 @@ class PoolTab(unittest.TestCase):
         running["check"] = {"running": True, "round": 0, "rounds": 2, "error": None, "failed": 0, "pairs": 1}
         els = self.run_page(
             f"let body = {json.dumps(json.dumps(running))}; let asked = 0;\n"
-            "globalThis.fetch = async () => { asked++; return {ok: true, text: async () => body}; };\n"
+            "globalThis.fetch = async (url) => { if (url === 'pool/history') return new Promise(() => {});\n"
+            "  asked++; return {ok: true, text: async () => body}; };\n"
             "const after = async (ms) => { poolAskedAt = Date.now() - ms; await loadPoolState(); return asked; };\n"
             "const counts = [await after(9999), await after(1500)];\n"
             f"body = {json.dumps(json.dumps(pool_state()))};\n"
@@ -485,6 +488,7 @@ class PoolTab(unittest.TestCase):
             f"const answers = {json.dumps(answers)}; const sent = []; const notes = [];\n"
             "const running = JSON.stringify({pcs: [], check: {running: true, round: 0, rounds: 0}});\n"
             "globalThis.fetch = async (url, opts) => { if (url === 'pool') return {ok: true, text: async () => running};\n"
+            "  if (url === 'pool/history') return new Promise(() => {});\n"
             "  sent.push([url, opts.method, opts.headers['Content-Type'], opts.body]); const a = answers.shift();\n"
             "  if (a === 'down') throw new TypeError('network');\n"
             "  return {ok: a[0] === 200, status: a[0], json: async () => a[1]}; };\n"
@@ -1857,6 +1861,91 @@ class PoolTab(unittest.TestCase):
         self.assertIn('data-tab="pool/estimator">Estimator</button> <button class="st-tab" role="tab" id="pool-btn-results" '
                       'aria-controls="pool-page-results" aria-selected="false" data-tab="pool/results">Tests and results</button> '
                       '<button class="st-tab" role="tab" id="pool-btn-members"', html)
+
+    def test_the_serving_card_runs_one_benchmark_behind_a_dialog(self):
+        """The serving pool's card has the button and no draft has one; it opens a dialog that says what clients get
+        meanwhile and how long it takes; Run sends {} once while it waits; each refusal shows the server's line escaped
+        and keeps the dialog open and usable; 202 closes it."""
+        p = {**apply_state(), "bench": dict(NO_BENCH)}
+        answers = [[409, {"error": {"type": "bench_refused", "message": "The model is not loaded: send it a request, then run the benchmark."}}],
+                   [409, {"error": {"type": "request_running", "message": "A request is being served. Try again in a moment."}}],
+                   [409, {"error": {"type": "apply_running", "message": "A layout is being applied. Try again when it ends."}}],
+                   [409, {"error": {"type": "settings_saving", "message": "Settings are being <saved>."}}],
+                   [500, {"error": {"message": "Nothing was run: bench.json could not be written beside the cluster file."}}],
+                   [404, {}], [202, {"ok": True}]]
+        els = self.render_state(p, f"""const answers = {json.dumps(answers)}, sent = [], seen = [], during = [];
+            globalThis.fetch = async (url, opts) => {{ if (url === 'pool') return {{ok: true, text: async () => JSON.stringify(poolState)}};
+              sent.push([url, opts.method, opts.body]); during.push([$('pool-bench-go')['aria-disabled'], $('pool-bench-go').textContent]);
+              const a = answers.shift(); return {{ok: a[0] < 300, status: a[0], json: async () => a[1]}}; }};
+            $('pool-maps').onclick({{target: {{closest: (s) => (s === '[data-bench]' ? {{dataset: {{bench: ''}}}} : null)}}}});
+            els.title = {{innerHTML: [$('pool-bench-title').innerHTML, $('pool-bench').open]}};
+            for (let i = 0; i < 6; i++) {{ await $('pool-bench-go').onclick();
+              seen.push([$('pool-bench-note').innerHTML, $('pool-bench').open, $('pool-bench-go')['aria-disabled'], $('pool-bench-go').textContent]); }}
+            const first = $('pool-bench-go').onclick(); await $('pool-bench-go').onclick(); await first;
+            els.seen = {{innerHTML: seen, sent, during, open: $('pool-bench').open}};""")
+        cards = els["pool-maps"]["innerHTML"].split('class="st-card wk-card"')
+        self.assertEqual([("data-bench" in c) for c in cards[1:]], [True, False])
+        self.assertIn(">Run a real benchmark<", cards[1])
+        self.assertEqual(els["title"]["innerHTML"], ["Run a real benchmark of Serving now?", True])
+        text = " ".join(els["pool-bench-text"]["innerHTML"].split())
+        for words in ('every other request gets "try again in a few minutes"', "stops after 15 minutes at most", "Nothing is stopped or applied."):
+            self.assertIn(words, text)
+        usable = [True, "false", "Run benchmark"]
+        self.assertEqual(els["seen"]["innerHTML"], [
+            ["The model is not loaded: send it a request, then run the benchmark.", *usable],
+            ["A request is being served. Try again in a moment.", *usable],
+            ["A layout is being applied. Try again when it ends.", *usable],
+            ["Settings are being &lt;saved&gt;.", *usable],
+            ["Nothing was run: bench.json could not be written beside the cluster file.", *usable],
+            ["The server could not start the benchmark (status 404).", *usable]])
+        self.assertEqual(els["seen"]["sent"], [["pool/bench", "POST", "{}"]] * 7)
+        self.assertEqual(els["seen"]["during"], [["true", "Checking…"]] * 7)
+        self.assertFalse(els["seen"]["open"])
+
+    def test_one_pc_alone_or_a_pool_that_does_not_serve_gets_a_line(self):
+        """A serving pool of one PC alone gets the line of this build and no button; so does a pool the Overview reads as
+        not serving, with its own line."""
+        gone = {**apply_state(), "bench": dict(NO_BENCH)}
+        gone["serving"]["workers"] = {S2: "gone"}
+        for p, line in ((chain_state(1), "One PC alone is not benchmarked in this build."),
+                        (gone, "A benchmark runs only while the pool serves.")):
+            with self.subTest(line=line):
+                html = self.render_state(p)["pool-maps"]["innerHTML"]
+                self.assertIn(f'<p class="muted small wk-note">{line}</p>', html)
+                self.assertNotIn("data-bench", html)
+
+    def test_the_card_shows_the_newest_current_benchmark_of_its_layout(self):
+        """The serving card's figures get a Benchmark column from the newest row of its layout that is not old, with the
+        difference to the estimate and when it ran; an old row or a row of another layout gives no column."""
+        def card(rows):
+            return self.results("showPoolPage('overview'); els.when = {innerHTML: clock(1764201600)};", rows=rows)
+
+        els = card([bench_row(old=True, at=1764209000), bench_row(layout={"pcs": [S1, S2], "cuts": [32]}, at=1764205000),
+                    bench_row(), bench_row(at=1764100000, measured={**SEEN, "prose_tok_s": 30.0})])
+        first = els["pool-maps"]["innerHTML"].split('class="st-card wk-card"')[1]
+        self.assertIn('<th class="num">Benchmark</th>', first)
+        self.assertIn('46.2 tok/s <span class="pool-trust m">Measured</span><span class="wk-sub muted small">0.0%</span>', first)
+        self.assertIn('71.7 tok/s <span class="pool-trust m">Measured</span><span class="wk-sub muted small">+2.4%</span>', first)
+        self.assertIn('0.47 s <span class="pool-trust m">Measured</span><span class="wk-sub muted small">-4.1%</span>', first)
+        self.assertIn(f"Benchmark: the real benchmark at {els['when']['innerHTML']}, with its difference to the estimate.", first)
+        self.assertNotIn("30.0", first)
+        for rows in ([bench_row(old=True)], [bench_row(layout={"pcs": [S1, S2], "cuts": [32]})], []):
+            with self.subTest(rows=len(rows)):
+                self.assertNotIn("Benchmark", card(rows)["pool-maps"]["innerHTML"].replace("Run a real benchmark", ""))
+
+    def test_the_card_has_its_benchmark_after_a_reload_on_the_overview(self):
+        """The history is asked once when the first pool data comes, so the serving card has its Benchmark column with no
+        visit to Tests and results; a poll with new data does not ask again, and a reload on Tests and results asks once."""
+        for page in ("overview", "results"):
+            with self.subTest(page=page):
+                els = self.run_page(f"""const history = {{v: 1, rows: [{json.dumps(bench_row())}]}}; let histAsked = 0, n = 0;
+                    globalThis.fetch = async (url) => {{ if (url === 'pool/history') {{ histAsked++; return {{ok: true, status: 200, json: async () => history}}; }}
+                      return {{ok: true, text: async () => JSON.stringify({{...{json.dumps(apply_state())}, n: ++n}})}}; }};
+                    const settle = () => new Promise((r) => setTimeout(r, 5));
+                    poolPage = '{page}'; await loadPoolState(); await settle(); poolAskedAt = 0; await loadPoolState(); await settle();
+                    els.asked = {{innerHTML: [histAsked, n]}};""")
+                self.assertEqual(els["asked"]["innerHTML"], [1, 2])
+                self.assertIn('<th class="num">Benchmark</th>', els["pool-maps"]["innerHTML"])
 
 
 if __name__ == "__main__":

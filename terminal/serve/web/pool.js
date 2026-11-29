@@ -231,10 +231,11 @@ function focusedPoolButton() {
  * A focused button of the PCs page hands its focus to its new copy. The Overview's counts line says how many PCs wait
  * for approval, with a link to the Members page. While the Layout is shown, an answer whose estimates changed (the
  * server worked them out again from new measurements) makes it ask for its own estimate again, so its figures and the
- * server's come from the same measurements.
+ * server's come from the same measurements. The first pool data asks for the history once, so the serving card has its
+ * benchmark on any page (Tests and results asks for it itself when it is shown).
  */
 function renderPoolState(p) {
-  const focused = focusedPoolButton();
+  const focused = focusedPoolButton(), first = Boolean(p) && !poolState;
   const fresh = Boolean(p && poolLayout && poolShown === "layout") && estimatesOf(p) !== estimatesOf(poolState);
   const models = (p && p.models) || [];
   const cards = p ? overviewPools(p) : [];
@@ -251,7 +252,9 @@ function renderPoolState(p) {
   $("pool-wait").innerHTML = waiting.length ? ` · <a href="#pool/members">${waiting.length} waiting</a>` : "";
   showPoolPage();
   if (!p) return;
+  if (first && poolShown !== "results") askHistory();
   $("pool-maps").onclick = (e) => {
+    if (e.target.closest("[data-bench]")) return openOneBench();
     const button = e.target.closest("[data-path]");
     if (!button) return;
     const card = button.closest("[data-pool]");
@@ -622,8 +625,15 @@ function poolDrawHtml(p, pool, path) {
   const [map, links] = poolMapParts(p, pool, path);
   const names = Object.fromEntries(p.pcs.map((pc) => [pc.id, pc.name]));
   return `${map}
-    <div class="pool-stack">${poolFiguresHtml(pool, noEstimateText(p, pool), names)}
+    <div class="pool-stack">${poolFiguresHtml(pool, noEstimateText(p, pool), names, benchOf(p, pool))}
       ${links}</div>`;
+}
+
+/** Returns the newest real benchmark of a pool's layout (its approved PCs and cuts) in the history the page last read that is not old and has a figure, or null. */
+function benchOf(p, pool) {
+  const shape = JSON.stringify([poolLinks(pool, p.pcs, "chain").ok, pool.cuts || []]);
+  return ((poolHistory && poolHistory.rows) || []).find((r) => r.type === "bench" && !r.old && r.layout
+    && JSON.stringify([r.layout.pcs, r.layout.cuts]) === shape && POOL_FIGURES.some(([k]) => (r.measured || {})[k] != null)) || null;
 }
 
 /** Returns a pool's map, the ring's preview note and the protection line as one block, and the table of its links in full. */
@@ -657,27 +667,36 @@ function noEstimateText(p, pool) {
  * Returns a pool's five figures as rows, the estimate (a range when it has one) beside what the pool measured, each
  * with its badge, then why there is no estimate and what the estimate assumed. With no estimate yet, or one that
  * needs a test, the line is none (noEstimateText's); any other reason shows PC names from names instead of ids. With
- * no estimate and nothing measured only that line is left, and an applied pool with neither object gets nothing.
+ * no estimate and nothing measured only that line is left, and an applied pool with neither object gets nothing. A
+ * benchmark row adds its column, each figure with its difference to the estimate, and when it ran.
  */
-function poolFiguresHtml(pool, none, names) {
+function poolFiguresHtml(pool, none, names, bench = null) {
   const est = pool.estimate, seen = pool.measured;
   const known = Boolean(est && est.ok);
   const why = known ? "" : !est || !est.why || est.why === "needs test" ? none : whyText(est.why, names);
   const note = why ? `<p class="muted small wk-note">${why}</p>` : "";
-  if (!est && !seen) return pool.applied ? "" : note;
-  if (!known && !POOL_FIGURES.some(([key]) => seen && seen[key] != null)) return note;
+  if (!est && !seen && !bench) return pool.applied ? "" : note;
+  if (!known && !bench && !POOL_FIGURES.some(([key]) => seen && seen[key] != null)) return note;
   const rows = POOL_FIGURES.map(([key, name, unit, d]) => {
     const e = known && Array.isArray(est[key]) ? `${rangeText(est[key], d)} ${unit} ${badgeHtml("e")}`
       : `<span class="muted">No estimate</span>`;
     const m = seen && seen[key] != null ? `${fmt(seen[key], d)} ${unit} ${badgeHtml("m")}`
       : `Not measured yet ${badgeHtml("n")}`;
-    return `<tr><td>${name}</td><td class="num">${e}</td><td class="num">${m}</td></tr>`;
+    const b = !bench ? "" : bench.measured[key] == null ? `<td class="num">Not run ${badgeHtml("n")}</td>`
+      : `<td class="num">${fmt(bench.measured[key], d)} ${unit} ${badgeHtml("m")}${(bench.diff || {})[key] == null ? "" : `<span class="wk-sub muted small">${diffText(bench.diff[key])}</span>`}</td>`;
+    return `<tr><td>${name}</td><td class="num">${e}</td><td class="num">${m}</td>${b}</tr>`;
   });
   return `<div class="table-wrap"><table class="st-table pool-figures">
-      <thead><tr><th></th><th class="num">Estimated</th><th class="num">Measured</th></tr></thead>
+      <thead><tr><th></th><th class="num">Estimated</th><th class="num">Measured</th>${bench ? `<th class="num">Benchmark</th>` : ""}</tr></thead>
       <tbody>${rows.join("")}</tbody></table></div>
+    ${bench ? `<p class="muted small wk-note">Benchmark: the real benchmark at ${esc(clock(bench.at))}, with its difference to the estimate.</p>` : ""}
     ${note}
     ${assumedHtml(est)}`;
+}
+
+/** Returns a difference in percent with its sign, such as "+2.5%" or "-4.1%". */
+function diffText(d) {
+  return `${d > 0 ? "+" : ""}${fmt(d, 1)}%`;
 }
 
 /** Returns a figure's [low, high] as one number, or as "low to high" when the two differ once shown. */
@@ -742,11 +761,14 @@ function poolCardHtml(p, pool, i) {
   const saved = (p.pools || []).includes(pool);
   const mark = !pool.applied ? "Draft, not applied" : servesNothing(p) && saved ? POOL_OFF : workerGone(p) && saved ? POOL_NOT_SERVING : "";
   const line = pool.applied && !servesNothing(p) && p.serving && p.serving.line;
+  const why = pool.applied && benchRefusal(p, pool);
+  const bench = !pool.applied ? "" : why ? `<p class="muted small wk-note">${why}</p>`
+    : `<div><button class="st-btn st-btn--primary pool-btn-sm" type="button" data-bench aria-disabled="${poolBenching() || poolBenchSending}">Run a real benchmark</button></div>`;
   return `<div class="st-card wk-card" data-pool="${i}">
     <div class="req-head"><div><span class="card-title">${esc(pool.name)}</span>${mark ? ` <span class="pool-ex">${mark}</span>` : ""} <span class="muted small">${about}</span></div>${pick}</div>
     ${line ? `<p class="pool-est-note">${esc(line)}</p>` : ""}
     ${never.map((x) => `<p class="muted small wk-note">${x}</p>`).join("")}
-    <div class="pool-cols2" data-draw>${poolDrawHtml(p, pool, path)}</div></div>`;
+    <div class="pool-cols2" data-draw>${poolDrawHtml(p, pool, path)}</div>${bench}</div>`;
 }
 
 /**
@@ -1868,7 +1890,7 @@ function historyRowHtml(p, r, i) {
        r.error ? `Test failed: ${esc(r.error)}` : `${linkSpeedText(r)} ${badgeHtml("m")}`, "–"]
     : [[bench ? esc(r.pool) : "", layersText(pcs, layout.cuts || [], model, names)].filter(Boolean).join(", "), esc(model.name || "–"),
        links.join("<br>") || "–", Array.isArray(est) ? `${rangeText(est, 1)} ${badgeHtml("e")}` : "–",
-       seen.prose_tok_s == null ? "–" : `${fmt(seen.prose_tok_s, 1)} ${badgeHtml("m")}`, d == null ? "–" : `${d > 0 ? "+" : ""}${fmt(d, 1)}%`];
+       seen.prose_tok_s == null ? "–" : `${fmt(seen.prose_tok_s, 1)} ${badgeHtml("m")}`, d == null ? "–" : diffText(d)];
   const [where, about, link, ...nums] = cells;
   const type = `${lookup(HIST_TYPES, r.type) || esc(r.type)}${r.old ? ' <span class="pool-ex">Old</span>' : ""}`;
   const open = figures && poolOpen.has(i);
@@ -1890,6 +1912,95 @@ function historyClick(e) {
   if (poolOpen.has(i)) poolOpen.delete(i);
   else poolOpen.add(i);
   drawHistory();
+}
+
+const BENCH_ONE_PC = "One PC alone is not benchmarked in this build.";
+const BENCH_NOT_SERVING = "A benchmark runs only while the pool serves.";
+const BENCH_NO_ANSWER = "No answer from the server. It may still start: its progress shows here if it does.";
+let poolBenchSending = false, poolBenchGo = "";
+
+/** Returns whether a benchmark or a comparison runs, as the last GET pool says, whichever browser started it. */
+function poolBenching() {
+  return Boolean(poolState && poolState.bench && poolState.bench.running);
+}
+
+/** Returns why the page offers no benchmark of the serving pool: the Overview does not read it as serving, or it is one PC alone; else "". */
+function benchRefusal(p, pool) {
+  if (!pool || servesNothing(p) || workerGone(p)) return BENCH_NOT_SERVING;
+  return poolLinks(pool, p.pcs, "chain").ok.length < 2 ? BENCH_ONE_PC : "";
+}
+
+/** Opens the dialog of one benchmark of the layout that serves, named as the server names it, unless one runs or is being sent. */
+function openOneBench() {
+  if (poolBenching() || poolBenchSending) return;
+  const name = esc(servingOf(poolState).pool.name || POOL_SERVING);
+  openBench("[data-bench]", `Run a real benchmark of ${name}?`, `<p>The pool answers a fixed set of test requests one after
+    another: prose, code, short questions and a long prompt. Meanwhile every other request gets "try again in a few minutes".
+    It takes a few minutes and stops after 15 minutes at most.</p><p>Nothing is stopped or applied.</p>`, "Run benchmark", {});
+}
+
+/**
+ * Opens the benchmark dialog with its title and text (HTML) and the button go, which sends body once (sendBench). Escape
+ * and Cancel close it, except while its request is out, and focus goes back to the element the selector back finds.
+ */
+function openBench(back, title, html, go, body) {
+  const dialog = $("pool-bench");
+  $("pool-bench-title").innerHTML = title;
+  $("pool-bench-text").innerHTML = html;
+  $("pool-bench-note").innerHTML = "";
+  poolBenchGo = go;
+  dialog.oncancel = (e) => {
+    if (poolBenchSending) e.preventDefault();
+  };
+  dialog.onclose = () => document.querySelector(back)?.focus();
+  $("pool-bench-cancel").onclick = () => poolBenchSending || dialog.close();
+  $("pool-bench-go").onclick = () => sendBench(body);
+  dialog.showModal();
+  benchButtons();
+}
+
+/**
+ * Sends POST pool/bench once, with no time limit, since a comparison's checks can keep the answer a minute or two per
+ * layout. 202 closes the dialog and the progress shows; any other answer shows the server's line in the dialog (opened
+ * again if it was closed meanwhile), and every button is usable again. With no answer the server may still start, so GET
+ * pool is asked at once.
+ */
+async function sendBench(body) {
+  if (poolBenchSending || poolBenching()) return;
+  poolBenchSending = true;
+  $("pool-bench-note").innerHTML = "";
+  benchButtons();
+  let line = BENCH_NO_ANSWER, answered = false;
+  try {
+    const r = await fetch("pool/bench", {method: "POST", headers: headers(true), body: JSON.stringify(body)});
+    const got = await r.json().catch(() => ({}));
+    line = r.status === 202 ? "" : esc((got.error || {}).message || `The server could not start the benchmark (status ${r.status}).`);
+    answered = true;
+  } catch (e) {
+    console.error(e);
+  }
+  poolBenchSending = false;
+  $("pool-bench-note").innerHTML = line;
+  if (!line) {
+    poolState.bench = {running: true, kind: body.layouts ? "compare" : "one", step: null};
+    poolPollsAtStart = poolPolls;
+    $("pool-bench").close();
+  } else if (!$("pool-bench").open) {
+    $("pool-bench").showModal();
+  }
+  benchButtons();
+  if (line && answered) return;
+  poolAskedAt = 0;
+  await loadPoolState();
+}
+
+/** Marks every button that starts a benchmark, and the dialog's, disabled while one runs or is being sent, and the dialog's Cancel while its request is out. */
+function benchButtons() {
+  const busy = poolBenching() || poolBenchSending;
+  for (const b of document.querySelectorAll("[data-bench]")) b.setAttribute("aria-disabled", String(busy));
+  $("pool-bench-go").setAttribute("aria-disabled", String(busy));
+  $("pool-bench-go").textContent = poolBenchSending ? "Checking…" : poolBenchGo;
+  $("pool-bench-cancel").setAttribute("aria-disabled", String(poolBenchSending));
 }
 
 const MEM_TESTING = "A link test is running. Try again when it ends.";
