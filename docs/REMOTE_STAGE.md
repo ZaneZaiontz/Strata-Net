@@ -245,11 +245,15 @@ so in one line when its own differed). The other routing variables that change a
 
 ## Join with an invite
 
-`terminal/tools/stage_join.py` does step 1 above and a worker's `node.json` without copying anything by hand. On the
-main PC:
+`terminal/tools/stage_join.py` does step 1 above and a worker's `node.json` without copying anything by hand. **This
+changes the join for anyone who used it before:** a PC that joins is no longer trusted at once but waits until the main
+PC's admin runs `stage_join.py approve`, and `invite` needs `--cluster`. Both PCs need this version for a join: a main
+PC from before it refuses a new PC with the "used, expired or cancelled" line.
+
+On the main PC:
 
 ```
-python tools/stage_join.py invite --address HOST
+python tools/stage_join.py invite --address HOST --cluster pool/cluster.json
 ```
 
 It prints one line starting with `strata-net:` and waits until one PC joins, the invite expires (1 hour) or you
@@ -260,49 +264,101 @@ python tools/stage_join.py join strata-net:...
 python tools/stage_node.py ~/strata-node/node.json
 ```
 
+`join` ends with the new PC's id, the first 16 hex characters of its certificate's fingerprint:
+
+```
+stage_join: joined. The inviting PC's admin must approve this PC before it is trusted there; this PC's id, for the admin to check: 0123456789abcdef
+```
+
+The main PC prints the same id when the PC joins, with the name it gave it:
+
+```
+stage_join: PC 2 joined and waits for approval (id 0123456789abcdef, agent https://ADDRESS:7840). Check the id with its owner, then: python .../stage_join.py approve 0123456789abcdef pool/cluster.json
+```
+
+Ask the new PC's owner for the id their screen shows. When the two match, approve it on the main PC; when they do not,
+someone else used the invite: refuse it and make a new invite.
+
+```
+python tools/stage_join.py list pool/cluster.json                       # the members and the waiting PCs
+python tools/stage_join.py approve 0123456789abcdef pool/cluster.json   # the waiting PC becomes a member
+python tools/stage_join.py refuse 0123456789abcdef pool/cluster.json    # the waiting PC is dropped
+python tools/stage_join.py rename 0123456789abcdef "Server 2" pool/cluster.json
+python tools/stage_join.py remove 0123456789abcdef pool/cluster.json --config pool/main.json
+```
+
 Both sides use `~/strata-node/node.json` unless given another (its `tls_dir`, else `stage-tls/` next to it) and make
 the key with this install's engine when there is none: node.json's `exe`, else `terminal/engine/`. For an engine
-somewhere else, give it to either command as `--exe ENGINE`; `join` writes it into a new `node.json`.
+somewhere else, give it to either command as `--exe ENGINE`; `join` writes it into a new `node.json`. `list`,
+`approve`, `refuse`, `remove` and `rename` use the cluster file's `tls_dir` (`STRATA_STAGE_TLS` wins). `invite`
+makes a missing cluster file with its own key folder as `tls_dir`, and refuses a cluster file that names another key
+folder (or none), so the join checks the same `peers/` that `approve` writes to. Keep one cluster file per folder:
+`members.json` and `members.lock` belong to the folder, so two cluster files there would share them.
 
-Afterwards the main PC has the worker's certificate in `peers/`; the worker has the main PC's in `peers/` and in
-`overseers/`, so only the main PC drives its agent, and a `node.json` if it had none. A `node.json` it had keeps
-everything but a `bind` or `agent_bind` that names another specific address: those become the address the join went
-out on, the one the main PC reaches. An empty one or `0.0.0.0` already listens there and is kept, and a join over
-loopback (a tunnel, a test) changes nothing unless `join --address HOST` is given. Then `bind` becomes HOST when it is
-an address this PC can listen on, else `0.0.0.0`; a new `node.json` takes the same. `join` prints each change; restart
-the agent afterwards, since it reads `node.json` only when it starts. Point the main PC's `STRATA_STAGE_TLS` at the
-same key folder. `--address` is what
-the worker connects to: a LAN address, a forwarded port or a tailnet address (`HOST:PORT`, IPv4, port 7839 by
-default). The listener runs only while an invite waits, and the joining PC must reach it: open the main PC's invite
-port (`JOIN_PORT` in `stage_join.py`, 7839, or the port given in `--address`) in its firewall for the join. It takes
-at most 16 connections at once and 2 from one address, and cuts each off 15 s after it came, so a stranger who sends
-slowly cannot keep the joining PC out for the hour.
+**What waits where.** A PC that joined waits in `members.json`, beside the cluster file, as `"waiting"`: its name (`PC
+2`, `PC 3` and so on, never its host name), its certificate, its agent address and when it joined. Nothing else changes
+on the main PC: its certificate is in no folder of the key folder and the PC is not in `cluster.json`, so no engine or
+agent here trusts it, and `stage_tune.py start` refuses it with one line. The join keeps the certificate as one plain
+copy, written again from its own bytes, and refuses one with bytes after it. `approve` checks that stored copy again,
+writes the PC into `cluster.json`'s `nodes` (its name, its certificate's `fingerprint`, `"agent":
+"https://ADDRESS:7840"`, `"host": "ADDRESS"` and `"port": 7841`), then puts the same copy in `peers/`, then drops the
+waiting entry. It refuses a removed PC and a PC whose agent address is already a member's. `refuse` drops the waiting
+entry and nothing else; the refused PC keeps the main PC as its overseer until its owner deletes that certificate. A
+join is refused, with the listener's usual answer, when the certificate is the main PC's own, in its `peers/`, waiting
+already, removed, or in `cluster.json` already.
+
+The worker has the main PC's certificate in `peers/` and in `overseers/` as soon as it joined, so only the main PC
+drives its agent, and a `node.json` if it had none. A `node.json` it had keeps everything but a `bind` or
+`agent_bind` that names another specific address: those become the address the join went out on, the one the main PC
+reaches. An empty one or `0.0.0.0` already listens there and is kept, and a join over loopback (a tunnel, a test)
+changes nothing unless `join --address HOST` is given. Then `bind` becomes HOST when it is an address this PC can
+listen on, else `0.0.0.0`; a new `node.json` takes the same. `join` prints each change; restart the agent afterwards,
+since it reads `node.json` only when it starts. `--address` is what the worker connects to: a LAN address, a
+forwarded port or a tailnet address (`HOST:PORT`, IPv4, port 7839 by default). The listener runs only while an invite
+waits, and the joining PC must reach it: open the main PC's invite port (`JOIN_PORT` in `stage_join.py`, 7839, or the
+port given in `--address`) in its firewall for the join. It takes at most 16 connections at once and 2 from one
+address, and cuts each off 15 s after it came, so a stranger who sends slowly cannot keep the joining PC out for the
+hour.
 
 The member tells the main PC where its agent is: the address its join went out on, unless it gives `join --address
 HOST`. A member behind NAT, reached through a forwarded port, passes its public name or address that way; its
 `bind` stays the local address it listens on.
 
-`invite --cluster cluster.json` also writes the PC that joins into that file's `nodes` (the file of `stage_tune.py`,
-see "Gathering the facts"): its name, its certificate's `fingerprint`, `"agent": "https://ADDRESS:7840"`, `"host":
-"ADDRESS"` and `"port": 7841`. A PC that joins again with the same certificate updates its entry and keeps the keys
-you added there; another PC with a name already taken gets the name plus a piece of its fingerprint. A missing file
-is made with the key folder as its `tls_dir`, and `invite` refuses a file that is not shaped as the tuner reads it.
-The certificate and the entry are saved together or not at all: when one cannot be written, the member is told so
-and can join again with the same invite. No `"ship": true` is written: over the internet a member downloads the
-model itself with `stage_fetch.py` (below) instead of receiving it from the main PC. The invite prints that command
-for the PC that joined. The tuner and the planner still need the file's `main` block and each PC's `ram_keep_mib`.
+**Removing a member.** `remove` takes a member out on the main PC's side: it adds its fingerprint to `members.json`'s
+`"removed"`, then deletes its certificate from every file of `peers/` (other certificates in a shared file stay), then
+its entry in `cluster.json`. A member that serves is refused: give the run config that serves now with `--config`, and a
+member in its `"pool_members"` is not removed, or give `--not-serving` when no running layout uses it. A run config
+without `"pool_members"` does not say who serves, so `remove` stops and says so. The main PC itself cannot be removed.
+Engines that run now read `peers/` when they started, so they still accept the removed PC until they restart, and the
+other members keep their own copy of its certificate until it is deleted there by hand. A removed PC cannot join again
+with the same certificate.
+
+**Names.** `rename` takes 1 to 32 letters, digits, spaces, dots, dashes or underscores, not starting or ending with a
+space, not 16 hex characters (that reads as an id), not `Main PC` and not a name another member or waiting PC has. A
+`--members` list with the old name stops working.
+
+Every change to `members.json` reads and writes it whole while it holds `members.lock` beside it, so two commands at
+once cannot lose each other's change. Keep the cluster file's folder on a local drive, not a network folder:
+`members.lock` is the system's file lock, and on a network folder it may not keep two writers apart. A command cut off
+half way (a crash, a power cut) is finished the next time `invite`, `list`, `approve`, `refuse`, `remove` or `rename`
+runs, which prints a line for it: an approved PC whose certificate did not reach `peers/` gets it, and a removed PC's
+certificate and entry are deleted, also a copy of its certificate put back in `peers/` by hand.
+
+No `"ship": true` is written: over the internet a member downloads the model itself with `stage_fetch.py` (below)
+instead of receiving it from the main PC. `approve` prints that command for the PC. The tuner and the planner still
+need the file's `main` block and each PC's `ram_keep_mib`.
 
 **Over Tailscale.** Give the main PC's tailnet address to `invite --address`. The member's join then goes out over
 the tailnet, so its `bind`, and the address in `cluster.json`, is its own tailnet address; its stage worker listens
 there. A link that Tailscale relays instead of connecting directly works, but it is slow.
 
-The invite is a secret until it is used: whoever has it can join first. The worker checks the main PC's certificate
-against the fingerprint in the invite, so nobody in between can stand in for it, but a worker that joins someone
-else's invite is driven by them: joining decides who drives this PC, so `join` stops on a PC whose `overseers/`
-already holds a certificate. On a PC that has `peers/` but no `overseers/` yet, every PC in `peers/` drives its agent
-until the join; afterwards only the inviting PC does. `join` names the certificates in `peers/` that lose that before
-it sends the request (they still link with the PC's workers). The firewall rules for the ports and starting the
-agent with the PC are still manual.
+The invite is a secret until it is used: whoever has it can join first, and then waits for approval like anyone. The
+worker checks the main PC's certificate against the fingerprint in the invite, so nobody in between can stand in for
+it, but a worker that joins someone else's invite is driven by them: joining decides who drives this PC, so `join`
+stops on a PC whose `overseers/` already holds a certificate. On a PC that has `peers/` but no `overseers/` yet, every
+PC in `peers/` drives its agent until the join; afterwards only the inviting PC does. `join` names the certificates in
+`peers/` that lose that before it sends the request (they still link with the PC's workers). The firewall rules for
+the ports and starting the agent with the PC are still manual.
 
 ## Download the model on each PC
 
@@ -340,11 +396,12 @@ Until it ends, a new `/fetch` into the same folder fails with "still running".
 
 ## From a join to a serving pool
 
-Four commands, run from `terminal/` (the member also starts its agent after the join, as above):
+Five commands, run from `terminal/` (the member also starts its agent after the join, as above):
 
 ```
 python tools/stage_join.py invite --address main.example --cluster pool/cluster.json     # main; then on the member:
 python tools/stage_join.py join strata-net:...                                            # member
+python tools/stage_join.py approve ID pool/cluster.json                                   # main, ID as join printed it
 python tools/stage_fetch.py start --agent https://worker.example:7840 REPO 'UD-IQ4_XS/*.gguf'   # main
 python tools/stage_tune.py start pool/cluster.json pool --layer-split 26 --config strata-MODEL.json   # main
 ```
@@ -1100,7 +1157,7 @@ to b, the second's for b to a. Tests that share a PC never run at the same time:
 one test per round (5 PCs take 5 rounds of 2 tests, 10 take 9 rounds of 5). The results go in `OUTDIR/check.json`,
 written whole or not at all after every round, so a run that is stopped keeps what it had. A PC is named by the
 first 16 hex characters of its certificate's fingerprint, never by its address, so every node in the cluster file
-needs its `"fingerprint"` (`stage_join.py invite --cluster` writes it); a node without a `"name"` is saved as
+needs its `"fingerprint"` (`stage_join.py approve` writes it); a node without a `"name"` is saved as
 "PC 1", "PC 2" and so on, by its place in the file. A pair that cannot be reached, or whose round trips all got lost, is
 saved with a short reason (`refused`, `timed out`, `HTTP 404`, `no ping answered`, `agent too old`, never an
 address) and the other pairs are still tested; no transfer is tried then. A PC whose `/info` gets no answer, or one
@@ -1184,7 +1241,7 @@ two LAN pairs is priced at its own speed. No run of three or more PCs was measur
 "three or more PCs" in its `"untested"`. The protection the page shows is only what this build does: TLS 1.3 with
 pinned certificates on every link, a relayed link that carries only encrypted data, and the API key when the server has
 one. The answer holds no address, URL, path or error text. A PC goes by the name the cluster file gives it, which for a
-PC that joined with `stage_join.py` is its host name until it is renamed there.
+PC that joined with `stage_join.py` is `PC 2`, `PC 3` and so on until it is renamed (`stage_join.py rename`).
 
 While the page is open, the server gathers what a serving chain of two PCs measured: the requests it noted (it keeps the
 last 500) and the main engine's timing lines. That needs the timing lines on (`STRATA_REMOTE_TIMING=1`) and the run
