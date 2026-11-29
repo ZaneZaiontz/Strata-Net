@@ -338,14 +338,18 @@ def respawned(spawn: tuple, cfg: dict) -> tuple:
 
 
 def main_started(svc, spawn: tuple) -> str | None:
-    """The server's engine started on `spawn` with one try: None when it said READY within MAIN_READY_S, whatever its
-    own engine_ready_s says; else it is ended and WHY_MAIN."""
+    """The server's engine started on `spawn` with one try, then what follows every load (svc.after_load, holding
+    svc.fifo as its callers do: the saved conversation, the VRAM reserve): None when it said READY within
+    MAIN_READY_S, whatever its own engine_ready_s says; else it is ended and WHY_MAIN.  The caller must not hold
+    svc.fifo."""
     engine, done = svc.engine, []
     engine.spawn = spawn
 
     def start() -> None:
         try:
             engine.restart(tries=1)
+            with svc.fifo:
+                svc.after_load()
             done.append(True)
         except Exception as e:
             log(f"the engine did not start: {e}")

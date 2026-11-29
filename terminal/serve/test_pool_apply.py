@@ -70,12 +70,17 @@ class Agents:
 
 class Engine(MockEngine):
     """A stand-in main engine: unload and every restart (with its args and env) go into `calls`; the next `hang`
-    restarts never say READY and end only when the engine is unloaded, the next `fail` ones raise."""
+    restarts never say READY and end only when the engine is unloaded, the next `fail` ones raise; `vram` keeps the
+    reserves asked for."""
 
     def __init__(self, spawn: tuple, calls: list):
         super().__init__(ByteTokenizer(), "x")
         self.spawn, self.calls, self.up, self.fail, self.hang = spawn, calls, True, 0, 0
-        self.ended = threading.Event()
+        self.ended, self.reserves = threading.Event(), []
+
+    def vram(self, reserve_mib, **kw) -> dict:
+        self.reserves.append(reserve_mib)
+        return {}
 
     def alive(self) -> bool:
         return self.up
@@ -520,6 +525,35 @@ class ApplyTest(Setup):
         self.assertEqual(self.applied("Pool C"),
                          ("back", "Pool C could not start: Main PC's engine did not start. The old layout serves "
                                   "again. A worker of the new layout may still run on PC 3."))
+
+    def test_the_engine_is_left_as_a_load_leaves_it(self):
+        """The VRAM reserve a client set and a saved conversation come back after the apply's start and after the way
+        back's."""
+        from serve import server
+        self.svc.vram_reserve = 2048
+        with mock.patch.object(server.images_api, "restore_session") as restore:
+            self.svc.restore_after_load = "saved"
+            self.assertEqual(self.applied("Pool B")[0], "applied")
+            self.assertEqual((self.engine.reserves, restore.call_count), ([2048], 1))
+            self.svc.restore_after_load = "saved"
+            self.engine.fail = 1
+            self.assertEqual(self.applied("Pool C")[0], "back")
+        self.assertEqual((self.engine.reserves, restore.call_count), ([2048, 2048], 2))
+
+    def test_after_load_runs_holding_the_fifo(self):
+        """After the apply's start, the way back's, and the way back's after an unload that raised."""
+        held, real = [], self.svc.after_load
+        self.svc.after_load = lambda: (held.append(self.svc.fifo.locked()), real())
+        self.assertEqual(self.applied("Pool B")[0], "applied")
+        self.engine.fail = 1
+        self.assertEqual(self.applied("Pool C")[0], "back")
+        with mock.patch.object(self.engine, "unload", side_effect=RuntimeError("no")), \
+                mock.patch.object(pool_apply, "MAIN_READY_S", 5):
+            self.assertEqual(self.applied("Pool C"), ("back", "Pool C could not start: Main PC's engine did not stop. "
+                                                              "The old layout serves again."))
+        self.assertEqual(held, [True, True, True])
+        self.assertTrue(self.svc.fifo.acquire(blocking=False))
+        self.svc.fifo.release()
 
     def test_another_model_and_a_server_that_shuts_down_are_refused(self):
         self.pools[2]["model"] = "other"

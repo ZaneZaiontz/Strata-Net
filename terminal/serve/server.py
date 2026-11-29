@@ -5010,6 +5010,11 @@ class Service:
                 raise EngineDied(f"the engine could not be started: {e}") from e
             raise
         print("[strata] the engine is running again", flush=True)
+        self.after_load(vision_started)
+
+    def after_load(self, vision_started: bool = False):
+        """What follows every start of the engine (ensure_loaded's, serve/pool_apply.py's): the conversation an image
+        job or an unload saved comes back, and the VRAM reserve asked for last is applied again."""
         if self.restore_after_load:                      # an image job or an unload saved it: the conversation comes back
             images_api.restore_session(self)
             if not self.loaded():
