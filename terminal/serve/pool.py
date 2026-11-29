@@ -85,7 +85,9 @@ BAD_LAYOUT = ('send {"v": 1, "pools": [{"name", "model", "pcs": [IDS], "cuts": [
 STALE = "The pool changed since this page read it. Reload the page and try again."
 NOT_SAVED = "The layout could not be saved."
 APPLY_RUNNING = "A layout is being applied. Try again when it ends."
-BUSY = {"check": ("check_running", RUNNING), "apply": ("apply_running", APPLY_RUNNING)}
+MEMBERS_RUNNING = "The members are being changed. Try again in a moment."
+BUSY = {"check": ("check_running", RUNNING), "apply": ("apply_running", APPLY_RUNNING),
+        "members": ("members_running", MEMBERS_RUNNING)}
 NO_APPLY = {"running": False, "pool": None, "step": None, "pc": None, "done": 0, "steps": 0, "result": None,
             "line": None, "at": None}
 APPLY_FILE = "apply.json"
@@ -613,6 +615,7 @@ class Pool:
         self.busy, self.asked_at, self.waited, self.bytes = False, 0.0, False, 0
         self.check = dict(NO_CHECK)
         self.doing: dict | None = None
+        self.invite: dict | None = None
         self.reports: dict[str, dict | None] = {}
         self.clean: set[str] = set()
         self.removed_seen: tuple | None = None
@@ -725,7 +728,7 @@ class Pool:
         if not self.waited:
             self.waited = True
             self.first.wait(FIRST_WAIT_S)
-        now, live, here = int(time.time()), dict(self.live), g["here"]
+        now, live, here, invite = int(time.time()), dict(self.live), g["here"], self.invite
         serving = {"model": self.svc.model, **g["serving"]}
         return {"v": 1, "self": here, "check": dict(self.check),
                 "pcs": [pc_view(pid, name, g["results"]["pcs"].get(pid), live.get(pid), ok,
@@ -737,11 +740,14 @@ class Pool:
                 "serving": {**serving, **self.found(serving, g)},
                 "standby": g["standby"],
                 "apply": pool_apply.shown(self),
+                "waiting": members.waiting(self),
+                "invite": {"until": invite["until"]} if invite else None,
                 "protection": ["tls", *members.proven(self, g), "relay", *(["api_key"] if self.svc.api_key else [])]}
 
     def occupy(self, what: str) -> dict | None:
-        """What the pool is busy with, kept here alone (a link test "check", an apply "apply"): set to `what` when it is
-        busy with nothing, and its token returned, held until free(token); None while it is busy."""
+        """What the pool is busy with, kept here alone (a link test "check", an apply "apply", a members action
+        "members"): set to `what` when it is busy with nothing, and its token returned, held until free(token); None
+        while it is busy."""
         with self.lock:
             if self.doing is not None:
                 return None
@@ -763,6 +769,10 @@ class Pool:
         """POST /pool/apply (serve/pool_apply.py's start)."""
         from serve import pool_apply
         return pool_apply.start(self, req)
+
+    def manage_members(self, req) -> tuple[int, dict]:
+        """POST /pool/members (serve/members.py's act)."""
+        return members.act(self, req)
 
     def ask(self, g: dict) -> None:
         """Every PC's facts and the estimates, on a thread, at most every stages.AGENT_EVERY_S; a call while one runs

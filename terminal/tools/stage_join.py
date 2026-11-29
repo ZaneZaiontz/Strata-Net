@@ -284,7 +284,9 @@ def record_node(cluster: Path, d: Path, name: str, pem: str, agent: str) -> tupl
     return entry["name"], old
 
 
-def make_join_handler(d: Path, invite: Invite, cluster: Path):
+def make_join_handler(d: Path, invite: Invite, cluster: Path, joined=None):
+    """The join listener's handler.  `joined(pc_id)`, when given, is told of a PC that joined instead of the line that
+    names the approve command."""
     refused: set[str] = set()
 
     class Handler(BaseHTTPRequestHandler):
@@ -366,8 +368,12 @@ def make_join_handler(d: Path, invite: Invite, cluster: Path):
             if not ok:
                 return said
             pc_id = fingerprint(pem)[:16]
-            print(f"stage_join: {said} joined and waits for approval (id {pc_id}, agent https://{agent}). Check the "
-                  f"id with its owner, then: python {Path(__file__).resolve()} approve {pc_id} {cluster}", flush=True)
+            if joined is not None:
+                joined(pc_id)
+            else:
+                print(f"stage_join: {said} joined and waits for approval (id {pc_id}, agent https://{agent}). "
+                      f"Check the id with its owner, then: python {Path(__file__).resolve()} approve {pc_id} "
+                      f"{cluster}", flush=True)
             invite.done.set()
             self.answer(200, {"ok": True})
             return None
