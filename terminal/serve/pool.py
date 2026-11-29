@@ -640,8 +640,16 @@ class Pool:
                 latest[frozenset((e["a"], e["b"]))] = e
         return list(latest.values())
 
+    def found(self, pool: dict, g: dict) -> dict:
+        """A pool's "estimate" and "measured" as make_estimates kept them for its layout, both None for a pool of
+        another model."""
+        key, ours = json.dumps(layout_of(pool, g["approved"])), pool["model"] == self.svc.model
+        return {"estimate": self.estimates.get(key, (None, None))[1] if ours else None,
+                "measured": self.seen.get(key) if ours else None}
+
     def view(self) -> dict | None:
-        """The answer of GET /pool, None when there is no pool data."""
+        """The answer of GET /pool, None when there is no pool data.  "serving" is the layout that serves now, in a
+        pool's shape without a name, also when no saved pool equals it."""
         g = self.gather()
         if g is None:
             return None
@@ -650,15 +658,15 @@ class Pool:
             self.waited = True
             self.first.wait(FIRST_WAIT_S)
         now, live, here = int(time.time()), dict(self.live), g["here"]
+        serving = {"model": self.svc.model, **g["serving"]}
         return {"v": 1, "self": here, "check": dict(self.check),
                 "pcs": [pc_view(pid, name, g["results"]["pcs"].get(pid), live.get(pid), ok,
                                 pid == here or live.get(pid) is not None, now) for pid, name, _, ok in g["pcs"]],
                 "links": [link_view(e, self.kind_now(e, here), now) for e in self.links(g)],
                 "models": [{"name": self.svc.model, "layers": self.facts.get("layers"),
                             "bytes": self.bytes or None}],
-                "pools": [{**p, "applied": self.applied(p, g),
-                           "estimate": self.estimates.get(json.dumps(p), (None, None))[1],
-                           "measured": self.seen.get(json.dumps(p))} for p in g["pools"]],
+                "pools": [{**p, "applied": self.applied(p, g), **self.found(p, g)} for p in g["pools"]],
+                "serving": {**serving, **self.found(serving, g)},
                 "standby": g["standby"],
                 "protection": PROTECTION + (["api_key"] if self.svc.api_key else [])}
 
@@ -898,20 +906,21 @@ class Pool:
         return out
 
     def make_estimates(self, g: dict) -> None:
-        """The estimate of every pool of the serving model whose inputs changed, and what the pool itself measured
-        (pools[].measured: the main's lines of that very layout, see seen).  For the pool that serves, the planner's
-        reason why it does not fit is logged here and reads "needs test" on the page, since it does run.  An estimate
-        that fails is logged and left out, and the other pools still get theirs."""
+        """The estimate of every pool of the serving model and of the serving layout whose inputs changed, and what
+        each measured (the main's lines of that very layout, see seen), kept by layout_of's layout, so a renamed
+        pool keeps its estimate and the pool that equals the serving layout shares its entry.  For the pool that
+        serves, the planner's reason why it does not fit is logged here and reads "needs test" on the page, since it
+        does run.  An estimate that fails is logged and left out, and the other pools still get theirs."""
         if not self.facts:
             return
         exe, _, _, _ = self.spawn()
         now, current, names = int(time.time()), self.current(g), {p[0]: p[1] for p in g["pcs"]}
-        for pool in g["pools"]:
+        for pool in [*g["pools"], {"name": "The serving layout", "model": self.svc.model, **g["serving"]}]:
             if pool["model"] != self.svc.model:
                 continue
             layout = layout_of(pool, g["approved"])
             got = self.measured(layout, now, current, names)
-            key = json.dumps(pool)
+            key = json.dumps(layout)
             main = layout["pcs"][0] if layout["pcs"] else ""
             line, _ = gathered(self.lines, self.key(main, "main"), now, current.get(main),
                                {"pcs": layout["pcs"], "cuts": layout["cuts"]})

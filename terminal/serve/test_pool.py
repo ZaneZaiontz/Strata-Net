@@ -548,6 +548,23 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual((est["ok"], est["prose_tok_s"]), (True, [40.0, 40.0]))
         self.assertEqual(len(calls), len(pool_estimate.RUNS))
 
+    def test_serving_and_a_renamed_pool_share_one_estimate(self):
+        """The saved pool that equals the serving layout and "serving" are one estimate, and renaming the pool asks
+        the planner nothing new."""
+        saved = {"name": "Pool Z", "model": "m", "pcs": [self.here, self.id], "cuts": [30], "path": "chain"}
+
+        def write(name: str) -> None:
+            Path(self.tmp, "pools.json").write_text(json.dumps({"v": 1, "pools": [{**saved, "name": name}]}))
+        write("Pool Z")
+        nodes = [{"name": self.here, "ms": 9.0}, {"name": self.id, "ms": 5.4}]
+        got, calls, _ = self.estimated({"ok": True, "decode_tok_s": 40.0, "prompt_ms": 1000.0, "window_ms": 20.0,
+                                        "inputs": {"window_tokens": 2.0}, "nodes": nodes}, between=lambda: write("Pool Y"))
+        [named] = got["pools"]
+        self.assertEqual((named["name"], named["applied"], named["estimate"]["ok"]), ("Pool Y", True, True))
+        self.assertEqual(got["serving"], {"model": "m", "pcs": [self.here, self.id], "cuts": [30], "path": "chain",
+                                          "estimate": named["estimate"], "measured": None})
+        self.assertEqual(len(calls), len(pool_estimate.RUNS))
+
     def test_nothing_measured_reads_needs_test(self):
         p = self.pool(self.agent(), FACTS)
         p.view()
@@ -1191,7 +1208,7 @@ class WhatIfRun3Test(unittest.TestCase):
         for name, est in zip(("serving", "made-up", "relayed", "Server 1", "Server 2", "new GPU"), answer["estimates"]):
             print(f"run 3 what-if, {name}: " + (", ".join(f"{k} {est[k]}" for k in pool_estimate.FIGURES)
                                                  if est["ok"] else est["why"]))
-        self.assertEqual((status, same), (200, p.estimates[json.dumps(serving)][1]))
+        self.assertEqual((status, same), (200, p.found(serving, g)["estimate"]))
         figures = {k: same[k][0] for k in pool_estimate.FIGURES}
         self.assertEqual(figures, {"prose_tok_s": 67.42, "code_tok_s": 81.28, "first_token_s": 0.55,
                                    "prompt_4k_s": 3.6, "prompt_30k_s": 14.64})
