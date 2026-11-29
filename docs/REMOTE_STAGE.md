@@ -1571,7 +1571,11 @@ could make an invite, join its own PC and approve it. Any other request gets 403
 itself: open this page there (localhost) or through an ssh tunnel." Loopback lets in anyone who can open a connection on
 the main PC: its other users, programs the server runs (model tools), and whatever forwards a port to loopback without a
 header (`ssh -R`, socat, `netsh portproxy`, WSL's forwarding; the client sets the `Host` then). A reverse proxy in front
-of the server must add `X-Forwarded-For` or not end on loopback. The command line stays a second way to do each action.
+of the server must add `X-Forwarded-For` or not end on loopback, and a tunnel or port forwarder on the main PC makes the
+requests it carries count as this PC's own. The guard does not stop a file tool: without an API key anyone who reaches
+the server, and with one every key holder, can use an MCP tool that writes files, when the server runs one, to change
+the main PC's `peers/` or `overseers/`. So when the server runs such a tool, the guard protects the members only on a
+server with an API key whose holders are all trusted. The command line stays a second way to do each action.
 
 **The key folder.** The server's key folder (`STRATA_STAGE_TLS` in the engine's environment, the run config's `"env"`
 included, else the cluster file's `tls_dir`) must be the cluster file's `tls_dir`, as `invite` checks on the command
