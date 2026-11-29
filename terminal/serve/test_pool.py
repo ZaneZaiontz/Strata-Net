@@ -16,6 +16,7 @@ import types
 import unittest
 import urllib.error
 import urllib.request
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest import mock
 
@@ -1423,6 +1424,40 @@ class MembersTest(unittest.TestCase):
         self.assertEqual(([n["name"] for n in pool_members.read_nodes(self.cluster)], self.link_test("a")),
                          (["Server 2"], set()))
         self.assertNotIn(self.fp["b"], pool_members.trusted(self.main))
+
+    def test_a_redirect_is_not_followed(self):
+        """Server 2's agent sends its /info, and the link test's transfer to it, to another address with its own key:
+        the call stops there."""
+        other = self.agent("a")
+        self.pool(["a"])
+        d = Path(self.tmp, "a")
+
+        class Moved(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header("Location", other + "/info")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            do_POST = do_GET
+
+            def log_message(self, fmt, *args):
+                pass
+        srv = sn.TlsServer(("127.0.0.1", 0), Moved, sn.tls_context(d, True))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        self.assertEqual(members.call(str(self.main), {"fingerprint": self.fp["a"], "agent": other}, "/info")["ok"],
+                         True)
+        moved = members.call(str(self.main), {"fingerprint": self.fp["a"],
+                                              "agent": f"https://127.0.0.1:{srv.server_address[1]}"}, "/info")
+        self.assertEqual((moved["ok"], moved["error"][:8]), (False, "HTTP 302"))
+        moved = members.node(str(self.main), {"fingerprint": self.fp["a"],
+                                              "agent": f"https://127.0.0.1:{srv.server_address[1]}"})
+        with self.assertRaises(urllib.error.HTTPError):
+            pool_check.sink_mb_s(moved, 0)
+        nothing = members.call(str(self.main), {"agent": other}, "/info")
+        self.assertEqual((nothing["ok"], nothing.get("unanswered")), (False, True))
 
     def test_control_needs_every_member_driven_by_this_pc_alone(self):
         self.agent("a")

@@ -1,13 +1,14 @@
 """A pool's members from the server (docs/REMOTE_STAGE.md, "Members"): the certificates handed between members and
 the protection lines of GET /pool that rest on the members' reports.
 
-The Pools page's /info and the handout are pinned to each member's own certificate (call), so a cluster entry that
+The Pools page's /info and the handout are pinned to each member's own certificate (node), so a cluster entry that
 gives another member's agent address reaches nobody.
 """
 from __future__ import annotations
 
 import json
 import ssl
+import urllib.request
 from pathlib import Path
 
 import pool_check
@@ -16,14 +17,27 @@ import stage_join
 import stage_node
 from serve import stages
 
-def call(keys: str, node: dict, path: str, body: dict | None = None) -> dict:
-    """A member's agent's answer to `path` (pool_check.Node.call, at most stages.AGENT_TIMEOUT_S), pinned to the
-    certificate of the member's cluster entry alone (its "fingerprint"), whatever address the entry gives."""
-    fp = str(node.get("fingerprint") or "").lower()
+def node(keys: str, spec: dict) -> pool_check.Node:
+    """A member's agent as pool_check.Node, the one way the server's pool code reaches a member: pinned to the
+    certificate of its entry's "fingerprint" alone, whatever address the entry gives (without one its calls fail before
+    any connection), and following no redirect."""
+    fp = str(spec.get("fingerprint") or "").lower()
     ctx = stage_node.tls_context(Path(keys), False)
-    ctx.pinned = {fp}
-    return pool_check.Node({"host": "", "agent": str(node.get("agent") or ""), "fingerprint": fp}, ctx).call(
-        path, body, timeout=stages.AGENT_TIMEOUT_S)
+    ctx.pinned = {fp} if fp else set()
+    n = pool_check.Node({"host": "", "agent": "", **spec, "fingerprint": fp}, ctx)
+    handlers = [urllib.request.ProxyHandler({}), urllib.request.UnknownHandler()]
+    if fp:
+        handlers += [urllib.request.HTTPSHandler(context=ctx), urllib.request.HTTPDefaultErrorHandler(),
+                     stages._NoRedirect(), urllib.request.HTTPErrorProcessor()]
+    n.opener = urllib.request.OpenerDirector()
+    for h in handlers:
+        n.opener.add_handler(h)
+    return n
+
+
+def call(keys: str, spec: dict, path: str, body: dict | None = None) -> dict:
+    """A member's agent's answer to `path` (node's, at most stages.AGENT_TIMEOUT_S)."""
+    return node(keys, spec).call(path, body, timeout=stages.AGENT_TIMEOUT_S)
 
 
 def texts(x) -> bool:

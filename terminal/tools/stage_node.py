@@ -410,12 +410,13 @@ def agent_url(url: str) -> str:
     return "https://" + rest if sep and scheme.lower() in ("http", "https") else url
 
 
-def https_opener(ctx: ssl.SSLContext) -> urllib.request.OpenerDirector:
+def https_opener(ctx: ssl.SSLContext, follow: bool = True) -> urllib.request.OpenerDirector:
     """urllib with this PC's TLS context, https only (any other address fails as an unknown url type: nothing goes
-    in the clear), and no proxy from the environment (an agent is a LAN or tunnel address a proxy cannot reach)."""
+    in the clear), and no proxy from the environment (an agent is a LAN or tunnel address a proxy cannot reach).  A
+    redirect is followed unless `follow` is false: then it is an HTTPError."""
     o = urllib.request.OpenerDirector()
     for h in (urllib.request.ProxyHandler({}), urllib.request.UnknownHandler(), urllib.request.HTTPSHandler(context=ctx),
-              urllib.request.HTTPDefaultErrorHandler(), urllib.request.HTTPRedirectHandler(),
+              urllib.request.HTTPDefaultErrorHandler(), *([urllib.request.HTTPRedirectHandler()] if follow else []),
               urllib.request.HTTPErrorProcessor()):
         o.add_handler(h)
     return o
@@ -1945,12 +1946,12 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
 
 def send_test(url: str, mib: int, ctx: ssl.SSLContext) -> dict:
     """POST `mib` MiB to another node's /sink: the link's throughput from here (the wall time of the request, its
-    TLS handshake included)."""
+    TLS handshake included).  A redirect is not followed."""
     data = b"\0" * (mib << 20)
     req = urllib.request.Request(agent_url(url) + "/sink", data=data, method="POST",
                                  headers={"Content-Type": "application/octet-stream"})
     t0 = time.perf_counter()
-    with https_opener(ctx).open(req, timeout=300) as r:
+    with https_opener(ctx, follow=False).open(req, timeout=300) as r:
         got = json.load(r)
     s = time.perf_counter() - t0
     return {"ok": bool(got.get("ok")), "bytes": len(data), "seconds": s, "mb_s": len(data) / s / 1e6}
