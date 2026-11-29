@@ -1718,7 +1718,7 @@ was put back since: the server says nothing and deletes the file.
 - `"type": "link"`: each link test of `check.json`, as `GET /pool`'s links, with its `"at"`.
 
 **`GET /pool/share?at=AT`** (the same guard) builds the result file of the `bench.jsonl` row whose `at` is AT, for the
-user to save and post himself; the app sends it nowhere. 400 without a whole-number AT, 404 without such a row:
+user to save and post; the app sends it nowhere. 400 without a whole-number AT, 404 without such a row:
 
 ```json
 {"strata_net_result": 1, "bench": 1, "date": "2026-11-28", "engine": "0.1.66",
