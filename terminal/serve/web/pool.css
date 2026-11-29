@@ -77,6 +77,7 @@
 .pool-banner.applied { background: var(--st-accent-tint); color: var(--st-accent-text); }
 .pool-banner.back, .pool-banner.unchanged { background: var(--st-warn-tint); color: var(--st-warn-text); }
 .pool-banner.down { background: var(--st-danger-tint); color: var(--st-danger-text); }
+.pool-banner .pool-btn-sm, .pool-banner .small { margin-left: var(--st-s-3); }
 .pool-apply { width: min(460px, calc(100vw - 32px)); box-sizing: border-box; padding: var(--st-s-4); border: 1px solid var(--st-line);
               border-top: 3px solid var(--st-warn); border-radius: var(--st-r-md); background: var(--st-surface); color: var(--st-ink);
               box-shadow: var(--st-sh-pop); }

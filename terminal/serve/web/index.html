@@ -252,6 +252,9 @@
       <p class="muted small" id="pool-none" hidden>No pool data yet.</p>
       <div class="pool-page" id="pool-page-overview" role="tabpanel" aria-labelledby="pool-btn-overview">
         <p class="pool-banner" id="pool-apply-over" hidden><span id="pool-apply-over-line" role="status"></span><span id="pool-apply-over-time"></span></p>
+        <div class="pool-banner" id="pool-bench-over" hidden><span id="pool-bench-over-line" role="status"></span><span id="pool-bench-over-time"></span>
+          <button class="st-btn st-btn--secondary pool-btn-sm" type="button" id="pool-bench-over-stop" hidden>Cancel</button>
+          <span class="small" id="pool-bench-over-note" role="status"></span></div>
         <div class="pool-cards" id="pool-maps"></div>
 
         <div class="st-card wk-card">
@@ -346,6 +349,9 @@
       </div>
 
       <div class="pool-page" id="pool-page-results" role="tabpanel" aria-labelledby="pool-btn-results" hidden>
+        <div class="pool-banner" id="pool-bench-res" hidden><span id="pool-bench-res-line" role="status"></span><span id="pool-bench-res-time"></span>
+          <button class="st-btn st-btn--secondary pool-btn-sm" type="button" id="pool-bench-res-stop" hidden>Cancel</button>
+          <span class="small" id="pool-bench-res-note" role="status"></span></div>
         <div class="st-card wk-card">
           <div class="req-head"><span class="card-title">History</span><span class="muted small">Every test and benchmark, newest first</span></div>
           <div class="pool-stack" id="pool-hist"></div>

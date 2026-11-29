@@ -143,17 +143,17 @@ let poolState = null, poolPage = "overview", poolAskedAt = 0, poolAsking = false
 let poolWhat = null, poolLayout = null, poolShown = "overview";
 
 /**
- * Asks for GET pool at most every 5 s while the Pools tab is open, and every second while a check or an apply runs (a
- * check on a LAN takes about a second), one request at a time. The pages are drawn again only when something other than
- * the check or the apply changed, so focus and selection survive them, which only update their lines. On a 404 the tab
- * stays as it was, and any other failure keeps the last answer on the page, says on the Security page that its lines
- * may be out of date, and goes back to the 5 s pace (a running apply keeps the 1 s pace). An answer to a request sent
- * before this page's apply started keeps the page's own apply state, so it cannot show the old one again, and an answer
- * to a request sent before the last members answer came is dropped, so it cannot draw the members as they were before
- * that action.
+ * Asks for GET pool at most every 5 s while the Pools tab is open, and every second while a check, an apply or a
+ * benchmark runs (a check on a LAN takes about a second), one request at a time. The pages are drawn again only when
+ * something other than the check, the apply or the benchmark changed, so focus and selection survive them, which only
+ * update their lines. On a 404 the tab stays as it was, and any other failure keeps the last answer on the page, says
+ * on the Security page that its lines may be out of date, and goes back to the 5 s pace (a running apply keeps the 1 s
+ * pace). An answer to a request sent before this page's apply or benchmark started keeps the page's own apply and
+ * benchmark state, so it cannot show the old one again, and an answer to a request sent before the last members answer
+ * came is dropped, so it cannot draw the members as they were before that action.
  */
 async function loadPoolState() {
-  if (poolAsking || Date.now() - poolAskedAt < (poolRunning || poolApplying() ? 1000 : 5000)) return;
+  if (poolAsking || Date.now() - poolAskedAt < (poolRunning || poolApplying() || poolBenching() ? 1000 : 5000)) return;
   poolAsking = true;
   const asked = ++poolPolls;
   poolAskedAt = Date.now();
@@ -168,17 +168,19 @@ async function loadPoolState() {
     const text = r.ok ? await r.text() : null;
     const p = text === null ? null : JSON.parse(text);
     $("pool-sec-stale").hidden = true;
-    if (p && poolState && asked <= poolPollsAtStart) p.apply = poolState.apply;
-    const key = p && typeof p === "object" ? JSON.stringify({...p, check: null, apply: null, down: servesNothing(p)}) : text;
+    if (p && poolState && asked <= poolPollsAtStart) Object.assign(p, {apply: poolState.apply, bench: poolState.bench});
+    const key = p && typeof p === "object" ? JSON.stringify({...p, check: null, apply: null, bench: null, down: servesNothing(p)}) : text;
     if (key !== poolText) {
       poolText = key;
       renderPoolState(p);
     } else if (poolState && p) {
       poolState.check = p.check;
       poolState.apply = p.apply;
+      poolState.bench = p.bench;
     }
     showPoolCheck(poolState && poolState.check);
     showPoolApply(poolState && poolState.apply);
+    showPoolBench(poolState && poolState.bench);
   } catch (e) {
     poolRunning = false;
     $("pool-sec-stale").hidden = false;
@@ -1818,10 +1820,11 @@ function applyText(a, p) {
  * Shows an apply's progress or result on the Layout page and as the Overview's banner, coloured by its result, and
  * marks the buttons. The line is a live region written only when it changes, so a screen reader reads each step once;
  * the seconds tick beside it, outside the region. A running apply closes the Apply dialog unless its own request is
- * still out.
+ * still out. The apply of a comparison's turn shows nothing (applyOfCompare).
  */
 function showPoolApply(a) {
-  const [line, seconds] = applyText(a, poolState), tone = a && !a.running && a.result ? ` ${a.result}` : "", fresh = line !== poolApplyLine;
+  const shown = applyOfCompare(poolState) ? null : a;
+  const [line, seconds] = applyText(shown, poolState), tone = shown && !shown.running && shown.result ? ` ${shown.result}` : "", fresh = line !== poolApplyLine;
   poolApplyLine = line;
   for (const id of ["pool-apply-over", "pool-apply-lay"]) {
     if (fresh) $(`${id}-line`).innerHTML = line;
@@ -1831,6 +1834,90 @@ function showPoolApply(a) {
   }
   if (a && a.running && !poolSending && $("pool-apply").open) $("pool-apply").close();
   poolButtons();
+}
+
+/**
+ * Returns whether GET pool's apply is a comparison's turn: one runs, or the last one ended no earlier than that apply
+ * ended. An apply that left nothing serving (down, also a cut-off one) is taken for one only when the comparison ended
+ * down too, since its banner then says the same.
+ */
+function applyOfCompare(p) {
+  const b = (p && p.bench) || {}, a = (p && p.apply) || {};
+  return b.kind === "compare" && (Boolean(b.running) || ((a.result !== "down" || b.result === "down") && a.at != null && b.at != null && a.at <= b.at));
+}
+
+const BENCH_STEPS = {apply: "applying it", restore: "putting it back"};
+const BENCH_TONES = {failed: "back", capped: "back", "not restored": "down", down: "down", "cut off": "down"};
+const BENCH_CANCELLING = {one: "Cancelling: the request that runs stops now.",
+                          compare: "Cancelling: a layout that is being applied is finished first, then the layout that served is put back."};
+let poolBenchLine = "", poolBenchWas = false, poolBenchSeen = false, poolBenchStopping = false;
+
+/** Returns a number of seconds as "45 s" or "6 min 40 s". */
+function durationText(s) {
+  return s < 60 ? `${fmt(s)} s` : `${Math.floor(s / 60)} min ${fmt(s % 60)} s`;
+}
+
+/**
+ * Returns the line of GET pool's bench and the time beside it, [line, time]: while it runs, which layout of how many
+ * and its step, or the request it is on, then the time since it started; after it, when it ended and the server's line,
+ * shown only when this page saw it run, unless it is a warning or an error (BENCH_TONES).
+ */
+function benchText(b) {
+  if (!b) return ["", ""];
+  if (!b.running) return [b.line && (poolBenchSeen || lookup(BENCH_TONES, b.result)) ? `${b.at ? `At ${esc(clock(b.at))}: ` : ""}${esc(b.line)}` : "", ""];
+  const pool = b.pool ? esc(b.pool) : "", request = `request ${b.request} of ${b.requests}`;
+  const line = b.kind !== "compare" ? `Benchmark${pool ? ` of ${pool}` : ""}: ${b.step === "bench" ? request : "starting"}`
+    : b.step === "restore" ? `Comparison: putting ${pool} back`
+      : `Comparison, layout ${b.layout} of ${b.layouts}${pool ? `, ${pool}` : ""}: ${b.step === "bench" ? `benchmarking, ${request}` : lookup(BENCH_STEPS, b.step) || "starting"}`;
+  return [line, b.seconds == null ? "" : ` · ${durationText(b.seconds)} so far`];
+}
+
+/**
+ * Shows a benchmark's progress or result on the Overview and on Tests and results, coloured by its result, with Cancel
+ * while it runs. The line is a live region written only when it changes; the time ticks beside it. A run that ends
+ * while this page watches asks for the history again. A running benchmark closes the benchmark dialog unless its own
+ * request is still out.
+ */
+function showPoolBench(b) {
+  const running = Boolean(b && b.running), [line, time] = benchText(b), fresh = line !== poolBenchLine;
+  const tone = b && !running && b.result ? lookup(BENCH_TONES, b.result) : "";
+  if (poolBenchWas && !running) askHistory();
+  poolBenchWas = running;
+  poolBenchSeen ||= running;
+  if (!running) poolBenchStopping = false;
+  poolBenchLine = line;
+  for (const id of ["pool-bench-over", "pool-bench-res"]) {
+    if (fresh) $(`${id}-line`).innerHTML = line;
+    $(`${id}-time`).textContent = time;
+    $(id).hidden = !line;
+    $(id).className = `pool-banner${tone ? ` ${tone}` : ""}`;
+    $(`${id}-stop`).hidden = !running;
+    $(`${id}-stop`).setAttribute("aria-disabled", String(poolBenchStopping));
+    $(`${id}-stop`).onclick = cancelBench;
+    if (!running) $(`${id}-note`).innerHTML = "";
+  }
+  if (running && !poolBenchSending && $("pool-bench").open) $("pool-bench").close();
+  benchButtons();
+}
+
+/** Sends POST pool/bench/cancel once and says beside Cancel what happens next, or the server's line when it refuses; Cancel then waits until the run ends. */
+async function cancelBench() {
+  if (poolBenchStopping) return;
+  poolBenchStopping = true;
+  showPoolBench(poolState.bench);
+  let line = WHAT_NO_ANSWER, ok = false;
+  try {
+    const r = await fetch("pool/bench/cancel", {method: "POST", headers: headers(true), body: "{}", signal: AbortSignal.timeout(10000)});
+    const got = await r.json().catch(() => ({}));
+    ok = r.ok;
+    line = ok ? lookup(BENCH_CANCELLING, poolState.bench.kind) || BENCH_CANCELLING.one
+      : esc((got.error || {}).message || `The server could not cancel it (status ${r.status}).`);
+  } catch (e) {
+    console.error(e);
+  }
+  poolBenchStopping = ok;
+  showPoolBench(poolState.bench);
+  for (const id of ["pool-bench-over", "pool-bench-res"]) $(`${id}-note`).innerHTML = line;
 }
 
 const HIST_TYPES = {bench: "Real benchmark", served: "Served requests", link: "Quick test"};
@@ -1988,7 +2075,7 @@ async function sendBench(body) {
   } else if (!$("pool-bench").open) {
     $("pool-bench").showModal();
   }
-  benchButtons();
+  showPoolBench(poolState.bench);
   if (line && answered) return;
   poolAskedAt = 0;
   await loadPoolState();

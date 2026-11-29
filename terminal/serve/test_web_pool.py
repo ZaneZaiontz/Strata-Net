@@ -1409,7 +1409,7 @@ class PoolTab(unittest.TestCase):
             "els.kept = {hidden: els['pool-pages'].hidden, running: [down, poolRunning]};\n"
             "answer = 404; poolAskedAt = 0; await loadPoolState();")
         bad = els["bad"]
-        self.assertEqual(bad["innerHTML"], '{"pcs":5,"check":null,"apply":null,"down":false}')
+        self.assertEqual(bad["innerHTML"], '{"pcs":5,"check":null,"apply":null,"bench":null,"down":false}')
         self.assertIn("Server 1", bad["pcs"])
         self.assertIn("Pool A", bad["maps"])
         self.assertEqual(bad["state"], pool_state())
@@ -1946,6 +1946,105 @@ class PoolTab(unittest.TestCase):
                     els.asked = {{innerHTML: [histAsked, n]}};""")
                 self.assertEqual(els["asked"]["innerHTML"], [1, 2])
                 self.assertIn('<th class="num">Benchmark</th>', els["pool-maps"]["innerHTML"])
+
+    def test_each_step_of_a_benchmark_and_a_comparison(self):
+        """GET pool's bench as another browser sees it: which layout of how many, the step, request n of the total and the
+        time so far on the Overview and on Tests and results, with Cancel, the pages not drawn again and GET pool asked
+        every second; the line is written only when it changes."""
+        run = {**NO_BENCH, "running": True, "pool": "Serving now", "layouts": 1, "layout": 1}
+        steps = [{**run, "kind": "one", "seconds": 0},
+                 {**run, "kind": "one", "step": "bench", "request": 3, "requests": 12, "seconds": 75},
+                 {**run, "kind": "compare", "step": "apply", "pool": "Pool B", "layouts": 3, "seconds": 20},
+                 {**run, "kind": "compare", "step": "bench", "pool": "Cut at 24", "layout": 2, "layouts": 3, "request": 5,
+                  "requests": 12, "seconds": 400},
+                 {**run, "kind": "compare", "step": "restore", "layout": 1, "layouts": 3, "seconds": 900}]
+        states = [{**apply_state(), "bench": b} for b in steps]
+        els = self.render_state(apply_state(), f"""const states = {json.dumps(states)}, seen = []; let body, asked = 0;
+            const shown = (w) => $(`pool-bench-${{w}}-line`).innerHTML + $(`pool-bench-${{w}}-time`).textContent;
+            globalThis.fetch = async () => {{ asked++; return {{ok: true, text: async () => body}}; }};
+            body = JSON.stringify(states[0]); poolAskedAt = 0; await loadPoolState(); els['pool-maps'].innerHTML = 'kept'; $('pool-bench-over-line').innerHTML = 'kept';
+            body = JSON.stringify({{...states[0], bench: {{...states[0].bench, seconds: 1}}}}); poolAskedAt = 0; await loadPoolState(); els.tick = {{innerHTML: shown('over')}};
+            for (const s of states) {{ body = JSON.stringify(s); poolAskedAt = Date.now() - 1500; await loadPoolState();
+              seen.push([shown('over'), shown('res') === shown('over'), $('pool-bench-over').hidden, $('pool-bench-over-stop').hidden, $('pool-bench-res-stop').hidden]); }}
+            els.seen = {{innerHTML: seen, asked, maps: els['pool-maps'].innerHTML}};""")
+        self.assertEqual(els["tick"]["innerHTML"], "kept · 1 s so far")
+        shown = [False, False, False]
+        self.assertEqual(els["seen"]["innerHTML"], [
+            ["kept · 0 s so far", False, *shown],
+            ["Benchmark of Serving now: request 3 of 12 · 1 min 15 s so far", True, *shown],
+            ["Comparison, layout 1 of 3, Pool B: applying it · 20 s so far", True, *shown],
+            ["Comparison, layout 2 of 3, Cut at 24: benchmarking, request 5 of 12 · 6 min 40 s so far", True, *shown],
+            ["Comparison: putting Serving now back · 15 min 0 s so far", True, *shown]])
+        self.assertEqual((els["seen"]["asked"], els["seen"]["maps"]), (7, "kept"))
+        starting = self.render_state({**apply_state(), "bench": steps[0]}, "showPoolBench(poolState.bench);")
+        self.assertEqual(starting["pool-bench-over-line"]["innerHTML"] + starting["pool-bench-over-time"]["textContent"],
+                         "Benchmark of Serving now: starting · 0 s so far")
+
+    def test_cancel_asks_the_server_to_stop(self):
+        """Cancel sends POST pool/bench/cancel once and says what happens next (a layout being applied is finished first),
+        and waits until the run ends; a refusal shows the server's line and Cancel is usable again."""
+        def press(kind, answer):
+            p = {**apply_state(), "bench": {**NO_BENCH, "running": True, "kind": kind, "pool": "Pool B", "seconds": 3}}
+            return self.render_state(p, f"""const sent = []; globalThis.fetch = async (url, opts) => {{ sent.push([url, opts.method]);
+                  return {{ok: {json.dumps(answer[0])} === 200, status: {answer[0]}, json: async () => ({json.dumps(answer[1])})}}; }};
+                showPoolBench(poolState.bench); const first = $('pool-bench-res-stop').onclick(); await $('pool-bench-over-stop').onclick(); await first;
+                els.seen = {{innerHTML: [$('pool-bench-over-note').innerHTML, $('pool-bench-res-note').innerHTML, $('pool-bench-over-stop')['aria-disabled']], sent}};""")["seen"]
+
+        one = press("one", [200, {"ok": True}])
+        self.assertEqual(one["innerHTML"], ["Cancelling: the request that runs stops now."] * 2 + ["true"])
+        self.assertEqual(one["sent"], [["pool/bench/cancel", "POST"]])
+        many = press("compare", [200, {"ok": True}])
+        self.assertEqual(many["innerHTML"][0], "Cancelling: a layout that is being applied is finished first, then the layout that served is put back.")
+        idle = press("one", [409, {"error": {"type": "bench_idle", "message": "No benchmark is <running>."}}])
+        self.assertEqual(idle["innerHTML"], ["No benchmark is &lt;running&gt;."] * 2 + ["false"])
+
+    def test_each_result_as_a_banner(self):
+        """ok and cancelled plain, failed and capped a warning, not restored, down and cut off an error, each with when it
+        ended and the server's line escaped; after a reload the two warnings and the three errors stay, as they look when
+        watched.  A run that ends asks for the history again."""
+        ended = [("ok", "The comparison ran: Pool A serves again."), ("cancelled", "The benchmark was cancelled at request 2 of 12."),
+                 ("failed", "Request 4 of 12 failed: the server's log says why."),
+                 ("capped", "Request 9 of 12 took longer than 300 s, so the benchmark stopped there."),
+                 ("not restored", "Pool A could not be put back after the comparison: Server 2 <did not start>. Cut at 24 serves now."),
+                 ("down", "Pool A could not start, and the old layout did not come back either. Nothing serves now."),
+                 ("cut off", "A comparison was cut off when the server stopped, so the last layout it applied may still serve.")]
+        states = [{**NO_BENCH, "kind": "compare", "pool": "Pool A", "result": r, "line": line, "at": 1764201600} for r, line in ended]
+        running = {**NO_BENCH, "running": True, "kind": "compare", "pool": "Pool A", "seconds": 5}
+        script = f"""const seen = [];
+            for (const b of {json.dumps(states)}) {{ poolState.bench = b; showPoolBench(b);
+              seen.push([$('pool-bench-over-line').innerHTML, $('pool-bench-over').className, $('pool-bench-over').hidden, $('pool-bench-res').hidden]); }}
+            els.seen = {{innerHTML: seen, when: clock(1764201600)}};"""
+        fresh = self.results(script)["seen"]
+        watched = self.results(f"poolState.bench = {json.dumps(running)}; showPoolBench(poolState.bench); {script} els.asked = {{innerHTML: histAsked}};")
+        when = fresh["when"]
+        lines = [f"At {when}: " + esc(line) for _, line in ended]
+        self.assertEqual([s[0] for s in watched["seen"]["innerHTML"]], lines)
+        self.assertEqual([s[1] for s in watched["seen"]["innerHTML"]],
+                         ["pool-banner", "pool-banner", "pool-banner back", "pool-banner back"] + ["pool-banner down"] * 3)
+        self.assertEqual({(s[2], s[3]) for s in watched["seen"]["innerHTML"]}, {(False, False)})
+        self.assertEqual([s[2] for s in fresh["innerHTML"]], [True] * 2 + [False] * 5)
+        self.assertEqual([s[:2] for s in fresh["innerHTML"][2:]], [s[:2] for s in watched["seen"]["innerHTML"][2:]])
+        self.assertEqual(watched["asked"]["innerHTML"], 2)
+
+    def test_no_apply_banner_for_a_comparisons_turns(self):
+        """While a comparison runs, GET pool's apply moves with its turns but only the comparison's progress shows; after it
+        the apply of its last turn shows no banner either.  A later apply shows its own, and so does an apply beside a
+        single benchmark, or a cut-off apply.  A comparison that ends down shows its own banner only, not its turn's too."""
+        turn = {**NO_APPLY, "running": True, "pool": "Cut at 24", "step": "stopping", "done": 1, "steps": 4, "step_s": 2}
+        comparing = {**NO_BENCH, "running": True, "kind": "compare", "pool": "Cut at 24", "step": "apply", "layout": 1, "layouts": 2, "seconds": 9}
+        done = {**NO_BENCH, "kind": "compare", "result": "ok", "line": "The comparison ran: Serving now serves again.", "at": 1764201700}
+        applied = {**NO_APPLY, "pool": "Serving now", "result": "applied", "line": "Serving now serves now.", "at": 1764201690}
+        later = {**applied, "pool": "Pool B", "line": "Pool B serves now.", "at": 1764201800}
+        one = {**NO_BENCH, "running": True, "kind": "one", "pool": "Pool B", "seconds": 3}
+        cut = {**NO_APPLY, "result": "down", "line": "An apply was cut off when the server stopped.", "at": 1764201600}
+        down = {**NO_APPLY, "pool": "Cut at 24", "result": "down", "line": "Cut at 24 could not start. Nothing serves now.", "at": 1764201690}
+        cases = [(turn, comparing, True), (applied, done, True), (later, done, False), (applied, one, False),
+                 (cut, {**done, "result": "cut off", "at": 1764201600}, False), (down, {**done, "result": "down", "line": down["line"]}, True)]
+        for a, b, hidden in cases:
+            with self.subTest(apply=a["line"], bench=b["kind"]):
+                els = self.render_state({**apply_state(), "apply": a, "bench": b}, "showPoolApply(poolState.apply); showPoolBench(poolState.bench);")
+                self.assertEqual((els["pool-apply-over"]["hidden"], els["pool-apply-lay"]["hidden"]), (hidden, hidden))
+        self.assertFalse(self.render_state({**apply_state(), "apply": turn, "bench": comparing}, "showPoolBench(poolState.bench);")["pool-bench-over"]["hidden"])
 
 
 if __name__ == "__main__":
