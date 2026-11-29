@@ -1488,11 +1488,12 @@ Then the apply, in this order:
 
 1. **Waiting for requests.** From here a new request to `/v1/chat/completions`, `/v1/messages` or `/v1/responses` gets
    503 with `Retry-After: 30` and "The pool is changing its layout. Try again in a minute or two." (code
-   `pool_applying`), and so does `POST /load`. `POST /unload` and the idle unload answer busy while the engine runs and
-   "not loaded" once it is down. A request that was running or queued before is answered on the old layout: the apply
-   waits for it, at most 300 s. Past that nothing is changed, requests are served again, and the result says so. Then
-   every check above is asked once more, since the wait can be long: one that refuses now changes nothing either, and
-   the result is `unchanged` with its line (the pool's own line when `pools.json` changed meanwhile).
+   `pool_applying`), and so do `POST /load` and `POST /v1/images/generations` (the words without the code).
+   `POST /unload` and the idle unload answer busy while the engine runs and "not loaded" once it is down. A request that
+   was running or queued before is answered on the old layout: the apply waits for it, at most 300 s. Past that nothing
+   is changed, requests are served again, and the result says so. Then every check above is asked once more, since the
+   wait can be long: one that refuses now changes nothing either, and the result is `unchanged` with its line (the
+   pool's own line when `pools.json` changed meanwhile).
 2. **Stopping.** `apply.json` is written beside the run config, this PC's engine stops, and every worker of the old
    `nodes.json` is stopped, each on its own port. One that does not stop counts as a failed start: no new worker starts.
 3. **Starting a worker**, one step for each, the last of the chain first, through its agent as `stage_tune.py start`
@@ -1635,12 +1636,13 @@ Before the 202 the agents are only asked: nothing is started, applied or written
 
 **While it runs** the server holds the same flag an apply holds: a request to `/v1/chat/completions`, `/v1/messages` or
 `/v1/responses` gets 503 with `Retry-After: 30`, code `pool_benchmarking` and "The pool is running a benchmark. Try
-again in a few minutes.", also while a comparison applies a layout; `POST /load` gets 503 with those words,
-`POST /unload` and the idle unload answer busy, and a link test, an apply, a members action, a model switch and a
-Settings save get 409 (`bench_running` for the last two, with the same words). On the test PCs one benchmark took about
-67 s with the 30K prompt and 52 s without; a comparison of two layouts about 5 minutes of 503, the engine down about 3
-of them. The worst case from the caps: 900 s for each benchmark, and for each apply what the apply section above gives
-(about 67 minutes with one worker on each side), so two layouts can keep clients at 503 for over two hours.
+again in a few minutes.", also while a comparison applies a layout; `POST /load` and `POST /v1/images/generations` get
+503 with those words, `POST /unload` and the idle unload answer busy, and a link test, an apply, a members action, a
+model switch and a Settings save get 409 (`bench_running` for the last two, with the same words). On the test PCs
+one benchmark took about 67 s with the 30K prompt and 52 s without; a comparison of two layouts about 5 minutes of
+503, the engine down about 3 of them. The worst case from the caps: 900 s for each benchmark, and for each apply
+what the apply section above gives (about 67 minutes with one worker on each side), so two layouts can keep clients
+at 503 for over two hours.
 
 **A comparison**, step by step: the estimate of every layout is taken first (as `POST /pool/estimate` answers it,
 with what was served so far gathered), then for each layout: its apply (the apply above, run inside the benchmark's
