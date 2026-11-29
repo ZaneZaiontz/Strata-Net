@@ -297,6 +297,16 @@ def claim(p, req, inside: dict | None = None) -> tuple[tuple[int, dict] | None, 
     return None, {**plan, "token": None if inside else token}
 
 
+def start(p, req) -> tuple[int, dict]:
+    """POST /pool/apply: (status, body).  202 {"ok": true} once claim took the apply, which then runs on a thread of
+    its own (GET /pool's "apply" follows it); else claim's answer."""
+    answer, plan = claim(p, req)
+    if answer:
+        return answer
+    threading.Thread(target=run, args=(p, plan), daemon=True, name="pool-apply").start()
+    return 202, {"ok": True}
+
+
 def apply(p, name: str, pcs: list, cuts: list, inside: dict | None = None) -> tuple[str, str]:
     """The saved pool `name` (with those PCs and cuts) applied by the server of `p`, waited for: how it ended,
     ("applied", "back", "down" or "unchanged", its fixed line).  A refusal is "unchanged" with its line.  `inside`: see

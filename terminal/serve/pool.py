@@ -705,6 +705,11 @@ class Pool:
         kind, line = BUSY.get((self.doing or {}).get("what"), BUSY["apply"])
         return 409, {"error": {"type": kind, "message": line}}
 
+    def start_apply(self, req) -> tuple[int, dict]:
+        """POST /pool/apply (serve/pool_apply.py's start)."""
+        from serve import pool_apply
+        return pool_apply.start(self, req)
+
     def ask(self, g: dict) -> None:
         """Every PC's facts and the estimates, on a thread, at most every stages.AGENT_EVERY_S; a call while one runs
         does nothing."""

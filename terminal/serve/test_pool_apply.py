@@ -490,6 +490,41 @@ class ApplyTest(Setup):
         self.assertEqual((answer, plan, self.p.doing),
                          ((409, {"error": {"type": "settings_saving", "message": pool_apply.SAVING}}), None, None))
 
+    def test_the_route(self):
+        httpd = serve(self.svc, port=0)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        url = f"http://127.0.0.1:{httpd.server_address[1]}/pool/apply"
+
+        def post(body, kind: str = "application/json") -> tuple[int, dict]:
+            req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"Content-Type": kind})
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    return r.status, json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, json.loads(e.read())
+
+        good = {"name": "Pool C", "pcs": [HERE, S3], "cuts": [30]}
+        self.assertEqual(post(good, "text/plain")[0], 415)
+        for bad in ({"name": 5, "pcs": [], "cuts": []}, {"name": "Pool C", "pcs": [HERE, S3], "cuts": [True]}, []):
+            self.assertEqual(post(bad), (400, {"error": {"message": pool_apply.BAD_APPLY}}))
+        self.assertEqual(post({**good, "name": "Pool Z"}), (404, {"error": {"message": pool_apply.NO_POOL}}))
+        self.assertEqual(post({**good, "cuts": [31]}), (409, {"error": {"type": "layout_stale",
+                                                                         "message": pool.STALE}}))
+        self.assertEqual(post({"name": "Pool A", "pcs": [HERE, S2], "cuts": [30]}),
+                         (409, {"error": {"type": "apply_refused", "message": pool_apply.SERVES}}))
+        self.p.doing = {"what": "check"}
+        self.assertEqual(post(good), (409, {"error": {"type": "check_running", "message": pool.RUNNING}}))
+        self.p.doing = None
+        self.assertEqual(post(good), (202, {"ok": True}))
+        t0 = time.time()
+        while self.p.apply_state["running"] and time.time() - t0 < 20:
+            time.sleep(0.02)
+        self.assertEqual(self.p.view()["apply"]["result"], "applied")
+        self.svc.pool = None
+        self.assertEqual(post(good), (404, {"error": {"message": "no pool data"}}))
+
     def test_the_checks_are_asked_again_after_the_wait(self):
         """What changed while requests were waited for refuses the apply then, before anything stops; so does a pool
         that cannot be read again."""

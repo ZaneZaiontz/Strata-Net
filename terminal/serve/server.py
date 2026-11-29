@@ -8116,15 +8116,16 @@ def make_handler(svc: Service):
             if path == "/config":
                 self._config_post()
                 return
-            if path in ("/pool/check", "/pool/estimate", "/pool/layout"):
-                if not self._own_page("a pool check, estimate or layout can be asked for"):
+            if path in ("/pool/check", "/pool/estimate", "/pool/layout", "/pool/apply"):
+                if not self._own_page("a layout can be applied" if path == "/pool/apply" else
+                                      "a pool check, estimate or layout can be asked for"):
                     return
                 try:
                     req = json.loads(self._body() or b"{}")
                 except ValueError:
                     req = None
                 run = svc.pool and {"/pool/check": svc.pool.start_check, "/pool/estimate": svc.pool.what_if,
-                                    "/pool/layout": svc.pool.save_layout}[path]
+                                    "/pool/layout": svc.pool.save_layout, "/pool/apply": svc.pool.start_apply}[path]
                 self._json(*(run(req) if run else (404, {"error": {"message": "no pool data"}})))
                 return
             if path == "/model-control" and svc.model_control:   # switch this port to another model (opt-in)
@@ -9861,7 +9862,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
                   flush=True)
             facts = None
         svc.pool = Pool(svc, Path(a.config).parent / cfg["pool"], facts, cfg.get("pool_cuts"), cfg,
-                        parse_config_text(config_bytes.decode("utf-8-sig"), a.config))
+                        parse_config_text(config_bytes.decode("utf-8-sig"), a.config), Path(a.config))
     if svc.api_monitor:
         print("[strata] API request monitor on (/api-monitor): the last 100 requests' prompts and answers are kept in "
               "memory" + ("" if svc.api_key else "; anyone who can reach this server can read them (no API key)"),
