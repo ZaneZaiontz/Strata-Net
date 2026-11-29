@@ -1049,6 +1049,7 @@ const LAY_EMPTY = "Drag a PC onto this pool.";
 const LAY_NONE_APPROVED = "No PC of this pool is approved yet, so it has no estimate.";
 const LAY_NO_POOL = "Add a pool with New pool.";
 const LAY_NO_NAME = "Every pool needs a name.";
+const LAY_BAD_NAME = "A pool's name can be up to 32 characters long, with no control characters or direction marks.";
 const LAY_WORKING = "Working out the estimate…";
 const LAY_RING = "Ring preview: the estimate is for a ring, which the engine does not have yet. A ring can never be applied.";
 const LAY_FULL = `A pool holds at most ${WHAT_MAX_PCS} PCs.`;
@@ -1547,13 +1548,18 @@ function useLayoutBest() {
   layoutChanged();
 }
 
-/** Returns why the draft cannot be saved as it is (no pool, a name missing or used twice, a pool with no PCs, cuts that do not fit), or "". */
+/**
+ * Returns why the draft cannot be saved as it is (no pool, a name missing, too long, with a control character or a
+ * direction mark, or used twice, a pool with no PCs, cuts that do not fit), or "". Names are checked as the server
+ * checks them.
+ */
 function layoutProblem(w) {
   if (!w.pools.length) return LAY_NO_POOL;
   const names = w.pools.map((x) => x.name.trim());
   const twice = names.find((n, i) => names.indexOf(n) !== i);
   const empty = w.pools.find((x) => !x.pcs.length), cuts = w.pools.find((x) => cutsReason(x));
   if (names.some((n) => !n)) return LAY_NO_NAME;
+  if (names.some((n) => [...n].length > 32 || /[\p{Cc}\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(n))) return LAY_BAD_NAME;
   if (twice) return `Two pools are called ${esc(twice)}.`;
   if (empty) return `${esc(empty.name)} has no PCs: add one or remove it.`;
   return cuts ? `${esc(cuts.name)}: ${cutsReason(cuts)}` : "";

@@ -1081,6 +1081,20 @@ class PoolTab(unittest.TestCase):
             {"name": "<i>B", "model": "Model A", "pcs": [PC3], "cuts": [], "path": "chain"}], "standby": []}])
         self.assertEqual([x[0] for x in sent], ["pool/layout"] * 3 + ["pool"])
 
+    def test_a_pool_name_is_checked_before_it_is_sent(self):
+        """A control character, a direction mark or more than 32 characters after trimming get the page's own line and
+        nothing is sent; 32 characters (counted as the server counts them) with spaces round them are sent trimmed."""
+        bad = ["A\tB", "A\u200fB", "\u202eB", "\u2066B", "x" * 33]
+        good = [f"  {'y' * 32}  ", "\U0001F642" * 32]
+        els = self.layout(f"""const sent = [], lines = [];
+            globalThis.fetch = async (url, opts) => {{ if (url === 'pool/layout') sent.push(JSON.parse(opts.body).pools[0].name); return {{ok: true, status: 200, json: async () => ({{ok: true}})}}; }};
+            for (const name of {json.dumps(bad + good)}) {{ poolLayout.pools[0].name = name; await saveLayout(); lines.push($('pool-lay-note').innerHTML); }}
+            els.saved = {{innerHTML: lines, sent}};""")
+        lines = els["saved"]["innerHTML"]
+        self.assertEqual(lines[:5], ["A pool's name can be up to 32 characters long, with no control characters or direction marks."] * 5)
+        self.assertEqual(lines[5:], ["Saved as a draft."] * 2)
+        self.assertEqual(els["saved"]["sent"], ["y" * 32, "\U0001F642" * 32])
+
     def apply_page(self, after: str, p: dict | None = None) -> dict:
         """The Layout page on apply_state() (or `p`) with Pool B selected and the Apply button focusable, then `after`."""
         return self.layout("$('pool-lay-apply').focus = () => { els.focused = {innerHTML: 'apply'}; };\n"
