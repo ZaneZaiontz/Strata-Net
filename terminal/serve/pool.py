@@ -46,11 +46,10 @@ from pathlib import Path
 import pool_check
 import pool_estimate
 import stage_node
-from serve import oomd_pacer, stages
+from serve import members, oomd_pacer, stages
 from strata_control import speed_switches
 
 FIRST_WAIT_S = 2.0
-PROTECTION = ["tls", "relay"]
 NO_CHECK = {"running": False, "round": 0, "rounds": 0, "error": None, "failed": 0, "pairs": 0}
 BAD_CHECK = 'send {}, {"pcs": [IDS]} or {"pair": [A, B]}, every id an approved PC of the pool'
 RUNNING = "A check is already running."
@@ -614,6 +613,10 @@ class Pool:
         self.busy, self.asked_at, self.waited, self.bytes = False, 0.0, False, 0
         self.check = dict(NO_CHECK)
         self.doing: dict | None = None
+        self.reports: dict[str, dict | None] = {}
+        self.clean: set[str] = set()
+        self.removed_seen: tuple | None = None
+        self.recovered = False
         self.apply_state, self.step_at = dict(NO_APPLY), 0.0
         line = cut_off(run_config, self.file) if run_config else None
         if line:
@@ -734,7 +737,7 @@ class Pool:
                 "serving": {**serving, **self.found(serving, g)},
                 "standby": g["standby"],
                 "apply": pool_apply.shown(self),
-                "protection": PROTECTION + (["api_key"] if self.svc.api_key else [])}
+                "protection": ["tls", *members.proven(self, g), "relay", *(["api_key"] if self.svc.api_key else [])]}
 
     def occupy(self, what: str) -> dict | None:
         """What the pool is busy with, kept here alone (a link test "check", an apply "apply"): set to `what` when it is
@@ -772,17 +775,19 @@ class Pool:
         threading.Thread(target=self.refresh, args=(g,), daemon=True, name="pool-agents").start()
 
     def refresh(self, g: dict) -> None:
-        """Sums the model's files (the --native file and the other parts of its split), asks every PC at once, gathers
-        what the serving chain measured, then makes the estimates."""
+        """Sums the model's files (the --native file and the other parts of its split), asks every PC at once, hands
+        the members' certificates out (members.after_reads), gathers what the serving chain measured, then makes the
+        estimates."""
         try:
             model = self.model_file()
             self.bytes = sum(size(p) for p in oomd_pacer._gguf_split_siblings(model)) if model else 0
-            threads = [threading.Thread(target=self.read_pc, args=(pid, spec, g), daemon=True)
-                       for pid, _, spec, _ in g["pcs"]]
-            for t in threads:
-                t.start()
-            for t in threads:
-                t.join()
+            members.recover_once(self, g)
+            before = members.removed_fps(self)
+            self.read_all(g)
+            try:
+                members.after_reads(self, g, before)
+            except Exception as e:
+                self.say(f"the members' certificates could not be handed out: {e!r}")
             try:
                 self.collect(g)
             except Exception as e:
@@ -793,8 +798,19 @@ class Pool:
                 self.busy = False
             self.first.set()
 
+    def read_all(self, g: dict) -> None:
+        """Every PC of `g` read at once (read_pc)."""
+        threads = [threading.Thread(target=self.read_pc, args=(pid, spec, g), daemon=True)
+                   for pid, _, spec, _ in g["pcs"]]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
     def read_pc(self, pid: str, spec: dict | None, g: dict) -> None:
-        """One PC's facts now (None when its agent did not answer), and for a node the kind of its link from here."""
+        """One PC's facts now (None when its agent did not answer), and for a node the kind of its link from here and
+        its own report of what it trusts and runs (self.reports: its /info's "trust" and "workers", None when it did
+        not answer), the call pinned to its own certificate (members.call)."""
         now = int(time.time())
         try:
             if spec is None:
@@ -803,7 +819,10 @@ class Pool:
             else:
                 if spec.get("host"):
                     self.kinds[pid] = stage_node.link_kind(str(spec["host"]))
-                info = stages.Agent(str(spec.get("agent") or ""), None).get("/info", g["keys"])
+                self.reports[pid] = None
+                info = members.call(g["keys"], spec, "/info")
+                if info.get("ok", True):
+                    self.reports[pid] = members.report(info)
             self.live[pid] = pool_check.pc_entry(info, now)["info"] if info.get("ok", True) else None
         except Exception:
             self.live[pid] = None

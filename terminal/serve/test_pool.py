@@ -21,11 +21,13 @@ from unittest import mock
 
 from serve.frontend import ChatTemplate
 from serve.server import ByteTokenizer, MockEngine, Service, serve
-from serve import pool, stages
+from serve import members, pool, stages
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import pool_check  # noqa: E402
 import pool_estimate  # noqa: E402
+import pool_members  # noqa: E402
+import stage_join as sj  # noqa: E402
 import stage_node as sn  # noqa: E402
 from test_stage_node import OPENSSL, make_keys  # noqa: E402
 
@@ -594,7 +596,6 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual(got["pools"][0]["estimate"]["why"], pool_estimate.FAILED)
         self.assertIn(said, log)
         self.assertNotIn("line 3", json.dumps(got))
-
 
 
 S1, S2, S3 = "9f2c41d07a3be118", "40c1e2aa90b7d355", "c3a1f0e29b7d4c58"
@@ -1277,6 +1278,163 @@ class WhatIfRun3Test(unittest.TestCase):
         self.assertEqual((unknown["ok"], unknown["why"]), (False, "needs test"))
         self.assertIn("new-2", unknown["untested"])
 
+
+class LookTest(unittest.TestCase):
+    """What a look at the PCs leaves behind, with the members' files and agents stood in for."""
+
+    def test_a_member_without_a_trust_report_is_never_clean(self):
+        p = types.SimpleNamespace(removed_seen=None, clean=set(), reports={"a": {"trust": None, "workers": []}})
+        g = {"pcs": [("a", "Server 2", {}, True)]}
+        with mock.patch.object(members, "hand_out"), mock.patch.object(members, "removed_fps", return_value=("f",)):
+            members.after_reads(p, g, ("f",))
+            self.assertEqual(p.clean, set())
+            p.reports["a"]["trust"] = {"peers": [], "link_test": [], "drivers": None}
+            members.after_reads(p, g, ("f",))
+        self.assertEqual(p.clean, {"a"})
+
+    def test_recover_is_tried_at_each_look_until_it_ran(self):
+        """A key folder that is not the cluster file's, then a lock held elsewhere: the third look recovers, the fourth
+        asks nothing."""
+        p = types.SimpleNamespace(recovered=False, file=Path("cluster.json"), say=lambda msg: None)
+        with mock.patch.object(members, "keys_of", side_effect=[None, Path("k"), Path("k")]), \
+                mock.patch.object(pool_members, "recover", side_effect=[TimeoutError("held"), []]) as recover:
+            for _ in range(4):
+                members.recover_once(p, {})
+        self.assertEqual((recover.call_count, p.recovered), (2, True))
+
+
+@unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")
+class MembersTest(unittest.TestCase):
+    """Calls to members, the handout and the protection lines, with this PC's key folder, members' key folders as a
+    join leaves them (this PC in their peers/ and overseers/) and stand-in agents on 127.0.0.1."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        t = Path(self.tmp)
+        self.main = make_keys(t / "main", "main")
+        (self.main / "overseers").mkdir()
+        self.here = sn.own_id(self.main)
+        self.pem = {}
+        for name in ("a", "b", "c", "h"):
+            d = make_keys(t / name, name)
+            for folder in ("peers", "overseers"):
+                (d / folder).mkdir(exist_ok=True)
+                (d / folder / "main.pem").write_bytes((self.main / "cert.pem").read_bytes())
+            self.pem[name] = (d / "cert.pem").read_text()
+        self.fp = {k: sj.fingerprint(v) for k, v in self.pem.items()}
+        self.id = {k: v[:16] for k, v in self.fp.items()}
+        self.cluster = t / "pool" / "cluster.json"
+        self.cluster.parent.mkdir()
+        self.engine = MockEngine(ByteTokenizer(), "x")
+        self.engine.spawn = ("strata", [], None, None, {"STRATA_STAGE_TLS": str(self.main)}, False, None)
+        self.svc = Service(self.engine, ByteTokenizer(), ChatTemplate(Path(__file__).parent / "chat_template.jinja"),
+                           model_name="m")
+        self.err = io.StringIO()
+        for p in (mock.patch.object(sn, "gpu_info", return_value=GPUS), mock.patch.object(sys, "stderr", self.err),
+                  mock.patch.object(pool, "FIRST_WAIT_S", 10.0)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.urls, self.seen = {}, {}
+
+    def agent(self, name: str, port: int = 0, running: list | None = None) -> str:
+        """`name`'s stand-in agent (its workers running on the ports `running`, each request's path kept in
+        self.seen[name]), its address."""
+        d = Path(self.tmp, name)
+        cfg = {"_tls": d, "bind": "127.0.0.1", "data_dir": self.tmp, "drop_cache": False, "_stamp": sn.trust_stamp(d)}
+        cfg["_server_ctx"], cfg["_client_ctx"] = sn.agent_contexts(d)
+        workers = sn.Workers(cfg)
+        workers.running = lambda: list(running or [])
+        seen = self.seen.setdefault(name, [])
+
+        class Handler(sn.make_handler(cfg, workers, sn.Store(cfg))):
+            def log_message(self, fmt, *args):
+                seen.append(self.path)
+        srv = sn.TlsServer(("127.0.0.1", port), Handler, cfg["_server_ctx"], cfg)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        self.urls[name] = f"https://127.0.0.1:{srv.server_address[1]}"
+        return self.urls[name]
+
+    def pool(self, names: list[str], agents: dict | None = None, serving: list | None = None) -> pool.Pool:
+        """A pool of this PC and the members `names` (approved: in this PC's peers/), each at its stand-in's address
+        unless `agents` gives another; `serving` the ids of the run config's "pool_members"."""
+        nodes = []
+        for n in names:
+            (self.main / "peers" / f"{n}.pem").write_text(self.pem[n])
+            nodes.append({"name": {"a": "Server 2", "b": "PC 3", "h": "PC 5"}[n], "fingerprint": self.fp[n],
+                          "agent": (agents or {}).get(n) or self.urls.get(n) or "https://127.0.0.1:1"})
+        self.cluster.write_text(json.dumps({"tls_dir": str(self.main), "nodes": nodes}))
+        config = {"pool_members": serving} if serving is not None else {}
+        self.svc.pool = pool.Pool(self.svc, self.cluster, None, None, config)
+        return self.svc.pool
+
+    def link_test(self, name: str) -> set[str]:
+        """The ids in `name`'s link-test/ folder."""
+        d = Path(self.tmp, name, sn.LINK_DIR)
+        return {sj.fingerprint(p.read_text())[:16] for p in d.iterdir()} if d.is_dir() else set()
+
+    def look(self, p: pool.Pool) -> dict:
+        """GET /pool after a fresh look at every PC."""
+        p.asked_at = 0.0
+        with contextlib.redirect_stdout(io.StringIO()):
+            p.view()
+            wait_idle(p)
+            return p.view()
+
+    def free_port(self) -> int:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            return s.getsockname()[1]
+
+    def test_an_entry_at_another_members_address_reaches_nobody(self):
+        """PC 5's entry gives Server 2's agent address: every call meant for PC 5 fails, so Server 2 never reads as PC
+        5, and its list holds only what its own handout gives it."""
+        p = self.pool(["a", "h"], {"h": self.agent("a")})
+        got = self.look(p)
+        self.assertEqual([(x["id"], x["online"]) for x in got["pcs"]],
+                         [(self.here, True), (self.id["a"], True), (self.id["h"], False)])
+        self.assertEqual((self.link_test("a"), p.reports[self.id["h"]]), ({self.id["h"]}, None))
+        self.assertEqual(got["protection"], ["tls", "relay"])
+
+    def test_an_offline_member_is_told_when_it_answers(self):
+        self.agent("a")
+        port = self.free_port()
+        p = self.pool(["a", "b"], {"b": f"https://127.0.0.1:{port}"})
+        self.look(p)
+        self.assertEqual((self.link_test("a"), self.link_test("b")), ({self.id["b"]}, set()))
+        self.agent("b", port)
+        got = self.look(p)
+        self.assertEqual(self.link_test("b"), {self.id["a"]})
+        self.assertEqual(got["protection"], ["tls", "control", "invite", "relay"])
+
+    def test_a_cut_off_removal_is_never_handed_out(self):
+        """PC 3's removal stopped after members.json: the handout leaves it out even before the first look's recover(),
+        and that look finishes the removal."""
+        self.agent("a")
+        p = self.pool(["a", "b"])
+        pool_members.save(self.cluster, {"v": 1, "waiting": [], "removed": [self.fp["b"]]})
+        p.recovered = True
+        self.look(p)
+        self.assertEqual(self.link_test("a"), set())
+        p.recovered = False
+        self.look(p)
+        self.assertEqual(([n["name"] for n in pool_members.read_nodes(self.cluster)], self.link_test("a")),
+                         (["Server 2"], set()))
+        self.assertNotIn(self.fp["b"], pool_members.trusted(self.main))
+
+    def test_control_needs_every_member_driven_by_this_pc_alone(self):
+        self.agent("a")
+        p = self.pool(["a"])
+        self.assertEqual(self.look(p)["protection"], ["tls", "control", "invite", "relay"])
+        (Path(self.tmp, "a", "peers") / "c-by-hand.pem").write_text(self.pem["c"])
+        self.assertEqual(self.look(p)["protection"], ["tls", "invite", "relay"])
+        (Path(self.tmp, "a", "peers") / "c-by-hand.pem").unlink()
+        (Path(self.tmp, "a", "overseers") / "c.pem").write_text(self.pem["c"])
+        self.assertEqual(self.look(p)["protection"], ["tls", "invite", "relay"])
+        shutil.rmtree(Path(self.tmp, "a", "overseers"))
+        self.assertEqual(self.look(p)["protection"], ["tls", "relay"])
 
 if __name__ == "__main__":
     unittest.main()
