@@ -1414,7 +1414,9 @@ that is not in the cluster file, gets 409: the page read an older pool and has t
 whole, through a temporary file beside it, with only those fields; the answer is `{"ok": true}`, and the next
 `GET /pool` works out the drafts' estimates. Two saves: the last one wins. Saving never touches an engine, an agent or
 the cluster file, and nothing serves differently until a layout is applied (below). A pool whose first PC is not this PC
-(which holds the first layers), or a ring, can be saved but can never be applied.
+(which holds the first layers), or a ring, can be saved but can never be applied. While an apply or a comparison runs
+(below), a save gets 409 `apply_running` ("A layout is being applied. Try again when it ends.") or `bench_running` ("A
+benchmark is running. Try again when it ends.").
 
 ### Applying a layout (`POST /pool/apply`)
 
@@ -1551,6 +1553,183 @@ its run config, it reads it against the files, and writes only files:
 The old run config and `nodes.json` are then whole on disk, so `stage_tune.py apply CLUSTER OUTDIR` starts the old
 workers and removes `apply.json` (and so does `stage_tune.py start`); the next request then starts this PC's engine. A
 worker of the new layout that still runs is stopped through its agent (`/stop` with its port).
+
+### Benchmarks (`POST /pool/bench`)
+
+`POST /pool/bench` measures the pool for real: the server sends a short, fixed set of requests to its own engine,
+works out the five figures the page shows (prose and code tok/s, first token, the 4K and 30K prompts), and keeps a row
+beside what the estimate said. With a list of layouts it compares them: it applies each in turn, benchmarks it, and
+puts the layout that served back at the end. It is guarded like `POST /pool/apply` (JSON from the server's own page,
+else 415; the API key when there is one).
+
+**The requests**, one at a time, in this order: a warm-up ("Reply with one word: ready.", 8 tokens, not counted), three
+prose requests (a short story about a lighthouse keeper, how a refrigerator keeps food cold, the story again; 400
+tokens each), three code requests (a Python LRU cache class with type hints and a test; 500 tokens), three short
+questions (why the sky is blue, houseplants in winter, bicycle gears; 200 tokens), a 4K prompt (a log haystack of
+about 3,800 tokens with a passphrase in the middle; 32 tokens) and a 30K prompt (the same at about 30,100 tokens; 32
+tokens). The 30K prompt is sent only when every neighbour link of the layout was a LAN when tested and still is one
+where this PC sees its kind now, and the engine's context holds at least 31,161 tokens; otherwise its figure reads
+"not run" (null). Each prompt starts with "Request N." or "Batch N.", N new on every run, so nothing is read from the
+conversation cache. Each request goes through the same code a chat request takes after HTTP, so it is a served
+request like any other: it shows in the Monitor's history and totals (not in the request list) and its timings are
+gathered into `results.jsonl` under the layout it ran on, before any apply starts a new engine run. On the request
+itself: thinking off, temperature 0, repetition penalty 1, frequency and presence penalties 0, and no conversation
+checkpoint, whatever the shared Chat settings say. On a single-slot engine a benchmark still replaces the conversation
+the engine holds, so the next turn of a chat reads its prompt again.
+
+**The figures**, with the page's own arithmetic, from the benchmark's own history rows (each found by its request's
+id): decode tok/s per kind pooled over the requests with 32 decode windows or more (an answer counts as code at 2.8
+tokens a window or more, so the short questions count as prose), and the median engine prompt time of the prompts
+within 10% of 50, 3,804 and 30,137 tokens read. One request may take at most 300 s and the whole benchmark at most
+900 s. The benchmark stops at the first request that fails, hits a cap or is cancelled, and keeps the figures of the
+requests that finished.
+
+**The body and the answers.** `{}` benchmarks the layout that serves (named as the saved pool equal to it, else
+"Serving now"). `{"layouts": [{"name": "Wide", "pcs": [ID, ID], "cuts": [34]}, ...]}` compares 2 to 4 layouts of the
+serving model, each checked as `POST /pool/layout` checks a pool, named once, none given twice. They need not be saved
+pools. The layout that serves is always part of a comparison and goes last; when it is not in the list it is added
+(named as above), so a list without it holds at most 3.
+
+- **202** `{"ok": true}`: it runs on a thread of its own and `GET /pool`'s `"bench"` follows it.
+- **400** for another body; **404** without a pool.
+- **409** `layout_stale` for a layout that names a PC the cluster file no longer has; `bench_refused` with "A layout of
+  one PC alone is not benchmarked in this build.", "The server is shutting down." or, for `{}`, "The model is not
+  loaded: send it a request, then run the benchmark." (while it runs nothing may start the engine, its own requests
+  included); `check_running`, `apply_running`, `members_running`, `bench_running` ("A benchmark is running. Try again
+  when it ends.") while the pool does any of these; `settings_saving` while the Settings view saves the run config;
+  `switching` ("The model is being switched."); `request_running` ("A request is being served. Try again in a
+  moment.") while a request is reserved, running or queued: it is refused, not waited for; `apply_refused` with "NAME:
+  LINE" when a layout of a comparison cannot be applied, LINE being one of the apply's lines above. Every layout of a
+  comparison is asked before anything runs, the one that serves too, for every reason but "This layout is already
+  serving.", so the end is known to be able to put it back.
+- **500** "Nothing was run: bench.json could not be written beside the cluster file."
+
+Before the 202 the agents are only asked: nothing is started, applied or written.
+
+**While it runs** the server holds the same flag an apply holds: a request to `/v1/chat/completions`, `/v1/messages` or
+`/v1/responses` gets 503 with `Retry-After: 30`, code `pool_benchmarking` and "The pool is running a benchmark. Try
+again in a few minutes.", also while a comparison applies a layout; `POST /load` gets 503 with those words,
+`POST /unload` and the idle unload answer busy, and a link test, an apply, a members action, a model switch and a
+Settings save get 409 (`bench_running` for the last two, with the same words). On the test PCs one benchmark took about
+67 s with the 30K prompt and 52 s without; a comparison of two layouts about 5 minutes of 503, the engine down about 3
+of them. The worst case from the caps: 900 s for each benchmark, and for each apply what the apply section above gives
+(about 67 minutes with one worker on each side), so two layouts can keep clients at 503 for over two hours.
+
+**A comparison**, step by step: the estimate of every layout is taken first (as `POST /pool/estimate` answers it,
+with what was served so far gathered), then for each layout: its apply (the apply above, run inside the benchmark's
+hold of the pool, on the layout as given), its benchmark, what it measured gathered, and its row. How each apply
+ends:
+
+| The apply | The row | Then |
+|---|---|---|
+| `applied` (or "This layout is already serving." for the one that served: an earlier step went back onto it) | the benchmark's | the next layout |
+| `unchanged` (refused at its turn: something changed since the checks) | `refused`, with the apply's line | the next layout |
+| `back` (its start failed, the old layout serves again) | `did not start`, with the apply's line | the next layout |
+| `down` | `did not start`, with the apply's line | stops at once: no further apply is tried, the result is `down` with the apply's line, which says what to run |
+| "The server is shutting down." (at a turn, or at the restore after a cancel) | none | stops: the result is `cut off`, and `bench.json` stays for the next start |
+
+When the last apply (the layout that served) does not end applied, the result is `not restored`: "Pool A could not be
+put back after the comparison: LINE Pool B serves now.", where Pool B is the last layout that did apply (after `back`
+and after `unchanged` alike) and LINE is the apply's line without "The old layout serves again." (that old layout
+is Pool B). The page shows it as an error that stays.
+
+An error the comparison does not expect, while another layout serves, puts the layout that served back the same way:
+the result is `failed` ("The comparison stopped on an error: the server's log says why. Pool A serves again."), or
+`not restored` or `down` as above.
+
+**Cancel.** `POST /pool/bench/cancel` (the same guard, any body): the request that runs is cancelled at once; an apply
+that runs is never cut, the comparison stops after it. Then, when another layout serves, the layout that served is
+applied again, without a benchmark. 200 `{"ok": true}`, or 409 `bench_idle` "No benchmark is running." A cancelled
+layout gets a row that says so (`cancelled`, with the figures of the requests that finished).
+
+**`GET /pool`'s `"bench"`**: `{"running", "kind" ("one" or "compare"), "pool" (the layout of this step), "step"
+("apply", "bench", "restore" or null), "request", "requests" (the request that runs and how many there are), "layout",
+"layouts", "seconds" (since the start, while it runs), "result", "line", "at"}`. No text of an agent or an engine is
+in it. The results and their lines:
+
+| `result` | `line` |
+|---|---|
+| `ok` | "The benchmark of Pool A ran.", or for a comparison "The comparison ran: Pool A serves again." (for three or more PCs: "Measured on the whole chain only: no estimate can rest on it yet.") |
+| `failed` | "Request 3 of 12 failed: the server's log says why.", or "The benchmark stopped on an error: the server's log says why.", or for a comparison that put the layout back "The comparison stopped on an error: the server's log says why. Pool A serves again." |
+| `capped` | "Request 5 of 12 took longer than 300 s, so the benchmark stopped there." or "The benchmark took longer than 900 s, so it stopped at request 5 of 12." |
+| `cancelled` | "The benchmark was cancelled at request 3 of 12.", or for a comparison "The comparison was cancelled: Pool A serves again." |
+| `not restored` | as above |
+| `down` | the apply's line |
+| `cut off` | "A comparison was cut off when the server stopped, so the last layout it applied may still serve.", and at the next start "A comparison did not put back the layout that served before it, so the last layout it applied may still serve. The layout from before was Pool A on Main PC, Server 2 (cut at 30): to put it back, save it on the Layout page and apply it." (its PCs named as the cluster file names them) |
+
+**What is kept.** One row per benchmarked layout in `bench.jsonl` beside the cluster file, the newest 200 kept,
+written whole each time:
+
+```json
+{"v": 1, "at": 1764288000, "run": 1764287900, "pool": "Pool A",
+ "model": {"name": "MODEL", "layers": 48, "bytes": 94489280512}, "engine": "0.1.66", "settings": "0123456789ab",
+ "layout": {"pcs": [ID, ID], "cuts": [30]},
+ "links": [{"a": ID, "b": ID, "kind": "lan", "ping_ms": 0.41, "mbit": [932.0, 862.0]}],
+ "estimate": {...}, "own_lines": false,
+ "measured": {"prose_tok_s": 67.68, "code_tok_s": 82.74, "first_token_s": 0.55, "prompt_4k_s": 3.66, "prompt_30k_s": null},
+ "diff": {"prose_tok_s": 0.0, "code_tok_s": -1.2, "first_token_s": 0.0, "prompt_4k_s": 2.2, "prompt_30k_s": null},
+ "requests": [11, 11], "wall_s": 52.3, "result": "ok", "line": null}
+```
+
+`run` is when the comparison started (the benchmark's start for one alone); `engine` this PC's release; `settings`
+the engine settings' key of the measured lines; `links` the newest link test of each neighbour pair (`mbit` a to b,
+then b to a); `estimate` the estimate object as it was before the run; `own_lines` whether it rested on that very
+layout's own measured lines (a second comparison of a layout estimates it from the lines the first one left, so its
+difference is near 0 by construction); `diff` (measured less estimate) over estimate in %, 0 inside the estimate's
+range, else from its nearer end, null where a side is missing, and always null for three or more PCs (no per-PC
+figure is gathered for those, so no estimate rests on their figures); `requests` answered and sent; `wall_s` the
+benchmark's own time. `result` is `ok`, `failed`, `capped`, `cancelled`, `refused` or `did not start`, with `line`.
+No prompt, answer, PC name or address is in a row: a PC that `line` names is kept by its id. A row never feeds an
+estimate (its requests already did, through `results.jsonl`).
+
+While a comparison runs, `bench.json` beside the cluster file holds `{"v": 1, "from": {"name", "pcs", "cuts"},
+"layouts": [NAMES], "at"}`; it is deleted at the end once the layout that served before serves again (or no other
+layout was applied), and when the next benchmark starts. It stays when a shutdown cut the comparison off, and when
+another layout was applied and the old one was not put back (`not restored`, `down`, or a restore after an error that
+itself failed). A server that finds it at its start says once in its log and in `"bench"` (`cut off`, above) which
+layout served before; it applies nothing and changes no other file: what serves is what the run config holds (after
+each applied layout the run config holds that one). When that is the layout from before (the same PCs and cuts), it
+was put back since: the server says nothing and deletes the file.
+
+**`GET /pool/history`** (the guard of `GET /pool`) answers `{"v": 1, "rows": [...]}`, newest first:
+
+- `"type": "bench"`: a row of `bench.jsonl` as above, with `"old": true` when it is older than 7 days or of another
+  release than this PC runs, and its `line` naming each PC as the cluster file names it now ("a removed PC" for one it
+  no longer holds);
+- `"type": "served"`: `{"at", "model", "layout": {"pcs", "cuts"}, "measured"}` for each layout whose served requests
+  the main measured, read from `results.jsonl` as `pools[].measured` reads it (nothing new is kept);
+- `"type": "link"`: each link test of `check.json`, as `GET /pool`'s links, with its `"at"`.
+
+**`GET /pool/share?at=AT`** (the same guard) builds the result file of the `bench.jsonl` row whose `at` is AT, for the
+user to save and post himself; the app sends it nowhere. 400 without a whole-number AT, 404 without such a row:
+
+```json
+{"strata_net_result": 1, "bench": 1, "date": "2026-11-28", "engine": "0.1.66",
+ "model": {"name": "UD-IQ4_XS-v31", "layers": 48, "bytes": 94489280512},
+ "layout": [{"pc": 1, "role": "head", "layers": [0, 29], "gpus": [{"name": "RTX 3080", "vram_mib": 10240}],
+             "ram_mib": 64512, "drive": {"kind": "nvme", "pcie_gen": 4, "read_mb_s": 2300.0}},
+            {"pc": 2, "role": "worker", "layers": [30, 47], "gpus": [{"name": "RTX 5070", "vram_mib": 12227}],
+             "ram_mib": 31744, "drive": {"kind": "usb", "pcie_gen": null, "read_mb_s": null}}],
+ "links": [{"between": [1, 2], "kind": "lan", "ping_ms": 0.4, "mbit": [930.0, 860.0]}],
+ "estimated": {"prose_tok_s": [60.0, 70.0], ...}, "measured": {"prose_tok_s": 66.67, ...},
+ "difference_pct": {"prose_tok_s": 0.0, ...}, "left_out": []}
+```
+
+Every field comes from a fixed list: `bench` is the benchmark's version (it changes when the requests do); `date` the
+row's UTC date (no time); `engine` the release, kept only when it is 1 to 32 letters, digits and `.+-`; `model.name`
+the model file name's last part without `.gguf`, kept only when it is 1 to 40 letters, digits, spaces and `()._+-`;
+each PC by its place in the chain, never by its name or id, with its layers, its GPUs as `check.json` saved them
+("NVIDIA" and "GeForce" dropped, "unknown" for a name that is not plain text as above), its RAM to the GiB and its
+drive's kind (`nvme`, `sata`, `hdd`, `usb`), PCIe generation and read rate (two significant figures); no CPU; each
+link's kind, ping (to 0.1 ms) and rates in chain order (two significant figures), never its region. Then every string
+of the file is checked: the redactor of `strata_bench.py` (this PC's host and user names, home and temp folders,
+private addresses), given the API key and every PC's id, fingerprint, name, host and agent address and every saved
+pool's name, must change nothing; no string may hold `/`, `\`, `@` or `:`, nor, but the release, a dotted IPv4 form.
+A field that fails is null and named in `left_out` by its path (`engine`, `model.name`, `layout.0.gpus.1.name`), and
+so is a release or model name left out by its rule. The PCs' GPUs, RAM and drive are what `check.json` holds when the
+file is built, also for an older row: a row keeps no hardware.
+
+One PC alone is not benchmarked in this build, and nothing schedules a benchmark: it runs only when asked.
 
 ### Members (`POST /pool/members`)
 
