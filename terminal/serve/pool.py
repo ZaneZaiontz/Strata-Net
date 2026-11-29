@@ -85,6 +85,8 @@ BAD_LAYOUT = ('send {"v": 1, "pools": [{"name", "model", "pcs": [IDS], "cuts": [
               'one fewer than its approved PCs and "chain" or "ring", and no PC twice')
 STALE = "The pool changed since this page read it. Reload the page and try again."
 NOT_SAVED = "The layout could not be saved."
+APPLY_RUNNING = "A layout is being applied. Try again when it ends."
+BUSY = {"check": ("check_running", RUNNING), "apply": ("apply_running", APPLY_RUNNING)}
 
 
 def flags(args) -> dict:
@@ -560,6 +562,7 @@ class Pool:
         self.estimates: dict[str, tuple[str, dict]] = {}
         self.busy, self.asked_at, self.waited, self.bytes = False, 0.0, False, 0
         self.check = dict(NO_CHECK)
+        self.doing: dict | None = None
         self.first = threading.Event()
         self.said: set[str] = set()
         self.estimating = threading.Lock()
@@ -675,6 +678,26 @@ class Pool:
                 "serving": {**serving, **self.found(serving, g)},
                 "standby": g["standby"],
                 "protection": PROTECTION + (["api_key"] if self.svc.api_key else [])}
+
+    def occupy(self, what: str) -> dict | None:
+        """What the pool is busy with, kept here alone (a link test "check", an apply "apply"): set to `what` when it is
+        busy with nothing, and its token returned, held until free(token); None while it is busy."""
+        with self.lock:
+            if self.doing is not None:
+                return None
+            self.doing = {"what": what}
+            return self.doing
+
+    def free(self, token: dict) -> None:
+        """The pool busy with nothing again, when `token` is what it was busy with."""
+        with self.lock:
+            if self.doing is token:
+                self.doing = None
+
+    def busy_answer(self) -> tuple[int, dict]:
+        """The 409 for what the pool is busy with."""
+        kind, line = BUSY.get((self.doing or {}).get("what"), BUSY["apply"])
+        return 409, {"error": {"type": kind, "message": line}}
 
     def ask(self, g: dict) -> None:
         """Every PC's facts and the estimates, on a thread, at most every stages.AGENT_EVERY_S; a call while one runs
@@ -995,12 +1018,20 @@ class Pool:
         if not wanted:
             return 200, {"ok": True, "pairs": 0}
         with self.lock:
-            if self.check["running"]:
-                return 409, {"error": {"type": "check_running", "message": RUNNING}}
+            if self.doing is not None:
+                return self.busy_answer()
             if self.serving():
                 return 409, {"error": {"type": "request_running", "message": SERVING}}
+            token = self.doing = {"what": "check"}
             self.check = {**NO_CHECK, "running": True, "pairs": len(wanted)}
-        threading.Thread(target=self.run_check, args=(g, wanted), daemon=True, name="pool-check").start()
+
+        def checked() -> None:
+            try:
+                self.run_check(g, wanted)
+            finally:
+                self.free(token)
+
+        threading.Thread(target=checked, daemon=True, name="pool-check").start()
         return 200, {"ok": True, "pairs": len(wanted)}
 
     def serving(self) -> bool:
