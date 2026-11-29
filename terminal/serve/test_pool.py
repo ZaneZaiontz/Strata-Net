@@ -959,6 +959,43 @@ class MeasuredTest(unittest.TestCase):
 
 
 RUN_3 = json.loads((Path(__file__).parent / "fixtures" / "pool_run_3.json").read_text(encoding="utf-8"))
+RUN_5 = json.loads((Path(__file__).parent / "fixtures" / "pool_run_5.json").read_text(encoding="utf-8"))
+
+
+def saved_pool(run: dict, cut: int = 30, exe: str = "") -> tuple[pool.Pool, dict]:
+    """A Pool of Server 1 and Server 2 serving at `cut` from a saved run (its RESULTS lines, check.json and model
+    facts, moved to now) and Pool.gather's answer for it."""
+    shift = int(time.time()) - run["end"]
+    engine = types.SimpleNamespace(spawn=(exe, [], None, None, {}, False, None))
+    svc = types.SimpleNamespace(engine=engine, model="m", status_lock=threading.Lock(), status={})
+    p = pool.Pool(svc, "cluster.json", run["facts"], [cut], {"pool_node_facts": run["node_facts"]})
+    p.lines = [{**x, "at": x["at"] + shift, "key": p.key(x["key"]["pc"], x["key"]["role"])} for x in run["lines"]]
+    check = run["check"]
+    results = {"v": 1, "pcs": {k: {**v, "at": v["at"] + shift} for k, v in check["pcs"].items()},
+               "links": [{**e, "at": e["at"] + shift} for e in check["links"]]}
+    serving = {"pcs": [S1, S2], "cuts": [cut], "path": "chain"}
+    return p, {"here": S1, "pcs": [(S1, "Server 1", None, True), (S2, "Server 2", {}, True)], "serving": serving,
+               "pools": [{"name": "Pool A", "model": "m", **serving}], "approved": {S1, S2}, "results": results}
+
+
+class Run5Test(unittest.TestCase):
+    """Two cuts of the same two PCs, measured one after the other (fixtures/pool_run_5.json: the RESULTS lines,
+    check.json and model facts, numbers only): Server 1 and Server 2 served at cut 30, then at cut 32.  Cut 32's lines
+    hold prompt chunks of one size only."""
+
+    def test_a_served_cut_is_priced_from_its_own_lines(self):
+        """The serving cut 30 takes its own lines though cut 32's are newer; a cut never served takes the newest."""
+        p, g = saved_pool(RUN_5)
+        now = int(time.time())
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            got = p.measured({"pcs": [S1, S2], "cuts": [30]}, now, {}, {})
+            self.assertEqual([(f["layers"], f["rows_ms"]) for f in got["pcs"].values()],
+                             [(30, [0.0, 7.7443]), (18, [3.1104, 0.8831])])
+            self.assertEqual(p.measured({"pcs": [S1, S2], "cuts": [31]}, now, {}, {})["pcs"], {})
+        self.assertIn("no prompt chunks of two sizes", log.getvalue())
+        p.lines = [x for x in p.lines if x["layout"]["cuts"] == [30]]
+        got = p.measured({"pcs": [S1, S2], "cuts": [32]}, now, {}, {})
+        self.assertEqual([f["layers"] for f in got["pcs"].values()], [30, 18])
 
 
 @unittest.skipUnless(os.environ.get("STRATA_PLAN_EXE"), "needs STRATA_PLAN_EXE: a strata that runs --plan-split")
@@ -968,18 +1005,8 @@ class WhatIfRun3Test(unittest.TestCase):
     276,825,088 bytes."""
 
     def test_run_3_what_ifs(self):
-        shift = int(time.time()) - RUN_3["end"]
-        engine = types.SimpleNamespace(spawn=(os.environ["STRATA_PLAN_EXE"], [], None, None, {}, False, None))
-        svc = types.SimpleNamespace(engine=engine, model="m", status_lock=threading.Lock(), status={})
-        p = pool.Pool(svc, "cluster.json", RUN_3["facts"], RUN_3["cuts"], {"pool_node_facts": RUN_3["node_facts"]})
-        p.lines = [{**x, "at": x["at"] + shift, "key": p.key(x["key"]["pc"], x["key"]["role"])} for x in RUN_3["lines"]]
-        check = RUN_3["check"]
-        results = {"v": 1, "pcs": {k: {**v, "at": v["at"] + shift} for k, v in check["pcs"].items()},
-                   "links": [{**e, "at": e["at"] + shift} for e in check["links"]]}
-        serving = {"name": "Pool A", "model": "m", "pcs": [S1, S2], "cuts": [30], "path": "chain"}
-        g = {"here": S1, "pcs": [(S1, "Server 1", None, True), (S2, "Server 2", {}, True)],
-             "serving": {"pcs": [S1, S2], "cuts": [30], "path": "chain"}, "pools": [serving], "approved": {S1, S2},
-             "results": results}
+        p, g = saved_pool(RUN_3, RUN_3["cuts"][0], os.environ["STRATA_PLAN_EXE"])
+        serving = g["pools"][0]
         new = [{"id": "new-1", "gpu": "RTX 5070", "vram_mib": 12288, "ram_mib": 32768},
                {"id": "new-3", "gpu": "RTX 5070", "vram_mib": 12288, "ram_mib": 32768},
                {"id": "new-2", "gpu": "RTX 4090", "vram_mib": 24564, "ram_mib": 65536}]

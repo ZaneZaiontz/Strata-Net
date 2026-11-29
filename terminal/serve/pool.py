@@ -799,17 +799,20 @@ class Pool:
 
     def measured(self, layout: dict, now: int, current: dict, names: dict, like: dict | None = None) -> dict:
         """What pool_estimate.estimate takes for `layout`: each PC's figure in the role it holds there (the first is
-        the main) from the lines of RESULTS that still count, and the main's counts of each kind with MODEL_WINDOWS
-        windows or more.  A PC of `like` ({ID: [IDS]}, a made-up PC and the real PCs with its GPU) takes the figure
+        the main) from the lines of RESULTS that still count, those of that very layout when it has any, else the
+        newest, and the main's counts of each kind with MODEL_WINDOWS windows or more.  A PC of `like` ({ID: [IDS]}, a made-up PC and the real PCs with its GPU) takes the figure
         of the first of those measured in that role, with "like" naming it.  Nothing while self.blocked says why.  A
         real PC without a figure is said once, with why (a made-up one is not, so made-up ids do not pile up)."""
         if self.blocked:
             return {}
         out: dict = {"pcs": {}}
+        exact = {"pcs": layout["pcs"], "cuts": layout.get("cuts")}
         for i, pc in enumerate(layout["pcs"]):
             role, fig, line, why = "worker" if i else "main", None, None, "no PC with the same GPU was measured"
             for src in (like or {}).get(pc, [pc]):
-                line, why = gathered(self.lines, self.key(src, role), now, current.get(src))
+                line, why = gathered(self.lines, self.key(src, role), now, current.get(src), exact)
+                if line is None:
+                    line, why = gathered(self.lines, self.key(src, role), now, current.get(src))
                 fig, why = figure(line, role) if line else (None, why)
                 if fig:
                     break
