@@ -822,11 +822,11 @@ def apply(cluster: dict, outdir: Path, checked: bool = False) -> None:
     say(f"the workers run; serve {outdir / 'main.json'} (serve/server.py --engine strata --config ...)")
 
 
-def check_held(ctx, cfg: dict, nodes: list[dict]) -> None:
+def check_held(ctx, cfg: dict, nodes: list[dict], timeout: float = 60) -> None:
     """Before any /start: every nodes.json entry that names a "model" holds all the bytes its layers need of the
-    files the main's run config `cfg` runs (stage_ship.covers, the member's /ranges), else one line (SystemExit)
-    names the member, its layers and what it lacks.  An entry without one runs the model its own node.json names,
-    which this PC cannot see: a line says so and the start goes on."""
+    files the main's run config `cfg` runs (stage_ship.covers, the member's /ranges, each asked for at most `timeout`
+    seconds), else one line (SystemExit) names the member, its layers and what it lacks.  An entry without one runs
+    the model its own node.json names, which this PC cannot see: a line says so and the start goes on."""
     import stage_ship
     if any(s.get("model") for s in nodes):
         files = [arg_value(cfg["args"], f) for f in ("--native", "--pack", "--expert-profile")]
@@ -842,7 +842,7 @@ def check_held(ctx, cfg: dict, nodes: list[dict]) -> None:
             continue
         n = Node({"name": spec["name"], "agent": spec["agent"], "host": "-"}, ctx)
         lo, hi = spec["begin"], spec.get("end") or n_layers
-        lacking = stage_ship.covers(lambda rel: n.call(f"/ranges?path={urllib.parse.quote(rel)}", timeout=60),
+        lacking = stage_ship.covers(lambda rel: n.call(f"/ranges?path={urllib.parse.quote(rel)}", timeout=timeout),
                                     native, pack, profile, spec["model"], lo, hi)
         if lacking:
             sys.exit(f"stage_tune: {n.name} not started on layers {lo}-{hi - 1}: " + "; ".join(lacking[:3])
@@ -979,16 +979,16 @@ def pool_facts(cfg: dict) -> tuple[dict, dict]:
 
 
 def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster_file: Path | None = None,
-            members: str | None = None) -> tuple[dict, list[dict]]:
+            members: str | None = None, timeout: float = 30) -> tuple[dict, list[dict]]:
     """`start` without its writes: the nodes that serve (serving_members: `members`, else every node) checked to be
-    trusted (check_trusted), the split checked for them (check_splits) and each of their agents asked for /info; returns
-    main.json's config (with "stage_agents", the engine's timing lines on for the Pools page's figures, and bf16 rows
-    when off_lan_rows says so) and nodes.json's entries, as `tune` writes them, with the main's agreed_flags and a node
-    entry's "model" (a model in its data folder, named as /start names one).  The main config is cluster.json's "main"
-    block, or `config` (a run config of its own, a pool's main.json too: its saved facts and Settings edits, parking
-    included, are kept).  With `cluster_file` (the file `cluster` was read from), main.json also names it as "pool" and
-    holds every cut of the chain ("pool_cuts") and the ids of the nodes that serve in chain order ("pool_members", a
-    node without a fingerprint left out), for the server's GET /pool."""
+    trusted (check_trusted), the split checked for them (check_splits) and each of their agents asked for /info (at most
+    `timeout` seconds); returns main.json's config (with "stage_agents", the engine's timing lines on for the Pools
+    page's figures, and bf16 rows when off_lan_rows says so) and nodes.json's entries, as `tune` writes them, with the
+    main's agreed_flags and a node entry's "model" (a model in its data folder, named as /start names one).  The main
+    config is cluster.json's "main" block, or `config` (a run config of its own, a pool's main.json too: its saved facts
+    and Settings edits, parking included, are kept).  With `cluster_file` (the file `cluster` was read from), main.json
+    also names it as "pool" and holds every cut of the chain ("pool_cuts") and the ids of the nodes that serve in chain
+    order ("pool_members", a node without a fingerprint left out), for the server's GET /pool."""
     tls = stage_node.tls_dir(cluster.get("tls_dir"), "stage_tune")
     main = Main({"config": config} if config else cluster["main"], tls, outdir)
     if not (main.spec.get("exe") or main.base.get("exe")):
@@ -1001,7 +1001,7 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
     ctx = stage_node.client_context(tls, "stage_tune")
     nodes = [Node(n, ctx) for n in specs]
     for n in nodes:
-        info = n.call("/info", timeout=30)
+        info = n.call("/info", timeout=timeout)
         if not info.get("ok"):
             sys.exit(f"stage_tune: {n.name} ({n.agent}) does not answer: {info.get('error')}")
         gpus = ", ".join(str(g.get("name")) for g in info.get("gpus", []))

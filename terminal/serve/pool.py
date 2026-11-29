@@ -541,13 +541,15 @@ class Pool:
     are the cuts of the chain that serves ("pool_cuts"), see serving_layout.  `config` is the run config as the server
     starts the engine with it, `written` as its file holds it (`config` when not given): when the file's "args" differ
     from its "pool_args" (the engine arguments the facts were read with) by more than the layout flags (LAYOUT), no
-    measured figure is handed over.  Its "pool_node_facts" give the model's kv_host_layer for what-if rows."""
+    measured figure is handed over.  Its "pool_node_facts" give the model's kv_host_layer for what-if rows.
+    `run_config` is that file's path (serve/pool_apply.py writes beside it)."""
 
     def __init__(self, svc, cluster_file, facts: dict | None = None, cuts: list | None = None,
-                 config: dict | None = None, written: dict | None = None):
+                 config: dict | None = None, written: dict | None = None, run_config: Path | None = None):
         self.svc, self.file, self.facts, self.cuts = svc, Path(cluster_file), dict(facts or {}), cuts
         self.config = config or {}
         self.written = self.config if written is None else written
+        self.run_config = run_config
         self.lines: list[dict] = []
         self.counted: set = set()
         self.blocked: str | None = None
