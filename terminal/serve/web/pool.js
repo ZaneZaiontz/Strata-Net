@@ -99,7 +99,7 @@ function stageName(i, n) {
 }
 
 const MIB = 1048576;
-const POOL_PAGES = ["overview", "pcs", "layout", "estimator", "members", "security"];
+const POOL_PAGES = ["overview", "pcs", "layout", "estimator", "results", "members", "security"];
 const BADGES = {m: "Measured", e: "Estimated", n: "Needs test"};
 const DRIVE_KINDS = {nvme: "NVMe", sata: "SATA SSD", usb: "USB drive", hdd: "Hard disk"};
 const LINK_KINDS = {lan: "Direct, LAN", direct: "Direct, internet", relayed: "Relayed"};
@@ -191,7 +191,8 @@ async function loadPoolState() {
 /**
  * Shows one page of the Pools tab (the Overview while there is no pool data) and returns the tab's place for the address.
  * The Estimator starts over each time it is shown after another page. The Layout keeps its draft: shown after another
- * page it is drawn again and asks for its estimate again. Leaving the Members page forgets the invite it showed.
+ * page it is drawn again and asks for its estimate again. Tests and results asks for the history each time it is shown
+ * after another page. Leaving the Members page forgets the invite it showed.
  */
 function showPoolPage(page = poolPage) {
   poolPage = POOL_PAGES.includes(page) ? page : "overview";
@@ -211,6 +212,7 @@ function showPoolPage(page = poolPage) {
       startLayout();
     }
   }
+  if (shown === "results" && poolShown !== "results") askHistory();
   poolShown = shown;
   return poolPage === "overview" ? "pool" : `pool/${poolPage}`;
 }
@@ -269,6 +271,7 @@ function renderPoolState(p) {
   };
   drawMembers();
   drawSecurity(p);
+  drawHistory();
   if (fresh) askLayoutSoon();
 }
 
@@ -1806,6 +1809,87 @@ function showPoolApply(a) {
   }
   if (a && a.running && !poolSending && $("pool-apply").open) $("pool-apply").close();
   poolButtons();
+}
+
+const HIST_TYPES = {bench: "Real benchmark", served: "Served requests", link: "Quick test"};
+const HIST_EMPTY = "No tests or benchmarks yet.";
+const HIST_FAILED = "The history could not be read from the server.";
+let poolHistory = null, poolOpen = new Set();
+
+/** Asks GET pool/history once, keeps its rows (none after a failed call) with every row's figures closed, and draws the pages again. */
+async function askHistory() {
+  let rows = null;
+  try {
+    const r = await fetch("pool/history", {headers: headers(), signal: AbortSignal.timeout(10000)});
+    const got = r.ok ? await r.json() : null;
+    if (got && Array.isArray(got.rows)) rows = got.rows;
+  } catch (e) {
+    console.error(e);
+  }
+  poolHistory = {rows};
+  poolOpen = new Set();
+  if (poolState) renderPoolState(poolState);
+}
+
+/**
+ * Draws the History card from poolHistory: nothing before the first answer, a line when the call failed or there is no row,
+ * else the table. A focused button hands its focus to the same row's button of that kind, else to any of that row's.
+ */
+function drawHistory() {
+  const h = poolHistory, p = poolState, box = $("pool-hist"), a = document.activeElement;
+  const at = a && a.dataset && box.contains(a) ? a.dataset.at : null, kind = a && a.dataset && a.dataset.fig ? "fig" : "share";
+  box.innerHTML = !h ? "" : !h.rows ? `<p class="pool-est-note">${HIST_FAILED}</p>`
+    : !h.rows.length ? `<p class="muted small wk-note">${HIST_EMPTY}</p>`
+      : `<div class="table-wrap"><table class="st-table pool-history"><thead><tr><th>When</th><th>Pool and layout</th><th>Model</th><th>Link</th><th>Type</th>
+          <th class="num">Estimated</th><th class="num">Measured</th><th class="num">Difference</th><th></th></tr></thead>
+          <tbody>${h.rows.map((r, i) => historyRowHtml(p, r, i)).join("")}</tbody></table></div>
+        <p class="muted small wk-note">Rates are prose tok/s.</p>`;
+  box.onclick = historyClick;
+  if (at) (box.querySelector(`[data-${kind}][data-at="${CSS.escape(at)}"]`) || box.querySelector(`[data-at="${CSS.escape(at)}"]`))?.focus();
+}
+
+/**
+ * Returns one row of the History with what follows it: the server's line of a benchmark, and the five figures when they
+ * are opened. A benchmark names its pool and the links it ran on; served requests their layout; a quick test its two
+ * PCs, its kind and what it measured. PCs go by their names now.
+ */
+function historyRowHtml(p, r, i) {
+  const names = Object.fromEntries(p.pcs.map((pc) => [pc.id, pc.name]));
+  const bench = r.type === "bench", old = r.old ? ' class="pool-old"' : "", layout = r.layout || {}, pcs = layout.pcs || [];
+  const model = bench ? r.model || {} : (p.models || []).find((m) => m.name === r.model) || {name: r.model};
+  const seen = r.measured || {}, est = bench && r.estimate && r.estimate.ok ? r.estimate.prose_tok_s : null, d = bench && r.diff ? r.diff.prose_tok_s : null;
+  const figures = r.type !== "link" && POOL_FIGURES.some(([k]) => seen[k] != null);
+  const links = pcs.slice(1).map((id, k) => {
+    const l = linkBetween(r.links || [], pcs[k], id) || {};
+    return [lookup(LINK_KINDS, l.kind), linkSpeedText(l)].filter(Boolean).join(" · ") || "Not tested";
+  });
+  const cells = r.type === "link"
+    ? [`${esc(pcOf(p.pcs, r.a).name)} to ${esc(pcOf(p.pcs, r.b).name)}`, "–", lookup(LINK_KINDS, r.kind) || "–", "–",
+       r.error ? `Test failed: ${esc(r.error)}` : `${linkSpeedText(r)} ${badgeHtml("m")}`, "–"]
+    : [[bench ? esc(r.pool) : "", layersText(pcs, layout.cuts || [], model, names)].filter(Boolean).join(", "), esc(model.name || "–"),
+       links.join("<br>") || "–", Array.isArray(est) ? `${rangeText(est, 1)} ${badgeHtml("e")}` : "–",
+       seen.prose_tok_s == null ? "–" : `${fmt(seen.prose_tok_s, 1)} ${badgeHtml("m")}`, d == null ? "–" : `${d > 0 ? "+" : ""}${fmt(d, 1)}%`];
+  const [where, about, link, ...nums] = cells;
+  const type = `${lookup(HIST_TYPES, r.type) || esc(r.type)}${r.old ? ' <span class="pool-ex">Old</span>' : ""}`;
+  const open = figures && poolOpen.has(i);
+  const at = esc(String(r.at));
+  const button = figures ? `<button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-at="${at}" data-fig="${i}" aria-expanded="${open}">Figures</button>` : "";
+  const share = bench ? `<button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-at="${at}" data-share="${i}">Show the file to share</button>` : "";
+  return `<tr${old}><td>${esc(clock(r.at))}</td><td>${where}</td><td>${about}</td><td>${link}</td><td>${type}</td>
+      ${nums.map((x) => `<td class="num">${x}</td>`).join("")}<td>${button}</td></tr>
+    ${bench && r.line ? `<tr${old}><td></td><td colspan="8">${esc(r.line)}</td></tr>` : ""}
+    ${open ? `<tr><td></td><td colspan="8"><div class="pool-stack">${poolFiguresHtml({estimate: bench ? r.estimate : null, measured: seen, applied: true}, "", names)}
+      ${share ? `<div>${share}</div>` : ""}</div></td></tr>` : ""}`;
+}
+
+/** Opens or closes the five figures of the History row whose button was pressed (drawHistory keeps focus on it). */
+function historyClick(e) {
+  const b = e.target.closest("[data-fig]");
+  if (!b) return;
+  const i = Number(b.dataset.fig);
+  if (poolOpen.has(i)) poolOpen.delete(i);
+  else poolOpen.add(i);
+  drawHistory();
 }
 
 const MEM_TESTING = "A link test is running. Try again when it ends.";

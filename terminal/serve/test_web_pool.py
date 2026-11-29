@@ -142,6 +142,28 @@ def estimate(**kw) -> dict:
 
 
 SEEN = {"prose_tok_s": 46.21, "code_tok_s": 71.7, "first_token_s": 0.47, "prompt_4k_s": 3.1, "prompt_30k_s": 66.0}
+NO_BENCH = {"running": False, "kind": None, "pool": None, "step": None, "request": 0, "requests": 0, "layout": 0, "layouts": 0,
+            "seconds": None, "result": None, "line": None, "at": None}
+
+
+def bench_row(**kw) -> dict:
+    """A benchmark row of GET /pool/history: Pool A, Server 1 and Server 2 cut at 30, its link as check.json keeps it
+    (Server 2 first), the estimate taken before it, what it measured and the differences."""
+    r = {"type": "bench", "v": 1, "at": 1764201600, "run": 1764201000, "pool": "Pool A",
+         "model": {"name": "Model A", "layers": 48, "bytes": 94489280512}, "engine": "0.1.66", "settings": {},
+         "layout": {"pcs": [S1, S2], "cuts": [30]}, "links": [{"a": S2, "b": S1, "kind": "lan", "ping_ms": 0.41, "mbit": [952.0, 949.0]}],
+         "estimate": estimate(), "own_lines": True, "measured": dict(SEEN),
+         "diff": {"prose_tok_s": 0.0, "code_tok_s": 2.4, "first_token_s": -4.1, "prompt_4k_s": -3.1, "prompt_30k_s": 0.0},
+         "requests": [12, 12], "wall_s": 312.5, "result": "ok", "line": None, "old": False}
+    return {**r, **kw}
+
+
+SERVED = {"type": "served", "at": 1764190000, "model": "Model A", "layout": {"pcs": [S1, S2], "cuts": [30]}, "measured": SEEN}
+
+
+def link_row() -> dict:
+    """A quick test of the link between Server 1 and Server 2 as GET /pool/history gives it."""
+    return {"type": "link", **pool_state()["links"][0], "error": None, "at": 1764180000}
 
 
 def banner(els: dict, page: str = "lay") -> str:
@@ -163,7 +185,7 @@ class PoolTab(unittest.TestCase):
         app = (WEB / "app.js").read_text(encoding="utf-8")
         code = ("const els = {}; const $ = (id) => (els[id] ||= {id, textContent: '', innerHTML: '', hidden: false,\n"
                 "  setAttribute(k, v) { this[k] = v; }, showModal() { this.open = true; }, close() { this.open = false; },\n"
-                "  querySelectorAll() { return []; }});\n"
+                "  querySelectorAll() { return []; }, contains() { return false; }});\n"
                 "const fmt = (n, d = 0) => (n == null ? '–' : Number(n).toFixed(d));\n"
                 "globalThis.buttons = []; globalThis.document = {querySelectorAll: () => buttons, querySelector: () => null};\n"
                 "globalThis.CSS = {escape: (s) => s}; globalThis.handlers = {};\n"
@@ -1735,6 +1757,106 @@ class PoolTab(unittest.TestCase):
         self.assertNotIn("<img", page)
         self.assertNotIn("<b>", page)
         self.assertEqual(re.findall(r"<li>(.*?)</li>", els["pool-sec-yes"]["innerHTML"]), [els["sec"]["innerHTML"][2]])
+
+    def results(self, after: str, p: dict | None = None, rows: list | None = None) -> dict:
+        """The Tests and results page opened on `p` (apply_state() by default) with GET pool/history answering `rows`
+        (histAsked counts the calls) and GET pool answering poolState, then `after`."""
+        return self.render_state(p or apply_state(), f"""const history = {json.dumps({"v": 1, "rows": rows or []})}; let histAsked = 0;
+            globalThis.fetch = async (url) => {{ if (url === 'pool/history') {{ histAsked++; return {{ok: true, status: 200, json: async () => history}}; }}
+              return {{ok: true, status: 200, text: async () => JSON.stringify(poolState)}}; }};
+            const settle = (ms = 5) => new Promise((r) => setTimeout(r, ms));
+            $('pool-hist').querySelector = () => ({{focus() {{}}}});
+            showPoolPage('results'); await settle();
+            {after}""")
+
+    def test_the_history_lists_each_kind_of_row(self):
+        """A benchmark, served requests and a quick test each with their cells in prose tok/s; a refused and a failed
+        benchmark with the server's line under them; an old row muted and marked; the button for figures only where
+        there are some."""
+        none = dict.fromkeys(SEEN)
+        rows = [bench_row(), SERVED, link_row(),
+                bench_row(at=1764170000, result="refused", measured=none, diff=none, requests=[0, 0],
+                          line="Server 2 is downloading a model: try again when it ends."),
+                bench_row(at=1764160000, result="failed", measured={**none, "prose_tok_s": 44.0}, diff={**none, "prose_tok_s": -5.2},
+                          line="Request 4 of 12 failed: the server's log says why."),
+                bench_row(at=1764150000, old=True)]
+        els = self.results("els.when = {innerHTML: history.rows.map((r) => clock(r.at))};", rows=rows)
+        trs = els["pool-hist"]["innerHTML"].split("<tr")[2:]
+        self.assertEqual(len(trs), 8)
+        ok, served, link, refused, refused_line, failed, failed_line, old = trs
+        self.assertIn(f">{els['when']['innerHTML'][0]}<", ok)
+        for text in (">Pool A, Server 1 layers 0–29, Server 2 layers 30–47<", ">Model A<", "Direct, LAN · 0.4 ms · 949 / 952 Mbit/s",
+                     ">Real benchmark<", '38.8 to 53.5 <span class="pool-trust e">', '46.2 <span class="pool-trust m">', ">0.0%<",
+                     'data-fig="0" aria-expanded="false"'):
+            self.assertIn(text, ok)
+        for text in (">Server 1 layers 0–29, Server 2 layers 30–47<", ">Served requests<", '46.2 <span class="pool-trust m">', 'data-fig="1"'):
+            self.assertIn(text, served)
+        self.assertNotIn("pool-trust e", served)
+        for text in (">Server 1 to Server 2<", ">Direct, LAN<", ">Quick test<", '0.4 ms · 949 / 952 Mbit/s <span class="pool-trust m">'):
+            self.assertIn(text, link)
+        self.assertNotIn("data-fig", link)
+        self.assertNotIn("data-fig", refused)
+        self.assertIn(">Server 2 is downloading a model: try again when it ends.<", refused_line)
+        self.assertIn('data-fig="4"', failed)
+        self.assertIn(">-5.2%<", failed)
+        self.assertIn(">Request 4 of 12 failed: the server&#39;s log says why.<", failed_line)
+        self.assertIn('class="pool-old"', old)
+        self.assertIn('Real benchmark <span class="pool-ex">Old</span>', old)
+        self.assertNotIn("pool-old", ok + served + link)
+
+    def test_a_rows_figures_open_with_a_button(self):
+        """Its button opens the five figures under the row with the pool card's table, estimated beside measured, and
+        closes them again; only a benchmark's figures offer the file to share."""
+        els = self.results("""const press = (fig) => $('pool-hist').onclick({target: {closest: () => ({dataset: {fig}})}});
+            press('0'); press('1'); els.open = {innerHTML: $('pool-hist').innerHTML}; press('0');""", rows=[bench_row(), SERVED])
+        trs = els["open"]["innerHTML"].split("<tr")
+        bench = next(i for i, t in enumerate(trs) if 'data-fig="0"' in t)
+        served = next(i for i, t in enumerate(trs) if 'data-fig="1"' in t)
+        self.assertIn('aria-expanded="true"', trs[bench])
+        figures = "<tr".join(trs[bench + 1:served])
+        self.assertIn('class="st-table pool-figures"', figures)
+        for text in ("Prose", "Code", "First token", "4K prompt", "30K prompt", "38.8 to 53.5 tok/s", "46.2 tok/s", 'data-share="0"'):
+            self.assertIn(text, figures)
+        self.assertIn("pool-figures", "<tr".join(trs[served + 1:]))
+        self.assertNotIn("data-share", "<tr".join(trs[served + 1:]))
+        self.assertNotIn("pool-figures", els["pool-hist"]["innerHTML"].split('data-fig="1"')[0])
+        self.assertIn('data-fig="0" aria-expanded="false"', els["pool-hist"]["innerHTML"])
+
+    def test_a_focused_history_button_keeps_focus_across_a_redraw(self):
+        """A poll that draws the page again, or a new history with a row on top, puts focus back on the same row's
+        button; when that row's figures were closed by the new history, on the row's Figures button."""
+        els = self.results("""const focused = [], on = (dataset) => { document.activeElement = {dataset}; };
+            $('pool-hist').contains = () => true;
+            $('pool-hist').querySelector = (s) => { const [, kind, at] = /^(?:\\[data-(\\w+)\\])?\\[data-at="(\\d+)"\\]$/.exec(s) || [];
+              const there = !at || new RegExp(`data-at="${at}" data-${kind || '\\\\w+'}=`).test($('pool-hist').innerHTML);
+              return there ? {focus() { focused.push(s); }} : null; };
+            $('pool-hist').onclick({target: {closest: () => ({dataset: {fig: '0'}})}});
+            on({share: '0', at: '1764201600'}); renderPoolState(poolState);
+            on({fig: '1', at: '1764190000'}); history.rows.unshift(history.rows[0]); history.rows[0] = {...history.rows[0], at: 1764209000};
+            await askHistory();
+            on({share: '0', at: '1764201600'}); await askHistory();
+            els.focused = {innerHTML: focused};""", rows=[bench_row(), SERVED])
+        self.assertEqual(els["focused"]["innerHTML"], ['[data-share][data-at="1764201600"]', '[data-fig][data-at="1764190000"]',
+                                                       '[data-at="1764201600"]'])
+
+    def test_the_history_is_asked_when_the_page_opens(self):
+        """Once when the page opens, not on a poll, and again when it opens after another page; an empty history and a
+        failed call each say so in one line."""
+        els = self.results("""poolAskedAt = 0; await loadPoolState(); poolAskedAt = 0; await loadPoolState(); const once = histAsked;
+            showPoolPage('overview'); showPoolPage('results'); await settle(); els.asked = {innerHTML: [once, histAsked]};
+            els.empty = {innerHTML: $('pool-hist').innerHTML};
+            globalThis.fetch = async () => ({ok: false, status: 500}); showPoolPage('overview'); showPoolPage('results'); await settle();
+            els.failed = {innerHTML: $('pool-hist').innerHTML};
+            globalThis.fetch = async () => { throw new TypeError('timed out'); }; showPoolPage('overview'); showPoolPage('results'); await settle();""")
+        self.assertEqual(els["asked"]["innerHTML"], [1, 2])
+        self.assertIn(">No tests or benchmarks yet.<", els["empty"]["innerHTML"])
+        failed = "The history could not be read from the server."
+        self.assertIn(failed, els["failed"]["innerHTML"])
+        self.assertIn(failed, els["pool-hist"]["innerHTML"])
+        html = " ".join((WEB / "index.html").read_text(encoding="utf-8").split())
+        self.assertIn('data-tab="pool/estimator">Estimator</button> <button class="st-tab" role="tab" id="pool-btn-results" '
+                      'aria-controls="pool-page-results" aria-selected="false" data-tab="pool/results">Tests and results</button> '
+                      '<button class="st-tab" role="tab" id="pool-btn-members"', html)
 
 
 if __name__ == "__main__":

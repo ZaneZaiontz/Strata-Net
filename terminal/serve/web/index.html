@@ -245,6 +245,7 @@
         <button class="st-tab" role="tab" id="pool-btn-pcs" aria-controls="pool-page-pcs" aria-selected="false" data-tab="pool/pcs">PCs and links</button>
         <button class="st-tab" role="tab" id="pool-btn-layout" aria-controls="pool-page-layout" aria-selected="false" data-tab="pool/layout">Layout</button>
         <button class="st-tab" role="tab" id="pool-btn-estimator" aria-controls="pool-page-estimator" aria-selected="false" data-tab="pool/estimator">Estimator</button>
+        <button class="st-tab" role="tab" id="pool-btn-results" aria-controls="pool-page-results" aria-selected="false" data-tab="pool/results">Tests and results</button>
         <button class="st-tab" role="tab" id="pool-btn-members" aria-controls="pool-page-members" aria-selected="false" data-tab="pool/members">Members</button>
         <button class="st-tab" role="tab" id="pool-btn-security" aria-controls="pool-page-security" aria-selected="false" data-tab="pool/security">Security</button>
       </nav>
@@ -341,6 +342,13 @@
         <div class="pool-est">
           <form class="pool-stack" id="pool-est-form" aria-label="What if"></form>
           <div class="pool-stack"><p class="pool-est-note" id="pool-est-note" role="status"></p><div class="pool-stack" id="pool-est-out"></div></div>
+        </div>
+      </div>
+
+      <div class="pool-page" id="pool-page-results" role="tabpanel" aria-labelledby="pool-btn-results" hidden>
+        <div class="st-card wk-card">
+          <div class="req-head"><span class="card-title">History</span><span class="muted small">Every test and benchmark, newest first</span></div>
+          <div class="pool-stack" id="pool-hist"></div>
         </div>
       </div>
 
