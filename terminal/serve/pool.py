@@ -74,7 +74,8 @@ MAX_ROWS, MAX_NEW, MAX_PCS = 12, 7, 8
 BAD_ESTIMATE = ('send {"rows": [{"pcs": [IDS], "cuts": [CUTS]}], "new": [{"id", "gpu", "vram_mib", "ram_mib"}], '
                 '"links": [{"a", "b", "ping_ms", "mbit": [A_TO_B, B_TO_A], "kind"}]}: 1 to 12 rows of 1 to 8 approved '
                 'or new PCs with one cut fewer than the PCs (left out: none for one PC, the serving cuts for as many '
-                'PCs as serve) or "best" in at most one row, at most 7 new PCs, each pair typed once')
+                'PCs as serve) or "best" in at most one row, a "path" of "chain" or "ring" (a best row "chain"), at '
+                'most 7 new PCs, each pair typed once')
 ESTIMATING = "An estimate is already being worked out."
 SAME_GPU, TYPED_LINK = "same GPU", "typed link"
 MAX_POOLS, NAME_MAX = 8, 32
@@ -457,7 +458,8 @@ def what_if_body(req, g: dict) -> tuple[dict, list, list] | None:
     left out): at most MAX_NEW made-up PCs, each pair typed once, 1 to MAX_ROWS rows of 1 to MAX_PCS approved or
     made-up PCs (`g`, Pool.gather's) in chain order with one whole-number cut fewer than the PCs.  Cuts left out (or
     null) are none for one PC and the serving layout's for as many PCs as it has.  "cuts": "best", in one row at most,
-    gives a layout whose cuts are None: the planner picks them."""
+    gives a layout whose cuts are None: the planner picks them.  A row's "path" is "chain" (when left out) or "ring",
+    a best row's "chain" only."""
     if not isinstance(req, dict):
         return None
     new, links, rows = req.get("new", []), req.get("links", []), req.get("rows")
@@ -482,10 +484,12 @@ def what_if_body(req, g: dict) -> tuple[dict, list, list] | None:
             return None
         if cuts is None:
             cuts = [] if len(pcs) == 1 else list(serving["cuts"]) if len(pcs) == len(serving["pcs"]) else None
+        path = row.get("path", "chain")
         if cuts != "best" and (not isinstance(cuts, list) or len(cuts) != len(pcs) - 1
-                               or not all(type(c) is int for c in cuts)):
+                               or not all(type(c) is int for c in cuts)) \
+                or path not in ("chain", "ring") or cuts == "best" and path != "chain":
             return None
-        layouts.append({"pcs": pcs, "cuts": None if cuts == "best" else cuts, "path": "chain"})
+        layouts.append({"pcs": pcs, "cuts": None if cuts == "best" else cuts, "path": path})
     if sum(x["cuts"] is None for x in layouts) > 1:
         return None
     return made, typed, layouts
@@ -910,7 +914,11 @@ class Pool:
         each measured (the main's lines of that very layout, see seen), kept by layout_of's layout, so a renamed
         pool keeps its estimate and the pool that equals the serving layout shares its entry.  For the pool that
         serves, the planner's reason why it does not fit is logged here and reads "needs test" on the page, since it
-        does run.  An estimate that fails is logged and left out, and the other pools still get theirs."""
+        does run.  A draft (a pool that is not applied) is estimated as POST /pool/estimate's row of its layout
+        (what_if_rows), so the page's live estimate and this one are the same numbers; while a request is served it
+        keeps the estimate it had (or none) and is tried again at the next refresh, so a served request never waits
+        on a draft.  A pool without an approved PC gets none.  An estimate that fails is logged and left out, and the
+        other pools still get theirs."""
         if not self.facts:
             return
         exe, _, _, _ = self.spawn()
@@ -925,11 +933,18 @@ class Pool:
             line, _ = gathered(self.lines, self.key(main, "main"), now, current.get(main),
                                {"pcs": layout["pcs"], "cuts": layout["cuts"]})
             self.seen[key] = seen(line["sums"]) if line else None
-            inputs = json.dumps([layout, self.facts, g["results"], got, current, now // 3600], sort_keys=True)
-            if self.estimates.get(key, (None,))[0] == inputs:
+            inputs = json.dumps([layout, self.facts, g["results"], got, current, now // 3600, self.applied(pool, g)],
+                                sort_keys=True)
+            if self.estimates.get(key, (None,))[0] == inputs or not layout["pcs"]:
                 continue
             try:
-                est = pool_estimate.estimate(exe, self.facts, layout, g["results"], got, now, current)
+                if self.applied(pool, g):
+                    est = pool_estimate.estimate(exe, self.facts, layout, g["results"], got, now, current)
+                else:
+                    status, answer = self.what_if_rows(g, {}, [], [layout])
+                    if status != 200:
+                        continue
+                    est = answer["estimates"][0]
             except Exception as e:
                 self.say(f"{pool['name']}'s estimate failed: {e!r}")
                 self.estimates[key] = (inputs, None)

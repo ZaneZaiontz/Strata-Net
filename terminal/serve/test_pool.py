@@ -161,6 +161,10 @@ class PureTest(unittest.TestCase):
         self.assertEqual((list(made), [(x["a"], x["b"]) for x in typed]), (["new-1"], [("a", "new-1")]))
         self.assertEqual([(x["pcs"], x["cuts"]) for x in layouts],
                          [(["a", "new-1"], [30]), (["b"], []), (["a", "b"], [30]), (["b", "a"], [30])])
+        ring = pool.what_if_body({"rows": [{"pcs": ["a", "b"], "cuts": [30], "path": "ring"}]}, g)[2]
+        self.assertEqual(ring, [{"pcs": ["a", "b"], "cuts": [30], "path": "ring"}])
+        self.assertIsNone(pool.what_if_body({"rows": [{"pcs": ["a", "b"], "cuts": [30], "path": "mesh"}]}, g))
+        self.assertIsNone(pool.what_if_body({"rows": [{"pcs": ["a", "b"], "cuts": "best", "path": "ring"}]}, g))
         for bad in (None, [], {}, {"rows": []}, {"rows": [{"pcs": ["a"]}] * 13}, {"rows": {"pcs": ["a"]}},
                     {"new": [{**pc, "id": f"n{i}"} for i in range(8)], "rows": rows[1:2]},
                     {"new": [{**pc, "id": "b"}], "rows": rows[1:2]}, {"new": [pc, pc], "rows": rows[1:2]},
@@ -808,6 +812,41 @@ class MeasuredTest(unittest.TestCase):
         ask.assert_not_called()
         self.assertEqual({f: f.read_bytes() for f in Path(self.tmp).iterdir()}, files)
         self.assertEqual(json.dumps([p.estimates, p.lines, p.seen, p.live], sort_keys=True), state)
+
+    def test_a_draft_is_estimated_as_its_what_if_row(self):
+        """A saved pool at cut 28 is a draft: its estimate is POST /pool/estimate's row of the same PCs and cut, keep
+        included, and "serving" still holds the serving layout's own estimate.  While a request is served the draft
+        waits: it keeps what it had and is estimated at the next refresh once the server is idle."""
+        p = self.server()
+        self.g["pools"] = [{"name": "Draft", "model": "m", "pcs": [S1, S2], "cuts": [28], "path": "chain"}]
+        p.svc.status["busy"] = True
+        got, _ = self.answer(p)
+        self.assertEqual((got["pools"][0]["applied"], got["pools"][0]["estimate"]), (False, None))
+        self.assertTrue(got["serving"]["estimate"]["ok"])
+        p.svc.status["busy"], p.asked_at = False, 0.0
+        got, _ = self.answer(p)
+        status, answer, calls = self.what_if(p, {"rows": [{"pcs": [S1, S2], "cuts": [28]}]})
+        self.assertEqual((status, answer["estimates"]), (200, [got["pools"][0]["estimate"]]))
+        self.assertIn("cut", answer["estimates"][0]["assumed"])
+        self.assertIn(f"ram_room={(30623 - pool.RAM_KEEP_MIB) * 2**20}", calls[0])
+        self.assertNotEqual(got["serving"]["estimate"], got["pools"][0]["estimate"])
+
+    def test_a_draft_that_starts_serving_is_estimated_again(self):
+        """The draft at cut 28 is applied by hand (the engine restarted with that split): its estimate is worked out
+        again the serving way, without the what-if keep, not kept from when it was a draft."""
+        p = self.server()
+        self.g["pools"] = [{"name": "Draft", "model": "m", "pcs": [S1, S2], "cuts": [28], "path": "chain"}]
+        self.answer(p)
+        calls = []
+
+        def planner(exe, path, timeout=None):
+            calls.append(Path(path).read_text(encoding="utf-8"))
+            return fake_planner(exe, path)
+        self.g["serving"]["cuts"], p.cuts, p.asked_at = [28], [28], 0.0
+        got, _ = self.answer(p, planner)
+        self.assertTrue(got["pools"][0]["applied"])
+        self.assertTrue(calls)
+        self.assertTrue(all(f"ram_room={30623 * 2**20}" in text for text in calls))
 
     def test_made_up_pcs_and_typed_links(self):
         """A made-up 5070 takes Server 2's worker figure; a typed relay replaces the measured LAN link; a made-up GPU
