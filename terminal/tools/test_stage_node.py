@@ -1436,9 +1436,13 @@ class GgufItemsTest(unittest.TestCase):
         self.assertEqual(item.ranges, [[0, 24]])
 
 
-def write_gguf(path: Path, names: tuple) -> None:
-    """A GGUF v3 of F32[8] tensors (32 bytes each, back to back) after a 32-byte-aligned data start."""
-    b = bytearray(struct.pack("<IIQQ", 0x46554747, 3, len(names), 0))
+def write_gguf(path: Path, names: tuple, meta: dict | None = None) -> None:
+    """A GGUF v3 of F32[8] tensors (32 bytes each, back to back) after a 32-byte-aligned data start, with `meta`'s
+    keys as UINT32 values."""
+    meta = meta or {}
+    b = bytearray(struct.pack("<IIQQ", 0x46554747, 3, len(names), len(meta)))
+    for k, v in meta.items():
+        b += struct.pack("<Q", len(k)) + k.encode() + struct.pack("<II", 4, v)
     for i, n in enumerate(names):
         b += struct.pack("<Q", len(n)) + n.encode() + struct.pack("<IQIQ", 1, 8, 0, 32 * i)
     path.write_bytes(bytes(b) + bytes(-len(b) % 32) + os.urandom(32 * len(names)))
@@ -1531,6 +1535,12 @@ class CoversTest(unittest.TestCase):
             self.assertEqual(len(lines), 1)
             self.assertTrue(lines[0].startswith("its agent's answer for models/m/m-00001-of-00001.gguf cannot be "
                                                 "read: "), lines)
+
+    def test_the_layer_count_is_the_native_files_own(self):
+        """An mmproj beside the shards, sorting after them, has a block count of its own: the native file's wins."""
+        write_gguf(self.native, ("blk.0.a", "blk.1.a", "blk.2.a", "blk.3.a"), {"qwen.block_count": 4})
+        write_gguf(self.here / "m" / "mmproj-m.gguf", ("v.blk.0.a",), {"clip.vision.block_count": 2})
+        self.assertEqual(st.model_layers(str(self.native))[0], 4)
 
     def test_own_files_that_cannot_be_read_are_one_line(self):
         self.native.write_bytes(b"not a gguf")

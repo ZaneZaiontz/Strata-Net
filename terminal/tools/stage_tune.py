@@ -124,19 +124,20 @@ def with_arg(args: list, flag: str, value: str) -> list:
 
 
 def model_layers(native: str | None) -> tuple[int, list[int]]:
-    """The layer count and each layer's tensor bytes, from the GGUF shards next to --native (uniform without)."""
+    """The layer count, from --native's own metadata (shard 1 carries it; another GGUF beside it, an mmproj say, has a
+    block count of its own), and each layer's tensor bytes, from the GGUF shards next to it (uniform without)."""
     if not native or not Path(native).exists():
         return N_LAYERS_DEFAULT, [1] * N_LAYERS_DEFAULT
     from gguf_reader import GGUFFile
     by: collections.Counter = collections.Counter()
     blocks = nextn = None
+    for k, v in GGUFFile(Path(native)).metadata.items():
+        if k.endswith(".block_count") and isinstance(v, int):
+            blocks = v
+        elif k.endswith(".nextn_predict_layers") and isinstance(v, int):
+            nextn = v
     for p in sorted(Path(native).parent.glob("*.gguf")):
         g = GGUFFile(p)
-        for k, v in g.metadata.items():
-            if k.endswith(".block_count") and isinstance(v, int):
-                blocks = v
-            elif k.endswith(".nextn_predict_layers") and isinstance(v, int):
-                nextn = v
         for t in g.tensors:
             m = re.match(r"blk\.(\d+)\.", t.name)
             if m:
