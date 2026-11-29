@@ -184,6 +184,23 @@ def prompt_kind(r: dict) -> str | None:
                  if abs(read - size) <= NEAR * size), None)
 
 
+def sums(rows: list[dict]) -> dict:
+    """What a main's line sums from the server's history rows `rows`: "counts" per kind of the requests that count (see
+    windows; a request is "code" at CODE tokens a window or more: n, w, o the drafts offered, ms) and "prompts" (each
+    prompt figure's times in ms, see prompt_kind)."""
+    own: dict = {"counts": {}, "prompts": {}}
+    for r in rows:
+        w = windows(r)
+        if w:
+            c = own["counts"].setdefault("code" if r["output_tokens"] / w >= CODE else "prose",
+                                         {"n": 0, "w": 0, "o": 0, "ms": 0.0})
+            c.update(n=c["n"] + r["output_tokens"], w=c["w"] + w, o=c["o"] + r["drafts_offered"],
+                     ms=c["ms"] + r["decode_ms"])
+        if prompt_kind(r):
+            own["prompts"].setdefault(prompt_kind(r), []).append(r["prompt_ms"])
+    return own
+
+
 def merged(a, b, key: str = ""):
     """Two lines' sums as one, `a` the newer: numbers added, "lo" the lower, "hi" and "deepest" the higher, lists
     joined.  TypeError for sums of two shapes."""
@@ -895,8 +912,7 @@ class Pool:
         A line's sums: "windows", the decode windows of the requests that count (see windows); for the main "main"
         (ms: the sum over those requests of their window time less the planner's network and the worker's line at
         their rows, times their windows; rows: the sum of rows times windows; w; the lowest and highest rows),
-        "counts" per kind (a request is "code" at CODE tokens a window or more: n, w, o the drafts offered, ms),
-        "prompts" (each prompt figure's times in ms, see prompt_kind), "short_prompts" (the prompts without pictures
+        "counts" and "prompts" (see sums), "short_prompts" (the prompts without pictures
         that read MainLog.SHORT_CHUNK tokens) and "short_chunks" (the main's chunk lines of that size: figure says
         such prompts were read as windows when there were fewer of them than prompts; neither is counted from a look
         that scanned lines past); for the worker "samples"; for both "chunks" and "deepest".  The main's part needs
@@ -939,15 +955,7 @@ class Pool:
         (main, worker), cut, current = serving["pcs"], serving["cuts"][0], self.current(g)
         use = [(r, windows(r)) for r in new if windows(r)]
         part = {"windows": sum(w for _, w in use)}
-        own: dict = {"counts": {}, "prompts": {}}
-        for r, w in use:
-            c = own["counts"].setdefault("code" if r["output_tokens"] / w >= CODE else "prose",
-                                         {"n": 0, "w": 0, "o": 0, "ms": 0.0})
-            c.update(n=c["n"] + r["output_tokens"], w=c["w"] + w, o=c["o"] + r["drafts_offered"],
-                     ms=c["ms"] + r["decode_ms"])
-        for r in new:
-            if prompt_kind(r):
-                own["prompts"].setdefault(prompt_kind(r), []).append(r["prompt_ms"])
+        own = sums(new)
         lo, hi = stages.MainLog.SHORT_CHUNK
         if not t["skipped"]:
             own["short_prompts"] = sum(r.get("pictures") == 0 and type(r.get("prompt_read")) is int
