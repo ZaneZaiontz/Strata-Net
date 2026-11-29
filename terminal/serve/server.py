@@ -4388,6 +4388,7 @@ class Service:
         # machine can serve on this port instead; a switch runs the configured command, which stops this server
         self.model_control = None
         self.switching = None                            # {"to": id, "at": time, "pid": n} once a switch started
+        self.applying = None
         self.vram_reserve = None                         # #533: the last POST /v1/vram reserve (None: the start's)
         self.vram_reserve_asked = False                  # a POST /v1/vram was made (vram_reserve None is then asked)
         self.vision_held = False                         # an elastic encoder holds VRAM the expert cache gave it
@@ -4495,7 +4496,7 @@ class Service:
     def reserve_inference(self) -> bool | None:
         """Reserve one bounded HTTP inference call before response headers are written."""
         with self.status_lock:
-            if self.draining:
+            if self.draining or self.applying:
                 return None
             limit = self.admission_limit()
             if limit is not None and self.admission_reserved >= limit:
@@ -4919,6 +4920,8 @@ class Service:
                           retry_after=30)                # (loaded or not: it would be cut off midway)
         if self.loaded() and not self._vision_down():
             return
+        if self.applying:
+            raise GpuBusy(self.applying, retry_after=30)
         hook_failed = None
         if self.before_load:
             cmd = self.before_load
@@ -5304,7 +5307,7 @@ class Service:
                     return "busy"
             if idle_for is not None and time.time() - (self.last_request_at or self.started_at) < idle_for:
                 return "busy"
-            if self.switching:                          # model_control: the switch command stops it (its own way)
+            if self.switching or self.applying:         # model_control: the switch command stops it (its own way)
                 return "busy"
             failed = self._save_before_unload()
             self.engine.unload()
@@ -5443,6 +5446,8 @@ class Service:
                     return 409, {"error": {"message": "a request is running or queued"}}
                 if self.switching:
                     return 409, {"error": {"message": f"a switch to {self.switching['to']} is under way"}}
+                if self.applying:
+                    return 409, {"error": {"type": "apply_running", "message": self.applying}}
                 # set before the command starts, in the same lock as the check: a parallel request (it counts itself
                 # queued under this lock) either is refused above or sees the switch and gets 503
                 self.switching = {"to": target, "at": time.time(), "pid": None}
@@ -8166,11 +8171,12 @@ def make_handler(svc: Service):
                 if path in ("/v1/chat/completions", "/v1/messages", "/v1/responses"):
                     reserved = svc.reserve_inference()
                     if reserved is None:
-                        error = {"type": "server_error", "code": "server_draining",
-                                 "message": "this instance is draining; retry against the next instance"}
+                        applying = svc.applying
+                        error = {"type": "server_error", "code": "pool_applying" if applying else "server_draining",
+                                 "message": applying or "this instance is draining; retry against the next instance"}
                         body = responses_error_body(error["message"], "server_error", code=error["code"]) \
                             if path == "/v1/responses" else {"error": error}
-                        self._json(503, body, retry_after=1)
+                        self._json(503, body, retry_after=30 if applying else 1)
                         return
                     if not reserved:
                         error = {"type": "rate_limit_error", "code": "admission_full",
@@ -8466,6 +8472,9 @@ def make_handler(svc: Service):
             try:
                 req = json.loads(body or b"{}")
                 with svc.config_lock:
+                    if svc.applying:
+                        self._json(409, {"error": {"type": "apply_running", "message": svc.applying}})
+                        return
                     cfg = runconfig.load(svc.config_path)
                     new, changed = runconfig.apply(cfg, req.get("set") if isinstance(req, dict) else None)
                     if changed:
