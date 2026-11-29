@@ -450,10 +450,21 @@ class PoolTab(unittest.TestCase):
         p = pool_state()
         p["links"][0]["ping_ms"] = None
         self.assertIn('<g class="pool-map-pill n">', self.map_svg(p))
-        p["standby"] = ["ffffffffffffffff"]
-        standby = self.render_state(p)["pool-maps"]["innerHTML"].split(">Standby<")[1]
-        self.assertIn("Not in the PC list", standby)
-        self.assertNotIn("PC 3", standby)
+
+    def test_standby_is_every_pc_that_neither_serves_nor_sits_in_a_saved_pool(self):
+        """A saved draft puts serving Server 2 on standby: the Overview lists only PC 3 there, and Server 2 stays in
+        Serving now.  PC 4 joined after the save, so the answer's standby does not name it, yet it is listed; an id of
+        the saved standby that is no longer a PC is not."""
+        p = pool_state()
+        p["pools"] = [{**p["pools"][0], "pcs": [S1], "cuts": [], "applied": False}]
+        p["standby"] = [S2, PC3, "ffffffffffffffff"]
+        p["serving"] = {"model": "Model A", "pcs": [S1, S2], "cuts": [30], "path": "chain", "estimate": None, "measured": None}
+        p["pcs"].append({**p["pcs"][2], "id": "5e6f7a8b9c0d1e2f", "name": "PC 4"})
+        serving, standby = self.render_state(p)["pool-maps"]["innerHTML"].split(">Standby<")
+        self.assertIn(">Server 2<", serving.split("Pool A")[0])
+        names = re.findall(r'wk-name">([^<]+)<', standby)
+        self.assertEqual(names, ["PC 3", "PC 4"])
+        self.assertNotIn("Not in the PC list", standby)
 
     def test_a_standby_member_is_never_a_stage(self):
         """PC 3 joined, the pool serves on Server 1 and Server 2, and GET /pool lists PC 3 on standby."""
@@ -466,6 +477,43 @@ class PoolTab(unittest.TestCase):
         self.assertIn("PC 3", standby)
         self.assertIn("Joined, not in a pool, holds no layers", standby)
         self.assertIn("On standby, holds no layers", els["pc-panel"]["innerHTML"])
+
+    def test_drafts_are_marked_and_what_serves_comes_first(self):
+        """No saved pool is applied: a "Serving now" card for GET pool's serving comes first, and each saved pool reads
+        as a draft, with its own line while it has no estimate.  The Estimator still starts from what serves."""
+        p = pool_state()
+        p["pools"] = [{**p["pools"][0], "name": "Pool B", "cuts": [24], "applied": False},
+                      {**p["pools"][0], "name": "Pool C", "pcs": [S1], "cuts": [], "applied": False,
+                       "estimate": estimate(ok=False, why="needs test", **{k: None for k in SEEN})}]
+        p["serving"] = {"model": "Model A", "pcs": [S1, S2], "cuts": [30], "path": "chain", "estimate": estimate(),
+                        "measured": None}
+        els = self.render_state(p, "showPoolPage('estimator');")
+        cards = els["pool-maps"]["innerHTML"].split('<div class="st-card wk-card" data-pool=')[1:]
+        self.assertEqual([re.search(r'card-title">([^<]+)<', c).group(1) for c in cards], ["Serving now", "Pool B", "Pool C"])
+        self.assertNotIn("Draft, not applied", cards[0])
+        self.assertIn("38.8 to 53.5 tok/s", cards[0])
+        self.assertIn("Draft, not applied", cards[1])
+        self.assertIn("No estimate yet. A draft's estimate is worked out while no request is being served.", cards[1])
+        self.assertIn("No estimate: something it needs has not been measured yet.", cards[2])
+        self.assertIn('data-cut="0" value="30"', els["pool-est-form"]["innerHTML"])
+        p["pools"][0]["applied"] = True
+        cards = self.render_state(p)["pool-maps"]["innerHTML"]
+        self.assertNotIn("Serving now", cards)
+
+    def test_the_details_panel_says_what_serves_before_a_draft(self):
+        """Screenshot 57's state: a draft Pool A of Server 1 alone, Server 2 on its standby, and Server 1 and Server 2
+        serving at cut 30.  The panel says what serves first and names the draft after it."""
+        p = pool_state()
+        p["pools"] = [{**p["pools"][0], "pcs": [S1], "cuts": [], "applied": False}]
+        p["standby"] = [S2, PC3]
+        p["serving"] = {"model": "Model A", "pcs": [S1, S2], "cuts": [30], "path": "chain", "estimate": None, "measured": None}
+
+        def panel(pc: str) -> str:
+            return self.render_state(p, f"showPc({json.dumps(pc)});")["pc-panel"]["innerHTML"]
+        self.assertIn('<p class="muted">Stage of Serving now · layers 30–47</p>', panel(S2))
+        self.assertIn('<p class="muted">Head of Serving now · layers 0–29. Head of Pool A · layers 0–47 (draft, not applied)</p>',
+                      panel(S1))
+        self.assertIn('<p class="muted">On standby, holds no layers</p>', panel(PC3))
 
     def test_the_estimator_opens_on_the_serving_pool(self):
         """The serving pool's PCs ticked with the serving cut, a standby member's row there and not ticked."""

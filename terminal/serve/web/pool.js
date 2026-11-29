@@ -92,7 +92,7 @@ function renderPool(m) {
  * Stages get names only when the pool's approved PCs match them one to one, else each reads "Worker PC".
  */
 function stageName(i, n) {
-  const pool = poolState && (poolState.pools || []).find((x) => x.applied);
+  const pool = poolState && servingOf(poolState).pool;
   const ok = pool ? poolLinks(pool, poolState.pcs, "chain").ok : [];
   const id = ok.length === n + 1 && ok[i];
   return id ? pcOf(poolState.pcs, id).name : "Worker PC";
@@ -119,6 +119,8 @@ const ASSUMED = {"prose counts":
                  "typed link": "A typed-in link stands in for a tested one."};
 const POOL_NO_ESTIMATE = "No estimate yet. Keep this page open while the pool serves requests, so they get measured.";
 const POOL_TEST_FIRST = "No estimate yet. Test this pool's links first, on the PCs and links page.";
+const POOL_DRAFT_WAIT = "No estimate yet. A draft's estimate is worked out while no request is being served.";
+const POOL_SERVING = "Serving now";
 const POOL_MAP_MAX = 8;
 const POOL_BUSY = {check_running: "A check is already running.", request_running: "A request is being served. Try again in a moment."};
 const POOL_CANT = "Could not start the test.";
@@ -202,7 +204,8 @@ function focusedPoolButton() {
 function renderPoolState(p) {
   const focused = focusedPoolButton();
   const models = (p && p.models) || [];
-  const maps = p ? (p.pools || []).map((pool, i) => poolCardHtml(p, pool, i)).join("") + standbyHtml(p) : "";
+  const cards = p ? overviewPools(p) : [];
+  const maps = p ? cards.map((pool, i) => poolCardHtml(p, pool, i)).join("") + standbyHtml(p) : "";
   const table = p ? `<thead><tr><th>PC</th><th>GPU · VRAM</th><th>RAM</th><th>CPU</th><th>Drive · read rate</th>
     ${models.map((m) => `<th>${esc(m.name)}: in memory / from drive</th>`).join("")}<th>Speed alone, prose</th><th>Last tested</th><th></th></tr></thead>
     <tbody>${p.pcs.map((pc) => pcRowHtml(pc, models)).join("")}</tbody>` : "";
@@ -217,7 +220,7 @@ function renderPoolState(p) {
     const button = e.target.closest("[data-path]");
     if (!button) return;
     const card = button.closest("[data-pool]");
-    const pool = p.pools[Number(card.dataset.pool)];
+    const pool = cards[Number(card.dataset.pool)];
     poolPaths.set(pool.pcs.join(), button.dataset.path);
     for (const b of button.parentNode.children) b.setAttribute("aria-checked", String(b === button));
     card.querySelector("[data-draw]").innerHTML = poolDrawHtml(p, pool, button.dataset.path);
@@ -426,10 +429,18 @@ function matrixHtml(pcs, links) {
   return `${head}<tbody>${rows}</tbody>`;
 }
 
-/** Returns where a PC sits: head or stage of its pool with its layers, not approved yet, or on standby with no layers. */
+/**
+ * Returns where a PC sits now (head or stage of what serves with its layers, not approved yet, or on standby with no
+ * layers), then the draft that holds it, if one does, marked as a draft.
+ */
 function placeText(p, id) {
-  const pool = (p.pools || []).find((x) => x.pcs.includes(id));
-  if (!pool) return "On standby, holds no layers";
+  const serving = servingOf(p).pool, draft = (p.pools || []).find((x) => !x.applied && x.pcs.includes(id));
+  const now = serving && serving.pcs.includes(id) ? roleText(p, {name: POOL_SERVING, ...serving}, id) : "On standby, holds no layers";
+  return draft ? `${now}. ${roleText(p, draft, id)} (draft, not applied)` : now;
+}
+
+/** Returns a PC's place in one pool: head or stage with its layers, or not approved yet. */
+function roleText(p, pool, id) {
   const {ok} = poolLinks(pool, p.pcs, "chain");
   const i = ok.indexOf(id);
   if (i < 0) return `Not approved yet · ${esc(pool.name)}`;
@@ -566,23 +577,33 @@ function poolDrawHtml(p, pool, path) {
   return `<div class="pool-stack${ok.length > 5 ? " pool-wide" : ""}">${svg ?`<div class="pool-drawing">${svg}</div>` : ""}
       ${path === "ring" && ok.length > 2 ? `<p class="muted small wk-note">Ring preview: the engine has only the chain, so the pool still runs as a chain.</p>` : ""}
       <p class="muted small wk-note">${protect}</p></div>
-    <div class="pool-stack">${poolFiguresHtml(pool, poolLinks(pool, p.pcs, "chain").pairs.some(([a, b]) => (linkBetween(links, a, b) || {}).ping_ms == null), names)}
+    <div class="pool-stack">${poolFiguresHtml(pool, noEstimateText(p, pool), names)}
       <div class="table-wrap"><table class="st-table"><tbody>${rows.join("")}</tbody></table></div></div>`;
 }
 
 /**
- * Returns a pool's five figures as rows, the estimate (a range when it has one) beside what the pool measured, each
- * with its badge, then why there is no estimate and what the estimate assumed. While a link is untested, the line asks
- * for a link test first, and a reason shows PC names from names instead of ids. With no estimate and nothing measured
- * only that line is left, and a pool with neither object gets nothing.
+ * Returns the line for a pool with no estimate yet or one that needs a test: test the links first while one is
+ * untested; for a draft, that it waits for an idle server (no estimate at all) or that something is not measured;
+ * else keep the page open while the pool serves.
  */
-function poolFiguresHtml(pool, untested, names) {
+function noEstimateText(p, pool) {
+  if (poolLinks(pool, p.pcs, "chain").pairs.some(([a, b]) => (linkBetween(p.links || [], a, b) || {}).ping_ms == null)) return POOL_TEST_FIRST;
+  if (pool.applied) return POOL_NO_ESTIMATE;
+  return pool.estimate ? WHAT_NEEDS_TEST : POOL_DRAFT_WAIT;
+}
+
+/**
+ * Returns a pool's five figures as rows, the estimate (a range when it has one) beside what the pool measured, each
+ * with its badge, then why there is no estimate and what the estimate assumed. With no estimate yet, or one that
+ * needs a test, the line is none (noEstimateText's); any other reason shows PC names from names instead of ids. With
+ * no estimate and nothing measured only that line is left, and an applied pool with neither object gets nothing.
+ */
+function poolFiguresHtml(pool, none, names) {
   const est = pool.estimate, seen = pool.measured;
-  if (!est && !seen) return "";
   const known = Boolean(est && est.ok);
-  const why = known ? "" : !est || !est.why || est.why === "needs test" ? (untested ? POOL_TEST_FIRST : POOL_NO_ESTIMATE)
-    : whyText(est.why, names);
+  const why = known ? "" : !est || !est.why || est.why === "needs test" ? none : whyText(est.why, names);
   const note = why ? `<p class="muted small wk-note">${why}</p>` : "";
+  if (!est && !seen) return pool.applied ? "" : note;
   if (!known && !POOL_FIGURES.some(([key]) => seen && seen[key] != null)) return note;
   const rows = POOL_FIGURES.map(([key, name, unit, d]) => {
     const e = known && Array.isArray(est[key]) ? `${rangeText(est[key], d)} ${unit} ${badgeHtml("e")}`
@@ -615,7 +636,13 @@ function modelText(name, model) {
           model && Number.isInteger(model.layers) ? `${model.layers} layers` : ""].filter(Boolean).join(" · ");
 }
 
-/** Returns the Overview's card of one pool: its name and model, the chain / ring switch for three or more PCs, and its map. */
+/** Returns the pools the Overview draws: what serves first when no saved pool is applied, then the saved pools. */
+function overviewPools(p) {
+  const shown = p.serving && !(p.pools || []).some((x) => x.applied) ? [{...p.serving, name: POOL_SERVING, applied: true}] : [];
+  return [...shown, ...(p.pools || [])];
+}
+
+/** Returns the Overview's card of one pool: its name (marked when it is a draft) and model, the chain / ring switch for three or more PCs, and its map. */
 function poolCardHtml(p, pool, i) {
   const model = (p.models || []).find((m) => m.name === pool.model);
   const path = poolPaths.get(pool.pcs.join()) || (pool.path === "ring" ? "ring" : "chain");
@@ -624,16 +651,20 @@ function poolCardHtml(p, pool, i) {
     ? `<div class="seg pool-path" role="radiogroup" aria-label="Path">${[["chain", "Chain"], ["ring", "Ring (preview)"]].map(([k, text]) =>
       `<button type="button" role="radio" data-path="${k}" aria-checked="${k === path}">${text}</button>`).join("")}</div>` : "";
   return `<div class="st-card wk-card" data-pool="${i}">
-    <div class="req-head"><div><span class="card-title">${esc(pool.name)}</span> <span class="muted small">${about}</span></div>${pick}</div>
+    <div class="req-head"><div><span class="card-title">${esc(pool.name)}</span>${pool.applied ? "" : ` <span class="pool-ex">Draft, not applied</span>`} <span class="muted small">${about}</span></div>${pick}</div>
     <div class="pool-cols2" data-draw>${poolDrawHtml(p, pool, path)}</div></div>`;
 }
 
-/** Returns the card of the PCs in the answer's standby list (they hold no layers), each with its GPUs and RAM, or nothing when that list is empty. */
+/**
+ * Returns the card of the PCs on standby (they hold no layers): every PC that is neither in what serves nor in a saved
+ * pool, each with its GPUs and RAM, or nothing when there is none.
+ */
 function standbyHtml(p) {
-  const rows = (p.standby || []).map((id) => pcOf(p.pcs, id)).map((pc) => {
+  const placed = new Set([...((p.serving || {}).pcs || []), ...(p.pools || []).flatMap((x) => x.pcs)]);
+  const rows = p.pcs.filter((pc) => !placed.has(pc.id)).map((pc) => {
     const specs = pcSpecsText(pc);
     return `<div class="pool-standby"><div><span class="wk-name">${esc(pc.name)}</span>${specs ? `<span class="wk-sub muted small">${specs}</span>` : ""}</div>
-      <span>${pc.state === "n" ? badgeHtml("n") : ""}${pc.approved ? "" : ` <span class="muted small">${pc.missing ? "Not in the PC list" : "Waiting for approval"}</span>`}</span></div>`;
+      <span>${pc.state === "n" ? badgeHtml("n") : ""}${pc.approved ? "" : ` <span class="muted small">Waiting for approval</span>`}</span></div>`;
   });
   return rows.length ? `<div class="st-card wk-card"><div class="req-head"><span class="card-title">Standby</span>
     <span class="muted small">Joined, not in a pool, holds no layers</span></div>${rows.join("")}</div>` : "";
@@ -682,9 +713,9 @@ function showPc(id) {
   showPoolCheck(p.check);
 }
 
-/** Returns the pool that serves (the applied one) and its model, the first model when no pool is applied. */
+/** Returns the pool that serves (the applied one, else GET pool's serving when there is one) and its model, the first model when there is no such pool. */
 function servingOf(p) {
-  const pool = (p.pools || []).find((x) => x.applied);
+  const pool = (p.pools || []).find((x) => x.applied) || p.serving;
   const models = p.models || [];
   return {pool, model: models.find((m) => pool && m.name === pool.model) || models[0] || {}};
 }
