@@ -34,6 +34,7 @@ from serve import pool as pools
 WORDS = "The pool is changing its layout. Try again in a minute or two."
 WAIT_S = 300.0
 MAIN_READY_S = 300.0
+END_S = 60.0
 CALL_S = 660
 ASK_S = 10
 BAD_APPLY = 'send {"name": NAME, "pcs": [IDS], "cuts": [CUTS]} of a saved pool'
@@ -46,6 +47,10 @@ BACK = "{pool} could not start: {why}. The old layout serves again."
 DOWN = ("{pool} could not start, and the old layout did not come back either: {why}. Nothing serves now: start the "
         "old workers with stage_tune.py apply, the pool's cluster file and the run config's folder, then send a "
         "request.")
+STUCK = ("{pool} could not start, and the old layout did not come back either: {why}. Nothing serves now, and the "
+         "engine cannot start again until this server is restarted: start the old workers with stage_tune.py apply, "
+         "the pool's cluster file and the run config's folder, then restart the server. Its files still hold the old "
+         "layout, so it comes up on it.")
 WHY_UNLOAD = f"{pool_check.MAIN}'s engine did not stop"
 WHY_STOP = "{pc}'s worker did not stop"
 WHY_START = "{pc}'s worker did not start"
@@ -340,7 +345,8 @@ def respawned(spawn: tuple, cfg: dict) -> tuple:
 def main_started(svc, spawn: tuple) -> str | None:
     """The server's engine started on `spawn` with one try, then what follows every load (svc.after_load, holding
     svc.fifo as its callers do: the saved conversation, the VRAM reserve): None when it said READY within
-    MAIN_READY_S, whatever its own engine_ready_s says; else it is ended and WHY_MAIN.  The caller must not hold
+    MAIN_READY_S, whatever its own engine_ready_s says; else it is ended and WHY_MAIN, or WHY_UNLOAD when that start is
+    still going END_S after it was told to end (the engine must then not be started again).  The caller must not hold
     svc.fifo."""
     engine, done = svc.engine, []
     engine.spawn = spawn
@@ -364,8 +370,8 @@ def main_started(svc, spawn: tuple) -> str | None:
         engine.unload()
     except Exception as e:
         log(f"the engine could not be ended: {e}")
-    t.join(60)
-    return WHY_MAIN
+    t.join(END_S)
+    return WHY_UNLOAD if t.is_alive() else WHY_MAIN
 
 
 def checked_again(p, plan: dict) -> tuple[str | None, dict | None]:
@@ -450,7 +456,7 @@ def run(p, plan: dict) -> tuple[str, str]:
                     pool_check.write_results(outdir / "nodes.json", plan["old"])
                 why = WHY_FILES
         if why is not None:
-            return back(p, plan, started, old_spawn, why)
+            return back(p, plan, started, old_spawn, why, restart=why != WHY_UNLOAD)
         p.cuts, p.written, p.asked_at = cfg["pool_cuts"], cfg, 0.0
         p.config = {**p.config, "pool_cuts": cfg["pool_cuts"], "pool_members": cfg["pool_members"]}
         unrecord(outdir)
@@ -490,13 +496,16 @@ def forward(p, plan: dict, started: list) -> str | None:
     return None
 
 
-def back(p, plan: dict, started: list, old_spawn: tuple, why: str, workers: bool = True) -> tuple[str, str]:
+def back(p, plan: dict, started: list, old_spawn: tuple, why: str, workers: bool = True,
+         restart: bool = True) -> tuple[str, str]:
     """The way back after `why`: the engine given its old arguments `old_spawn` again, every new worker that started
     stopped by agent and port (a failing one was stopped by start_workers), the old workers started from the old
-    nodes.json (`workers`: they were stopped), the engine started on `old_spawn` with one try, or ended when the old
-    workers did not start (it may still run on the new layout).  A new worker that does not stop is named in the log
-    and in the line.  apply.json is deleted when the old layout serves again ("back"), kept when it does not ("down",
-    and the server's log names the command that starts the old workers)."""
+    nodes.json (`workers`: they were stopped), the engine started on `old_spawn` with one try (unless `restart` is
+    false: a start that could not be ended is still going), or ended when the old workers did not start (it may still
+    run on the new layout).  A new worker that does not stop is named in the log and in the line.  apply.json is deleted
+    when the old layout serves again ("back"), kept when it does not ("down", and the server's log names the command
+    that starts the old workers; the line is STUCK when a start of the engine could not be ended, which only a restart
+    of the server frees)."""
     name = plan["pool"]["name"]
     step(p, "back", steps=p.apply_state["done"] + 2)
     p.svc.engine.spawn = old_spawn
@@ -516,8 +525,12 @@ def back(p, plan: dict, started: list, old_spawn: tuple, why: str, workers: bool
         except Exception as e:
             log(f"the engine could not be ended: {e}")
     still = LEFT.format(pcs=", ".join(left)) if left else ""
-    if not failed and main_started(p.svc, old_spawn) is None:
-        unrecord(plan["outdir"])
-        return ended(p, "back", BACK.format(pool=name, why=why) + still)
+    stuck = not restart
+    if not failed and restart:
+        got = main_started(p.svc, old_spawn)
+        if got is None:
+            unrecord(plan["outdir"])
+            return ended(p, "back", BACK.format(pool=name, why=why) + still)
+        stuck = got == WHY_UNLOAD
     log(f"to start the old workers: python tools/stage_tune.py apply {p.file} {plan['outdir']}")
-    return ended(p, "down", DOWN.format(pool=name, why=why) + still)
+    return ended(p, "down", (STUCK if stuck else DOWN).format(pool=name, why=why) + still)

@@ -70,13 +70,13 @@ class Agents:
 
 class Engine(MockEngine):
     """A stand-in main engine: unload and every restart (with its args and env) go into `calls`; the next `hang`
-    restarts never say READY and end only when the engine is unloaded, the next `fail` ones raise; `vram` keeps the
-    reserves asked for."""
+    restarts never say READY and end only when the engine is unloaded, the next `stuck` ones do not even end then
+    (only when `freed` is set), the next `fail` ones raise; `vram` keeps the reserves asked for."""
 
     def __init__(self, spawn: tuple, calls: list):
         super().__init__(ByteTokenizer(), "x")
-        self.spawn, self.calls, self.up, self.fail, self.hang = spawn, calls, True, 0, 0
-        self.ended, self.reserves = threading.Event(), []
+        self.spawn, self.calls, self.up, self.fail, self.hang, self.stuck = spawn, calls, True, 0, 0, 0
+        self.ended, self.freed, self.reserves = threading.Event(), threading.Event(), []
 
     def vram(self, reserve_mib, **kw) -> dict:
         self.reserves.append(reserve_mib)
@@ -92,6 +92,10 @@ class Engine(MockEngine):
 
     def restart(self, tries: int = 3) -> None:
         self.calls.append((pool_check.MAIN, "restart", (list(self.spawn[1]), dict(self.spawn[4]), tries)))
+        if self.stuck:
+            self.stuck -= 1
+            self.freed.wait(30)
+            raise RuntimeError("ended at last")
         if self.hang:
             self.hang -= 1
             self.ended.clear()
@@ -525,6 +529,20 @@ class ApplyTest(Setup):
         self.assertEqual(self.applied("Pool C"),
                          ("back", "Pool C could not start: Main PC's engine did not start. The old layout serves "
                                   "again. A worker of the new layout may still run on PC 3."))
+
+    def test_a_start_that_cannot_be_ended_is_not_started_again(self):
+        self.engine.stuck = 1
+        self.addCleanup(self.engine.freed.set)
+        with mock.patch.object(pool_apply, "MAIN_READY_S", 0.2), mock.patch.object(pool_apply, "END_S", 0.2):
+            got = self.applied("Pool C")
+        self.assertEqual(got, ("down", "Pool C could not start, and the old layout did not come back either: Main PC's "
+                                       "engine did not stop. Nothing serves now, and the engine cannot start again "
+                                       "until this server is restarted: start the old workers with stage_tune.py "
+                                       "apply, the pool's cluster file and the run config's folder, then restart the "
+                                       "server. Its files still hold the old layout, so it comes up on it."))
+        self.assertEqual([c[1] for c in self.after_checks() if c[0] == pool_check.MAIN],
+                         ["unload", "restart", "unload"])
+        self.assertTrue((self.tmp / "apply.json").exists())
 
     def test_the_engine_is_left_as_a_load_leaves_it(self):
         """The VRAM reserve a client set and a saved conversation come back after the apply's start and after the way
