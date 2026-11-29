@@ -849,6 +849,24 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(els["pools"]["innerHTML"], [{"name": "Pool A", "pcs": [S1, S2], "cuts": [24], "path": "chain"}])
         self.assertEqual(els["pool-lay-note"]["innerHTML"], "A PC of the saved layout is no longer in the PC list and was left out.")
 
+    def test_a_card_moves_with_the_keys_and_the_cuts_follow(self):
+        """Up from standby to the end of Pool A, left one place, then Server 2 to standby: each move fills the cuts in
+        again and says where the PC is.  A full pool takes no more."""
+        key = ("const key = (id, k) => layoutKey({key: k, target: {dataset: {grip: id}}, preventDefault() {}});\n"
+               "const snap = (x) => ({innerHTML: JSON.parse(JSON.stringify(x))});\n")
+        els = self.layout(key + f"""key('{PC3}', 'ArrowUp'); els.up = snap([poolLayout.pools[0].pcs, poolLayout.pools[0].cuts, $('pool-lay-moved').innerHTML]);
+            key('{PC3}', 'ArrowLeft'); els.left = snap([poolLayout.pools[0].pcs, $('pool-lay-moved').innerHTML]);
+            key('{S2}', 'ArrowDown'); els.down = snap([poolLayout.pools[0].pcs, poolLayout.pools[0].cuts, $('pool-lay-moved').innerHTML]);
+            key('{S2}', 'ArrowDown'); key('{S1}', 'ArrowLeft'); els.same = snap([poolLayout.pools[0].pcs, $('pool-lay-moved').innerHTML]);""")
+        self.assertEqual(els["up"]["innerHTML"], [[S1, S2, PC3], [16, 32], "PC 3 is now in Pool A, place 3 of 3."])
+        self.assertEqual(els["left"]["innerHTML"], [[S1, PC3, S2], "PC 3 is now in Pool A, place 2 of 3."])
+        self.assertEqual(els["down"]["innerHTML"], [[S1, PC3], [30], "Server 2 is now on standby."])
+        self.assertEqual(els["same"]["innerHTML"], [[S1, PC3], "Server 2 is now on standby."])
+        p = chain_state(8)
+        p["pcs"].append({**p["pcs"][0], "id": "ffff000000000009", "name": "PC 9"})
+        els = self.layout("els.moved = {innerHTML: moveLayoutPc('ffff000000000009', 0)};", p)
+        self.assertEqual((els["moved"]["innerHTML"], els["pool-lay-note"]["innerHTML"]), (False, "A pool holds at most 8 PCs."))
+
     def test_the_layout_estimate_beside_the_planners_best_and_the_best_pc_alone(self):
         """One call answers the layout, the best row (moved to cut 32, at the near-cut limit) and each PC alone; the
         figures sit in three columns and the best layout can be copied into the draft, which applies nothing."""

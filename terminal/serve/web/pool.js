@@ -1052,6 +1052,7 @@ function startLayout() {
   const lanes = $("pool-lanes");
   lanes.onclick = layoutClick;
   lanes.oninput = layoutInput;
+  lanes.onkeydown = layoutKey;
   lanes.ondragstart = layoutDragStart;
   lanes.ondragover = layoutDragOver;
   lanes.ondrop = layoutDrop;
@@ -1343,10 +1344,36 @@ function moveLayoutPc(id, lane, at = null) {
   return true;
 }
 
+/** Returns where a PC sits now on the Layout, for the line after a move by keys. */
+function movedText(id) {
+  const pool = poolLayout.pools.find((x) => x.pcs.includes(id)), name = esc(pcOf(poolState.pcs, id).name);
+  return pool ? `${name} is now in ${esc(pool.name)}, place ${pool.pcs.indexOf(id) + 1} of ${pool.pcs.length}.` : `${name} is now on standby.`;
+}
+
 /** Draws the Layout again after a change and asks for the estimate soon. */
 function layoutChanged() {
   drawLayout();
   askLayoutSoon();
+}
+
+/**
+ * Moves the PC whose handle has focus with the arrow keys: left and right one place in its pool, up and down to the end
+ * of the lane above or below (standby last). Focus stays on its handle and a line says where it is now.
+ */
+function layoutKey(e) {
+  const id = e.target.dataset && e.target.dataset.grip;
+  if (!id || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
+  e.preventDefault();
+  const w = poolLayout, step = e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 1;
+  const here = w.pools.findIndex((x) => x.pcs.includes(id)), lanes = [...w.pools.keys(), "standby"];
+  const k = lanes.indexOf(here < 0 ? "standby" : here) + step;
+  const moved = e.key === "ArrowLeft" || e.key === "ArrowRight"
+    ? here >= 0 && moveLayoutPc(id, here, w.pools[here].pcs.indexOf(id) + step)
+    : k >= 0 && k < lanes.length && moveLayoutPc(id, lanes[k]);
+  if (!moved) return;
+  layoutChanged();
+  $("pool-lanes").querySelector(`[data-grip="${CSS.escape(id)}"]`).focus();
+  $("pool-lay-moved").innerHTML = movedText(id);
 }
 
 /** Starts dragging a PC's card. */
