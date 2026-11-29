@@ -849,34 +849,36 @@ def check_held(ctx, cfg: dict, nodes: list[dict], timeout: float = 60) -> None:
                      + (f"; and {len(lacking) - 3} more" if len(lacking) > 3 else ""))
 
 
-def start_workers(ctx, nodes: list[dict]) -> tuple[str, str] | None:
+def start_workers(ctx, nodes: list[dict], timeout: float = 900) -> tuple[str, str] | None:
     """Each nodes.json entry's worker started through its agent, the last first (a relay connects to the next when it
-    starts), with a line for each that listens.  At the first that does not, the workers started before it are
-    stopped by agent and port, and so is its own port when the /start may have changed it: the agent's answer names
-    the port (it took the port, then the worker failed) or no answer came (Node.call's "unanswered": it may still
-    come up).  A refusal without the port left the port's old worker as it was, so that one keeps running.  Returns
-    that member's name and the line that says why (with a line for each worker stopped); None when all run."""
+    starts), with a line for each that listens, each call to an agent given at most `timeout` seconds.  At the first
+    that does not, the workers started before it are stopped by agent and port, and so is its own port when the /start
+    may have changed it: the agent's answer names the port (it took the port, then the worker failed) or no answer came
+    (Node.call's "unanswered": it may still come up).  A refusal without the port left the port's old worker as it was,
+    so that one keeps running.  Returns that member's name and the line that says why (with a line for each worker
+    stopped); None when all run."""
     started = []
     for spec in reversed(nodes):
         n = Node({"name": spec["name"], "agent": spec["agent"], "host": "-", "port": spec["port"]}, ctx)
         req = {k: spec[k] for k in ("begin", "end", "next", "port", "prefill", "cache", "extra", "model") if k in spec}
-        r = n.call("/start", req)
+        r = n.call("/start", req, timeout=timeout)
         if not r.get("ok"):
             hint = MODEL_HINT if "node.json names no" in str(r.get("error")) else ""
             touched = [(n, spec["port"])] if "port" in r or r.get("unanswered") else []
             return n.name, ((r.get("error") or "") + hint + "\n" + "\n".join(r.get("log", [])[-15:])
-                            + "".join("\n" + line for line in stop_workers(started + touched)))
+                            + "".join("\n" + line for line in stop_workers(started + touched, timeout)))
         started.append((n, spec["port"]))
         say(f"{n.name}: layers {spec['begin']}-{spec.get('end', 'last')} up in {r.get('seconds')} s"
             + (f"; clocks: {r['clocks']}" if r.get("clocks") else ""))
     return None
 
 
-def stop_workers(workers: list) -> list[str]:
-    """Stops each (node, port) worker through its agent; a line for each saying it stopped or still runs."""
+def stop_workers(workers: list, timeout: float = 900) -> list[str]:
+    """Stops each (node, port) worker through its agent, each call given at most `timeout` seconds; a line for each
+    saying it stopped or still runs."""
     out = []
     for n, port in workers:
-        r = n.call("/stop", {"port": port})
+        r = n.call("/stop", {"port": port}, timeout=timeout)
         out.append(f"{n.name}: the worker on port {port} " + ("stopped" if r.get("ok") else
                                                              f"still runs ({r.get('error')})"))
     return out
