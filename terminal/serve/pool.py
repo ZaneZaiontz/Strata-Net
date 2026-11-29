@@ -282,15 +282,16 @@ def trimmed(lines: list[str], now: int) -> list[str]:
     return out[::-1]
 
 
-def write_lines(path: Path, new: list[dict]) -> None:
-    """`new` added to RESULTS, the file written whole through a temporary file beside it, so it is never left half
-    written; past LINES_MAX lines it is trimmed (see trimmed)."""
+def write_lines(path: Path, new: list[dict], keep: int | None = None) -> None:
+    """`new` added to RESULTS (or another file of lines), the file written whole through a temporary file beside it,
+    so it is never left half written; past LINES_MAX lines it is trimmed (see trimmed), or to its newest `keep` lines
+    when given."""
     try:
         old = path.read_text(encoding="utf-8").splitlines()
     except OSError:
         old = []
     lines = old + [json.dumps(x, sort_keys=True) for x in new]
-    lines = trimmed(lines, int(time.time())) if len(lines) > LINES_MAX else lines
+    lines = lines[-keep:] if keep else trimmed(lines, int(time.time())) if len(lines) > LINES_MAX else lines
     tmp = path.with_name(f"{path.name}.{os.urandom(4).hex()}.tmp")
     try:
         tmp.write_text("".join(x + "\n" for x in lines), encoding="utf-8")

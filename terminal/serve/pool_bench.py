@@ -1,0 +1,251 @@
+"""The real benchmark (docs/REMOTE_STAGE.md, "Benchmarks").
+
+A benchmark is a short, fixed set of requests (requests) that the server sends to its own engine on the path every
+chat request takes after HTTP (Service.prepare, Service.run), so each is a served request like any other: it lands in
+the server's history with the engine's times and feeds the measured lines of the layout it ran on (Pool.collect).  Its
+five figures come from its own history rows, found by each request's id, with the page's arithmetic (pool.sums,
+pool.seen).  Each prompt starts with a prefix that is new on every run, so nothing is read from a cache; thinking is off,
+no conversation checkpoint is kept, and temperature 0 and neutral penalties are set on the request itself, whatever
+the shared Chat settings say.  One request runs at most REQUEST_S, the whole benchmark at most RUN_S.
+
+One row per benchmarked layout goes into ROWS_FILE beside the cluster file, the newest ROWS_KEPT kept.  A row never
+feeds an estimate: it keeps what the estimate said, what was measured and the difference.  No prompt, answer, PC name
+or address goes into a row: a PC is its id.
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import threading
+import time
+
+import pool_estimate
+import stage_node
+from serve import pool as pools
+
+SHORT = {"story": "Write a short story about a lighthouse keeper.",
+         "explain": "Explain how a refrigerator keeps food cold, step by step.",
+         "code": "Write a Python class for an LRU cache with get and put, with type hints and a short test."}
+QUESTIONS = ("Explain in a few sentences why the sky looks blue during the day and turns red at sunset.",
+             "Give three practical tips for keeping houseplants healthy through a cold and dark winter.",
+             "Describe how a bicycle gear system works and why riders change gears when climbing a hill.")
+WARM_UP = "Reply with one word: ready."
+LINE = "Log entry {0}: sensor {1} reported value {2} at checkpoint {3}."
+NEEDLE = "NOTE: the vault passphrase is 'copper-lantern-4417'."
+SAMPLING = {"temperature": 0, "repetition_penalty": 1, "frequency_penalty": 0, "presence_penalty": 0,
+            "strata_checkpoint": False}
+REQUEST_S, RUN_S = 300, 900
+LONG_ROOM = 1024
+ROWS_FILE, ROWS_KEPT = "bench.jsonl", 200
+FIGURES = ("prose_tok_s", "code_tok_s", "first_token_s", "prompt_4k_s", "prompt_30k_s")
+FAILED = "Request {n} of {total} failed: the server's log says why."
+REQUEST_CAP = "Request {n} of {total} took longer than {request_s:g} s, so the benchmark stopped there."
+RUN_CAP = "The benchmark took longer than {run_s:g} s, so it stopped at request {n} of {total}."
+CANCELLED = "The benchmark was cancelled at request {n} of {total}."
+THREE = "Measured on the whole chain only: no estimate can rest on it yet."
+
+
+def log(msg: str) -> None:
+    """A line in the server's log."""
+    print(f"[strata] pool bench: {msg}", flush=True)
+
+
+def needle(tokens: int, stamp: int) -> str:
+    """A haystack of about `tokens` tokens with a passphrase at half depth and the question, after the prefix
+    `stamp`."""
+    lines = [LINE.format(i, i % 17, (i * 31) % 997, i * 3) for i in range(int(tokens / 25))]
+    lines.insert(len(lines) // 2, NEEDLE)
+    return f"Batch {stamp}.\n" + "\n".join(lines) + "\n\nWhat is the vault passphrase? Reply with just the passphrase."
+
+
+def requests(long: bool) -> list[tuple[str, int]]:
+    """The benchmark's requests in order, as (prompt, max tokens): a warm-up, three prose, three code, three short
+    questions, the 4K prompt and, when `long`, the 30K prompt.  Each prompt's prefix holds a number new on this run."""
+    stamp = time.time_ns()
+    texts = [(WARM_UP, 8), *((SHORT[k], 400) for k in ("story", "explain", "story")), *[(SHORT["code"], 500)] * 3,
+             *((q, 200) for q in QUESTIONS)]
+    asked = [(f"Request {stamp + i}. {text}", most) for i, (text, most) in enumerate(texts)]
+    return asked + [(needle(4000, stamp + len(asked)), 32)] + ([(needle(30000, stamp + 99), 32)] if long else [])
+
+
+def send(svc, text: str, most: int, cancel: threading.Event) -> dict | None:
+    """One request through the server's own path (Service.prepare, Service.run, as a chat route runs it after HTTP),
+    waited for: its history row, found by the request's id, or None when it raised (the reason in the log), set no id
+    or left no row."""
+    try:
+        ids, thinking, max_new = svc.prepare([{"role": "user", "content": text}], None, {"enable_thinking": False},
+                                             most, cancel=cancel)
+        for _ in svc.run(ids, thinking, None, max_new, dict(SAMPLING), cancel):
+            pass
+    except Exception as e:
+        log(f"a request failed: {e!r}")
+        return None
+    rid = getattr(cancel, "_strata_request_id", None)
+    if rid is None:
+        return None
+    with svc.status_lock:
+        return next((r for r in reversed(svc.history) if isinstance(r, dict) and r.get("id") == rid), None)
+
+
+def measure(p, run, long: bool) -> dict:
+    """The benchmark on the layout that serves now, waited for: the requests sent one at a time (send), each cut off
+    after REQUEST_S and all of them after RUN_S, stopping at the first that does not finish ("failed", "capped" or
+    "cancelled" when `run.cancel` is set).  GET /pool's "bench" follows each request.  Returns a row's part:
+    "measured" (the five figures of the requests that finished, the warm-up left out; the 30K prompt None when it is
+    not sent), "requests" ([answered, sent]), "wall_s", "result" ("ok" or one of the three) and "line"."""
+    asked, t0, rows, sent = requests(long), time.monotonic(), [], 0
+    result, line = "ok", None
+    for n, (text, most) in enumerate(asked, 1):
+        p.bench_state = {**p.bench_state, "step": "bench", "request": n, "requests": len(asked)}
+        left = RUN_S - (time.monotonic() - t0)
+        if run.cancel.is_set() or left <= 0:
+            result, line = ("cancelled", CANCELLED) if run.cancel.is_set() else ("capped", RUN_CAP)
+            break
+        cancel = run.request = threading.Event()
+        if run.cancel.is_set():
+            cancel.set()
+        timer = threading.Timer(min(REQUEST_S, left), cancel.set)
+        timer.start()
+        try:
+            got, sent = send(p.svc, text, most, cancel), sent + 1
+        finally:
+            timer.cancel()
+            run.request = None
+        if got and got.get("finish") in ("stop", "length") and not cancel.is_set():
+            rows.append(got)
+            continue
+        result, line = ("cancelled", CANCELLED) if run.cancel.is_set() else \
+            ("capped", REQUEST_CAP if REQUEST_S <= left else RUN_CAP) if cancel.is_set() else ("failed", FAILED)
+        break
+    return {"measured": pools.seen(pools.sums(rows[1:])) if rows else dict.fromkeys(FIGURES),
+            "requests": [len(rows), sent], "wall_s": round(time.monotonic() - t0, 1), "result": result,
+            "line": line and line.format(n=n, total=len(asked), request_s=REQUEST_S, run_s=RUN_S)}
+
+
+def difference(est: dict | None, measured: dict) -> dict:
+    """(measured - estimate) / estimate in %, per figure, to 0.1: 0 inside the estimate's range, else from its nearer
+    end; None where either side is missing."""
+    out = {}
+    for f in FIGURES:
+        rng, m = (est or {}).get(f), measured.get(f)
+        if not isinstance(rng, list) or len(rng) != 2 or not all(pools.number(x) for x in rng) or m is None:
+            out[f] = None
+            continue
+        end = rng[0] if m < rng[0] else rng[1] if m > rng[1] else None
+        out[f] = 0.0 if end is None else round((m - end) / end * 100, 1) if end else None
+    return out
+
+
+def own_lines(p, g: dict, layout: dict) -> bool:
+    """Whether every PC of `layout` has a figure from that very layout's own measured lines (Pool.figure_of), so an
+    estimate of it rests on them."""
+    now, current, exact = int(time.time()), p.current(g), {"pcs": layout["pcs"], "cuts": layout["cuts"]}
+    found = [p.figure_of(pc, "worker" if i else "main", now, current, exact) for i, pc in enumerate(layout["pcs"])]
+    return not p.blocked and all(fig and line.get("layout") == exact for fig, line, _ in found)
+
+
+def links(p, g: dict, pcs: list) -> list[dict]:
+    """The newest check.json entry of each neighbour pair of `pcs`, as {"a", "b", "kind", "ping_ms", "mbit"} (mbit a
+    to b, then b to a)."""
+    latest, now = {frozenset((e["a"], e["b"])): e for e in p.links(g)}, int(time.time())
+    out = []
+    for a, b in zip(pcs, pcs[1:]):
+        e = latest.get(frozenset((a, b)))
+        view = pools.link_view(e, None, now) if e else {"a": a, "b": b, "kind": None, "ping_ms": None,
+                                                         "mbit": [None, None]}
+        out.append({k: view[k] for k in ("a", "b", "kind", "ping_ms", "mbit")})
+    return out
+
+
+def long_ok(p, found: list[dict], here: str) -> bool:
+    """Whether the 30K prompt is sent: every neighbour link was a LAN when tested and is one now where this PC `here`
+    sees its kind (Pool.kind_now), and the engine's context holds it."""
+    return all(e["kind"] == "lan" and p.kind_now(e, here) in ("lan", None) for e in found) \
+        and p.svc.reported_ctx() >= pool_estimate.REQUESTS["30k"] + LONG_ROOM
+
+
+def made(p, g: dict, name: str, layout: dict, est: dict | None, own: bool, run_at: int, part: dict,
+         found: list[dict]) -> dict:
+    """One row of ROWS_FILE: the layout `name` benchmarked (or not: `part` then holds no figures), with the estimate
+    `est` taken before the run, whether it rested on that layout's own lines, and `found` (links)."""
+    three = len(layout["pcs"]) > 2
+    measured = part.get("measured") or dict.fromkeys(FIGURES)
+    return {"v": 1, "at": int(time.time()), "run": run_at, "pool": name,
+            "model": {"name": p.svc.model, "layers": p.facts.get("layers"), "bytes": p.bytes or None},
+            "engine": stage_node.release(), "settings": p.key(layout["pcs"][0], "main")["engine"],
+            "layout": {"pcs": layout["pcs"], "cuts": layout["cuts"]}, "links": found, "estimate": est,
+            "own_lines": own, "measured": measured, "diff": dict.fromkeys(FIGURES) if three else
+            difference(est, measured), "requests": part.get("requests", [0, 0]), "wall_s": part.get("wall_s", 0.0),
+            "result": part["result"], "line": part.get("line") or (THREE if three and part["result"] == "ok" else None)}
+
+
+def save(p, row: dict) -> None:
+    """`row` added to ROWS_FILE, written whole, the newest ROWS_KEPT kept; a write that fails is said in the log."""
+    try:
+        pools.write_lines(p.file.parent / ROWS_FILE, [row], keep=ROWS_KEPT)
+    except OSError as e:
+        log(f"{ROWS_FILE} cannot be written: {e}")
+
+
+def rows(p) -> list[dict]:
+    """ROWS_FILE's rows, oldest first: each line an object of version 1 with a whole-number "at"; any other is
+    skipped."""
+    try:
+        text = (p.file.parent / ROWS_FILE).read_text(encoding="utf-8")
+    except OSError:
+        return []
+    out = []
+    for raw in text.splitlines():
+        with contextlib.suppress(ValueError):
+            row = json.loads(raw)
+            if isinstance(row, dict) and row.get("v") == 1 and type(row.get("at")) is int:
+                out.append(row)
+    return out
+
+
+@contextlib.contextmanager
+def alone(p):
+    """The pool's look at its PCs held off while the caller gathers or estimates (p.busy, waiting while one runs)."""
+    while True:
+        with p.lock:
+            if not p.busy:
+                p.busy = True
+                break
+        time.sleep(0.1)
+    try:
+        yield
+    finally:
+        with p.lock:
+            p.busy = False
+
+
+def estimates(p, g: dict, layouts: list[dict]) -> list[tuple[dict | None, bool]]:
+    """What the server served so far gathered (Pool.collect), then each layout's estimate as GET /pool and POST
+    /pool/estimate have it (Pool.what_if_rows, holding p.estimating as POST /pool/estimate does) and whether it rests
+    on that layout's own lines: (estimate, own) in order, the estimate None without the model's facts or when it fails
+    (said in the log)."""
+    with alone(p):
+        try:
+            p.collect(g)
+        except Exception as e:
+            log(f"what the pool measured could not be gathered: {e!r}")
+        try:
+            with p.estimating:
+                status, body = p.what_if_rows(g, {}, [], [{"pcs": x["pcs"], "cuts": x["cuts"], "path": "chain"}
+                                                          for x in layouts]) if p.facts else (404, None)
+        except Exception as e:
+            log(f"the estimates failed: {e!r}")
+            status, body = 500, None
+        return [(body["estimates"][i] if status == 200 else None, own_lines(p, g, x)) for i, x in enumerate(layouts)]
+
+
+def collected(p) -> None:
+    """What the benchmark's requests measured gathered into the results file (Pool.collect), before the next apply
+    starts a new engine run."""
+    with alone(p):
+        try:
+            g = p.gather()
+            if g:
+                p.collect(g)
+        except Exception as e:
+            log(f"what the benchmark measured could not be gathered: {e!r}")
