@@ -97,6 +97,7 @@ import pool_check  # noqa: E402
 from pool_check import LINK_TIMEOUT_S, Node  # noqa: E402
 from pool_estimate import (arg_value, engine_facts, facts_text, link_facts, model_facts, pc_facts,  # noqa: E402
                            plan_split, row_facts, say)
+import pool_members  # noqa: E402
 import stage_node  # noqa: E402  (the agents' TLS)
 
 N_LAYERS_DEFAULT = 48      # Qwen3.8-Flash-Next (every variant Strata runs), when the GGUF cannot be read
@@ -912,6 +913,17 @@ def serving_members(nodes: list, names: str | None) -> list:
     return [by_name[x] for x in picked]
 
 
+def check_trusted(tls: Path, specs: list) -> None:
+    """One plain line (SystemExit) for a node that serves whose "fingerprint" is in no certificate of tls/peers/: a PC
+    that joined and waits for approval (tools/stage_join.py approve), or one removed.  A node without a fingerprint is
+    left to the TLS handshake."""
+    mine = pool_members.trusted(tls)
+    for n in specs:
+        if n.get("fingerprint") and pool_members.node_fp(n) not in mine:
+            sys.exit(f"stage_tune: {n.get('name') or pool_members.node_fp(n)[:16]} is not trusted by this PC: its "
+                     f"certificate is not in {tls / 'peers'} (a PC that joined waits for stage_join.py approve)")
+
+
 def agreed_flags(args: list) -> list:
     """The main's flags its workers must agree on, sent in each /start's "extra" after node.json's "args", so the
     main's value wins (the engine keeps a flag's last value).  From docs/REMOTE_STAGE.md, "What must agree", and the
@@ -965,21 +977,22 @@ def pool_facts(cfg: dict) -> tuple[dict, dict]:
 
 def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster_file: Path | None = None,
             members: str | None = None) -> tuple[dict, list[dict]]:
-    """`start` without its writes: the split checked (check_splits) for the nodes that serve (serving_members:
-    `members`, else every node) and each of those nodes' agent asked for /info; returns main.json's config (with
-    "stage_agents", the engine's timing lines on for the Pools page's figures, and bf16 rows when off_lan_rows says
-    so) and nodes.json's entries, as `tune` writes them, with the main's agreed_flags and a node entry's "model" (a
-    model in its data folder, named as /start names one).  The main config is cluster.json's "main" block, or
-    `config` (a run config of its own, a pool's main.json too: its saved facts and Settings edits, parking included,
-    are kept).  With `cluster_file` (the file `cluster` was read from), main.json also names it as "pool" and holds
-    every cut of the chain ("pool_cuts") and the ids of the nodes that serve in chain order ("pool_members", a node
-    without a fingerprint left out), for the server's GET /pool."""
+    """`start` without its writes: the nodes that serve (serving_members: `members`, else every node) checked to be
+    trusted (check_trusted), the split checked for them (check_splits) and each of their agents asked for /info; returns
+    main.json's config (with "stage_agents", the engine's timing lines on for the Pools page's figures, and bf16 rows
+    when off_lan_rows says so) and nodes.json's entries, as `tune` writes them, with the main's agreed_flags and a node
+    entry's "model" (a model in its data folder, named as /start names one).  The main config is cluster.json's "main"
+    block, or `config` (a run config of its own, a pool's main.json too: its saved facts and Settings edits, parking
+    included, are kept).  With `cluster_file` (the file `cluster` was read from), main.json also names it as "pool" and
+    holds every cut of the chain ("pool_cuts") and the ids of the nodes that serve in chain order ("pool_members", a
+    node without a fingerprint left out), for the server's GET /pool."""
     tls = stage_node.tls_dir(cluster.get("tls_dir"), "stage_tune")
     main = Main({"config": config} if config else cluster["main"], tls, outdir)
     if not (main.spec.get("exe") or main.base.get("exe")):
         sys.exit("stage_tune: no engine: the run config (or cluster.json's \"main\" block) gives no \"exe\"")
     native = arg_value(main.base["args"], "--native")
     specs = serving_members(cluster["nodes"], members)
+    check_trusted(tls, specs)
     splits = check_splits(split, len(specs), model_layers(native)[0] if native and Path(native).exists() else None,
                           members is not None)
     ctx = stage_node.client_context(tls, "stage_tune")
@@ -1054,7 +1067,7 @@ def check(cluster: dict, outdir: Path) -> None:
     missing = [n.get("name") for n in cluster["nodes"] if not n.get("fingerprint")]
     if missing:
         sys.exit(f"stage_tune: no \"fingerprint\" for {', '.join(map(str, missing))} in the cluster file "
-                 "(stage_join.py invite --cluster writes it)")
+                 "(stage_join.py approve writes it)")
     here = types.SimpleNamespace(id=stage_node.own_id(tls), name=pool_check.MAIN, agent=None)
     nodes, names = [], {}
     listed = [Node({**s, "name": pool_check.pc_name(s, i)}, ctx) for i, s in enumerate(cluster["nodes"], 1)]

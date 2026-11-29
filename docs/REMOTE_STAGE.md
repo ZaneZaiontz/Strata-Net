@@ -362,7 +362,12 @@ members are asked for `/info`, counted for the split, written to `nodes.json` an
 members: a PC that joined, say for its link tests, and holds no layers. They stay in cluster.json, so the Pools page
 still shows their facts and tests their links, and it lists them under Standby. A name cluster.json does not have, or
 one given twice, stops `start` with one line, and so does a split with fewer cuts than members (without `--members`,
-that line names it).
+that line names it). So does a member that serves while its certificate is not in this PC's `peers/`, a PC that joined
+and waits for approval or one that was removed, before any agent is asked or anything written:
+
+```
+stage_tune: PC 3 is not trusted by this PC: its certificate is not in /path/to/stage-tls/peers (a PC that joined waits for stage_join.py approve)
+```
 
 The main's settings that a worker must agree on go to it with each start: `--kv`, `--spec` and `--vision` from the run
 config, after the member's own `node.json` `args`, so the main's value wins; the prompt chunk and `--max-context` go

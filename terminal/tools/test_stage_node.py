@@ -2169,6 +2169,7 @@ class StartTest(unittest.TestCase):
             with mock.patch.object(st.Node, "call", return_value={"ok": True, "gpus": []}), \
                     mock.patch.object(st.stage_node, "client_context"), mock.patch.object(st, "say"), \
                     mock.patch.object(st.stage_node, "tls_dir", return_value=Path(t)), \
+                    mock.patch.object(st.pool_members, "trusted", return_value={"ab" * 32}), \
                     mock.patch.object(st, "pool_facts") as facts:
                 cfg, reqs = st.prepare(cluster, Path(t, "out"), "30", str(base), Path(t, "cluster.json"))
             facts.assert_not_called()
@@ -2181,6 +2182,33 @@ class StartTest(unittest.TestCase):
         self.assertEqual((cfg["model_name"], cfg["pool_facts"], cfg["pool_cuts"], cfg["pool_members"]),
                          ("q-stages", {"layers": 48}, [30], ["ab" * 8]))
         self.assertEqual([r["begin"] for r in reqs], [30])
+
+    @unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")
+    def test_a_member_that_is_not_trusted_is_not_started(self):
+        """A serving member whose certificate is not in peers/ (it waits for approval) stops start with one line before
+        any agent is asked or anything is written; a member left on standby, or one without a fingerprint, does not."""
+        with tempfile.TemporaryDirectory() as t:
+            base = Path(t, "run.json")
+            base.write_text(json.dumps({"exe": "/e/strata", "args": ["--native", "m.gguf"]}))
+            keys = make_keys(Path(t, "keys"), "main")
+            pems = [(make_keys(Path(t, n), n) / "cert.pem").read_text() for n in ("pc2", "pc3")]
+            (keys / "peers" / "pc2.pem").write_text(pems[0])
+            cluster = {"tls_dir": str(keys), "nodes": [
+                {"name": n, "fingerprint": sn.fingerprints(pem).pop(), "agent": f"https://{n[:2]}.example:7840",
+                 "host": "192.0.2.12"} for n, pem in zip(("Server 2", "PC 3"), pems)]}
+            calls = []
+            with mock.patch.object(st.Node, "call", lambda node, path, *a, **kw: calls.append(path) or {"ok": True}), \
+                    mock.patch.dict("os.environ", {"STRATA_STAGE_TLS": ""}), mock.patch.object(st, "say"):
+                with self.assertRaises(SystemExit) as e:
+                    st.start(cluster, Path(t, "out"), "20,40", str(base))
+                self.assertEqual(str(e.exception), "stage_tune: PC 3 is not trusted by this PC: its certificate is "
+                                                   f"not in {keys.resolve() / 'peers'} (a PC that joined waits for "
+                                                   "stage_join.py approve)")
+                self.assertEqual((calls, Path(t, "out").exists()), ([], False))
+                st.start(cluster, Path(t, "out"), "30", str(base), None, "Server 2")
+                del cluster["nodes"][1]["fingerprint"]
+                st.start(cluster, Path(t, "out"), "20,40", str(base))
+            self.assertEqual(calls.count("/start"), 3)
 
     def test_stop_stops_only_the_ports_start_used(self):
         with tempfile.TemporaryDirectory() as t:
@@ -2241,6 +2269,7 @@ class StartTest(unittest.TestCase):
 
             with mock.patch.object(st.Node, "call", call), mock.patch.object(st.stage_node, "client_context"), \
                     mock.patch.object(st.stage_node, "tls_dir", return_value=Path(t)), mock.patch.object(st, "say"), \
+                    mock.patch.object(st.pool_members, "trusted", return_value={"ab" * 32, "cd" * 32}), \
                     mock.patch.object(st, "pool_facts", return_value=({}, {})):
                 st.start(cluster, Path(t, "out"), "20,40", str(base), Path(t, "cluster.json"), "PC 3,Server 2")
                 self.assertEqual(json.loads(Path(t, "out", "main.json").read_text())["pool_members"],
