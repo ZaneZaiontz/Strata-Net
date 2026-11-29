@@ -298,12 +298,13 @@ def tls_context(d: Path, server: bool, folders=None) -> ssl.SSLContext:
 
 
 def agent_contexts(d: Path) -> tuple[ssl.SSLContext, ssl.SSLContext]:
-    """The agent's server and client contexts: tls_context's, and on the server side also the certificates in
-    LINK_DIR/, those that are only there in `link_only` (the link tests and nothing more, also without overseers/).
+    """The agent's server and client contexts: tls_context's, and also the certificates in LINK_DIR/.  On the server
+    side those that are only there are `link_only` (the link tests and nothing more, also without overseers/); the
+    client side (/send) takes them as agents, so two PCs test their link with no certificate of the other in peers/.
     No engine and no other tool reads LINK_DIR/."""
     server = tls_context(d, True, ("peers", "overseers", LINK_DIR))
     server.link_only = server.pinned - fingerprints(accepted_certs(d, ("peers", "overseers")))
-    return server, tls_context(d, False)
+    return server, tls_context(d, False, ("peers", LINK_DIR))
 
 
 def tls_dir(given: str | None, who: str) -> Path:

@@ -1333,16 +1333,19 @@ class TrustListsTest(unittest.TestCase):
         self.addCleanup(self.quiet.stop)
         self.addCleanup(self.tmp.cleanup)
 
-    def serve(self) -> None:
-        cfg = {"_tls": self.node, "bind": "127.0.0.1", "data_dir": self.tmp.name, "drop_cache": False,
-               "_stamp": sn.trust_stamp(self.node)}
-        cfg["_server_ctx"], cfg["_client_ctx"] = sn.agent_contexts(self.node)
+    def serve(self, node: Path | None = None) -> str:
+        """An agent on `node`'s key folder (self.node's by default); its address, also in self.url."""
+        node = node or self.node
+        cfg = {"_tls": node, "bind": "127.0.0.1", "data_dir": self.tmp.name, "drop_cache": False,
+               "_stamp": sn.trust_stamp(node)}
+        cfg["_server_ctx"], cfg["_client_ctx"] = sn.agent_contexts(node)
         srv = sn.TlsServer(("127.0.0.1", 0), sn.make_handler(cfg, sn.Workers(cfg), sn.Store(cfg)),
                            cfg["_server_ctx"], cfg)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
         self.url = f"https://127.0.0.1:{srv.server_address[1]}"
+        return self.url
 
     def call(self, who: Path, path: str, body: bytes | None = None) -> int:
         """The HTTP status `who` gets for a GET (or a POST with `body`)."""
@@ -1452,6 +1455,21 @@ class TrustListsTest(unittest.TestCase):
         for ctx in (sn.tls_context(self.node, True), sn.tls_context(self.node, False)):
             self.assertNotIn(stranger, ctx.pinned)
         self.assertNotIn(stranger, sn.fingerprints(sn.accepted_certs(self.node, ("peers", "overseers"))))
+
+    def test_two_pcs_test_their_link_with_link_test_alone(self):
+        t = Path(self.tmp.name)
+        main = Path(shutil.copytree(self.boss, t / "main"))
+        pcs = [make_keys(t / n, n) for n in ("b", "c")]
+        for me, other in (pcs, pcs[::-1]):
+            trust(main, me)
+            for folder, who in (("overseers", self.boss), (sn.LINK_DIR, other)):
+                (me / folder).mkdir()
+                shutil.copyfile(who / "cert.pem", me / folder / f"{who.name}.pem")
+        nodes = [st.Node({"name": d.name, "fingerprint": d.name * 64, "agent": self.serve(d), "host": "127.0.0.1"},
+                         sn.tls_context(main, False)) for d in pcs]
+        e = st.pool_check.test_pair(*nodes, pings=3, sizes=(1,))
+        self.assertNotIn("error", e)
+        self.assertTrue(all(e["mbit"]["1"]), e)
 
 
 class GgufItemsTest(unittest.TestCase):
