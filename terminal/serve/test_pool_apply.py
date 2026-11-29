@@ -172,6 +172,19 @@ class RefusalTest(Setup):
             del cluster["nodes"][1]["model"]
             (self.tmp / "cluster.json").write_text(json.dumps(cluster))
 
+        def moved():
+            self.agents.ports["Server 2"]["7841"]["begin"] = 28
+
+        def relinked():
+            self.engine.spawn = (*self.engine.spawn[:1], ARGS + ["--remote-stage", "192.0.2.99:7841"],
+                                 *self.engine.spawn[2:])
+
+        def changed():
+            (self.tmp / "main.json").write_text(json.dumps({**self.cfg, "reasoning_effort": "high"}))
+
+        def older():
+            del self.p.written["pool_members"]
+
         rows = [
             ("Pool B", ring, pool_apply.RING),
             ("Pool C", head, pool_apply.HEAD),
@@ -188,6 +201,14 @@ class RefusalTest(Setup):
             ("Pool C", own_model, pool_apply.OWN_MODEL.format(pc="PC 3")),
             ("Pool C", lambda: self.lacking.append("models/owner--m/m.gguf lacks bytes these layers need"),
              "PC 3 does not hold layers 30 to 47 on its drive: download the model there (stage_fetch.py), then apply."),
+            ("Pool C", lambda: self.agents.ports["PC 3"].update({"7841": {"running": False, "supervised": False,
+                                                                           "next_restart_at": 5}}),
+             "PC 3 already runs a worker on its port that this pool did not start."),
+            ("Pool C", moved, pool_apply.OUTSIDE),
+            ("Pool B", relinked, pool_apply.OUTSIDE),
+            ("Pool C", older, pool_apply.OLD_CONFIG),
+            ("Pool C", lambda: (self.tmp / "nodes.json").unlink(), pool_apply.OLD_CONFIG),
+            ("Pool C", changed, pool_apply.CHANGED),
         ]
         for name, change, line in rows:
             with self.subTest(line=line):

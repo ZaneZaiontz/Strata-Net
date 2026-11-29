@@ -18,6 +18,7 @@ from pathlib import Path
 import pool_check
 import stage_node
 import stage_tune
+from serve import pool as pools
 
 WORDS = "The pool is changing its layout. Try again in a minute or two."
 WAIT_S = 300.0
@@ -32,6 +33,11 @@ NOT_MADE = "The new run config could not be made: the server's log says why."
 OWN_MODEL = ("{pc}'s model is set in its node.json, so this server cannot see its files: name the model in the "
              "cluster file.")
 NOT_HELD = "{pc} does not hold layers {layers} on its drive: download the model there (stage_fetch.py), then apply."
+FOREIGN = "{pc} already runs a worker on its port that this pool did not start."
+OUTSIDE = ("The pool was changed from outside since it was started: start it again by hand (stage_tune.py start), "
+           "then apply.")
+OLD_CONFIG = "This pool was started by an older stage_tune.py: start it once more from the command line."
+CHANGED = "The run config changed since this server started. Restart the server, then apply."
 
 
 def log(msg: str) -> None:
@@ -66,9 +72,12 @@ def refusal(p, g: dict, pool: dict) -> tuple[str | None, dict | None]:
     order, the first that holds: a ring; a first PC that is not this PC; already serving; a member that is not
     approved, does not answer /info or runs another release; the new run config and nodes.json entries
     (stage_tune.prepare from the run config as its file holds it) cannot be made; a member whose model is set in its
-    own node.json, or that does not hold every byte of its new layers (stage_tune.check_held).  Returns (that line,
-    None), or (None, what the apply needs).  The agents are only asked, each call for at most ASK_S seconds; nothing
-    is written, started or stopped."""
+    own node.json, or that does not hold every byte of its new layers (stage_tune.check_held); a member's new port
+    running, supervised or waiting to restart a worker that the old nodes.json does not name; an old worker that no
+    longer runs the layers of the old nodes.json, or a first worker that is not the one the engine links to (the pool
+    was changed from outside); no old nodes.json or a run config that is not a pool's; a run config whose file changed
+    since the server started.  Returns (that line, None), or (None, what the apply needs).  The agents are only asked,
+    each call for at most ASK_S seconds; nothing is written, started or stopped."""
     names = {pid: name for pid, name, _, _ in g["pcs"]}
     specs = {pid: spec for pid, _, spec, _ in g["pcs"]}
     members = pool["pcs"][1:]
@@ -90,7 +99,7 @@ def refusal(p, g: dict, pool: dict) -> tuple[str | None, dict | None]:
     def node(spec: dict, name: str) -> pool_check.Node:
         return pool_check.Node({"host": "-", "agent": "", **spec, "name": name}, ctx)
 
-    mine = stage_node.release()
+    infos, mine = {}, stage_node.release()
     for pid in members:
         info = node(specs[pid], names[pid]).call("/info", timeout=ASK_S)
         if not info.get("ok"):
@@ -98,6 +107,7 @@ def refusal(p, g: dict, pool: dict) -> tuple[str | None, dict | None]:
             return SILENT.format(pc=names[pid]), None
         if info.get("engine") != mine:
             return RELEASE.format(pc=names[pid], theirs=info.get("engine") or "unknown", mine=mine or "unknown"), None
+        infos[pid] = info
     if p.run_config is None:
         log("this server was started without a run config")
         return NOT_MADE, None
@@ -119,4 +129,40 @@ def refusal(p, g: dict, pool: dict) -> tuple[str | None, dict | None]:
             top = spec.get("end") or p.facts.get("layers")
             return NOT_HELD.format(pc=names[pid], layers=f"{spec['begin']} to {top - 1}" if top else
                                    f"from {spec['begin']}"), None
-    return None, {"pool": pool, "cfg": cfg, "reqs": reqs, "ctx": ctx, "outdir": outdir}
+    try:
+        old = json.loads((outdir / "nodes.json").read_text(encoding="utf-8"))
+        ours = {(s["agent"], s["port"]) for s in old}
+    except (OSError, ValueError, TypeError, KeyError) as e:
+        log(f"the old nodes.json cannot be read: {e}")
+        old, ours = None, set()
+    for pid, spec in zip(members, reqs):
+        port = (infos[pid].get("ports") or {}).get(str(spec["port"])) or {}
+        if (spec["agent"], spec["port"]) not in ours and \
+                any(port.get(k) for k in ("running", "supervised", "next_restart_at")):
+            return FOREIGN.format(pc=names[pid]), None
+    asked = {spec["agent"]: infos[pid] for pid, spec in zip(members, reqs)}
+    for s in old or []:
+        info = asked.get(s["agent"]) or node(s, s["name"]).call("/info", timeout=ASK_S)
+        if not info.get("ok"):
+            log(f"{s['name']} does not answer: {info.get('error')}")
+            return SILENT.format(pc=s["name"]), None
+        port = (info.get("ports") or {}).get(str(s["port"])) or {}
+        if (port.get("begin"), port.get("end")) != (s.get("begin"), s.get("end")):
+            log(f"{s['name']}'s worker on port {s['port']} runs layers {port.get('begin')} to {port.get('end')}, not "
+                f"those of nodes.json")
+            return OUTSIDE, None
+    if old:
+        first = next((n for n in cluster.get("nodes") or [] if isinstance(n, dict) and n.get("name") == old[0]["name"]),
+                     {})
+        if f"{first.get('host')}:{old[0]['port']}" != pools.flags(p.spawn()[1]).get("--remote-stage"):
+            log(f"the engine does not link to {old[0]['name']}, the first worker of nodes.json")
+            return OUTSIDE, None
+    if old is None or "pool_members" not in p.written:
+        return OLD_CONFIG, None
+    try:
+        now = json.loads(p.run_config.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        now = None
+    if now != p.written:
+        return CHANGED, None
+    return None, {"pool": pool, "cfg": cfg, "reqs": reqs, "old": old, "ctx": ctx, "outdir": outdir}
