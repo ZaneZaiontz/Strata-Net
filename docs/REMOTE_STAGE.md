@@ -1278,7 +1278,8 @@ last 500) and the main engine's timing lines. That needs the timing lines on (`S
 config's `"args"`, as its file holds them, to match its `"pool_args"` apart from the layout flags. Otherwise the log
 says once why, naming the flags that differ, and every estimate reads "needs test". Requests served while the page is
 closed are gathered the next time it is open, unless the engine restarted in between. When more than 1 MiB of log came
-since the last look, only its last MiB is read line by line.
+since the last look, only its last MiB is read line by line. A serving chain of three or more PCs is not measured yet:
+the log says so once per engine run, and while such a pool has no estimate its card says that is why.
 
 What it gathers goes into `results.jsonl` beside `check.json`, one line for the main and one for the worker per look. A
 line holds sums: the decode windows of the requests that count (finished, with 32 windows or more), the main's time per

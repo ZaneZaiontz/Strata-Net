@@ -654,7 +654,29 @@ class PoolTab(unittest.TestCase):
         self.assertIn("No estimate yet. Keep this page open", self.figures(waiting, None))
         p["pools"][0].update(pcs=[S1, S2, PC3], cuts=[20, 36])
         ring = self.run_page(f"const p = {json.dumps(p)}; els.ring = {{innerHTML: poolDrawHtml(p, p.pools[0], 'ring')}};")
-        self.assertIn("No estimate yet. Keep this page open", ring["ring"]["innerHTML"])
+        self.assertNotIn("Keep this page open", ring["ring"]["innerHTML"])
+
+    def test_a_serving_pool_of_three_says_it_is_not_measured(self):
+        """The shape of the real run of three PCs on 2026-11-28: three PCs serve, nothing is measured, and the card
+        says why instead of asking to keep the page open.  The same three PCs as a draft wait as drafts do."""
+        waiting = estimate(ok=False, why="needs test", **{k: None for k in SEEN})
+        p = pool_state()
+        p["links"].append({**p["links"][0], "a": S1, "b": PC3})
+        p["pools"][0].update(pcs=[S1, S2, PC3], cuts=[20, 36], estimate=waiting)
+        line = "No estimate yet. This build does not measure a pool of three or more PCs while it serves, so it cannot work one out."
+        self.assertIn(line, self.render_state(p)["pool-maps"]["innerHTML"])
+        p["pcs"][2]["approved"] = False
+        self.assertIn(line, self.render_state(p)["pool-maps"]["innerHTML"])
+        p["serving"] = {"model": "Model A", "pcs": [S1, S2], "cuts": [30], "path": "chain", "estimate": None, "measured": None}
+        self.assertNotIn(line, self.render_state(p)["pool-maps"]["innerHTML"])
+        p["serving"]["pcs"] = [S1, S2, PC3]
+        self.assertIn(line, self.render_state(p)["pool-maps"]["innerHTML"])
+        del p["serving"]
+        p["pcs"][2]["approved"] = True
+        p["pools"][0]["applied"] = False
+        cards = self.render_state(p)["pool-maps"]["innerHTML"]
+        self.assertNotIn(line, cards)
+        self.assertIn("No estimate: something it needs has not been measured yet.", cards)
 
     def test_what_an_estimate_assumed_is_said_in_words(self):
         card = self.figures(estimate(assumed=["long prompts", "<b>new word"]), SEEN)

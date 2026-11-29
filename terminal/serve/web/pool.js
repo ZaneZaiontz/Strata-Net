@@ -119,6 +119,7 @@ const ASSUMED = {"prose counts":
                  "typed link": "A typed-in link stands in for a tested one."};
 const POOL_NO_ESTIMATE = "No estimate yet. Keep this page open while the pool serves requests, so they get measured.";
 const POOL_TEST_FIRST = "No estimate yet. Test this pool's links first, on the PCs and links page.";
+const POOL_NOT_MEASURED = "No estimate yet. This build does not measure a pool of three or more PCs while it serves, so it cannot work one out.";
 const POOL_DRAFT_WAIT = "No estimate yet. A draft's estimate is worked out while no request is being served.";
 const POOL_SERVING = "Serving now";
 const POOL_MAP_MAX = 8;
@@ -582,11 +583,13 @@ function poolDrawHtml(p, pool, path) {
 }
 
 /**
- * Returns the line for a pool with no estimate yet or one that needs a test: test the links first while one is
- * untested; for a draft, that it waits for an idle server (no estimate at all) or that something is not measured;
- * else keep the page open while the pool serves.
+ * Returns the line for a pool with no estimate yet or one that needs a test: a serving pool of three or more PCs (the
+ * PCs that serve, as GET pool's serving lists them) is never measured; else test the links first while one is
+ * untested; for a draft, that it waits for an idle server (no estimate at all) or that something is not measured; else
+ * keep the page open while the pool serves.
  */
 function noEstimateText(p, pool) {
+  if (pool.applied && (p.serving || pool).pcs.length > 2) return POOL_NOT_MEASURED;
   if (poolLinks(pool, p.pcs, "chain").pairs.some(([a, b]) => (linkBetween(p.links || [], a, b) || {}).ping_ms == null)) return POOL_TEST_FIRST;
   if (pool.applied) return POOL_NO_ESTIMATE;
   return pool.estimate ? WHAT_NEEDS_TEST : POOL_DRAFT_WAIT;

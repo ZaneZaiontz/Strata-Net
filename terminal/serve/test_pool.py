@@ -742,6 +742,17 @@ class MeasuredTest(unittest.TestCase):
                     got = p.view()
                     self.assertEqual((got["pools"][0]["pcs"], got["standby"]), ([S1, S2], [S3]))
 
+    def test_a_chain_of_three_is_not_measured_and_says_so_once(self):
+        """Three PCs serve: nothing is written to RESULTS, and the log says why once for the engine run."""
+        p = self.server()
+        self.g["serving"] = {"pcs": [S1, S2, S3], "cuts": [20, 36], "path": "chain"}
+        _, log = self.answer(p)
+        p.asked_at = 0.0
+        _, again = self.answer(p)
+        said = "serves a chain of 3 PCs, and this build measures a chain of two PCs only"
+        self.assertEqual((log.count(said), again.count(said)), (1, 0))
+        self.assertFalse(Path(self.tmp, pool.RESULTS).exists())
+
     def test_a_made_up_pc_takes_the_figure_of_a_pc_with_its_gpu(self):
         """In its role and with "like"; none when no PC of `like` was measured in that role."""
         p = self.server()

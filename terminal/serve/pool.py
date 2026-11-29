@@ -770,11 +770,11 @@ class Pool:
 
     def collect(self, g: dict) -> None:
         """What the serving chain measured since the last look, added to RESULTS as one line for the main and one for
-        its worker, and RESULTS read again (self.lines).  Only a chain of two PCs is gathered, and only with the
-        engine's timing lines on (STRATA_REMOTE_TIMING=1: said once per engine run when off) and the arguments the
-        model's facts were read with (said once, with the flags that differ, when not): otherwise self.blocked says
-        why and no figure is handed over.  The requests are the server's history of this engine run not counted yet,
-        the lines MainLog.take's.
+        its worker, and RESULTS read again (self.lines).  Only a chain of two PCs is gathered (a longer one is said
+        once per engine run), and only with the engine's timing lines on (STRATA_REMOTE_TIMING=1: said once per
+        engine run when off) and the arguments the model's facts were read with (said once, with the flags that
+        differ, when not): otherwise self.blocked says why and no figure is handed over.  The requests are the
+        server's history of this engine run not counted yet, the lines MainLog.take's.
 
         A line's sums: "windows", the decode windows of the requests that count (see windows); for the main "main"
         (ms: the sum over those requests of their window time less the planner's network and the worker's line at
@@ -806,6 +806,10 @@ class Pool:
             self.say(self.blocked)
             return
         serving = g["serving"]
+        if len(serving["pcs"]) > 2:
+            self.say(f"the engine (start {getattr(engine, 'gen', None)}) serves a chain of {len(serving['pcs'])} PCs, "
+                     "and this build measures a chain of two PCs only, so nothing it serves is measured for the "
+                     "estimates")
         if len(serving["pcs"]) != 2 or len(serving["cuts"]) != 1 or not self.facts.get("layers"):
             return
         with self.svc.status_lock:
