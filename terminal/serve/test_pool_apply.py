@@ -275,6 +275,10 @@ class RefusalTest(Setup):
         self.assertEqual({c[1] for c in self.calls}, {"/info", "/ranges", "/fetch"})
         self.assertEqual({t for _, t in self.agents.timeouts}, {pool_apply.ASK_S})
 
+    def test_the_layout_to_put_back_is_checked_while_it_serves(self):
+        line, plan = pool_apply.refusal(self.p, self.p.gather(), self.named("Pool A"), serves_ok=True)
+        self.assertEqual((line, plan["cfg"]["pool_cuts"], [r["begin"] for r in plan["reqs"]]), (None, [30], [30]))
+
     def test_an_old_worker_at_an_address_two_entries_give_gets_no_call(self):
         cluster = json.loads((self.tmp / "cluster.json").read_text())
         cluster["nodes"][1]["agent"] = cluster["nodes"][0]["agent"]
@@ -336,6 +340,18 @@ class ApplyTest(Setup):
         self.assertEqual((self.svc.applying, self.p.doing), (None, None))
         self.calls.clear()
         self.assertEqual(self.applied("Pool C"), ("unchanged", pool_apply.SERVES))
+
+    def test_a_callers_own_layout_inside_its_hold(self):
+        """A layout that is no saved pool is applied as given for a caller that holds the pool, and the caller's words
+        stay in svc.applying throughout; without the hold its name is looked up and not found."""
+        self.assertEqual(pool_apply.apply(self.p, "Mine", [HERE, S2], [34], own=True), ("unchanged", pool_apply.NO_POOL))
+        token, seen, real = self.p.occupy("bench"), [], pool_apply.drain
+        self.svc.applying = "held"
+        with mock.patch.object(pool_apply, "drain", lambda svc, w: (seen.append(svc.applying), real(svc, w))[1]):
+            got = pool_apply.apply(self.p, "Mine", [HERE, S2], [34], inside=token, own=True)
+        self.assertEqual(got, ("applied", "Mine serves now."))
+        self.assertEqual((seen, self.svc.applying, self.p.doing, self.p.gather()["serving"]["cuts"]),
+                         (["held"], "held", token, [34]))
 
     def test_a_renamed_member_and_one_without_a_name(self):
         """nodes.json keeps the name Server 2 was started under (its host when the cluster file gave none): renamed,
@@ -549,6 +565,13 @@ class ApplyTest(Setup):
             answer, plan = pool_apply.claim(self.p, {"name": "Pool B", "pcs": [HERE, S2], "cuts": [32]})
         self.assertEqual((answer, plan, self.p.doing),
                          ((409, {"error": {"type": "settings_saving", "message": pool_apply.SAVING}}), None, None))
+
+    def test_an_apply_inside_a_hold_waits_out_a_settings_save(self):
+        token = self.p.occupy("bench")
+        self.svc.config_lock.acquire()
+        threading.Timer(0.3, self.svc.config_lock.release).start()
+        self.assertEqual(pool_apply.apply(self.p, "Pool C", [HERE, S3], [30], inside=token), ("applied",
+                                                                                            "Pool C serves now."))
 
     def test_the_route(self):
         httpd = serve(self.svc, port=0)

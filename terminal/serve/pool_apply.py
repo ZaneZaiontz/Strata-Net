@@ -38,6 +38,7 @@ MAIN_READY_S = 300.0
 END_S = 60.0
 CALL_S = 660
 ASK_S = 10
+HELD_WAIT_S = 5.0
 BAD_APPLY = 'send {"name": NAME, "pcs": [IDS], "cuts": [CUTS]} of a saved pool'
 NO_POOL = "no saved pool of that name"
 SAVING = "The settings are being saved. Try again in a moment."
@@ -131,10 +132,11 @@ def member_node(g: dict, spec: dict) -> pool_check.Node:
     return pinned_node(g["keys"], {**spec, **pin})
 
 
-def refusal(p, g: dict, pool: dict) -> tuple[str | None, dict | None]:
+def refusal(p, g: dict, pool: dict, serves_ok: bool = False) -> tuple[str | None, dict | None]:
     """Why the saved pool `pool` cannot be applied by the server of `p` (a Pool; `g` its gather()), checked in this
     order, the first that holds: a ring; a first PC that is not this PC; already serving (not while the last apply's
-    "down" stands, see shown: its files still name the old layout, which does not serve); a member that is not
+    "down" stands, see shown: its files still name the old layout, which does not serve; never with `serves_ok`, for a
+    caller that checks the layout it will put back later); a member that is not
     approved, does not answer /info or runs another release; the new run config and nodes.json entries
     (stage_tune.prepare from the run config as its file holds it) cannot be made; a member whose model is set in its
     own node.json, or that does not hold every byte of its new layers (stage_tune.check_held); a member's new port
@@ -154,7 +156,7 @@ def refusal(p, g: dict, pool: dict) -> tuple[str | None, dict | None]:
         return RING, None
     if pool["pcs"][:1] != [g["here"]]:
         return HEAD, None
-    if p.applied(pool, g) and shown(p)["result"] != "down":
+    if not serves_ok and p.applied(pool, g) and shown(p)["result"] != "down":
         return SERVES, None
     for pid in members:
         if pid not in g["approved"]:
@@ -271,14 +273,16 @@ def refusal(p, g: dict, pool: dict) -> tuple[str | None, dict | None]:
                   "spawn": respawned(p.svc.engine.spawn, cfg)}
 
 
-def claim(p, req, inside: dict | None = None) -> tuple[tuple[int, dict] | None, dict | None]:
+def claim(p, req, inside: dict | None = None, own: bool = False) -> tuple[tuple[int, dict] | None, dict | None]:
     """The apply that `req` asks for, {"name": NAME, "pcs": [IDS], "cuts": [CUTS]} of a saved pool, taken: (None, its
     plan) with p.svc.applying set, or (the answer that refuses it, None): 404 without pool data or without a saved pool
     of that name, 400 BAD_APPLY for another shape, 409 "layout_stale" when it is not that pool as pools.json has it or a
     pool of another model, the pool's busy answer while it runs something else, "settings_saving" during a Settings
     save, and "apply_refused" with refusal's line or DRAINING while the server shuts down.  The apply takes the pool
-    (p.occupy) unless `inside` is the token of what the pool is busy with: a caller that holds it runs the apply inside
-    that."""
+    (p.occupy) and sets svc.applying unless `inside` is the token of what the pool is busy with: a caller that holds it
+    runs the apply inside that, keeps its own words in svc.applying and clears them itself.  With `inside`, `own` takes
+    the layout of `req` as it is, the serving model's chain, without looking it up among the saved pools (a comparison's
+    layouts are its own), and a Settings save is waited for up to HELD_WAIT_S."""
     g = p.gather()
     if g is None:
         return (404, {"error": {"message": "no pool data"}}), None
@@ -286,7 +290,8 @@ def claim(p, req, inside: dict | None = None) -> tuple[tuple[int, dict] | None, 
             or not isinstance(req.get("pcs"), list) or not all(type(x) is str for x in req["pcs"]) \
             or not isinstance(req.get("cuts"), list) or not all(type(x) is int for x in req["cuts"]):
         return (400, {"error": {"message": BAD_APPLY}}), None
-    pool = next((x for x in g["pools"] if x["name"] == req["name"]), None)
+    pool = {"name": req["name"], "model": p.svc.model, "pcs": req["pcs"], "cuts": req["cuts"], "path": "chain"} \
+        if own and inside is not None else next((x for x in g["pools"] if x["name"] == req["name"]), None)
     if pool is None:
         return (404, {"error": {"message": NO_POOL}}), None
     if (pool["pcs"], pool["cuts"], pool["model"]) != (req["pcs"], req["cuts"], p.svc.model):
@@ -294,7 +299,7 @@ def claim(p, req, inside: dict | None = None) -> tuple[tuple[int, dict] | None, 
     token = p.occupy("apply") if inside is None else inside if p.doing is inside else None
     if token is None:
         return p.busy_answer(), None
-    if not p.svc.config_lock.acquire(blocking=False):
+    if not p.svc.config_lock.acquire(timeout=0 if inside is None else HELD_WAIT_S):
         line, kind = SAVING, "settings_saving"
     else:
         try:
@@ -309,14 +314,14 @@ def claim(p, req, inside: dict | None = None) -> tuple[tuple[int, dict] | None, 
                     if p.svc.draining:
                         line = DRAINING
                     else:
-                        p.svc.applying = WORDS
+                        p.svc.applying = p.svc.applying or WORDS
         finally:
             p.svc.config_lock.release()
     if line is not None:
         if inside is None:
             p.free(token)
         return (409, {"error": {"type": kind, "message": line}}), None
-    return None, {**plan, "token": None if inside else token}
+    return None, {**plan, "token": None if inside else token, "own": own and inside is not None}
 
 
 def start(p, req) -> tuple[int, dict]:
@@ -329,11 +334,11 @@ def start(p, req) -> tuple[int, dict]:
     return 202, {"ok": True}
 
 
-def apply(p, name: str, pcs: list, cuts: list, inside: dict | None = None) -> tuple[str, str]:
+def apply(p, name: str, pcs: list, cuts: list, inside: dict | None = None, own: bool = False) -> tuple[str, str]:
     """The saved pool `name` (with those PCs and cuts) applied by the server of `p`, waited for: how it ended,
-    ("applied", "back", "down" or "unchanged", its fixed line).  A refusal is "unchanged" with its line.  `inside`: see
-    claim."""
-    answer, plan = claim(p, {"name": name, "pcs": pcs, "cuts": cuts}, inside)
+    ("applied", "back", "down" or "unchanged", its fixed line).  A refusal is "unchanged" with its line.  `inside` and
+    `own`: see claim."""
+    answer, plan = claim(p, {"name": name, "pcs": pcs, "cuts": cuts}, inside, own)
     return ("unchanged", answer[1]["error"]["message"]) if answer else run(p, plan)
 
 
@@ -421,12 +426,13 @@ def main_started(svc, spawn: tuple) -> str | None:
 
 def checked_again(p, plan: dict) -> tuple[str | None, dict | None]:
     """refusal asked once more for the claimed pool, after the wait for requests and before anything stops, with the
-    pool as pools.json holds it now (STALE when it changed): (the line that refuses it now, None) or (None, the new
-    plan)."""
+    pool as pools.json holds it now (STALE when it changed; a caller's own layout as it was given): (the line that
+    refuses it now, None) or (None, the new plan)."""
     was = plan["pool"]
     try:
         g = p.gather()
-        pool = next((x for x in g["pools"] if x["name"] == was["name"]), None) if g else None
+        pool = None if g is None else was if plan["own"] else next((x for x in g["pools"] if x["name"] == was["name"]),
+                                                                   None)
         if pool is None or (pool["pcs"], pool["cuts"], pool["model"]) != (was["pcs"], was["cuts"], was["model"]):
             return pools.STALE, None
         return refusal(p, g, pool)
@@ -450,7 +456,8 @@ def run(p, plan: dict) -> tuple[str, str]:
     stage_tune.start_workers, the last first, the engine started on the new layout flags (main_started), then
     nodes.json, the run config (under the Settings' lock) and apply.json deleted, and the pool's cuts, members and run
     config follow.  Any failure takes the way back (back); an exception nothing else catches ends it as "down".
-    svc.applying is cleared and the pool freed at the end.  Returns (result, line), as ended."""
+    svc.applying is cleared and the pool freed at the end, unless it ran inside a caller's hold (see claim).  Returns
+    (result, line), as ended."""
     svc, engine, name, cfg, reqs = p.svc, p.svc.engine, plan["pool"]["name"], plan["cfg"], plan["reqs"]
     outdir, old_spawn = plan["outdir"], engine.spawn
     p.apply_state, p.step_at = {**pools.NO_APPLY, "running": True, "pool": name, "step": "waiting",
@@ -463,7 +470,7 @@ def run(p, plan: dict) -> tuple[str, str]:
             line, fresh = checked_again(p, plan)
             if line:
                 return ended(p, "unchanged", line)
-            plan = {**fresh, "token": plan["token"]}
+            plan = {**plan, **fresh}
             cfg, reqs = plan["cfg"], plan["reqs"]
             try:
                 pool_check.write_results(outdir / pools.APPLY_FILE, {"v": 1, "pool": name,
@@ -510,9 +517,9 @@ def run(p, plan: dict) -> tuple[str, str]:
         log(f"the apply stopped: {e!r}")
         return ended(p, "down", DOWN.format(pool=name, why=WHY_BROKEN))
     finally:
-        with svc.status_lock:
-            svc.applying = None
         if plan["token"]:
+            with svc.status_lock:
+                svc.applying = None
             p.free(plan["token"])
 
 
