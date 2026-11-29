@@ -1855,8 +1855,8 @@ function applyOfCompare(p) {
 
 const BENCH_STEPS = {apply: "applying it", restore: "putting it back"};
 const BENCH_TONES = {failed: "back", capped: "back", "not restored": "down", down: "down", "cut off": "down"};
-const BENCH_CANCELLING = {one: "Cancelling: the request that runs stops now.",
-                          compare: "Cancelling: a layout that is being applied is finished first, then the layout that served is put back."};
+const BENCH_CANCELLING = {apply: "a layout that is being applied is finished first", bench: "the request that runs stops now",
+                          restore: "the layout that served is already being put back"};
 let poolBenchLine = "", poolBenchWas = false, poolBenchSeen = false, poolBenchStopping = false;
 
 /** Returns a number of seconds as "45 s" or "6 min 40 s". */
@@ -1910,6 +1910,16 @@ function showPoolBench(b) {
   benchButtons();
 }
 
+/**
+ * Returns what a cancel does in the step bench is in: an apply is finished first, a request stops now, a put back goes
+ * on; then, in a comparison before its last layout (the one that served), that layout is put back.
+ */
+function cancellingText(b) {
+  const now = lookup(BENCH_CANCELLING, b.step) || "nothing has started yet, so it stops now";
+  const back = b.kind === "compare" && b.step !== "restore" && b.layout < b.layouts;
+  return `Cancelling: ${now}${back ? ", then the layout that served is put back" : ""}.`;
+}
+
 /** Sends POST pool/bench/cancel once and says beside Cancel what happens next, or the server's line when it refuses; Cancel then waits until the run ends. */
 async function cancelBench() {
   if (poolBenchStopping) return;
@@ -1920,7 +1930,7 @@ async function cancelBench() {
     const r = await fetch("pool/bench/cancel", {method: "POST", headers: headers(true), body: "{}", signal: AbortSignal.timeout(10000)});
     const got = await r.json().catch(() => ({}));
     ok = r.ok;
-    line = ok ? lookup(BENCH_CANCELLING, poolState.bench.kind) || BENCH_CANCELLING.one
+    line = ok ? cancellingText(poolState.bench)
       : esc((got.error || {}).message || `The server could not cancel it (status ${r.status}).`);
   } catch (e) {
     console.error(e);

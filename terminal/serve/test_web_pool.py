@@ -1992,10 +1992,11 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(els["pool-bench-over-line"]["innerHTML"], "Comparison: starting")
 
     def test_cancel_asks_the_server_to_stop(self):
-        """Cancel sends POST pool/bench/cancel once and says what happens next (a layout being applied is finished first),
-        and waits until the run ends; a refusal shows the server's line and Cancel is usable again."""
-        def press(kind, answer):
-            p = {**apply_state(), "bench": {**NO_BENCH, "running": True, "kind": kind, "pool": "Pool B", "seconds": 3}}
+        """Cancel sends POST pool/bench/cancel once and says what happens next in the step the run is in, and waits
+        until the run ends; a refusal shows the server's line and Cancel is usable again."""
+        def press(kind, answer, **step):
+            p = {**apply_state(), "bench": {**NO_BENCH, "running": True, "kind": kind, "pool": "Pool B", "seconds": 3,
+                                            "step": "bench", **step}}
             return self.render_state(p, f"""const sent = []; globalThis.fetch = async (url, opts) => {{ sent.push([url, opts.method]);
                   return {{ok: {json.dumps(answer[0])} === 200, status: {answer[0]}, json: async () => ({json.dumps(answer[1])})}}; }};
                 showPoolBench(poolState.bench); const first = $('pool-bench-res-stop').onclick(); await $('pool-bench-over-stop').onclick(); await first;
@@ -2004,8 +2005,15 @@ class PoolTab(unittest.TestCase):
         one = press("one", [200, {"ok": True}])
         self.assertEqual(one["innerHTML"], ["Cancelling: the request that runs stops now."] * 2 + ["true"])
         self.assertEqual(one["sent"], [["pool/bench/cancel", "POST"]])
-        many = press("compare", [200, {"ok": True}])
-        self.assertEqual(many["innerHTML"][0], "Cancelling: a layout that is being applied is finished first, then the layout that served is put back.")
+        back = ", then the layout that served is put back."
+        for step, layout, note in (("apply", 1, f"Cancelling: a layout that is being applied is finished first{back}"),
+                                   ("bench", 2, f"Cancelling: the request that runs stops now{back}"),
+                                   ("bench", 3, "Cancelling: the request that runs stops now."),
+                                   ("apply", 3, "Cancelling: a layout that is being applied is finished first."),
+                                   ("restore", 3, "Cancelling: the layout that served is already being put back."),
+                                   (None, 0, "Cancelling: nothing has started yet, so it stops now.")):
+            many = press("compare", [200, {"ok": True}], step=step, layout=layout, layouts=3 if layout else 0)
+            self.assertEqual(many["innerHTML"][0], note)
         idle = press("one", [409, {"error": {"type": "bench_idle", "message": "No benchmark is <running>."}}])
         self.assertEqual(idle["innerHTML"], ["No benchmark is &lt;running&gt;."] * 2 + ["false"])
 
