@@ -111,7 +111,10 @@ class StoreTest(unittest.TestCase):
         self.put("models/m/a.gguf", 50, 100, b"y" * 10, "fp1")
         rg = self.st.ranges("models/m/a.gguf")
         self.assertEqual(rg["ranges"], [[0, 10], [50, 10]])
-        self.assertEqual(rg["fp"], "fp1")
+        self.assertEqual((rg["fp"], rg["recorded"]), ("fp1", True))
+        (self.d / "models/m/whole.bin").write_bytes(b"w" * 8)
+        rg = self.st.ranges("models/m/whole.bin")
+        self.assertEqual((rg["size"], rg["ranges"], rg["recorded"]), (8, [], False))
         self.put("models/m/a.gguf", 10, 100, b"z" * 5, "fp1")
         self.assertEqual(self.st.ranges("models/m/a.gguf")["ranges"], [[0, 15], [50, 10]])
 
@@ -536,6 +539,7 @@ class SupervisionTest(unittest.TestCase):
     def test_restart_after_an_unexpected_exit(self):
         r = self.w.start({"begin": 40, "port": self.PORT})
         self.assertTrue(r["ok"], r)
+        self.assertEqual((self.port()["begin"], self.port()["end"]), (40, None))
         first = (self.d / f"stage-worker-{self.PORT}.log").read_text()
         os.environ["FAKE_WORKER"] = "sleep"   # the restarted one stays up
         self.until(lambda: self.port().get("restarts") == 1 and self.port().get("running"))

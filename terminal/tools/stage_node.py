@@ -58,8 +58,8 @@ out, https://):
                                its model and physical cores), "drive": the drive under data_dir (its kind, PCIe
                                generation, whether it can be written, total and free MiB) and the workers running
                                here; "idle": the free VRAM and RAM last read while no worker of this agent ran;
-                               "ports": each port's worker - running, restarts so far, its last exit (code, time) and
-                               the next start's time
+                               "ports": each port's worker - running, restarts so far, its last exit (code, time),
+                               the next start's time and its layers ("begin", "end")
     POST /drive                {"seconds": 2}? (at most 10) - drive_probe on data_dir's model file, one at a time
                                (another meanwhile: 409); /info's "drive" then carries its rates as "read"
     POST /start                {"begin": K, "end": K2?, "next": "host:port"?, "port": 7841, "prefill": 5888,
@@ -86,7 +86,8 @@ out, https://):
                                a range recorded before under it is dropped).  Several at once to one file (other
                                offsets) are fine, and a /put answered ok (its body read whole) keeps an HTTP/1.1
                                connection open for the next (every other answer closes it)
-    GET  /ranges?path=P        the byte ranges of data_dir/P written so far ([[offset, length], ...]) and its size
+    GET  /ranges?path=P        the byte ranges of data_dir/P written so far ([[offset, length], ...]) and its size;
+                               "recorded": false when no P.ranges.json is there (the file is whole)
     GET  /sha256?path=P        the sha256 of data_dir/P (a whole file shipped again only when it changed)
     POST /fetch                {"repo": "owner/name", "revision": COMMIT, "files": [PATH, ...]} - tools/stage_fetch.py
                                get into data_dir, in the background, one at a time (the same request answers the
@@ -1194,16 +1195,19 @@ class Workers:
 
     def ports(self) -> dict[str, dict]:
         """/info's "ports": each port's worker - running, restarts so far, the last exit's code and time (epoch s),
-        the next start's time (epoch s) while one is pending."""
+        the next start's time (epoch s) while one is pending, and the layers its last /start that listened gave
+        ("begin", "end"; None when none is remembered, "end" None for the last worker)."""
         with self.lock:
             out = {}
             for p in sorted(set(self.procs) | set(self.status) | set(self.reqs)):
                 st = self.status.get(p, {})
                 proc = self.procs.get(p)
+                req = self.reqs.get(p, {})
                 out[str(p)] = {"running": proc is not None and proc.poll() is None,
                                "supervised": p in self.reqs and bool(self.cfg.get("restart", True)),
                                "restarts": st.get("restarts", 0), "last_exit": st.get("last_exit"),
-                               "last_exit_at": st.get("last_exit_at"), "next_restart_at": st.get("next_restart_at")}
+                               "last_exit_at": st.get("last_exit_at"), "next_restart_at": st.get("next_restart_at"),
+                               "begin": req.get("begin"), "end": req.get("end")}
             return out
 
     def model(self, req: dict) -> dict:
@@ -1553,11 +1557,14 @@ class Store:
         return d if isinstance(d, dict) else {"fp": None, "ranges": d}
 
     def ranges(self, rel: str) -> dict:
+        """/ranges: the file's size (None: missing), the ranges written and the source's fp, and "recorded": whether
+        a sidecar records them (a shipped part, holes elsewhere; even with no range yet), else the file is whole."""
         p = self.path(rel)
         with self.lock:   # not a sidecar a /put is rewriting
             d = self.read_side(p)
+            recorded = self.side(p).exists()
         return {"ok": True, "path": rel, "size": p.stat().st_size if p.exists() else None, "ranges": d["ranges"],
-                "fp": d["fp"]}
+                "fp": d["fp"], "recorded": recorded}
 
     def put(self, rel: str, offset: int, total: int, body, n: int, mode: str | None, fp: str | None,
             want: str | None = None) -> dict:
