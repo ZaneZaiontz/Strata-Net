@@ -592,7 +592,7 @@ function protectText(keys, pcs, links, relayed) {
   const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
   const words = {invite: `${count(pcs, "PC")} approved`, tls: count(links, "encrypted link"),
                  relay: relayed ? "the relay only passes encrypted data on" : "",
-                 neighbours: "each PC takes model data only from its neighbours", control: "only the overseer controls these PCs",
+                 neighbours: "each PC takes model data only from its neighbours", control: "members take orders only from this PC and themselves",
                  pools_apart: "no links to other pools", api_key: "requests need an API key"};
   const text = Object.keys(words).filter((k) => keys.includes(k) && words[k]).map((k) => words[k]).join(" · ");
   return text.charAt(0).toUpperCase() + text.slice(1);

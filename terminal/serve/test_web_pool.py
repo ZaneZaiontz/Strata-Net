@@ -490,7 +490,7 @@ class PoolTab(unittest.TestCase):
         for text in (">0.4 ms<", ">Server 1<", ">Head · 0–29<", ">Server 2<", ">Stage · 30–47<", ">Overseer<"):
             self.assertIn(text, svg)
         cards = self.render_state(pool_state())["pool-maps"]["innerHTML"]
-        for text in ("Pool A", "Model A · 88 GB · 48 layers", "1 encrypted link · only the overseer controls these PCs",
+        for text in ("Pool A", "Model A · 88 GB · 48 layers", "1 encrypted link · members take orders only from this PC and themselves",
                      "Server 1 to Server 2", "0.4 ms · 949 / 952 Mbit/s", "Standby", "PC 3"):
             self.assertIn(text, cards)
         for text in ("approved", "API key", "relay", 'data-path="ring"', "undefined", "null", "NaN"):
@@ -1357,7 +1357,7 @@ class PoolTab(unittest.TestCase):
         self.assertIn(">No answer<", pc3)
         self.assertFalse(any(i in re.sub(r' data-id="[^"]*"', "", body) for i in (S1, S2, PC3)))
         self.assertEqual(els["pool-mem-protect"]["textContent"],
-                         "Protection now: 2 PCs approved · 1 encrypted link · only the overseer controls these PCs")
+                         "Protection now: 2 PCs approved · 1 encrypted link · members take orders only from this PC and themselves")
         self.assertIn(">PC 4<", wait)
         self.assertIn(f"<code>{W4}</code>", wait)
         self.assertIn(f">{joined}<", wait)
@@ -1376,7 +1376,7 @@ class PoolTab(unittest.TestCase):
         idle = members_state()
         del idle["serving"]
         self.assertEqual(self.members("", idle)["pool-mem-protect"]["textContent"],
-                         "Protection now: 3 PCs approved · only the overseer controls these PCs")
+                         "Protection now: 3 PCs approved · members take orders only from this PC and themselves")
         self.assertIn('aria-label="Remove &lt;i&gt;Server 2&lt;/i&gt;"', els["pool-mem-body"]["innerHTML"])
         self.assertNotIn("<i>", els["pool-mem-body"]["innerHTML"])
         html = " ".join((WEB / "index.html").read_text(encoding="utf-8").split())
@@ -1657,7 +1657,7 @@ class PoolTab(unittest.TestCase):
         """The Overview's protection line under each pool and the Members page's both link here, and the page switch
         ends with Security, which the address can name."""
         link = '<a href="#pool/security">What this means</a>'
-        self.assertIn(f"only the overseer controls these PCs {link}</p>", self.render_state(pool_state())["pool-maps"]["innerHTML"])
+        self.assertIn(f"members take orders only from this PC and themselves {link}</p>", self.render_state(pool_state())["pool-maps"]["innerHTML"])
         html = " ".join((WEB / "index.html").read_text(encoding="utf-8").split())
         self.assertIn(f'<span id="pool-mem-protect"></span> {link}', html)
         self.assertIn('data-tab="pool/members">Members</button> <button class="st-tab" role="tab" id="pool-btn-security"', html)
