@@ -60,7 +60,8 @@ out, https://):
                                generation, whether it can be written, total and free MiB) and the workers running
                                here; "idle": the free VRAM and RAM last read while no worker of this agent ran;
                                "ports": each port's worker - running, restarts so far, its last exit (code, time),
-                               the next start's time and its layers ("begin", "end")
+                               the next start's time and its layers ("begin", "end"); "trust": the ids in peers/
+                               and link-test/ and of the drivers (trust_ids)
     POST /drive                {"seconds": 2}? (at most 10) - drive_probe on data_dir's model file, one at a time
                                (another meanwhile: 409); /info's "drive" then carries its rates as "read"
     POST /start                {"begin": K, "end": K2?, "next": "host:port"?, "port": 7841, "prefill": 5888,
@@ -311,6 +312,20 @@ def agent_contexts(d: Path) -> tuple[ssl.SSLContext, ssl.SSLContext]:
     server = tls_context(d, True, ("peers", "overseers", LINK_DIR))
     server.link_only = server.pinned - fingerprints(accepted_certs(d, ("peers", "overseers")))
     return server, tls_context(d, False, ("peers", LINK_DIR))
+
+
+def trust_ids(d: Path) -> dict | None:
+    """/info's "trust": the ids (16 hex characters of a fingerprint) in d's peers/ and LINK_DIR/, each apart, and of
+    the PCs that drive the agent (this PC and overseers/; None without an overseers/ folder).  None while the folder
+    does not load."""
+    try:
+        own = fingerprints(accepted_certs(d, ()))
+        ids = {f: sorted(fp[:16] for fp in fingerprints(accepted_certs(d, (f,))) - own)
+               for f in ("peers", "overseers", LINK_DIR)}
+    except (OSError, ValueError):
+        return None
+    return {"peers": ids["peers"], "link_test": ids[LINK_DIR],
+            "drivers": sorted(ids["overseers"] + [fp[:16] for fp in own]) if (d / "overseers").is_dir() else None}
 
 
 def trust_request(d: Path, req: dict) -> tuple[int, dict]:
@@ -1783,7 +1798,8 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
                 workers.reap()
                 info = {"ok": True, "host": platform.node(), "cpus": os.cpu_count(), **pc_info(cfg.get("data_dir")),
                         "workers": workers.running(), "ports": workers.ports(), "bind": cfg["bind"],
-                        "gpu_clocks": cfg.get("gpu_clocks"), "restart": bool(cfg.get("restart", True))}
+                        "gpu_clocks": cfg.get("gpu_clocks"), "restart": bool(cfg.get("restart", True)),
+                        "trust": trust_ids(cfg["_tls"])}
                 info["idle"] = workers.note_idle(info["gpus"], info["ram"])
                 if info["drive"] and "_drive_read" in cfg:
                     info["drive"]["read"] = cfg["_drive_read"]

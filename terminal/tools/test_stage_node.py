@@ -1481,6 +1481,21 @@ class TrustListsTest(unittest.TestCase):
         self.assertNotIn("error", e)
         self.assertTrue(all(e["mbit"]["1"]), e)
 
+    def test_info_lists_who_is_trusted(self):
+        ids = {who.name: min(sn.fingerprints((who / "cert.pem").read_text()))[:16]
+               for who in (self.boss, self.neighbour, self.stranger, self.made)}
+        self.link(self.stranger)
+        self.assertEqual(sn.trust_ids(self.node), {"peers": sorted([ids["boss"], ids["neighbour"]]),
+                                                   "link_test": [ids["stranger"]], "drivers": None})
+        self.oversee(self.boss)
+        self.serve()
+        with sn.https_opener(sn.tls_context(self.boss, False)).open(self.url + "/info", timeout=30) as r:
+            self.assertEqual(json.load(r)["trust"], {"peers": sorted([ids["boss"], ids["neighbour"]]),
+                                                     "link_test": [ids["stranger"]],
+                                                     "drivers": sorted([ids["boss"], ids["node"]])})
+        (self.node / "peers" / "junk.pem").write_text("not a certificate\n")
+        self.assertIsNone(sn.trust_ids(self.node))
+
     def test_an_overseer_hands_out_link_test_certificates(self):
         self.oversee(self.boss)
         self.serve()
