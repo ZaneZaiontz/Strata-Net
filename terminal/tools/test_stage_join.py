@@ -206,6 +206,46 @@ class ListenerTest(ListenerCase):
         self.assertFalse(self.inv.done.is_set())
         self.assertIn("nothing of it was kept: disk full", self.err.getvalue())
 
+    def test_the_members_command_line(self):
+        """list, approve, rename and remove on the cluster file's key folder; remove refuses a PC the run config
+        serves, and approve prints how the PC gets its model."""
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.post(self.inv.token)
+        self.cluster.write_text(json.dumps({"tls_dir": str(self.admin), "nodes": []}))
+        run = Path(self.tmp.name) / "run.json"
+        run.write_text(json.dumps({"pool_members": [self.member_id.upper()]}))
+
+        def cli(*args: str) -> str:
+            with mock.patch.object(sys, "argv", ["stage_join.py", *args]), \
+                    mock.patch.dict("os.environ", {"STRATA_STAGE_TLS": ""}), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                sj.main()
+            return out.getvalue()
+
+        own = sj.fingerprint((self.admin / "cert.pem").read_text())[:16]
+        listed = cli("list", str(self.cluster))
+        self.assertTrue(listed.startswith(f"Main PC  {own}  this PC\nPC 2  {self.member_id}  waiting for approval "
+                                          "since "), listed)
+        self.assertIn("stage_fetch.py start --agent https://127.0.0.1:7840", cli("approve", self.member_id,
+                                                                                 str(self.cluster)))
+        self.assertEqual(cli("list", str(self.cluster)).splitlines()[1], f"PC 2  {self.member_id}  member")
+        cli("rename", self.member_id, "Server 2", str(self.cluster))
+        with self.assertRaisesRegex(SystemExit, "Server 2 serves now"):
+            cli("remove", self.member_id, str(self.cluster), "--config", str(run))
+        for text, said in (("{}", f"^stage_join: {re.escape(str(run))} does not say which members serve \\(it has no "
+                                  "\"pool_members\"\\): give the run config that serves now, or --not-serving when no "
+                                  "running layout uses this PC$"),
+                           ('{"pool_members": "x"}', "\"pool_members\" is not a list of ids$")):
+            run.write_text(text)
+            with self.assertRaisesRegex(SystemExit, said):
+                cli("remove", self.member_id, str(self.cluster), "--config", str(run))
+        with self.assertRaises(SystemExit):
+            cli("remove", self.member_id, str(self.cluster))
+        self.assertIn("Server 2 removed", cli("remove", self.member_id, str(self.cluster), "--not-serving"))
+        self.assertEqual(cli("list", str(self.cluster)).splitlines()[1:], [])
+        with self.assertRaisesRegex(SystemExit, "^stage_join: No PC with this id is waiting.$"):
+            cli("refuse", self.member_id, str(self.cluster))
+
     def test_record_node(self):
         """An entry over the one with that fingerprint keeps its other keys; a new one with a taken name gets a piece
         of its fingerprint; a new file names the key folder."""

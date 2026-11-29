@@ -4,10 +4,17 @@
                                                     the admin's PC: prints an invite, waits
     python tools/stage_join.py join INVITE [--address HOST] [--exe ENGINE] [NODE_JSON]
                                                     a new PC: joins with it, then waits for the admin
+    python tools/stage_join.py list CLUSTER         the members and the PCs waiting for approval, by name and id
+    python tools/stage_join.py approve ID CLUSTER   a waiting PC becomes a member
+    python tools/stage_join.py refuse ID CLUSTER    a waiting PC is dropped
+    python tools/stage_join.py remove ID CLUSTER (--config RUN_CONFIG | --not-serving)
+                                                    a member is taken out, on this PC
+    python tools/stage_join.py rename ID NAME CLUSTER
 
 NODE_JSON (default ~/strata-node/node.json) names the key folder ("tls_dir"; STRATA_STAGE_TLS wins) and the engine
 ("exe") that makes the key when there is none; without the file, the folder is stage-tls/ next to it and the engine
-this install's terminal/engine/.  --exe names the engine instead of both.
+this install's terminal/engine/.  --exe names the engine instead of both.  The other commands take the key folder of
+CLUSTER (tools/stage_tune.py's cluster.json: its "tls_dir"; STRATA_STAGE_TLS wins).
 
 `invite` makes this PC's key if it has none, and overseers/ if it has none (from then on only this PC drives its
 agent), then prints an invite and serves one join on PORT (default 7839, every IPv4 interface, at most
@@ -25,6 +32,9 @@ once the inviting PC said yes, its certificate goes into peers/ (its engine may 
 as "bind", port AGENT_PORT and a data_dir.  An existing NODE_JSON gets that address as its "bind" and "agent_bind"
 where they named another one (not an empty one or 0.0.0.0), the rest kept.  A join over loopback (a tunnel) changes
 nothing there without --address; with it, "bind" is that address when this PC can bind it, else 0.0.0.0.
+
+`remove` refuses a member that serves: one in RUN_CONFIG's "pool_members" (a run config without that list says
+nothing and is refused), or none with --not-serving, the caller's word that it serves in no running layout.
 
 The join is HTTPS, TLS 1.3, with this PC's key.  The joining PC checks this PC's certificate against the invite's
 fingerprint and trusts nothing else; this PC asks for no client certificate.  A request shows the invite's token as
@@ -54,6 +64,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pool_check  # noqa: E402
 import pool_members  # noqa: E402
 import stage_node  # noqa: E402
 
@@ -504,6 +515,61 @@ def join_command(text: str, node_json: Path, exe: Path | None = None, address: s
     print(f"stage_join: start this PC's agent with: python {Path(__file__).with_name('stage_node.py')} {node_json}")
 
 
+def list_members(cluster: Path, d: Path) -> None:
+    """This PC, each member and each waiting PC: its name, its id and what it is."""
+    m, mine = pool_members.load(cluster), pool_members.trusted(d)
+    print(f"{pool_check.MAIN}  {stage_node.own_id(d)}  this PC")
+    for i, n in enumerate(pool_members.read_nodes(cluster), 1):
+        fp = pool_members.node_fp(n)
+        print(f"{pool_check.pc_name(n, i)}  {fp[:16] or '-'}  member" + ("" if not fp or fp in mine else
+                                                                       ", not trusted here (not in peers/)"))
+    for w in m["waiting"]:
+        print(f"{w['name']}  {w['fingerprint'][:16]}  waiting for approval since "
+              f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(w['at']))}")
+
+
+def serving_ids(config: Path) -> set[str]:
+    """The ids a run config serves (its "pool_members", tools/stage_tune.py start writes them), in lower case; one plain
+    line (SystemExit) when it does not say or the list is not one of ids."""
+    run = json.loads(config.read_text(encoding="utf-8"))
+    ids = run.get("pool_members") if isinstance(run, dict) else None
+    if ids is None:
+        sys.exit(f"stage_join: {config} does not say which members serve (it has no \"pool_members\"): give the run "
+                 "config that serves now, or --not-serving when no running layout uses this PC")
+    if not isinstance(ids, list) or not all(isinstance(x, str) for x in ids):
+        sys.exit(f"stage_join: {config}: \"pool_members\" is not a list of ids")
+    return {x.lower() for x in ids}
+
+
+def members_command(a: argparse.Namespace) -> None:
+    """list, approve, refuse, remove or rename on the cluster file's pool, with its key folder (STRATA_STAGE_TLS, else
+    its "tls_dir"), after recover() finished what a crash cut off."""
+    cluster = a.cluster.resolve()
+    d = stage_node.tls_dir((json.loads(cluster.read_text(encoding="utf-8")) if cluster.exists() else {})
+                           .get("tls_dir"), "stage_join")
+    for line in pool_members.recover(cluster, d):
+        print(f"stage_join: {line}")
+    if a.cmd == "list":
+        list_members(cluster, d)
+        return
+    if a.cmd == "approve":
+        w = pool_members.waiting_entry(pool_members.load(cluster), a.id)
+        ok, said = pool_members.approve(cluster, d, a.id)
+    elif a.cmd == "refuse":
+        ok, said = pool_members.refuse(cluster, a.id)
+    elif a.cmd == "rename":
+        ok, said = pool_members.rename(cluster, a.id, a.name)
+    else:
+        ok, said = pool_members.remove(cluster, d, a.id, set() if a.not_serving else serving_ids(a.config))
+    if not ok:
+        sys.exit(f"stage_join: {said}")
+    print(f"stage_join: {said}")
+    if a.cmd == "approve":
+        print(f"stage_join: its model, downloaded on that PC: python {Path(__file__).with_name('stage_fetch.py')} "
+              f"start --agent https://{w['agent']} --tls-dir {d} REPO 'FILES'; for tools/stage_tune.py the file needs "
+              "a \"main\" block and each PC's \"ram_keep_mib\" (docs/REMOTE_STAGE.md, \"Gathering the facts\")")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -519,12 +585,28 @@ def main() -> None:
         p.add_argument("--exe", type=Path, help="the engine that makes this PC's key (default: node.json's, else "
                                                 "this install's terminal/engine/)")
         p.add_argument("node_json", nargs="?", type=Path, default=Path.home() / "strata-node" / "node.json")
+    for cmd, what in (("approve", "make a waiting PC a member"), ("refuse", "drop a waiting PC"),
+                      ("remove", "take a member out of the pool, on this PC"), ("rename", "give a PC a new name"),
+                      ("list", "show the members and the waiting PCs")):
+        p = sub.add_parser(cmd, help=what)
+        if cmd != "list":
+            p.add_argument("id", help="the PC's id: the first 16 hex characters of its certificate's fingerprint")
+        if cmd == "rename":
+            p.add_argument("name")
+        p.add_argument("cluster", type=Path)
+        if cmd == "remove":
+            serves = p.add_mutually_exclusive_group(required=True)
+            serves.add_argument("--config", type=Path, help="the run config that serves now: a member in its "
+                                                            "\"pool_members\" is not removed")
+            serves.add_argument("--not-serving", action="store_true", help="the PC serves in no running layout")
     a = ap.parse_args()
     try:
         if a.cmd == "invite":
             invite_command(a.address, a.node_json, a.cluster, a.exe)
-        else:
+        elif a.cmd == "join":
             join_command(a.invite, a.node_json, a.exe, a.address)
+        else:
+            members_command(a)
     except (OSError, ValueError) as e:
         sys.exit(f"stage_join: {e}")
 
