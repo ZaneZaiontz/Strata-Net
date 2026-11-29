@@ -481,6 +481,39 @@ class ApplyTest(Setup):
         self.assertEqual((answer, plan, self.p.doing),
                          ((409, {"error": {"type": "settings_saving", "message": pool_apply.SAVING}}), None, None))
 
+    def test_the_checks_are_asked_again_after_the_wait(self):
+        """What changed while requests were waited for refuses the apply then, before anything stops; so does a pool
+        that cannot be read again."""
+        def changes(during):
+            def drained(svc, wait_s):
+                during()
+                return svc.fifo.acquire()
+            return drained
+
+        def edited():
+            self.pools[2]["cuts"] = [31]
+            self.save_pools()
+
+        for during, line in ((lambda: self.agents.say.__setitem__(("PC 3", "/fetch"),
+                                                                  {"ok": True, "fetch": {"state": "running"}}),
+                              "PC 3 is downloading a model: try again when it ends."),
+                             (edited, pool.STALE),
+                             (lambda: setattr(self.p, "gather", mock.Mock(side_effect=OSError("pools.json"))),
+                              pool_apply.CHECKS_BROKEN)):
+            with self.subTest(line=line):
+                self.setUp()
+                before = self.files()
+                with mock.patch.object(pool_apply, "drain", changes(during)):
+                    self.assertEqual(self.applied("Pool C"), ("unchanged", line))
+                after = self.files()
+                for files in (before, after):
+                    files.pop("pools.json")
+                self.assertEqual((self.after_checks(), after, self.svc.applying, self.p.doing),
+                                 ([], before, None, None))
+                self.assertTrue(self.svc.fifo.acquire(blocking=False))
+                self.svc.fifo.release()
+                self.doCleanups()
+
     def test_a_new_worker_that_does_not_stop_is_named(self):
         self.engine.fail = 1
         self.agents.say[("PC 3", "/stop")] = {"ok": False, "error": "it still runs"}

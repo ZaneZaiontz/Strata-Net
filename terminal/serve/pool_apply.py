@@ -364,6 +364,22 @@ def main_started(svc, spawn: tuple) -> str | None:
     return WHY_MAIN
 
 
+def checked_again(p, plan: dict) -> tuple[str | None, dict | None]:
+    """refusal asked once more for the claimed pool, after the wait for requests and before anything stops, with the
+    pool as pools.json holds it now (STALE when it changed): (the line that refuses it now, None) or (None, the new
+    plan)."""
+    was = plan["pool"]
+    try:
+        g = p.gather()
+        pool = next((x for x in g["pools"] if x["name"] == was["name"]), None) if g else None
+        if pool is None or (pool["pcs"], pool["cuts"], pool["model"]) != (was["pcs"], was["cuts"], was["model"]):
+            return pools.STALE, None
+        return refusal(p, g, pool)
+    except Exception as e:
+        log(f"the checks stopped: {e!r}")
+        return CHECKS_BROKEN, None
+
+
 def unrecord(outdir: Path) -> None:
     """apply.json deleted; when it cannot be, the server's log says so (the next start then finds it)."""
     try:
@@ -373,13 +389,13 @@ def unrecord(outdir: Path) -> None:
 
 
 def run(p, plan: dict) -> tuple[str, str]:
-    """A claimed apply (claim's plan), waited for: requests drained (drain; past WAIT_S nothing is changed),
-    apply.json written, the engine unloaded, the old workers stopped (one that does not stop counts as a failed
-    start), the new ones started through stage_tune.start_workers, the last first, the engine started on the new
-    layout flags (main_started), then nodes.json, the run config (under the Settings' lock) and apply.json deleted,
-    and the pool's cuts, members and run config follow.  Any failure takes the way back (back); an exception nothing
-    else catches ends it as "down".  svc.applying is cleared and the pool freed at the end.  Returns (result, line), as
-    ended."""
+    """A claimed apply (claim's plan), waited for: requests drained (drain; past WAIT_S nothing is changed), the checks
+    asked again (checked_again: a refusal now changes nothing either), apply.json written, the engine unloaded, the old
+    workers stopped (one that does not stop counts as a failed start), the new ones started through
+    stage_tune.start_workers, the last first, the engine started on the new layout flags (main_started), then
+    nodes.json, the run config (under the Settings' lock) and apply.json deleted, and the pool's cuts, members and run
+    config follow.  Any failure takes the way back (back); an exception nothing else catches ends it as "down".
+    svc.applying is cleared and the pool freed at the end.  Returns (result, line), as ended."""
     svc, engine, name, cfg, reqs = p.svc, p.svc.engine, plan["pool"]["name"], plan["cfg"], plan["reqs"]
     outdir, old_spawn = plan["outdir"], engine.spawn
     p.apply_state, p.step_at = {**pools.NO_APPLY, "running": True, "pool": name, "step": "waiting",
@@ -389,6 +405,11 @@ def run(p, plan: dict) -> tuple[str, str]:
         if not drain(svc, WAIT_S):
             return ended(p, "unchanged", DRAINED)
         try:
+            line, fresh = checked_again(p, plan)
+            if line:
+                return ended(p, "unchanged", line)
+            plan = {**fresh, "token": plan["token"]}
+            cfg, reqs = plan["cfg"], plan["reqs"]
             try:
                 pool_check.write_results(outdir / pools.APPLY_FILE, {"v": 1, "pool": name,
                                                                      "from": {"main": p.written, "nodes": plan["old"]},
