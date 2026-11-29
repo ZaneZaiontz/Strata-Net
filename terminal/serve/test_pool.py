@@ -342,6 +342,24 @@ class AnswerTest(unittest.TestCase):
         p.apply_state = {**pool.NO_APPLY, "result": "applied", "at": int(time.time()) + 1}
         self.assertEqual((p.view()["serving"]["workers"], p.view()["serving"]["line"]), ({self.id: "unknown"}, None))
 
+    def test_a_pc_approved_after_an_older_start_is_not_judged(self):
+        """A run config from before "pool_members" serves the members it had then, one for each cut: PC 3, approved
+        since and with no worker, reads "unknown", never "gone"."""
+        p = self.pool(self.agent())
+        third = make_keys(Path(self.tmp, "pc3"), "pc3")
+        (self.main / "peers" / "pc3.pem").write_bytes((third / "cert.pem").read_bytes())
+        fp = min(sn.fingerprints((third / "cert.pem").read_text()))
+        cluster = json.loads(p.file.read_text())
+        cluster["nodes"].append({"name": "PC 3", "fingerprint": fp, "agent": "https://127.0.0.1:1", "host": "127.0.0.1",
+                                 "port": 7841})
+        p.file.write_text(json.dumps(cluster))
+        p.view()
+        wait_idle(p)
+        p.reports.update({self.id: members.report({"workers": [7841]}), fp[:16]: members.report({"workers": []})})
+        got = p.view()["serving"]
+        self.assertEqual((got["pcs"], got["workers"], got["line"]),
+                         ([self.here, self.id, fp[:16]], {self.id: "runs", fp[:16]: "unknown"}, None))
+
     def test_no_worker_is_judged_while_an_apply_runs(self):
         """A look that finds no worker while an apply runs (it stops the old ones on purpose): "unknown" and nothing
         in the log; the same look once the apply ended: "gone" and the log line."""
