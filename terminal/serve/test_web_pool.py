@@ -1653,6 +1653,18 @@ class PoolTab(unittest.TestCase):
                              "ports take connections from anyone"):
                     self.assertIn(text, " ".join(items))
 
+    def test_the_protection_lines_link_to_the_security_page(self):
+        """The Overview's protection line under each pool and the Members page's both link here, and the page switch
+        ends with Security, which the address can name."""
+        link = '<a href="#pool/security">What this means</a>'
+        self.assertIn(f"only the overseer controls these PCs {link}</p>", self.render_state(pool_state())["pool-maps"]["innerHTML"])
+        html = " ".join((WEB / "index.html").read_text(encoding="utf-8").split())
+        self.assertIn(f'<span id="pool-mem-protect"></span> {link}', html)
+        self.assertIn('data-tab="pool/members">Members</button> <button class="st-tab" role="tab" id="pool-btn-security"', html)
+        self.assertIn('data-tab="pool/security">Security</button> </nav>', html)
+        self.assertEqual(self.render_state(pool_state(), "els.place = {innerHTML: showPoolPage('security')};")["place"]["innerHTML"],
+                         "pool/security")
+
     def test_nothing_from_the_server_reaches_the_security_page(self):
         """Only the page's fixed sentences: a key it does not know, or markup in a key, is never shown and shows nothing
         as protecting the pool."""

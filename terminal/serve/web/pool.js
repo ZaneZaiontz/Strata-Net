@@ -624,7 +624,7 @@ function poolMapParts(p, pool, path) {
   const rows = pairs.map(([a, b]) => `<tr><td>${name(a)} to ${name(b)}</td><td>${linkLines(linkBetween(links, a, b)).join(" · ")}</td></tr>`);
   return [`<div class="pool-stack${ok.length > 5 ? " pool-wide" : ""}">${svg ?`<div class="pool-drawing">${svg}</div>` : ""}
       ${path === "ring" && ok.length > 2 ? `<p class="muted small wk-note">Ring preview: the engine has only the chain, so the pool still runs as a chain.</p>` : ""}
-      <p class="muted small wk-note">${protect}</p></div>`,
+      <p class="muted small wk-note">${protect} <a href="#pool/security">What this means</a></p></div>`,
           `<div class="table-wrap"><table class="st-table"><tbody>${rows.join("")}</tbody></table></div>`];
 }
 
