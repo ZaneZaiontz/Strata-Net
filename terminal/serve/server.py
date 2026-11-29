@@ -5452,7 +5452,8 @@ class Service:
                 if self.switching:
                     return 409, {"error": {"message": f"a switch to {self.switching['to']} is under way"}}
                 if self.applying:
-                    return 409, {"error": {"type": "apply_running", "message": self.applying}}
+                    from serve.pool import flag_kind
+                    return 409, {"error": {"type": flag_kind(self.applying)[1], "message": self.applying}}
                 # set before the command starts, in the same lock as the check: a parallel request (it counts itself
                 # queued under this lock) either is refused above or sees the switch and gets 503
                 self.switching = {"to": target, "at": time.time(), "pid": None}
@@ -8185,8 +8186,9 @@ def make_handler(svc: Service):
                 if path in ("/v1/chat/completions", "/v1/messages", "/v1/responses"):
                     reserved = svc.reserve_inference()
                     if reserved is None:
+                        from serve.pool import flag_kind
                         applying = svc.applying
-                        error = {"type": "server_error", "code": "pool_applying" if applying else "server_draining",
+                        error = {"type": "server_error", "code": flag_kind(applying)[0] if applying else "server_draining",
                                  "message": applying or "this instance is draining; retry against the next instance"}
                         body = responses_error_body(error["message"], "server_error", code=error["code"]) \
                             if path == "/v1/responses" else {"error": error}
@@ -8487,7 +8489,8 @@ def make_handler(svc: Service):
                 req = json.loads(body or b"{}")
                 with svc.config_lock:
                     if svc.applying:
-                        self._json(409, {"error": {"type": "apply_running", "message": svc.applying}})
+                        from serve.pool import flag_kind
+                        self._json(409, {"error": {"type": flag_kind(svc.applying)[1], "message": svc.applying}})
                         return
                     cfg = runconfig.load(svc.config_path)
                     new, changed = runconfig.apply(cfg, req.get("set") if isinstance(req, dict) else None)

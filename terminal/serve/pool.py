@@ -89,14 +89,22 @@ STALE = "The pool changed since this page read it. Reload the page and try again
 NOT_SAVED = "The layout could not be saved."
 APPLY_RUNNING = "A layout is being applied. Try again when it ends."
 MEMBERS_RUNNING = "The members are being changed. Try again in a moment."
+BENCH_RUNNING = "A benchmark is running. Try again when it ends."
+BENCH_WORDS = "The pool is running a benchmark. Try again in a few minutes."
 BUSY = {"check": ("check_running", RUNNING), "apply": ("apply_running", APPLY_RUNNING),
-        "members": ("members_running", MEMBERS_RUNNING)}
+        "members": ("members_running", MEMBERS_RUNNING), "bench": ("bench_running", BENCH_RUNNING)}
 NO_APPLY = {"running": False, "pool": None, "step": None, "pc": None, "done": 0, "steps": 0, "result": None,
             "line": None, "at": None}
 APPLY_FILE = "apply.json"
 CUT_OFF = ("An apply was cut off when the server stopped: the old layout's files are whole, but its workers may be "
            "down. Start the agent of every worker that does not answer, then start the old workers with stage_tune.py "
            "apply (the server's log gives the whole command).")
+
+
+def flag_kind(words: str) -> tuple[str, str]:
+    """The code of the 503 and the type of the 409 for the words the server's `applying` holds: a benchmark's
+    (BENCH_WORDS, serve/pool_bench.py) or an apply's."""
+    return ("pool_benchmarking", "bench_running") if words == BENCH_WORDS else ("pool_applying", "apply_running")
 
 
 def restart_command(cluster_file: Path, folder: Path) -> str:
@@ -775,8 +783,8 @@ class Pool:
 
     def occupy(self, what: str) -> dict | None:
         """What the pool is busy with, kept here alone (a link test "check", an apply "apply", a members action
-        "members"): set to `what` when it is busy with nothing, and its token returned, held until free(token); None
-        while it is busy."""
+        "members", a benchmark "bench"): set to `what` when it is busy with nothing, and its token returned, held until
+        free(token); None while it is busy."""
         with self.lock:
             if self.doing is not None:
                 return None
