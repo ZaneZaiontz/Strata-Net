@@ -1523,6 +1523,20 @@ class TrustListsTest(unittest.TestCase):
             self.assertEqual(self.call(self.stranger, "/ping"), 200, repr(end))
             self.assertEqual(self.post(self.boss, "/trust", {"drop": [fp]})[0], 200, repr(end))
 
+    def test_a_bad_link_test_file_keeps_the_overseer(self):
+        self.oversee(self.boss)
+        self.link(self.stranger)
+        self.serve()
+        self.assertEqual(self.call(self.stranger, "/ping"), 200)
+        (self.node / sn.LINK_DIR / "junk.pem").write_text("not a certificate\n")
+        self.assertEqual(self.call(self.boss, "/info"), 200)
+        self.assertEqual(self.call(self.neighbour, "/ping"), 200)
+        with self.assertRaises((ssl.SSLError, urllib.error.URLError, ConnectionError)):
+            self.call(self.stranger, "/ping")
+        self.assertIn("link-test/ does not load, left out", self.err.getvalue())
+        (self.node / sn.LINK_DIR / "junk.pem").unlink()
+        self.assertEqual(self.call(self.stranger, "/ping"), 200)
+
     def test_trust_needs_an_overseers_folder(self):
         self.serve()
         pem = (self.stranger / "cert.pem").read_text()

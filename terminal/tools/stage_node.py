@@ -308,10 +308,16 @@ def agent_contexts(d: Path) -> tuple[ssl.SSLContext, ssl.SSLContext]:
     """The agent's server and client contexts: tls_context's, and also the certificates in LINK_DIR/.  On the server
     side those that are only there are `link_only` (the link tests and nothing more, also without overseers/); the
     client side (/send) takes them as agents, so two PCs test their link with no certificate of the other in peers/.
-    No engine and no other tool reads LINK_DIR/."""
-    server = tls_context(d, True, ("peers", "overseers", LINK_DIR))
+    No engine and no other tool reads LINK_DIR/.  While LINK_DIR/ does not load it is left out (and said so on
+    stderr), so a bad file there never costs this PC its peers or its overseer."""
+    try:
+        server = tls_context(d, True, ("peers", "overseers", LINK_DIR))
+        client = tls_context(d, False, ("peers", LINK_DIR))
+    except (OSError, ssl.SSLError, ValueError) as e:
+        server, client = tls_context(d, True), tls_context(d, False)
+        sys.stderr.write(f"stage_node: {LINK_DIR}/ does not load, left out until it does: {e}\n")
     server.link_only = server.pinned - fingerprints(accepted_certs(d, ("peers", "overseers")))
-    return server, tls_context(d, False, ("peers", LINK_DIR))
+    return server, client
 
 
 def trust_ids(d: Path) -> dict | None:
