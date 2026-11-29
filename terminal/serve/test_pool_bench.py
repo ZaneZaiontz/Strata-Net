@@ -716,6 +716,12 @@ class ShareTest(Route):
         got = pool_bench.result_file(bench_row(diff=diff), FACTS_OF, [], "")
         self.assertEqual((got["difference_pct"], got["left_out"]), (diff, []))
 
+    def test_a_long_shard_name_is_the_models_name(self):
+        name = "Lumen7.2-Swift-Lite-QX-IQ3_M-v12-pool-split"
+        row = bench_row(model={"name": f"models/{name}-00001-of-00004.gguf", "layers": 48, "bytes": 1})
+        got = pool_bench.result_file(row, FACTS_OF, [], "")
+        self.assertEqual((len(name), got["model"]["name"], got["left_out"]), (43, name, []))
+
     def test_nothing_personal_comes_out(self):
         import strata_bench
         key = "sk-secret-12345678"

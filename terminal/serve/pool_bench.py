@@ -60,6 +60,7 @@ CANCELLED = "The benchmark was cancelled at request {n} of {total}."
 THREE = "Measured on the whole chain only: no estimate can rest on it yet."
 BENCH = 1
 SAFE = re.compile(r"[A-Za-z0-9 ()._+-]{1,40}")
+MODEL_NAME = re.compile(r"[A-Za-z0-9 ()._+-]{1,96}")
 RELEASE = re.compile(r"[0-9A-Za-z.+-]{1,32}")
 IPV4 = re.compile(r"\d{1,3}(\.\d{1,3}){3}")
 DRIVES = ("nvme", "sata", "hdd", "usb")
@@ -681,19 +682,19 @@ def gpu(name) -> str:
 
 def result_file(row: dict, facts: dict, extra: list[str], key) -> dict:
     """The result file of one benchmark row, every field from a fixed list: the UTC date, the release, the model's
-    name (its file name's last part without .gguf), layers and bytes, each PC by its place in the chain with its layers,
-    GPUs, RAM (to the GiB) and drive as check.json saved them (`facts`; no CPU, no name, no id), each neighbour link
-    (kind, ping, rates to two figures), the estimate taken before the run, the five measured figures and the
-    differences.  A name that is not plain text is left out (the model's) or reads "unknown" (a GPU's).  Then every
-    string is proved: strata_bench.redactor, given `extra` (secrets) and the API key `key`, must change nothing, and
-    no string but the release may hold a dotted IPv4 form, none "/", "\\", "@" or ":".  A field the proof refuses, or
-    a name left out, is null and named in "left_out"."""
+    name (its file name's last part without .gguf and a shard's "-00001-of-00004"), layers and bytes, each PC by its
+    place in the chain with its layers, GPUs, RAM (to the GiB) and drive as check.json saved them (`facts`; no CPU, no
+    name, no id), each neighbour link (kind, ping, rates to two figures), the estimate taken before the run, the five
+    measured figures and the differences.  A name that is not plain text is left out (the model's) or reads "unknown"
+    (a GPU's).  Then every string is proved: strata_bench.redactor, given `extra` (secrets) and the API key `key`, must
+    change nothing, and no string but the release may hold a dotted IPv4 form, none "/", "\\", "@" or ":".  A field the
+    proof refuses, or a name left out, is null and named in "left_out"."""
     import strata_bench
     left, model = [], row.get("model") if isinstance(row.get("model"), dict) else {}
     pcs, cuts = row["layout"]["pcs"], row["layout"]["cuts"]
     layers = model.get("layers") if type(model.get("layers")) is int else None
     name = re.split(r"[\\/]", str(model.get("name") or ""))[-1]
-    name = name[:-5] if name.lower().endswith(".gguf") else name
+    name = re.sub(r"(-\d{5}-of-\d{5})?(\.gguf)?$", "", name, flags=re.IGNORECASE)
     ends = [*cuts, layers]
 
     def number(x, low: float = 0.0):
@@ -725,7 +726,7 @@ def result_file(row: dict, facts: dict, extra: list[str], key) -> dict:
     out = {"strata_net_result": 1, "bench": BENCH,
            "date": datetime.datetime.fromtimestamp(row["at"], datetime.timezone.utc).date().isoformat(),
            "engine": row.get("engine") if RELEASE.fullmatch(str(row.get("engine") or "")) else None,
-           "model": {"name": name if SAFE.fullmatch(name) else None, "layers": layers,
+           "model": {"name": name if MODEL_NAME.fullmatch(name) else None, "layers": layers,
                      "bytes": model.get("bytes") if type(model.get("bytes")) is int else None},
            "layout": layout, "links": links,
            "estimated": {f: [round(x, 2) for x in est[f]] if isinstance(est.get(f), list) and len(est[f]) == 2
