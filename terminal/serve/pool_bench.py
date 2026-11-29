@@ -81,6 +81,8 @@ IDLE = "No benchmark is running."
 DONE_ONE = "The benchmark of {pool} ran."
 BROKEN = "The benchmark stopped on an error: the server's log says why."
 BROKEN_BACK = "The comparison stopped on an error: the server's log says why. {pool} serves again."
+BROKEN_NOT_BACK = ("The comparison stopped on an error and {pool} could not be put back: the server's log says why. "
+                   "{now} serves now.")
 DONE_COMPARE = "The comparison ran: {pool} serves again."
 CANCELLED_COMPARE = "The comparison was cancelled: {pool} serves again."
 NOT_BACK = "{pool} could not be put back after the comparison: {line} {now} serves now."
@@ -472,8 +474,9 @@ def compare(p, run: Run, layouts: list[dict]) -> None:
     stops it at once with Apply's line; a server that shuts down cuts it off (BENCH_FILE kept).  A cancel stops it
     after the step that runs, then the layout that served is applied again (restored).  When that last apply does not
     end "applied", the result says what serves now.  An error nothing else catches while another layout serves puts
-    the one that served back the same way and ends "failed" (BROKEN_BACK), or as restored says.  BENCH_FILE is removed
-    at the end once the layout that served serves again (or no other layout was applied), and kept otherwise."""
+    the one that served back the same way and ends "failed" (BROKEN_BACK), or as restored says, or "not restored"
+    (BROKEN_NOT_BACK) when that restore raises.  BENCH_FILE is removed at the end once the layout that served serves
+    again (or no other layout was applied), and kept otherwise."""
     kept, serves, last = layouts[-1], layouts[-1]["name"], len(layouts) - 1
     try:
         found = estimates(p, p.gather(), layouts)
@@ -518,7 +521,7 @@ def compare(p, run: Run, layouts: list[dict]) -> None:
                     ended(p, "failed", BROKEN_BACK.format(pool=kept["name"]))
             except Exception as e:
                 log(f"the restore stopped: {e!r}")
-                ended(p, "failed", BROKEN)
+                ended(p, "not restored", BROKEN_NOT_BACK.format(pool=kept["name"], now=serves))
     finally:
         if p.bench_state["result"] != "cut off" and serves == kept["name"]:
             try:

@@ -1665,7 +1665,8 @@ is Pool B). The page shows it as an error that stays.
 
 An error the comparison does not expect, while another layout serves, puts the layout that served back the same way:
 the result is `failed` ("The comparison stopped on an error: the server's log says why. Pool A serves again."), or
-`not restored` or `down` as above.
+`not restored` or `down` as above. When putting it back itself stops on an error, the result is `not restored`: "The
+comparison stopped on an error and Pool A could not be put back: the server's log says why. Pool B serves now."
 
 **Cancel.** `POST /pool/bench/cancel` (the same guard, any body): the request that runs is cancelled at once; an apply
 that runs is never cut, the comparison stops after it. Then, when another layout serves, the layout that served is

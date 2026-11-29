@@ -528,7 +528,8 @@ class CompareTest(Route):
                 mock.patch.object(pool_bench, "restored", side_effect=RuntimeError("another error")):
             got = self.compared([OTHER, SERVING])
         self.assertEqual((got["result"], got["line"], (self.tmp / "bench.json").exists()),
-                         ("failed", pool_bench.BROKEN, True))
+                         ("not restored", "The comparison stopped on an error and Pool A could not be put back: the "
+                                          "server's log says why. Other serves now.", True))
         self.assertEqual((self.svc.applying, self.p.doing), (None, None))
 
     def test_a_shutdown_at_a_turn_cuts_it_off(self):
