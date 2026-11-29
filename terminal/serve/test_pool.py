@@ -308,9 +308,55 @@ class AnswerTest(unittest.TestCase):
         node = got["pcs"][1]
         self.assertEqual((node["online"], node["gpus"], node["ram_mib"], node["why"]),
                          (False, SAVED["gpus"], 31000, None))
+        self.assertEqual((got["serving"]["workers"], got["serving"]["line"]),
+                         ({self.id: "silent"}, pool.NO_ANSWER.format(pcs="Server 2")))
         text = json.dumps(got)
         for word in ("127.0.0.1", self.tmp, "refused", "Errno", "https"):
             self.assertNotIn(word, text)
+
+    def test_serving_says_what_each_agent_says_of_its_worker(self):
+        """An agent that answers and runs no worker on the entry's port: "gone", with the line and the command in the
+        log; one that runs it: "runs"; one that did not answer: "silent" with a warning; an agent of an older build
+        that does not list its workers: "unknown", never "gone"; so are a look older than LOOK_KEPT_S and one from
+        before the last apply ended."""
+        p = self.pool(self.agent())
+        p.run_config = Path(self.tmp, "main.json")
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            p.view()
+            wait_idle(p)
+            got = p.view()["serving"]
+        self.assertEqual((got["workers"], got["line"]),
+                         ({self.id: "gone"}, pool.NO_WORKER.format(pcs="Server 2", how=pool_apply.RESTART)))
+        self.assertIn(f"no worker runs on Server 2: start the agent of every worker that does not answer, then run: "
+                      f"{pool.restart_command(p.file, Path(self.tmp))}", log.getvalue())
+        for report, state, line in ((members.report({"workers": [7841]}), "runs", None),
+                                    (members.report({"ok": True}), "unknown", None),
+                                    (None, "silent", pool.NO_ANSWER.format(pcs="Server 2"))):
+            p.reports[self.id] = report
+            got = p.view()["serving"]
+            self.assertEqual((got["workers"], got["line"]), ({self.id: state}, line), state)
+        p.reports[self.id] = members.report({"workers": []})
+        p.read_at -= pool.LOOK_KEPT_S
+        self.assertEqual((p.view()["serving"]["workers"], p.view()["serving"]["line"]), ({self.id: "unknown"}, None))
+        p.read_at = time.time()
+        p.apply_state = {**pool.NO_APPLY, "result": "applied", "at": int(time.time()) + 1}
+        self.assertEqual((p.view()["serving"]["workers"], p.view()["serving"]["line"]), ({self.id: "unknown"}, None))
+
+    def test_no_worker_is_judged_while_an_apply_runs(self):
+        """A look that finds no worker while an apply runs (it stops the old ones on purpose): "unknown" and nothing
+        in the log; the same look once the apply ended: "gone" and the log line."""
+        p = self.pool(self.agent())
+        p.run_config = Path(self.tmp, "main.json")
+        p.apply_state = {**pool.NO_APPLY, "running": True}
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            p.view()
+            wait_idle(p)
+            got = p.view()["serving"]
+            self.assertEqual((got["workers"], got["line"]), ({self.id: "unknown"}, None))
+            self.assertNotIn("no worker runs", log.getvalue())
+            p.apply_state = {**pool.NO_APPLY, "result": "applied", "at": int(p.read_at)}
+            self.assertEqual(p.view()["serving"]["workers"], {self.id: "gone"})
+        self.assertIn("no worker runs on Server 2", log.getvalue())
 
     def test_the_first_answer_waits_a_bounded_time(self):
         quiet = socket.socket()
@@ -575,7 +621,9 @@ class AnswerTest(unittest.TestCase):
         [named] = got["pools"]
         self.assertEqual((named["name"], named["applied"], named["estimate"]["ok"]), ("Pool Y", True, True))
         self.assertEqual(got["serving"], {"model": "m", "pcs": [self.here, self.id], "cuts": [30], "path": "chain",
-                                          "estimate": named["estimate"], "measured": None})
+                                          "estimate": named["estimate"], "measured": None,
+                                          "workers": {self.id: "gone"},
+                                          "line": pool.NO_WORKER.format(pcs="Server 2", how=pool_apply.RESTART)})
         self.assertEqual(len(calls), len(pool_estimate.RUNS))
 
     def test_nothing_measured_reads_needs_test(self):

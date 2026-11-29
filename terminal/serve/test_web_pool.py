@@ -583,6 +583,30 @@ class PoolTab(unittest.TestCase):
             await loadPoolState(); body = {json.dumps(json.dumps(after))}; poolAskedAt = 0; await loadPoolState();""")
         self.assertIn("Not serving now: see the line above", els["pool-maps"]["innerHTML"])
 
+    def test_the_overview_says_what_the_agents_say_of_the_workers(self):
+        """A worker known gone: the card no longer reads "Serving now" (a saved pool is marked "Not serving now") and
+        shows the server's line, escaped; an agent that does not answer: "Serving now" stays, with the server's
+        warning; an agent of an older build: "Serving now" and no line.  While an apply's line says nothing serves, the
+        worker line is left out."""
+        gone = "No worker runs on Server <2>, so requests are not answered until the pool is started again: start it."
+        silent = "No answer from Server <2>: the pool may not be serving."
+        seen = []
+        for state, line, apply in (("gone", gone, NO_APPLY), ("silent", silent, NO_APPLY), ("unknown", None, NO_APPLY),
+                                   ("gone", gone, {**NO_APPLY, "result": "down", "line": "Nothing serves now."})):
+            mirror, saved = apply_state(), pool_state()
+            for p in (mirror, saved):
+                p["serving"] = {**apply_state()["serving"], "workers": {S2: state}, "line": line}
+                p["apply"] = apply
+            cards = [self.render_state(p)["pool-maps"]["innerHTML"].split('<div class="st-card wk-card" data-pool=')[1]
+                     for p in (mirror, saved)]
+            seen.append([re.search(r'card-title">([^<]+)<', cards[0]).group(1), *[re.findall(r'pool-ex">([^<]+)<', c) for c in cards],
+                         [re.findall(r'<p class="pool-est-note">([^<]*)</p>', c) for c in cards]])
+        self.assertEqual(seen, [
+            ["Not serving now", [], ["Not serving now"], [[esc(gone)], [esc(gone)]]],
+            ["Serving now", [], [], [[esc(silent)], [esc(silent)]]],
+            ["Serving now", [], [], [[], []]],
+            ["Not serving now", [], ["Not serving now: see the line above"], [[], []]]])
+
     def test_a_draft_that_can_never_be_applied_says_so_on_its_card(self):
         """A ring and a draft headed by another PC than this one say why in the Layout page's words; a draft that can
         be applied and the pool that serves say nothing of it."""

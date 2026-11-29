@@ -53,6 +53,7 @@ from serve import members, oomd_pacer, stages
 from strata_control import speed_switches
 
 FIRST_WAIT_S = 2.0
+LOOK_KEPT_S = 3 * stages.AGENT_EVERY_S
 NO_CHECK = {"running": False, "round": 0, "rounds": 0, "error": None, "failed": 0, "pairs": 0}
 BAD_CHECK = 'send {}, {"pcs": [IDS]} or {"pair": [A, B]}, every id an approved PC of the pool'
 RUNNING = "A check is already running."
@@ -100,6 +101,8 @@ APPLY_FILE = "apply.json"
 CUT_OFF = ("An apply was cut off when the server stopped: the old layout's files are whole, but its workers may be "
            "down. Start the agent of every worker that does not answer, then start the old workers with stage_tune.py "
            "apply (the server's log gives the whole command).")
+NO_WORKER = "No worker runs on {pcs}, so requests are not answered until the pool is started again: {how}."
+NO_ANSWER = "No answer from {pcs}: the pool may not be serving."
 
 
 def flag_kind(words: str) -> tuple[str, str]:
@@ -651,7 +654,7 @@ class Pool:
         self.live: dict[str, dict | None] = {}
         self.kinds: dict[str, dict | None] = {}
         self.estimates: dict[str, tuple[str, dict]] = {}
-        self.busy, self.asked_at, self.waited, self.bytes = False, 0.0, False, 0
+        self.busy, self.asked_at, self.waited, self.bytes, self.read_at = False, 0.0, False, 0, 0.0
         self.check = dict(NO_CHECK)
         self.doing: dict | None = None
         self.invite: dict | None = None
@@ -758,9 +761,43 @@ class Pool:
         return {"estimate": self.estimates.get(key, (None, None))[1] if ours else None,
                 "measured": self.seen.get(key) if ours else None}
 
+    def workers(self, g: dict) -> dict:
+        """GET /pool's serving "workers" and "line".  "workers": for each PC of the serving layout but this one, what
+        its agent's /info said at the last look about the worker on its cluster entry's port: "runs", "gone" (it
+        answered and runs none there), "silent" (it did not answer) or "unknown" (an agent too old to list its
+        workers, a PC not in the cluster file, no look since the last apply ended, an apply running, which stops
+        workers on purpose, or a look older than LOOK_KEPT_S, three looks' time).  "line": NO_WORKER with what to do
+        (the "nothing serves" line's, pool_apply.RESTART) for the PCs whose worker is gone, then NO_ANSWER for the
+        silent ones, else None; a gone worker also puts the command that starts the workers in the server's log.
+        Nothing is refused or cut on this."""
+        from serve import pool_apply
+        specs, names = {p[0]: p[2] for p in g["pcs"]}, {p[0]: p[1] for p in g["pcs"]}
+        s = self.apply_state
+        fresh = not s["running"] and self.read_at >= (s["at"] or 0) and time.time() - self.read_at < LOOK_KEPT_S
+        out = {}
+        for pid in g["serving"]["pcs"][1:]:
+            spec, report = specs.get(pid), self.reports.get(pid, {})
+            ports = (report or {}).get("workers")
+            if not fresh or spec is None:
+                out[pid] = "unknown"
+            elif report is None:
+                out[pid] = "silent"
+            elif ports is None:
+                out[pid] = "unknown"
+            else:
+                out[pid] = "runs" if str(spec.get("port", 7841)) in map(str, ports) else "gone"
+        gone, silent = ([names[pid] for pid, state in out.items() if state == kind] for kind in ("gone", "silent"))
+        if gone and self.run_config:
+            self.say(f"no worker runs on {', '.join(gone)}: start the agent of every worker that does not answer, then "
+                     f"run: {restart_command(self.file, self.run_config.parent)}")
+        lines = [NO_WORKER.format(pcs=", ".join(gone), how=pool_apply.RESTART) if gone else "",
+                 NO_ANSWER.format(pcs=", ".join(silent)) if silent else ""]
+        return {"workers": out, "line": " ".join(x for x in lines if x) or None}
+
     def view(self) -> dict | None:
         """The answer of GET /pool, None when there is no pool data.  "serving" is the layout that serves now, in a
-        pool's shape without a name, also when no saved pool equals it."""
+        pool's shape without a name, also when no saved pool equals it, with what the members' agents say of its
+        workers (workers)."""
         from serve import pool_apply, pool_bench
         g = self.gather()
         if g is None:
@@ -778,7 +815,7 @@ class Pool:
                 "models": [{"name": self.svc.model, "layers": self.facts.get("layers"),
                             "bytes": self.bytes or None}],
                 "pools": [{**p, "applied": self.applied(p, g), **self.found(p, g)} for p in g["pools"]],
-                "serving": {**serving, **self.found(serving, g)},
+                "serving": {**serving, **self.found(serving, g), **self.workers(g)},
                 "standby": g["standby"],
                 "apply": pool_apply.shown(self),
                 "bench": pool_bench.shown(self),
@@ -854,8 +891,9 @@ class Pool:
             model = self.model_file()
             self.bytes = sum(size(p) for p in oomd_pacer._gguf_split_siblings(model)) if model else 0
             members.recover_once(self, g)
-            before = members.removed_fps(self)
+            before, started = members.removed_fps(self), time.time()
             self.read_all(g)
+            self.read_at = started
             try:
                 members.after_reads(self, g, before)
             except Exception as e:
@@ -891,13 +929,13 @@ class Pool:
             else:
                 if spec.get("host"):
                     self.kinds[pid] = stage_node.link_kind(str(spec["host"]))
-                self.reports[pid] = None
                 info = members.call(g["keys"], spec, "/info")
-                if info.get("ok", True):
-                    self.reports[pid] = members.report(info)
+                self.reports[pid] = members.report(info) if info.get("ok", True) else None
             self.live[pid] = pool_check.pc_entry(info, now)["info"] if info.get("ok", True) else None
         except Exception:
             self.live[pid] = None
+            if spec is not None:
+                self.reports[pid] = None
 
     def current(self, g: dict) -> dict:
         """What pool_check.stale compares with now: each PC's facts read now, and the kind of this PC's links."""

@@ -696,7 +696,7 @@ function pathPickHtml(path) {
  * nothing serves), then the saved pools.
  */
 function overviewPools(p) {
-  const name = servesNothing(p) ? POOL_NOT_SERVING : POOL_SERVING;
+  const name = servesNothing(p) || workerGone(p) ? POOL_NOT_SERVING : POOL_SERVING;
   const shown = p.serving && !(p.pools || []).some((x) => x.applied) ? [{...p.serving, name, applied: true}] : [];
   return [...shown, ...(p.pools || [])];
 }
@@ -710,10 +710,16 @@ function servesNothing(p) {
   return a.running ? Boolean(a.step) && a.step !== "waiting" : a.result === "down";
 }
 
+/** Returns whether GET pool's serving knows a worker of what serves to be gone (its agent answers and runs none on its port) while no apply says so already. */
+function workerGone(p) {
+  return !servesNothing(p) && Object.values((p.serving || {}).workers || {}).includes("gone");
+}
+
 /**
  * Returns the Overview's card of one pool: its name (marked when it is a draft, or when it is the applied saved pool
- * while nothing serves) and model, the chain / ring switch for three or more PCs, why a draft can never be applied in
- * the Layout page's words, and its map.
+ * while nothing serves or a worker of it is gone) and model, the chain / ring switch for three or more PCs, the
+ * server's line about the workers of what serves (unless an apply's line says it already), why a draft can never be
+ * applied in the Layout page's words, and its map.
  */
 function poolCardHtml(p, pool, i) {
   const model = (p.models || []).find((m) => m.name === pool.model);
@@ -721,9 +727,12 @@ function poolCardHtml(p, pool, i) {
   const about = modelText(pool.model, model);
   const pick = poolLinks(pool, p.pcs, path).ok.length > 2 ? pathPickHtml(path) : "";
   const never = pool.applied ? [] : neverLines(p, pool);
-  const mark = !pool.applied ? "Draft, not applied" : servesNothing(p) && (p.pools || []).includes(pool) ? POOL_OFF : "";
+  const saved = (p.pools || []).includes(pool);
+  const mark = !pool.applied ? "Draft, not applied" : servesNothing(p) && saved ? POOL_OFF : workerGone(p) && saved ? POOL_NOT_SERVING : "";
+  const line = pool.applied && !servesNothing(p) && p.serving && p.serving.line;
   return `<div class="st-card wk-card" data-pool="${i}">
     <div class="req-head"><div><span class="card-title">${esc(pool.name)}</span>${mark ? ` <span class="pool-ex">${mark}</span>` : ""} <span class="muted small">${about}</span></div>${pick}</div>
+    ${line ? `<p class="pool-est-note">${esc(line)}</p>` : ""}
     ${never.map((x) => `<p class="muted small wk-note">${x}</p>`).join("")}
     <div class="pool-cols2" data-draw>${poolDrawHtml(p, pool, path)}</div></div>`;
 }

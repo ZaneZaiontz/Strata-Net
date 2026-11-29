@@ -1257,7 +1257,16 @@ A saved pool is `"applied"` when it is the layout that serves: the same model, t
 the same cuts, as a chain (a PC that is not approved is left out of both sides). Any other saved pool is a draft, which
 changes nothing that serves. The answer's `"serving"` is always the layout that serves now, in a pool's shape without a
 name, also when no saved pool equals it:
-`{"model": "MODEL", "pcs": [ID, ID], "cuts": [30], "path": "chain", "estimate": {...}, "measured": {...}}`.
+`{"model": "MODEL", "pcs": [ID, ID], "cuts": [30], "path": "chain", "estimate": {...}, "measured": {...},
+"workers": {ID: "runs"}, "line": null}`. `"workers"` says, for each PC of it but this one, what that PC's agent said
+at its last `/info` about the worker on the cluster entry's port: `runs`, `gone` (the agent answers and runs none
+there), `silent` (the agent does not answer) or `unknown` (an agent too old to list its workers, a PC not in the
+cluster file, no look since the last apply ended, an apply running (a comparison's too), or a look older than three
+looks' time, 45 s). `"line"` says it in words: for a gone worker "No worker runs on Server 2, so requests are not
+answered until the pool is started again: ..." with the steps of the "nothing serves" line (and the server's log gets
+the command), for a silent agent "No answer from Server 2: the pool may not be serving."; otherwise it is null. The
+Overview then reads "Not serving now" for a gone worker and keeps "Serving now" with the warning for a silent agent.
+The server only says it: it refuses no request on it.
 
 Each PC's facts come from its agent's `/info` (this PC's are read here), asked at most every 15 s and only while the
 page asks, on threads of their own, so a slow agent never holds the answer. The first request after the server starts

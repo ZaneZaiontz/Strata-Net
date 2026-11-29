@@ -47,9 +47,9 @@ DRAINED = "Nothing was changed: a request still ran after 5 minutes. Try again w
 NOT_RECORDED = "Nothing was changed: apply.json could not be written beside the run config."
 OLD_SERVES = " The old layout serves again."
 BACK = "{pool} could not start: {why}." + OLD_SERVES
-DOWN = ("{pool} could not start, and the old layout did not come back either: {why}. Nothing serves now: start the "
-        "agent of every worker that does not answer, then start the old workers with stage_tune.py apply (the "
-        "server's log gives the whole command), then send a request.")
+RESTART = ("start the agent of every worker that does not answer, then start the old workers with stage_tune.py apply "
+           "(the server's log gives the whole command), then send a request")
+DOWN = "{pool} could not start, and the old layout did not come back either: {why}. Nothing serves now: " + RESTART + "."
 STUCK = ("{pool} could not start, and the old layout did not come back either: {why}. Nothing serves now, and the "
          "engine cannot start again until this server is restarted: start the agent of every worker that does not "
          "answer, then start the old workers with stage_tune.py apply (the server's log gives the whole command), "
