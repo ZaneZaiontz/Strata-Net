@@ -1448,35 +1448,40 @@ def write_gguf(path: Path, names: tuple, meta: dict | None = None) -> None:
     path.write_bytes(bytes(b) + bytes(-len(b) % 32) + os.urandom(32 * len(names)))
 
 
-class CoversTest(unittest.TestCase):
-    """stage_ship.covers against a real Store as the node's agent: this PC's model of four layers in one shard, a
-    pack of two files and a profile; the node runs layers 2-3 of it."""
+SHIPPED = {"dir": "m", "native": "m-00001-of-00001.gguf", "pack": "pk", "profile": "prof.bin"}
 
-    MODEL = {"dir": "m", "native": "m-00001-of-00001.gguf", "pack": "pk", "profile": "prof.bin"}
+
+def shipped_model(root: Path, lo: int, hi: int) -> sn.Store:
+    """This PC's model under root/here (four layers in one shard, a pack of two files, a profile) and the Store of a
+    node's data_dir, root/node, holding what stage_ship sends it for layers [lo, hi), named as SHIPPED."""
+    here = root / "here"
+    (here / "m").mkdir(parents=True)
+    (here / "pk").mkdir()
+    write_gguf(here / "m" / SHIPPED["native"], ("token_embd.weight", "blk.0.a", "blk.1.a", "blk.2.a", "blk.3.a"))
+    (here / "pk" / "index.txt").write_text("x" * 50)
+    (here / "pk" / "dense.bin").write_bytes(os.urandom(300))
+    (here / "prof.bin").write_bytes(os.urandom(70))
+    store = sn.Store({"data_dir": str(root / "node"), "drop_cache": False})
+    for it in ss.plan(here / "m", here / "pk", here / "prof.bin", None, lo, hi):
+        data = it.local.read_bytes()
+        for off, n in it.ranges:
+            store.put(it.rel, off, it.total, io.BytesIO(data[off:off + n]), n, None, it.fp)
+    return store
+
+
+class CoversTest(unittest.TestCase):
+    """stage_ship.covers against a real Store as the node's agent (shipped_model): the node runs layers 2-3."""
+
+    MODEL = SHIPPED
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.here, node = Path(self.tmp.name, "here"), Path(self.tmp.name, "node")
-        (self.here / "m").mkdir(parents=True)
-        (self.here / "pk").mkdir()
+        self.here, self.node = Path(self.tmp.name, "here"), Path(self.tmp.name, "node")
+        self.store = shipped_model(Path(self.tmp.name), 2, 4)
         self.native = self.here / "m" / self.MODEL["native"]
-        write_gguf(self.native, ("token_embd.weight", "blk.0.a", "blk.1.a", "blk.2.a", "blk.3.a"))
-        (self.here / "pk" / "index.txt").write_text("x" * 50)
-        (self.here / "pk" / "dense.bin").write_bytes(os.urandom(300))
-        (self.here / "prof.bin").write_bytes(os.urandom(70))
-        self.store = sn.Store({"data_dir": str(node), "drop_cache": False})
-        self.node = node
-        self.ship(2, 4)
 
     def tearDown(self):
         self.tmp.cleanup()
-
-    def ship(self, lo, hi):
-        """What stage_ship sends for layers [lo, hi), through Store.put."""
-        for it in ss.plan(self.here / "m", self.here / "pk", self.here / "prof.bin", None, lo, hi):
-            data = it.local.read_bytes()
-            for off, n in it.ranges:
-                self.store.put(it.rel, off, it.total, io.BytesIO(data[off:off + n]), n, None, it.fp)
 
     def covers(self, model=None, ask=None, lo=2, hi=4):
         return ss.covers(ask or self.store.ranges, self.native, self.here / "pk", self.here / "prof.bin",
@@ -1983,39 +1988,99 @@ class LinkKindTest(unittest.TestCase):
 class StartTest(unittest.TestCase):
     """stage_tune start: a split given by hand, with the agents faked."""
 
+    def shipped(self, t: str, **base) -> tuple[Path, sn.Store]:
+        """A run config of shipped_model's files (and `base`) and the Store that answers the agents' /ranges."""
+        store = shipped_model(Path(t), 2, 4)
+        here = Path(t, "here")
+        run = Path(t, "run.json")
+        run.write_text(json.dumps({"exe": "/e/strata", **base, "args": [
+            "--native", str(here / "m" / SHIPPED["native"]), "--pack", str(here / "pk"),
+            "--expert-profile", str(here / "prof.bin"), *base.get("args", [])]}))
+        return run, store
+
+    @staticmethod
+    def ranges(store: sn.Store, path: str) -> dict:
+        """A faked agent's /ranges answer from `store`."""
+        return store.ranges(urllib.parse.unquote(path.split("path=", 1)[1]))
+
     def test_starts_the_worker_and_writes_the_main_config(self):
+        """Its lines are the ones it printed before the coverage check, and a leftover apply.json is removed."""
         with tempfile.TemporaryDirectory() as t:
-            base = Path(t, "run.json")
-            base.write_text(json.dumps({"exe": "/e/strata", "args": ["--native", "m.gguf", "--max-context", "65536",
-                                                                     "--kv", "int8", "--spec", "4", "--vision"]}))
-            model = {"dir": "owner--name", "native": "m-00001-of-00002.gguf", "pack": "p", "profile": "e.bin"}
+            base, store = self.shipped(t, args=["--max-context", "65536", "--kv", "int8", "--spec", "4",
+                                                    "--vision"])
+            model = SHIPPED
             cluster = {"tls_dir": t, "nodes": [{"name": "w", "agent": "https://192.0.2.12:7840", "host": "192.0.2.12",
                                                 "port": 7841, "model": model}]}
             calls, answer = [], {"ok": True, "seconds": 1}
 
             def call(node, path, body=None, timeout=900, **kw):
                 calls.append((path, body))
+                if path.startswith("/ranges"):
+                    return self.ranges(store, path)
                 return {"ok": True, "host": "w", "gpus": [{"name": "GPU"}]} if path == "/info" else answer
 
+            out = Path(t, "out")
+            out.mkdir()
+            Path(out, "apply.json").write_text("{}")
             with mock.patch.object(st.Node, "call", call), mock.patch.object(st.stage_node, "client_context"), \
                     mock.patch.object(st.stage_node, "tls_dir", return_value=Path(t)), \
                     mock.patch.object(st, "say") as say:
-                st.start(cluster, Path(t, "out"), "26", str(base))
+                st.start(cluster, out, "2", str(base))
+                self.assertEqual([c.args[0] for c in say.call_args_list], [
+                    "w: w, GPU", "w: layers 2-last up in 1 s",
+                    f"the workers run; serve {out / 'main.json'} (serve/server.py --engine strata --config ...)",
+                    f"start the server: python {ROOT / 'serve' / 'server.py'} --engine strata --config "
+                    f"{(out / 'main.json').resolve()}"])
+                self.assertFalse(Path(out, "apply.json").exists())
                 answer = {"ok": False, "error": "node.json names no pack, native, expert_profile"}
                 with self.assertRaisesRegex(SystemExit, "by hand"):
-                    st.start(cluster, Path(t, "out"), "26", str(base))
-            self.assertEqual([p for p, _ in calls[:2]], ["/info", "/start"])
-            self.assertEqual(calls[1][1], {"begin": 26, "port": 7841, "prefill": 2048, "cache": "auto", "model": model,
-                                           "extra": ["--max-context", "65536", "--kv", "int8", "--spec", "4",
-                                                     "--vision"]})
-            cfg = json.loads(Path(t, "out", "main.json").read_text())
+                    st.start(cluster, out, "2", str(base))
+            started = [b for p, b in calls if p == "/start"]
+            self.assertEqual(started[0], {"begin": 2, "port": 7841, "prefill": 2048, "cache": "auto", "model": model,
+                                          "extra": ["--max-context", "65536", "--kv", "int8", "--spec", "4",
+                                                    "--vision"]})
+            cfg = json.loads(Path(out, "main.json").read_text())
             self.assertTrue(cfg["stage_agents"])
             self.assertNotIn("STRATA_REMOTE_ROWS", cfg["env"])
             self.assertEqual(cfg["env"]["STRATA_REMOTE_TIMING"], "1")
             self.assertEqual((st.arg_value(cfg["args"], "--layer-split"), st.arg_value(cfg["args"], "--remote-stage"),
-                              cfg["env"]["STRATA_STAGE_TLS"], cfg["exe"]), ("26", "192.0.2.12:7841", t, "/e/strata"))
-            self.assertIn("--engine strata --config", say.call_args_list[-2].args[0])
+                              cfg["env"]["STRATA_STAGE_TLS"], cfg["exe"]), ("2", "192.0.2.12:7841", t, "/e/strata"))
             self.assertNotIn("pool", cfg)
+
+    def test_a_member_that_lacks_its_layers_is_not_started(self):
+        """Layers 1-3 on a member shipped 2-3: refused before any /start, with the member and layers named; a
+        member whose model is its node.json's is said to be unchecked and started."""
+        with tempfile.TemporaryDirectory() as t:
+            base, store = self.shipped(t)
+            cluster = {"tls_dir": t, "nodes": [{"name": "w", "agent": "https://192.0.2.12:7840", "host": "192.0.2.12",
+                                                "model": SHIPPED}]}
+            calls = []
+
+            def call(node, path, body=None, timeout=900, **kw):
+                calls.append(path)
+                return self.ranges(store, path) if path.startswith("/ranges") else {"ok": True, "gpus": []}
+
+            with mock.patch.object(st.Node, "call", call), mock.patch.object(st.stage_node, "client_context"), \
+                    mock.patch.object(st.stage_node, "tls_dir", return_value=Path(t)), \
+                    mock.patch.object(st, "say") as say:
+                st.start(cluster, Path(t, "out"), "2", str(base))
+                before = {f: Path(t, "out", f).read_text() for f in ("main.json", "nodes.json")}
+                calls.clear()
+                with self.assertRaises(SystemExit) as e:
+                    st.start(cluster, Path(t, "out"), "1", str(base))
+                self.assertEqual(str(e.exception), "stage_tune: w not started on layers 1-3: "
+                                                   "models/m/m-00001-of-00001.gguf lacks bytes these layers need")
+                self.assertNotIn("/start", calls)
+                self.assertEqual({f: Path(t, "out", f).read_text() for f in before}, before)
+                Path(t, "out", "nodes.json").write_text(before["nodes.json"].replace('"begin": 2', '"begin": 1'))
+                with self.assertRaisesRegex(SystemExit, "w not started on layers 1-3"):
+                    st.apply(cluster, Path(t, "out"))
+                self.assertNotIn("/start", calls)
+                del cluster["nodes"][0]["model"]
+                st.start(cluster, Path(t, "out"), "1", str(base))
+            self.assertIn("w: its model is set in its own node.json, so this PC cannot check that its drive holds "
+                          "its layers", [c.args[0] for c in say.call_args_list])
+            self.assertEqual(calls[-1], "/start")
 
     def test_names_the_cluster_file_and_the_model_facts_for_the_pool_page(self):
         with tempfile.TemporaryDirectory() as t:

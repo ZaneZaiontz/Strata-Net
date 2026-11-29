@@ -88,6 +88,7 @@ import sys
 import time
 import types
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -800,15 +801,48 @@ def plan(cluster: dict, out: Path, facts_only: bool) -> None:
     sys.exit(r.returncode)
 
 
-def apply(cluster: dict, outdir: Path) -> None:
-    """The workers OUTDIR/nodes.json names started (start_workers); the first that does not start ends the run with
-    its member's name and line."""
+def apply(cluster: dict, outdir: Path, checked: bool = False) -> None:
+    """The workers OUTDIR/nodes.json names started (start_workers) once check_held passed on them and OUTDIR/main.json
+    (with `checked`, start ran it before writing them); the first that does not start ends the run with its
+    member's name and line.  When all run, a leftover OUTDIR/apply.json (the server's record of an apply that was cut
+    off) is removed: a start by hand is the way back from one."""
     ctx = stage_node.client_context(stage_node.tls_dir(cluster.get("tls_dir"), "stage_tune"), "stage_tune")
     nodes = json.loads((outdir / "nodes.json").read_text(encoding="utf-8"))
+    if not checked:
+        named = any(s.get("model") for s in nodes)
+        check_held(ctx, json.loads((outdir / "main.json").read_text(encoding="utf-8")) if named else {}, nodes)
     failed = start_workers(ctx, nodes)
     if failed:
         sys.exit(f"{failed[0]}: {failed[1]}")
+    (outdir / "apply.json").unlink(missing_ok=True)
     say(f"the workers run; serve {outdir / 'main.json'} (serve/server.py --engine strata --config ...)")
+
+
+def check_held(ctx, cfg: dict, nodes: list[dict]) -> None:
+    """Before any /start: every nodes.json entry that names a "model" holds all the bytes its layers need of the
+    files the main's run config `cfg` runs (stage_ship.covers, the member's /ranges), else one line (SystemExit)
+    names the member, its layers and what it lacks.  An entry without one runs the model its own node.json names,
+    which this PC cannot see: a line says so and the start goes on."""
+    import stage_ship
+    if any(s.get("model") for s in nodes):
+        files = [arg_value(cfg["args"], f) for f in ("--native", "--pack", "--expert-profile")]
+        if None in files:
+            sys.exit("stage_tune: the main's run config names no --native, --pack or --expert-profile, so the "
+                     "members' files cannot be checked")
+        native, pack, profile = (Path(cfg.get("cwd") or ".") / f for f in files)
+        n_layers = model_layers(str(native))[0]
+    for spec in nodes:
+        if not spec.get("model"):
+            say(f"{spec['name']}: its model is set in its own node.json, so this PC cannot check that its drive "
+                "holds its layers")
+            continue
+        n = Node({"name": spec["name"], "agent": spec["agent"], "host": "-"}, ctx)
+        lo, hi = spec["begin"], spec.get("end") or n_layers
+        lacking = stage_ship.covers(lambda rel: n.call(f"/ranges?path={urllib.parse.quote(rel)}", timeout=60),
+                                    native, pack, profile, spec["model"], lo, hi)
+        if lacking:
+            sys.exit(f"stage_tune: {n.name} not started on layers {lo}-{hi - 1}: " + "; ".join(lacking[:3])
+                     + (f"; and {len(lacking) - 3} more" if len(lacking) > 3 else ""))
 
 
 def start_workers(ctx, nodes: list[dict]) -> tuple[str, str] | None:
@@ -979,17 +1013,20 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
 
 def start(cluster: dict, outdir: Path, split: str, config: str | None, cluster_file: Path | None = None,
           members: str | None = None) -> None:
-    """A split given by hand, without tuning: prepare's OUTDIR/main.json and OUTDIR/nodes.json written, with
-    `cluster_file`, main.json's "pool_facts" and "pool_node_facts" read anew (pool_facts) with the engine args they
-    were read with ("pool_args"), then the workers started by `apply`."""
+    """A split given by hand, without tuning: prepare's config and entries checked (check_held; a refusal leaves
+    OUTDIR as it was), then with `cluster_file` main.json's "pool_facts" and "pool_node_facts" read anew (pool_facts)
+    with the engine args they were read with ("pool_args"), OUTDIR/main.json and OUTDIR/nodes.json written and the
+    workers started by `apply`."""
     cfg, reqs = prepare(cluster, outdir, split, config, cluster_file, members)
+    check_held(stage_node.client_context(stage_node.tls_dir(cluster.get("tls_dir"), "stage_tune"), "stage_tune"),
+               cfg, reqs)
     if cluster_file is not None:
         cfg["pool_facts"], cfg["pool_node_facts"] = pool_facts(cfg)
         cfg["pool_args"] = list(cfg["args"])
     outdir.mkdir(parents=True, exist_ok=True)
     (outdir / "main.json").write_text(json.dumps(cfg, indent=1), encoding="utf-8")
     (outdir / "nodes.json").write_text(json.dumps(reqs, indent=1), encoding="utf-8")
-    apply(cluster, outdir)
+    apply(cluster, outdir, checked=True)
     say(f"start the server: python {Path(__file__).resolve().parents[1] / 'serve' / 'server.py'} --engine strata "
         f"--config {(outdir / 'main.json').resolve()}")
 
