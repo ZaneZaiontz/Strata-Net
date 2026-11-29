@@ -6,6 +6,8 @@ PCs and links: every PC's hardware and every link's test result from GET /pool, 
 Estimator: the POST /pool/estimate body built from the form, the answer drawn, and a line for each failed call.
 Layout: the draft's lanes, estimate and save, and Apply: the page's own refusals, the dialog, the POST /pool/apply
 answers, the progress and the result's banner.
+Security: a sentence for each protection key GET /pool lists, the missing ones under "Not confirmed", and what it does
+not cover.
 Runs pool.js (and the app.js helpers it shares) under node with stand-ins for the page.
 
     python -m pytest serve/test_web_pool.py
@@ -1574,6 +1576,91 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(seen[3], ["An apply is running. Try again when it ends.", "true", "false", "true", "true"])
         self.assertEqual(json.loads(seen[4]), [{"cancel": True}])
         self.assertEqual(seen[5], ["", "false", "false", "false", "false"])
+
+    def security(self, keys) -> dict:
+        """The Security page drawn from pool_state() with `keys` as its protection, and the page's own sentences."""
+        p = pool_state()
+        p["protection"] = keys
+        return self.render_state(p, "showPoolPage('security'); els.sec = {innerHTML: [SEC_YES, SEC_NO, SEC_NONE, SEC_WHO, SEC_CAN, SEC_NOT]};")
+
+    def test_the_security_page_says_a_line_only_with_its_key(self):
+        """For each set of keys: every line shown as protecting the pool is the line of a key the server listed, in the
+        page's order; every key this build can leave out that is not listed is under "Not confirmed" with what would make
+        it true, each key's first line saying it is not confirmed, and that heading is hidden when none is missing."""
+        def lines(table, ks):
+            return [x for k in ks for x in ([table[k]] if isinstance(table[k], str) else table[k])]
+
+        everything = ["tls", "control", "invite", "relay", "api_key"]
+        cases = [everything, ["tls", "invite", "relay", "api_key"], ["api_key", "relay", "control", "tls"],
+                 ["tls", "control", "invite", "relay"], ["tls"], []]
+        for keys in cases:
+            with self.subTest(keys=keys):
+                els = self.security(keys)
+                says, maybe, none = els["sec"]["innerHTML"][:3]
+                shown = re.findall(r"<li>(.*?)</li>", els["pool-sec-yes"]["innerHTML"])
+                apart = re.findall(r"<li>(.*?)</li>", els["pool-sec-no"]["innerHTML"])
+                self.assertFalse(els["pool-page-security"]["hidden"])
+                missing = [k for k in ("control", "invite", "api_key") if k not in keys]
+                self.assertEqual(shown, lines(says, [k for k in everything if k in keys]) or [none])
+                self.assertEqual(apart, lines(maybe, missing))
+                self.assertTrue(all(lines(maybe, [k])[0].startswith("Not confirmed: ") for k in missing))
+                self.assertEqual(els["pool-sec-maybe"]["hidden"], not apart)
+                page = els["pool-sec-yes"]["innerHTML"] + els["pool-sec-not"]["innerHTML"]
+                self.assertFalse([x for x in lines(says, [k for k in everything if k not in keys]) if x in page])
+        els = self.security(everything)
+        shown = els["pool-sec-yes"]["innerHTML"]
+        for text in ("uses TLS 1.3", "and each member itself can start, stop or load", "A removed PC is trusted by no member",
+                     "This PC's own engine, if it started before the removal",
+                     "the page marks it relayed when Tailscale", "Requests to this server need its API key"):
+            self.assertIn(text, shown)
+        apart = self.security(["tls"])["pool-sec-no"]["innerHTML"]
+        for text in ("overseers/ folder that names no other PC", "seen with no worker of its agent running", 'set "api_key" in its run config',
+                     "an agent new enough to say whom it trusts", "read its key folder and members.json"):
+            self.assertIn(text, apart)
+
+    def test_the_security_page_says_when_its_lines_may_be_old(self):
+        """A GET pool that fails, or gets no answer, keeps the last lines and says they may be out of date; the next
+        answer takes that back."""
+        els = self.run_page(
+            f"const body = {json.dumps(json.dumps(pool_state()))}; let answer = 'ok'; const seen = [];\n"
+            "globalThis.fetch = async () => { if (answer === 'down') throw new TypeError('network'); "
+            "return answer === 'ok' ? {ok: true, status: 200, text: async () => body} : {ok: false, status: answer}; };\n"
+            "for (const a of ['ok', 500, 'ok', 'down', 'ok']) { answer = a; poolAskedAt = 0; await loadPoolState(); "
+            "seen.push(els['pool-sec-stale'].hidden); }\n"
+            "els.seen = {innerHTML: seen, yes: els['pool-sec-yes'].innerHTML};")
+        self.assertEqual(els["seen"]["innerHTML"], [True, False, True, False, True])
+        self.assertIn("uses TLS 1.3", els["seen"]["yes"])
+        html = " ".join((WEB / "index.html").read_text(encoding="utf-8").split())
+        for text in ('id="pool-sec-stale" role="status" hidden>This page\'s last request to the server failed, so these lines may be out of date.',
+                     "Lines about the members are what they reported at the server's last look."):
+            self.assertIn(text, html)
+
+    def test_what_the_protection_does_not_cover(self):
+        """Always shown: what the server's callers can do first, said of anyone who reaches its port without an API key
+        and of every key holder with one, then members are trusted, the plain HTTP of this server and the rest."""
+        for keys, who in ((["tls", "relay"], "This server has no API key, so anyone who can reach its port can do everything"),
+                          (["tls", "relay", "api_key"], "Whoever holds this server's API key can do everything")):
+            with self.subTest(keys=keys):
+                els = self.security(keys)
+                _, _, _, _, can, rest = els["sec"]["innerHTML"]
+                items = re.findall(r"<li>(.*?)</li>", els["pool-sec-not"]["innerHTML"])
+                self.assertTrue(items[0].startswith(who))
+                self.assertEqual(items[1:], can[1:] + rest)
+                self.assertIn("MCP tools", items[1])
+                self.assertTrue(items[2].startswith("Members are trusted. This PC reads every prompt and answer"))
+                self.assertIn("plain HTTP", items[-1])
+                for text in ("off the links between PCs", "this PC's peers/ folder", "key folder can act as that PC",
+                             "ports take connections from anyone"):
+                    self.assertIn(text, " ".join(items))
+
+    def test_nothing_from_the_server_reaches_the_security_page(self):
+        """Only the page's fixed sentences: a key it does not know, or markup in a key, is never shown and shows nothing
+        as protecting the pool."""
+        els = self.security(["<img src=x onerror=alert(1)>", "tls<b>"])
+        page = "".join(els[k]["innerHTML"] for k in ("pool-sec-yes", "pool-sec-no", "pool-sec-not"))
+        self.assertNotIn("<img", page)
+        self.assertNotIn("<b>", page)
+        self.assertEqual(re.findall(r"<li>(.*?)</li>", els["pool-sec-yes"]["innerHTML"]), [els["sec"]["innerHTML"][2]])
 
 
 if __name__ == "__main__":

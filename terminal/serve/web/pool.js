@@ -99,7 +99,7 @@ function stageName(i, n) {
 }
 
 const MIB = 1048576;
-const POOL_PAGES = ["overview", "pcs", "layout", "estimator", "members"];
+const POOL_PAGES = ["overview", "pcs", "layout", "estimator", "members", "security"];
 const BADGES = {m: "Measured", e: "Estimated", n: "Needs test"};
 const DRIVE_KINDS = {nvme: "NVMe", sata: "SATA SSD", usb: "USB drive", hdd: "Hard disk"};
 const LINK_KINDS = {lan: "Direct, LAN", direct: "Direct, internet", relayed: "Relayed"};
@@ -146,10 +146,11 @@ let poolWhat = null, poolLayout = null, poolShown = "overview";
  * Asks for GET pool at most every 5 s while the Pools tab is open, and every second while a check or an apply runs (a
  * check on a LAN takes about a second), one request at a time. The pages are drawn again only when something other than
  * the check or the apply changed, so focus and selection survive them, which only update their lines. On a 404 the tab
- * stays as it was, and any other failure keeps the last answer on the page and goes back to the 5 s pace (a running
- * apply keeps the 1 s pace). An answer to a request sent before this page's apply started keeps the page's own apply
- * state, so it cannot show the old one again, and an answer to a request sent before the last members answer came is
- * dropped, so it cannot draw the members as they were before that action.
+ * stays as it was, and any other failure keeps the last answer on the page, says on the Security page that its lines
+ * may be out of date, and goes back to the 5 s pace (a running apply keeps the 1 s pace). An answer to a request sent
+ * before this page's apply started keeps the page's own apply state, so it cannot show the old one again, and an answer
+ * to a request sent before the last members answer came is dropped, so it cannot draw the members as they were before
+ * that action.
  */
 async function loadPoolState() {
   if (poolAsking || Date.now() - poolAskedAt < (poolRunning || poolApplying() ? 1000 : 5000)) return;
@@ -161,10 +162,12 @@ async function loadPoolState() {
     if (asked <= poolMemAt) return;
     if (!r.ok && r.status !== 404) {
       poolRunning = false;
+      $("pool-sec-stale").hidden = false;
       return;
     }
     const text = r.ok ? await r.text() : null;
     const p = text === null ? null : JSON.parse(text);
+    $("pool-sec-stale").hidden = true;
     if (p && poolState && asked <= poolPollsAtStart) p.apply = poolState.apply;
     const key = p && typeof p === "object" ? JSON.stringify({...p, check: null, apply: null, down: servesNothing(p)}) : text;
     if (key !== poolText) {
@@ -178,6 +181,7 @@ async function loadPoolState() {
     showPoolApply(poolState && poolState.apply);
   } catch (e) {
     poolRunning = false;
+    $("pool-sec-stale").hidden = false;
     console.error(e);
   } finally {
     poolAsking = false;
@@ -261,6 +265,7 @@ function renderPoolState(p) {
     if (test) startPoolCheck(JSON.parse(test.dataset.check), test);
   };
   drawMembers();
+  drawSecurity(p);
 }
 
 /** Returns a button that asks POST pool/check for the test body, followed by the place for its short answer. */
@@ -2015,4 +2020,50 @@ async function copyInvite() {
     line = "Could not copy: select the text and copy it by hand.";
   }
   $("pool-inv-copied").textContent = line;
+}
+
+const SEC_YES = {
+  tls: "Every link between the pool's PCs, the engines' links and the calls to each PC's agent, uses TLS 1.3. Each end accepts only a certificate that its own trust list names, checked by its fingerprint, and the Pools tab's calls to a member accept only that member's own. No setting turns this off: an engine or an agent without its key folder does not start.",
+  control: ["Only this PC, through this server, and each member itself can start, stop or load a model on a member. Whoever may use this server's pool routes uses this PC's part: see what the server's callers can do, below.",
+            "This PC's agent takes orders from this PC alone. Every member reports that only it and this PC drive its agent and that its engine accepts no other PC as its main PC. An engine a member started before its trust list last changed keeps the old list until it restarts."],
+  invite: ["A PC that joins with an invite waits until an admin approves it on the Members page, and until then no PC of the pool trusts it. The join is TLS 1.3 too: the new PC checks this PC's certificate against the invite, and this PC checks the invite's one-time code.",
+           "A removed PC is trusted by no member, and this PC holds none of its certificates: every member answered and takes orders from this PC, none reports holding its certificate, and each was seen with no worker of its agent running since the removal. This PC's own engine, if it started before the removal, still accepts the removed PC as a stage until it restarts."],
+  relay: "A link is direct or relayed: the page marks it relayed when Tailscale on one of its two PCs says so, and cannot see any other hop on the way. A relay, like any other hop, only passes the encrypted data on: it cannot read or change it, but it sees which two PCs talk, when data moves and how much, and it can delay or cut the link.",
+  api_key: "Requests to this server need its API key. Open without one: the web pages and their files, /health, generated pictures by their random file name, and browsers' CORS checks. /v1/telemetry also opens with the telemetry key, when one is set."};
+const SEC_NO = {
+  control: "Not confirmed: only this PC and each member itself can start, stop or load a model on a member. It holds when this PC can read its key folder and members.json, its key folder has an overseers/ folder that names no other PC, and every member answers with an agent new enough to say whom it trusts and has overseers/ and peers/ folders that name only this PC. The Members page shows which members answer.",
+  invite: ["Not confirmed: a removed PC is trusted by no member. It holds when this PC can read its key folder and members.json, every member answers with an agent new enough to say whom it trusts and has this PC in its overseers/ folder, no PC holds a removed PC's certificate, and, once a PC was removed, each member has been seen with no worker of its agent running since then and since this server started.",
+           "Even then, this PC's own engine, if it started before the removal, accepts the removed PC as a stage until it restarts. The Members page shows which members answer, and a removal lists who may still trust the PC."],
+  api_key: `Not confirmed: requests to this server need an API key. This server was started without one: set "api_key" in its run config, or start it with --api-key, then restart it.`};
+const SEC_NONE = "The server confirms none of these for this pool right now.";
+const SEC_WHO = {open: "This server has no API key, so anyone who can reach its port", key: "Whoever holds this server's API key"};
+const SEC_CAN = [
+  " can do everything this page does but manage members. They can read the pool's data (the PCs' names, ids, hardware and links), the Monitor, the answer being written and, while the API monitor is on, the last 100 prompts and answers. They can load or unload the model, switch it while model switching is on, change the VRAM reserve, the settings and the saved conversations the server keeps, run link tests, save layouts and apply one, which stops and starts the pool's engines.",
+  "They can use the model and any MCP tools this server runs, which act with the rights of the user that runs Strata and so may read and change files on this PC, and have the model read any picture file on this PC or fetch any web address from it. Members are managed only from this PC itself (a tunnel or port forwarder on this PC counts as this PC), but a tool that writes files on this PC can change whom it trusts."];
+const SEC_NOT = [
+  "Members are trusted. This PC reads every prompt and answer, and every stage gets the tokens of each prompt and answer, which the model's tokenizer turns back into the text, and the numbers passed between layers.",
+  "A stage set up to keep session files writes its part of a conversation to its own disk. Encryption keeps outsiders off the links between PCs; it does not hide a chat from the pool's own PCs.",
+  "Any PC whose certificate is in a member's peers/ folder can use that member's engine as its own stage. A PC in this PC's peers/ folder is accepted by this PC's engine as a stage, so it gets a stage's data if it answers at a stage's address.",
+  "A PC with no overseers/ folder lets every PC it trusts run its whole agent: start and stop engines, write files and read its logs.",
+  "Whoever can read a PC's key folder can act as that PC, and whoever can write in it chooses whom that PC trusts. Keep it readable only by the user who runs Strata (and the administrators), as --stage-keygen makes it.",
+  "The engine's, the agent's and an open invite's ports take connections from anyone who reaches them. On the engine's and the agent's ports, a caller without a certificate the PC trusts gets no further than the TLS handshake, where it sees the PC's certificate; on an open invite's port anyone gets through TLS, and every wrong code gets the same refusal. Anyone can still open connections and keep them busy, so open these ports only to the pool's PCs.",
+  "The Monitor tab's Workers card reads each worker's agent with any certificate this PC trusts, not only that member's own. It only reads a worker's facts and log, from the addresses in this server's run config.",
+  "An invite is a secret until it is used, cancelled or runs out after an hour: whoever holds it can join and wait for approval. It holds this PC's address, its certificate's fingerprint and a one-time code. Approve a PC only when its id matches the one it printed.",
+  "This server's own page and API are plain HTTP, not TLS: from another PC, prompts, answers and the API key cross the network readable, unless that connection is encrypted some other way, such as an ssh tunnel."];
+
+/**
+ * Draws the Security page from GET pool's protection keys, with the page's fixed sentences only: one for each key it
+ * holds, each key this build can leave out and does not hold under its own heading with what would make it true, and
+ * what the protection does not cover, first what the server's callers can do: anyone who reaches it when it has no API
+ * key, else every holder of its API key.
+ */
+function drawSecurity(p) {
+  const keys = p.protection || [];
+  const items = (lines) => lines.map((x) => `<li>${x}</li>`).join("");
+  const yes = Object.keys(SEC_YES).filter((k) => keys.includes(k)).flatMap((k) => SEC_YES[k]);
+  const no = Object.keys(SEC_NO).filter((k) => !keys.includes(k)).flatMap((k) => SEC_NO[k]);
+  $("pool-sec-yes").innerHTML = items(yes.length ? yes : [SEC_NONE]);
+  $("pool-sec-no").innerHTML = items(no);
+  $("pool-sec-maybe").hidden = !no.length;
+  $("pool-sec-not").innerHTML = items([SEC_WHO[keys.includes("api_key") ? "key" : "open"] + SEC_CAN[0], ...SEC_CAN.slice(1), ...SEC_NOT]);
 }

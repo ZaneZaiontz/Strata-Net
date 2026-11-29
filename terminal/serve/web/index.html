@@ -246,6 +246,7 @@
         <button class="st-tab" role="tab" id="pool-btn-layout" aria-controls="pool-page-layout" aria-selected="false" data-tab="pool/layout">Layout</button>
         <button class="st-tab" role="tab" id="pool-btn-estimator" aria-controls="pool-page-estimator" aria-selected="false" data-tab="pool/estimator">Estimator</button>
         <button class="st-tab" role="tab" id="pool-btn-members" aria-controls="pool-page-members" aria-selected="false" data-tab="pool/members">Members</button>
+        <button class="st-tab" role="tab" id="pool-btn-security" aria-controls="pool-page-security" aria-selected="false" data-tab="pool/security">Security</button>
       </nav>
       <p class="muted small" id="pool-none" hidden>No pool data yet.</p>
       <div class="pool-page" id="pool-page-overview" role="tabpanel" aria-labelledby="pool-btn-overview">
@@ -377,6 +378,23 @@
             <div class="table-wrap"><table class="st-table pool-members">
               <thead><tr><th>PC</th><th>Id</th><th>Joined</th><th></th></tr></thead><tbody id="pool-mem-wait"></tbody></table></div>
           </div>
+        </div>
+      </div>
+
+      <div class="pool-page" id="pool-page-security" role="tabpanel" aria-labelledby="pool-btn-security" hidden>
+        <p class="pool-est-note" id="pool-sec-stale" role="status" hidden>This page's last request to the server failed, so these lines may be out of date.</p>
+        <div class="st-card wk-card">
+          <span class="card-title">How this pool is protected</span>
+          <ul class="pool-list" id="pool-sec-yes"></ul>
+          <p class="muted small">Lines about the members are what they reported at the server's last look.</p>
+        </div>
+        <div class="st-card wk-card" id="pool-sec-maybe">
+          <span class="card-title">Not confirmed for this pool right now</span>
+          <ul class="pool-list" id="pool-sec-no"></ul>
+        </div>
+        <div class="pool-caution">
+          <span class="card-title">What this does not cover</span>
+          <ul class="pool-list" id="pool-sec-not"></ul>
         </div>
       </div>
     </div>
