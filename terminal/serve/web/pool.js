@@ -1015,8 +1015,12 @@ function aloneHtml(ids, alone, pooled, names) {
 const LAY_MAX_POOLS = 8;
 const LAY_EMPTY = "Drag a PC onto this pool.";
 const LAY_NO_POOL = "Add a pool with New pool.";
+const LAY_NO_NAME = "Every pool needs a name.";
 const LAY_FULL = `A pool holds at most ${WHAT_MAX_PCS} PCs.`;
 const LAY_GONE = "A PC of the saved layout is no longer in the PC list and was left out.";
+const LAY_SAVED = "Saved as a draft.";
+const LAY_NOT_SAVED = "The draft could not be saved.";
+const LAY_STALE = "The pool changed since this page read it. Reload the page and try again.";
 
 /**
  * Starts the Layout over from GET pool: the saved pools (or the one that mirrors what serves), each without the PCs
@@ -1046,6 +1050,7 @@ function startLayout() {
   $("pool-lay-map").onclick = layoutPath;
   $("pool-lay-new").onclick = newLayoutPool;
   $("pool-lay-reset").onclick = startLayout;
+  $("pool-lay-save").onclick = saveLayout;
   drawLayout();
 }
 
@@ -1057,6 +1062,16 @@ function layoutModel() {
 /** Returns a pool's cuts as whatIfCuts gives them for its approved PCs. */
 function layoutCuts(pool) {
   return whatIfCuts(poolState, poolLinks(pool, poolState.pcs, "chain").ok.length);
+}
+
+/** Returns whether a pool's number of cuts no longer fits its approved PCs, as after a PC's approval changed while the page was open. */
+function cutsUnfit(pool) {
+  return pool.cuts.length !== Math.max(0, poolLinks(pool, poolState.pcs, "chain").ok.length - 1);
+}
+
+/** Returns the path a pool is saved with: its ring only with more than two approved PCs (the only case the page shows the switch for), else the chain. */
+function sentPath(pool) {
+  return poolLinks(pool, poolState.pcs, "chain").ok.length > 2 ? pool.path : "chain";
 }
 
 /** Returns the ids of the PCs of GET pool that are in no pool of the Layout, in the answer's order. */
@@ -1071,12 +1086,18 @@ function layoutNote(html, ok = false) {
   $("pool-lay-note").className = ok ? "muted small" : "pool-est-note";
 }
 
-/** Draws the Layout: one lane per pool, the standby lane, then the selected pool's map. */
+/**
+ * Draws the Layout: one lane per pool, the standby lane, then the selected pool's map. Cuts that no longer fit their
+ * pool's approved PCs are filled in again first (layoutCuts), and a line says which pools changed, so the boxes always
+ * show what is saved.
+ */
 function drawLayout() {
-  const w = poolLayout, p = poolState;
+  const w = poolLayout, p = poolState, refit = w.pools.filter(cutsUnfit);
+  for (const pool of refit) pool.cuts = layoutCuts(pool);
   $("pool-lanes").innerHTML = w.pools.map((pool, i) => laneHtml(p, pool, i, i === w.selected)).join("") + standbyLaneHtml(p);
   $("pool-lay-new").disabled = w.pools.length >= LAY_MAX_POOLS;
   drawLayoutSide();
+  if (refit.length) layoutNote(`${refit.map((x) => esc(x.name)).join(", ")}: the cuts were filled in again because a PC's approval changed.`);
 }
 
 /** Returns one pool's lane: its name, the model as text, Remove pool, and its PCs in chain order with a mark for each link between neighbours. */
@@ -1142,6 +1163,14 @@ function drawLayoutSide() {
     $("pool-lay-map").innerHTML = `<div class="req-head"><span class="card-title">${esc(pool.name)} map</span>${pick}</div>
       ${pool.pcs.length ? map + links : `<p class="muted small wk-note">${LAY_EMPTY}</p>`}`;
   }
+}
+
+/** Returns why the cuts of pool cannot be saved (a start that is not a whole number, not above the one before, or outside the model), or "". */
+function cutsReason(pool) {
+  const top = (layoutModel().layers || 0) - 1, cuts = pool.cuts.map(Number);
+  const bad = cuts.some((c, i) => !Number.isInteger(c) || c < 1 || (top > 0 && c > top) || (i > 0 && c <= cuts[i - 1]));
+  if (!bad) return "";
+  return top > 0 ? `Each start must be higher than the one before and at most ${top}.` : "Each start must be higher than the one before.";
 }
 
 /**
@@ -1275,4 +1304,53 @@ function newLayoutPool() {
   w.selected = w.pools.length - 1;
   layoutChanged();
   $("pool-lanes").querySelector(`[data-name="${w.selected}"]`).focus();
+}
+
+/** Returns why the draft cannot be saved as it is (no pool, a name missing or used twice, a pool with no PCs, cuts that do not fit), or "". */
+function layoutProblem(w) {
+  if (!w.pools.length) return LAY_NO_POOL;
+  const names = w.pools.map((x) => x.name.trim());
+  const twice = names.find((n, i) => names.indexOf(n) !== i);
+  const empty = w.pools.find((x) => !x.pcs.length), cuts = w.pools.find((x) => cutsReason(x));
+  if (names.some((n) => !n)) return LAY_NO_NAME;
+  if (twice) return `Two pools are called ${esc(twice)}.`;
+  if (empty) return `${esc(empty.name)} has no PCs: add one or remove it.`;
+  return cuts ? `${esc(cuts.name)}: ${cutsReason(cuts)}` : "";
+}
+
+/**
+ * Saves the draft with POST pool/layout and says how it went; GET pool is asked again so the Overview shows it. Cuts that
+ * no longer fit are filled in again and drawn instead, so the admin sees them before saving.
+ */
+async function saveLayout() {
+  const w = poolLayout, problem = layoutProblem(w);
+  if (w.pools.some(cutsUnfit)) {
+    drawLayout();
+    return;
+  }
+  if (problem) {
+    layoutNote(problem);
+    return;
+  }
+  const model = layoutModel().name;
+  const body = {v: 1, pools: w.pools.map((x) => ({name: x.name.trim(), model, pcs: x.pcs, cuts: x.cuts.map(Number), path: sentPath(x)})),
+                standby: layoutStandby()};
+  $("pool-lay-save").disabled = true;
+  let line = LAY_NOT_SAVED;
+  try {
+    const r = await fetch("pool/layout", {method: "POST", headers: headers(true), body: JSON.stringify(body), signal: AbortSignal.timeout(10000)});
+    const got = await r.json().catch(() => ({}));
+    if (r.ok) line = "";
+    else if (r.status === 409) line = LAY_STALE;
+    else if (r.status === 400) line = `The server refused the layout: ${esc((got.error || {}).message || "no reason given")}`;
+  } catch (e) {
+    console.error(e);
+  }
+  $("pool-lay-save").disabled = false;
+  if (poolLayout !== w) return;
+  layoutNote(line || LAY_SAVED, !line);
+  if (!line) {
+    poolAskedAt = 0;
+    loadPoolState();
+  }
 }

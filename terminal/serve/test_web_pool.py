@@ -846,6 +846,39 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(els["pools"]["innerHTML"], [{"name": "Pool A", "pcs": [S1, S2], "cuts": [24], "path": "chain"}])
         self.assertEqual(els["pool-lay-note"]["innerHTML"], "A PC of the saved layout is no longer in the PC list and was left out.")
 
+    def test_cuts_follow_an_approval_that_changed(self):
+        """PC 3 waits for approval in Pool A, then is approved while the page is open: a save in that state draws the
+        new cuts with a line and saves nothing; the next save sends them."""
+        p = pool_state()
+        p["pcs"][2]["approved"] = False
+        p["pools"][0]["pcs"] = [S1, S2, PC3]
+        els = self.layout("""const sent = []; globalThis.fetch = async (url, opts) => { if (url === 'pool/layout') sent.push(JSON.parse(opts.body).pools[0].cuts); return {ok: true, status: 200, json: async () => ({ok: true})}; };
+            poolState.pcs[2].approved = true; await saveLayout(); const first = sent.length; await saveLayout();
+            els.sent = {innerHTML: [first, sent]};""", p)
+        self.assertEqual(els["sent"]["innerHTML"], [0, [[16, 32]]])
+        self.assertIn('data-cut="0:1" value="32"', els["pool-lanes"]["innerHTML"])
+
+    def test_saving_a_draft(self):
+        """The body is the file's shape with standby and the serving model; a name used twice is caught first; 409 and
+        400 say why; a save says it is a draft and asks GET pool again."""
+        answers = [[409, {}], [400, {"error": {"message": "send <pools>"}}], [200, {"ok": True}]]
+        els = self.layout(f"""const answers = {json.dumps(answers)}, sent = [], lines = [];
+            globalThis.fetch = async (url, opts) => {{ sent.push([url, opts && opts.body ? JSON.parse(opts.body) : null]);
+              if (url !== 'pool/layout') return {{ok: false, status: 500}}; const a = answers.shift(); return {{ok: a[0] === 200, status: a[0], json: async () => a[1]}}; }};
+            newLayoutPool(); poolLayout.pools[1].name = 'Pool A '; await saveLayout(); lines.push($('pool-lay-note').innerHTML);
+            moveLayoutPc('{PC3}', 1); poolLayout.pools[1].name = '<i>B'; poolAskedAt = Date.now();
+            for (let i = 0; i < 3; i++) {{ await saveLayout(); lines.push([$('pool-lay-note').innerHTML, $('pool-lay-note').className]); }}
+            els.saved = {{innerHTML: lines, sent}};""")
+        lines, sent = els["saved"]["innerHTML"], els["saved"]["sent"]
+        self.assertEqual(lines[0], "Two pools are called Pool A.")
+        self.assertEqual(lines[1:], [["The pool changed since this page read it. Reload the page and try again.", "pool-est-note"],
+                                     ["The server refused the layout: send &lt;pools&gt;", "pool-est-note"],
+                                     ["Saved as a draft.", "muted small"]])
+        self.assertEqual(sent[0], ["pool/layout", {"v": 1, "pools": [
+            {"name": "Pool A", "model": "Model A", "pcs": [S1, S2], "cuts": [30], "path": "chain"},
+            {"name": "<i>B", "model": "Model A", "pcs": [PC3], "cuts": [], "path": "chain"}], "standby": []}])
+        self.assertEqual([x[0] for x in sent], ["pool/layout"] * 3 + ["pool"])
+
     def test_a_failed_poll_keeps_the_last_pool_data(self):
         els = self.run_page(
             f"const body = {json.dumps(json.dumps(pool_state()))}; let answer = 'ok';\n"
