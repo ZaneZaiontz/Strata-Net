@@ -328,12 +328,13 @@ HOST`. A member behind NAT, reached through a forwarded port, passes its public 
 
 **Removing a member.** `remove` takes a member out on the main PC's side: it adds its fingerprint to `members.json`'s
 `"removed"`, then deletes its certificate from every file of `peers/` (other certificates in a shared file stay), then
-its entry in `cluster.json`. A member that serves is refused: give the run config that serves now with `--config`, and a
-member in its `"pool_members"` is not removed, or give `--not-serving` when no running layout uses it. A run config
-without `"pool_members"` does not say who serves, so `remove` stops and says so. The main PC itself cannot be removed.
-Engines that run now read `peers/` when they started, so they still accept the removed PC until they restart, and the
-other members keep their own copy of its certificate until it is deleted there by hand (a removal from the server also
-takes it out of their `link-test/`). A removed PC cannot join again with the same certificate.
+its entry in `cluster.json`, then its facts and links in the `check.json` beside it. A member that serves is refused:
+give the run config that serves now with `--config`, and a member in its `"pool_members"` is not removed, or give
+`--not-serving` when no running layout uses it. A run config without `"pool_members"` does not say who serves, so
+`remove` stops and says so. The main PC itself cannot be removed. Engines that run now read `peers/` when they started,
+so they still accept the removed PC until they restart, and the other members keep their own copy of its certificate
+until it is deleted there by hand (a removal from the server also takes it out of their `link-test/`). A removed PC
+cannot join again with the same certificate.
 
 **Names.** `rename` takes 1 to 32 letters, digits, spaces, dots, dashes or underscores, not starting or ending with a
 space, not 16 hex characters (that reads as an id), not `Main PC` and not a name another member or waiting PC has. A

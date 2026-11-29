@@ -215,9 +215,16 @@ class MembersTest(unittest.TestCase):
                                     ("", set(), pm.BAD_ID), (self.ids[1], set(), "No member has this id.")):
             self.assertEqual(pm.remove(self.cluster, self.d, pc_id, serving), (False, why))
         self.assertEqual(self.state(), ([], [], [self.fps[0]], sorted(self.fps)))
+        check = self.cluster.parent / "check.json"
+        kept = {"a": own, "b": self.ids[1], "at": 1}
+        check.write_text(json.dumps({"v": 1, "pcs": {i: {"at": 1, "info": {}} for i in (own, *self.ids)},
+                                     "links": [{"a": own, "b": self.ids[0], "at": 1}, kept,
+                                               {"a": self.ids[1], "b": self.ids[0], "at": 1}]}))
         ok, said = pm.remove(self.cluster, self.d, self.ids[0], {self.ids[1]})
         self.assertEqual((ok, said.split(":")[0]), (True, "PC 2 removed"))
         self.assertEqual(self.state(), ([], [self.fps[0]], [], [self.fps[1]]))
+        self.assertEqual(json.loads(check.read_text()), {"v": 1, "pcs": {i: {"at": 1, "info": {}} for i in
+                                                                         (own, self.ids[1])}, "links": [kept]})
         self.assertEqual(sorted(p.name for p in (self.d / "peers").iterdir()), ["shared.pem"])
         self.assertEqual(self.wait(), (False, "it was removed from the pool"))
 
