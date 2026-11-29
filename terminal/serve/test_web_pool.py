@@ -110,8 +110,10 @@ def apply_state() -> dict:
 
 
 W4, UNTIL = "5e6f7a8b9c0d1e2f", 1764205200
+INVITE = "strata-net:bWFkZS11cCBpbnZpdGUgZm9yIHRlc3Rz"
 ONLY_HERE = "Members are managed on the main PC itself: open this page there (localhost) or through an ssh tunnel."
 NO_ANSWER = "No answer from the server. The change may still have been made: the lists below show what is true now."
+OPEN = "It cannot be shown again: if you do not have it, cancel it and make a new one."
 LOCALHOST = "That is this same address with localhost as its host name, opened on the main PC or through an ssh tunnel to it."
 
 
@@ -162,7 +164,8 @@ class PoolTab(unittest.TestCase):
                 "  querySelectorAll() { return []; }});\n"
                 "const fmt = (n, d = 0) => (n == null ? '–' : Number(n).toFixed(d));\n"
                 "globalThis.buttons = []; globalThis.document = {querySelectorAll: () => buttons, querySelector: () => null};\n"
-                "globalThis.CSS = {escape: (s) => s};\n"
+                "globalThis.CSS = {escape: (s) => s}; globalThis.handlers = {};\n"
+                "globalThis.addEventListener = (k, f) => { handlers[k] = f; };\n"
                 "globalThis.headers = (json) => (json ? {'Content-Type': 'application/json'} : {});\n"
                 + block(app, "const esc = ", "\n") + "\n"
                 + block(app, "const gb = ", "\n") + "\n"
@@ -1331,12 +1334,12 @@ class PoolTab(unittest.TestCase):
         return self.render_state(p or members_state(), "const press = (act, id) => $('pool-page-members').onclick("
                                  "{target: {closest: () => ({dataset: {act, id}, isConnected: true, focus() {}})}});\n"
                                  "const settle = (ms = 5) => new Promise((r) => setTimeout(r, ms));\n"
-                                 "showPoolPage('members');\n" + after)
+                                 "$('pool-inv-addr').value = ''; showPoolPage('members');\n" + after)
 
     def test_the_members_page_from_get_pool(self):
         """Every PC with its place and whether it answers, Rename and Remove for all but this PC, and the protection
-        line; and the waiting PC with its id, when it joined and its three buttons.  With none of them the page says so,
-        and with nothing serving the protection line still says what holds."""
+        line; the waiting PC with its id, when it joined and its three buttons; and the open invite without its text.
+        With none of them the page says so, and with nothing serving the protection line still says what holds."""
         els = self.members("els.when = {innerHTML: [clock(1764201600), clock(1764205200)]};")
         joined, until = els["when"]["innerHTML"]
         body, wait = els["pool-mem-body"]["innerHTML"], els["pool-mem-wait"]["innerHTML"]
@@ -1356,11 +1359,14 @@ class PoolTab(unittest.TestCase):
         self.assertIn(f"<code>{W4}</code>", wait)
         self.assertIn(f">{joined}<", wait)
         self.assertEqual(re.findall(r'data-act="(\w+)" data-id="([0-9a-f]+)"', wait), [("approve", W4), ("refuse", W4), ("rename", W4)])
+        self.assertEqual([els[k]["hidden"] for k in ("pool-inv-form", "pool-inv-new", "pool-inv-open")], [True, True, False])
+        self.assertEqual(els["pool-inv-until"]["textContent"], f"An invite is open until {until}. {OPEN}")
         p = apply_state()
         p["waiting"], p["invite"], p["protection"] = [], None, []
         p["pcs"][1]["name"] = "<i>Server 2</i>"
         els = self.members("", p)
         self.assertIn("No PC is waiting.", els["pool-mem-wait"]["innerHTML"])
+        self.assertEqual([els[k]["hidden"] for k in ("pool-inv-form", "pool-inv-new", "pool-inv-open")], [False, True, True])
         self.assertEqual(els["pool-mem-protect"]["textContent"], "")
         idle = members_state()
         del idle["serving"]
@@ -1370,12 +1376,16 @@ class PoolTab(unittest.TestCase):
         self.assertNotIn("<i>", els["pool-mem-body"]["innerHTML"])
         html = " ".join((WEB / "index.html").read_text(encoding="utf-8").split())
         for text in ('data-tab="pool/members">Members</button>',
-                     "Compare each id with the one the new PC printed when it joined, and approve it only when the two match."):
+                     "Compare each id with the one the new PC printed when it joined, and approve it only when the two match.",
+                     "Left empty, the server puts in this PC's address on its default route.",
+                     "The new PC must reach this PC at that address on the invite's port, and a firewall on this PC must let it in.",
+                     '<label class="st-field">Address the new PC reaches this PC at <input class="st-input" id="pool-inv-addr"'):
             self.assertIn(text, html)
 
     def test_each_request_the_page_builds(self):
         """Approve and Remove open their dialog and send nothing before its button; Rename sends the typed name from its
-        dialog; Refuse sends at once, once for two quick clicks."""
+        dialog; Refuse and Cancel invite send at once, once for two quick clicks; an invite with the typed address, or
+        none for the server's own."""
         els = self.members("""const sent = [], seen = [];
             globalThis.fetch = async (url, opts) => { if (url === 'pool') return {ok: false, status: 500};
               sent.push([url, opts.method, opts.headers['Content-Type'], JSON.parse(opts.body)]);
@@ -1385,6 +1395,8 @@ class PoolTab(unittest.TestCase):
             press('remove', '77aa88bb99cc0011'); seen.push(dialog(), $('pool-mem-text').innerHTML); await $('pool-mem-go').onclick();
             press('rename', '5e6f7a8b9c0d1e2f'); seen.push(dialog()); $('pool-mem-name').value = '  Server 4 '; await $('pool-mem-go').onclick();
             press('refuse', '5e6f7a8b9c0d1e2f'); press('refuse', '5e6f7a8b9c0d1e2f'); await settle();
+            press('cancel'); await settle();
+            for (const typed of [' 192.0.2.5:7900 ', '']) { $('pool-inv-addr').value = typed; $('pool-inv-form').onsubmit({preventDefault() {}}); await settle(); }
             els.seen = {innerHTML: seen, sent, open: $('pool-mem-dialog').open};""")
         seen, sent = els["seen"]["innerHTML"], els["seen"]["sent"]
         self.assertEqual([seen[0], seen[2], seen[4]], [[0, True, "Approve PC 4?", "Approve"], [1, True, "Remove PC 3?", "Remove"],
@@ -1394,9 +1406,10 @@ class PoolTab(unittest.TestCase):
         self.assertIn("PC 4 then becomes a member of the pool: it can be given layers and its links can be tested.", approve)
         self.assertIn("its certificate leaves this PC's key folder, its entry leaves the cluster file", remove)
         self.assertIn("Engines started before now still accept it until they restart", remove)
-        self.assertEqual([s[:3] for s in sent], [["pool/members", "POST", "application/json"]] * 4)
+        self.assertEqual([s[:3] for s in sent], [["pool/members", "POST", "application/json"]] * 7)
         self.assertEqual([s[3] for s in sent], [{"approve": W4}, {"remove": PC3}, {"rename": W4, "name": "Server 4"},
-                                                {"refuse": W4}])
+                                                {"refuse": W4}, {"cancel": True}, {"invite": {"address": "192.0.2.5:7900"}},
+                                                {"invite": {}}])
         self.assertFalse(els["seen"]["open"])
 
     def test_a_held_enter_in_the_rename_field_sends_nothing(self):
@@ -1430,6 +1443,56 @@ class PoolTab(unittest.TestCase):
         self.assertEqual((seen["sent"], seen["gets"], seen["busy"]), ([{"refuse": W4}], 2, False))
         self.assertIn("No PC is waiting.", seen["wait"])
         self.assertEqual(seen["note"], "PC 4 refused: nothing of it is kept here.")
+
+    def test_the_invite_is_shown_once_and_only_in_the_page(self):
+        """The 200's invite shows in its box, also when a GET pool asked before it answers with no invite; it stays
+        through a redraw while it is open; it is gone once the page leaves Members (back there, only "open until"), once
+        GET pool says the invite closed, when the browser hides the page and when the Pools tab is left (app.js).  It is
+        in no URL, storage call, log line or element attribute."""
+        p = apply_state()
+        p["waiting"], p["invite"] = [], None
+        opened = {**p, "invite": {"until": UNTIL}}
+        renamed = {**opened, "pcs": [*opened["pcs"][:2], {**opened["pcs"][2], "name": "PC 9"}]}
+        els = self.members(f"""const urls = [], stored = [], logged = [], seen = [], secret = {json.dumps(INVITE)};
+            const store = {{setItem: (...a) => stored.push(a), getItem: () => null}};
+            Object.assign(globalThis, {{localStorage: store, sessionStorage: store, history: {{replaceState: (...a) => urls.push(a), pushState: (...a) => urls.push(a)}}}});
+            console.error = console.warn = (...a) => logged.push(a.join(' '));
+            let body = {json.dumps(json.dumps(p))}, release;
+            const out = new Promise((r) => {{ release = r; }});
+            globalThis.fetch = async (url, opts) => {{ urls.push(url); if (url === 'pool') {{ if (body === null) {{ body = 'x'; await out; return {{ok: true, text: async () => {json.dumps(json.dumps(p))}}}; }}
+                return {{ok: true, text: async () => body}}; }}
+              const req = JSON.parse(opts.body); return {{ok: true, status: 200, json: async () => (req.cancel ? {{ok: true, message: 'The invite is cancelled.'}} : {{ok: true, invite: secret, until: {UNTIL}}})}}; }};
+            const shown = () => [$('pool-inv-text').textContent, $('pool-inv-new').hidden, $('pool-inv-form').hidden, $('pool-inv-until').textContent];
+            const attributes = () => Object.values(els).flatMap((e) => Object.entries(e)).filter(([k, v]) => typeof v === 'string' && v.includes(secret)).map(([k]) => k)
+              .concat(Object.values(els).filter((e) => /="[^"]*strata-net:/.test(e.innerHTML)).map(() => 'attribute'));
+            let copyFocus = 0; $('pool-inv-copy').focus = () => copyFocus++;
+            body = null; poolAskedAt = 0; const poll = loadPoolState();
+            $('pool-inv-form').onsubmit({{preventDefault() {{}}}}); await settle(); release(); await poll; await settle(200);
+            seen.push(shown(), attributes(), copyFocus);
+            body = {json.dumps(json.dumps(renamed))}; poolAskedAt = 0; await loadPoolState(); seen.push(shown());
+            els.place = {{innerHTML: showPoolPage('overview')}}; seen.push(shown()); showPoolPage('members'); seen.push(shown());
+            press('cancel'); await settle(); seen.push(shown());
+            $('pool-inv-form').onsubmit({{preventDefault() {{}}}}); await settle(); seen.push(shown()[0]);
+            body = {json.dumps(json.dumps(p))}; poolAskedAt = 0; await loadPoolState(); seen.push(shown());
+            for (const leave of [() => handlers.pagehide(), () => forgetInvite()]) {{ body = {json.dumps(json.dumps(opened))}; poolAskedAt = 0; await loadPoolState();
+              press('cancel'); await settle(200); $('pool-inv-form').onsubmit({{preventDefault() {{}}}}); await settle(200);
+              const made = shown()[0]; leave(); seen.push([made, ...shown()]); }}
+            els.seen = {{innerHTML: seen, leaks: [urls, stored, logged].map((x) => JSON.stringify(x).includes(secret))}};""", p)
+        seen = els["seen"]["innerHTML"]
+        until = seen[0][3].removeprefix("It runs out at ").removesuffix(".")
+        self.assertEqual(seen[0], [INVITE, False, True, f"It runs out at {until}."])
+        self.assertEqual(seen.pop(2), 1)
+        self.assertEqual(seen[1], ["textContent"])
+        self.assertEqual(seen[2], seen[0])
+        self.assertEqual(seen[3], ["", True, True, f"An invite is open until {until}. {OPEN}"])
+        self.assertEqual(seen[4], seen[3])
+        self.assertEqual(seen[5], ["", True, False, ""])
+        self.assertEqual(seen[6], INVITE)
+        self.assertEqual(seen[7], ["", True, False, ""])
+        self.assertEqual(seen[8:], [[INVITE, "", True, True, seen[3][3]]] * 2)
+        self.assertEqual(els["seen"]["leaks"], [False, False, False])
+        self.assertIn('  if (tab !== "pool") forgetInvite();\n', (WEB / "app.js").read_text(encoding="utf-8"))
+        self.assertNotIn(INVITE, json.dumps({k: v for k, v in els.items() if k != "seen"}))
 
     def test_each_answer_and_the_buttons_after_it(self):
         """200 shows the message escaped; a removal's still lines are listed under it and stay through a redraw until
@@ -1468,13 +1531,25 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(els["seen"]["during"], [["true", "true", ""]] * 9)
         self.assertIn(f'ONLY_HERE = "{ONLY_HERE}"', (WEB.parent / "members.py").read_text(encoding="utf-8"))
 
+    def test_an_invite_with_no_answer_says_only_that_one_is_open(self):
+        """The invite's answer never came but the server opened it: the line says the change may have been made, and the
+        next GET pool shows the invite open, without its text, with a line that is true for this case too."""
+        p = members_state(waiting=[], invite=None)
+        els = self.members(f"""globalThis.fetch = async (url) => {{ if (url === 'pool') return {{ok: true, text: async () => {json.dumps(json.dumps(members_state(waiting=[])))}}};
+              throw new TypeError('timed out'); }};
+            $('pool-inv-form').onsubmit({{preventDefault() {{}}}}); await settle(200); els.when = {{innerHTML: clock({UNTIL})}};""", p)
+        self.assertEqual(els["pool-mem-note"]["innerHTML"], NO_ANSWER)
+        self.assertEqual(els["pool-inv-until"]["textContent"], f"An invite is open until {els['when']['innerHTML']}. {OPEN}")
+        self.assertEqual((els["pool-inv-text"]["textContent"], els["pool-inv-new"]["hidden"]), ("", True))
+
     def test_the_buttons_while_the_pool_is_busy(self):
-        """A link test or an apply, as GET pool says: every action is marked disabled with the reason above, and a press
-        sends nothing (also the dialog's button, which says why).  Once the pool is idle again every button is usable."""
+        """A link test or an apply, as GET pool says: every action but Cancel invite is marked disabled with the reason
+        above, a press sends nothing (also the dialog's button, which says why), and Cancel invite still sends.  Once the
+        pool is idle again every button is usable."""
         testing = members_state(check={"running": True, "round": 0, "rounds": 2, "error": None})
         applying = members_state(apply={**NO_APPLY, "running": True, "pool": "Pool B", "step": "waiting", "steps": 4})
         els = self.members(f"""const sent = [], seen = [];
-            const buttons = ['approve'].map((act) => ({{dataset: {{act}}, setAttribute(k, v) {{ this[k] = v; }}}}));
+            const buttons = ['approve', 'cancel', 'invite'].map((act) => ({{dataset: {{act}}, setAttribute(k, v) {{ this[k] = v; }}}}));
             $('pool-page-members').querySelectorAll = () => buttons;
             let body = {json.dumps(json.dumps(testing))};
             globalThis.fetch = async (url, opts) => {{ if (url === 'pool') return {{ok: true, text: async () => body}};
@@ -1484,18 +1559,18 @@ class PoolTab(unittest.TestCase):
             poolAskedAt = 0; await loadPoolState(); seen.push(state()); renderPoolState(poolState);
             seen.push(/data-act="approve"[^>]*aria-disabled="true"/.test($('pool-mem-wait').innerHTML));
             await $('pool-mem-go').onclick(); seen.push($('pool-mem-why').textContent);
-            press('refuse', '5e6f7a8b9c0d1e2f'); await settle();
+            press('refuse', '5e6f7a8b9c0d1e2f'); $('pool-inv-form').onsubmit({{preventDefault() {{}}}}); await settle();
             body = {json.dumps(json.dumps(applying))}; poolAskedAt = 0; await loadPoolState(); seen.push(state());
-            seen.push(JSON.stringify(sent));
+            press('cancel'); await settle(); seen.push(JSON.stringify(sent));
             body = {json.dumps(json.dumps(members_state()))}; poolAskedAt = 0; await loadPoolState(); seen.push(state());
             els.seen = {{innerHTML: seen}};""")
         seen = els["seen"]["innerHTML"]
-        self.assertEqual(seen[0], ["A link test is running. Try again when it ends.", "true", "true"])
+        self.assertEqual(seen[0], ["A link test is running. Try again when it ends.", "true", "false", "true", "true"])
         self.assertTrue(seen[1])
         self.assertEqual(seen[2], "A link test is running. Try again when it ends.")
-        self.assertEqual(seen[3], ["An apply is running. Try again when it ends.", "true", "true"])
-        self.assertEqual(json.loads(seen[4]), [])
-        self.assertEqual(seen[5], ["", "false", "false"])
+        self.assertEqual(seen[3], ["An apply is running. Try again when it ends.", "true", "false", "true", "true"])
+        self.assertEqual(json.loads(seen[4]), [{"cancel": True}])
+        self.assertEqual(seen[5], ["", "false", "false", "false", "false"])
 
 
 if __name__ == "__main__":

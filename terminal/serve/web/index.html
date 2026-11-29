@@ -354,6 +354,24 @@
         </div>
         <div class="pool-cols2">
           <div class="st-card wk-card">
+            <span class="card-title">Create an invite</span>
+            <form class="pool-stack" id="pool-inv-form">
+              <label class="st-field">Address the new PC reaches this PC at
+                <input class="st-input" id="pool-inv-addr" maxlength="255" autocomplete="off" spellcheck="false" aria-describedby="pool-inv-hint"></label>
+              <p class="muted small" id="pool-inv-hint">Left empty, the server puts in this PC's address on its default route. Add :PORT for a port other than 7839.</p>
+              <div><button class="st-btn st-btn--primary pool-btn-sm" type="submit" data-act="invite">Create invite</button></div>
+            </form>
+            <div class="pool-stack" id="pool-inv-new" hidden>
+              <p class="muted small">Give this invite to the new PC's owner. It is shown only this once: it is gone when you leave this page or reload it.</p>
+              <code class="pool-invite" id="pool-inv-text"></code>
+              <div class="pool-lay-head"><button class="st-btn st-btn--secondary pool-btn-sm" type="button" id="pool-inv-copy">Copy</button>
+                <span class="muted small" id="pool-inv-copied" role="status"></span></div>
+            </div>
+            <div class="pool-lay-head" id="pool-inv-open" hidden><span class="small" id="pool-inv-until"></span>
+              <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-act="cancel">Cancel invite</button></div>
+            <p class="muted small">The new PC must reach this PC at that address on the invite's port, and a firewall on this PC must let it in.</p>
+          </div>
+          <div class="st-card wk-card">
             <span class="card-title">Waiting to be approved</span>
             <p class="muted small">Compare each id with the one the new PC printed when it joined, and approve it only when the two match.</p>
             <div class="table-wrap"><table class="st-table pool-members">

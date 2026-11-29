@@ -187,7 +187,7 @@ async function loadPoolState() {
 /**
  * Shows one page of the Pools tab (the Overview while there is no pool data) and returns the tab's place for the address.
  * The Estimator starts over each time it is shown after another page. The Layout keeps its draft: shown after another
- * page it is drawn again and asks for its estimate again.
+ * page it is drawn again and asks for its estimate again. Leaving the Members page forgets the invite it showed.
  */
 function showPoolPage(page = poolPage) {
   poolPage = POOL_PAGES.includes(page) ? page : "overview";
@@ -196,6 +196,7 @@ function showPoolPage(page = poolPage) {
     $(`pool-btn-${name}`).setAttribute("aria-selected", String(name === shown));
     $(`pool-page-${name}`).hidden = name !== shown;
   }
+  if (shown !== "members") forgetInvite();
   if (shown !== "estimator") poolWhat = null;
   else if (!poolWhat) startWhatIf();
   if (shown === "layout" && poolShown !== "layout") {
@@ -1778,14 +1779,22 @@ const MEM_TESTING = "A link test is running. Try again when it ends.";
 const MEM_ONLY_HERE = "Members are managed on the main PC itself: open this page there (localhost) or through an ssh tunnel.";
 const MEM_NO_ANSWER = "No answer from the server. The change may still have been made: the lists below show what is true now.";
 const MEM_LOCAL = "That is this same address with localhost as its host name, opened on the main PC or through an ssh tunnel to it.";
-let poolMemSending = false, poolMemAt = 0;
+let poolInvite = null, poolMemSending = false, poolMemAt = 0;
+addEventListener("pagehide", forgetInvite);
+
+/** Forgets the invite the Members page shows, and takes it off the page: on leaving the page or the Pools tab, and when the browser hides the page. */
+function forgetInvite() {
+  if (!poolInvite) return;
+  poolInvite = null;
+  drawInvite(poolState);
+}
 
 /**
  * Draws the Members page from GET pool: every PC with its place, whether it answers, and Rename and Remove for each but
  * this one; the protection line of what serves, or with nothing serving what holds without its links (every approved
- * PC counted, no encrypted links); and each waiting PC with its id, when it joined, Approve, Refuse and Rename. A
- * focused button hands its focus to its new copy, or to the Members page's tab when it is gone (an approved or removed
- * PC's).
+ * PC counted, no encrypted links); each waiting PC with its id, when it joined, Approve, Refuse and Rename; and the
+ * invite part. An invite the page holds is forgotten once GET pool no longer has it open. A focused button hands
+ * its focus to its new copy, or to the Members page's tab when it is gone (an approved or removed PC's).
  */
 function drawMembers() {
   const p = poolState, a = document.activeElement, page = $("pool-page-members");
@@ -1797,7 +1806,11 @@ function drawMembers() {
   $("pool-mem-body").innerHTML = p.pcs.map((pc) => memberRowHtml(p, pc)).join("");
   $("pool-mem-protect").textContent = protect && `Protection now: ${protect}`;
   $("pool-mem-wait").innerHTML = waiting.join("") || `<tr><td colspan="4" class="muted">No PC is waiting.</td></tr>`;
+  if (poolInvite && (!p.invite || p.invite.until !== poolInvite.until)) poolInvite = null;
+  drawInvite(p);
   page.onclick = membersClick;
+  $("pool-inv-form").onsubmit = askInvite;
+  $("pool-inv-copy").onclick = copyInvite;
   if (focus) (page.querySelector(focus) || $("pool-btn-members")).focus();
 }
 
@@ -1818,37 +1831,38 @@ function memberRowHtml(p, pc) {
 /** Returns a Members page button that does act for a member or a waiting PC, marked as memberBlocked says. */
 function memberButtonHtml(act, pc, text, primary = false) {
   return `<button class="st-btn st-btn--${primary ? "primary" : "secondary"} pool-btn-sm" type="button" data-act="${act}" data-id="${esc(pc.id)}"
-    aria-label="${text} ${esc(pc.name)}" aria-disabled="${memberBlocked()}">${text}</button>`;
+    aria-label="${text} ${esc(pc.name)}" aria-disabled="${memberBlocked(act)}">${text}</button>`;
 }
 
-/** Returns why the server refuses every members action now (an apply or a link test runs), or "". */
+/** Returns why the server refuses every members action but Cancel invite now (an apply or a link test runs), or "". */
 function membersRefusal() {
   return poolApplying() ? LAY_APPLYING : poolRunning ? MEM_TESTING : "";
 }
 
-/** Returns whether the Members page's buttons are disabled: while a members request is out, and while the pool is busy. */
-function memberBlocked() {
-  return poolMemSending || Boolean(membersRefusal());
+/** Returns whether a Members page button that does act is disabled: while a members request is out, and while the pool is busy unless it cancels the invite. */
+function memberBlocked(act) {
+  return poolMemSending || (act !== "cancel" && Boolean(membersRefusal()));
 }
 
 /** Marks the Members page's buttons and its dialog's as memberBlocked says, and shows why the pool refuses actions now. The line is written only when it changes. */
 function memberButtons() {
   const why = membersRefusal();
-  for (const b of $("pool-page-members").querySelectorAll("[data-act]")) b.setAttribute("aria-disabled", String(memberBlocked()));
-  $("pool-mem-go").setAttribute("aria-disabled", String(memberBlocked()));
+  for (const b of $("pool-page-members").querySelectorAll("[data-act]")) b.setAttribute("aria-disabled", String(memberBlocked(b.dataset.act)));
+  $("pool-mem-go").setAttribute("aria-disabled", String(memberBlocked("go")));
   $("pool-mem-cancel").setAttribute("aria-disabled", String(poolMemSending));
   if ($("pool-mem-busy").textContent !== why) $("pool-mem-busy").textContent = why;
 }
 
 /**
- * Handles a click on the Members page: Refuse sends at once; Approve, Remove and Rename open the dialog first. A
- * disabled button, or one for a PC no longer in the lists, does nothing.
+ * Handles a click on the Members page: Refuse and Cancel invite send at once; Approve, Remove and Rename open the dialog
+ * first. A disabled button, or one for a PC no longer in the lists, does nothing.
  */
 function membersClick(e) {
   const b = e.target.closest("[data-act]"), act = b && b.dataset.act;
-  if (!act || memberBlocked()) return;
+  if (!act || act === "invite" || memberBlocked(act)) return;
   const pc = [...poolState.pcs, ...(poolState.waiting || [])].find((x) => x.id === b.dataset.id);
-  if (act === "refuse" && pc) sendMembers({refuse: pc.id});
+  if (act === "cancel") sendMembers({cancel: true});
+  else if (act === "refuse" && pc) sendMembers({refuse: pc.id});
   else if (pc) openMemberDialog(b, ...memberDialog(act, pc));
 }
 
@@ -1907,11 +1921,18 @@ function openMemberDialog(opener, title, html, go, body) {
   memberButtons();
 }
 
+/** Asks for an invite to the typed address, or to the server's own default address when the field is empty. */
+function askInvite(e) {
+  e.preventDefault();
+  const address = $("pool-inv-addr").value.trim();
+  if (!memberBlocked("invite")) sendMembers({invite: address ? {address} : {}});
+}
+
 /**
  * Sends one POST pool/members (none while one is out) and shows its answer on the page until the next action: the
  * server's message with a removal's still lines under it, else the server's line (membersError), or a plain line when no
- * answer came. Every button waits until a GET pool asked after the answer was drawn, so no button of the old lists can
- * send again.
+ * answer came. A new invite is kept in the page's memory only, and Copy takes the focus from the hidden form. Every
+ * button waits until a GET pool asked after the answer was drawn, so no button of the old lists can send again.
  */
 async function sendMembers(body) {
   if (poolMemSending) return;
@@ -1926,11 +1947,17 @@ async function sendMembers(body) {
     ok = r.ok && !still.length;
     line = r.ok ? esc(got.message || "") + (still.length ? `<ul class="pool-list">${still.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "")
       : membersError(r.status, got);
+    if (r.ok && poolState && ("invite" in body || "cancel" in body)) {
+      poolInvite = got.invite ? {text: String(got.invite), until: got.until} : null;
+      poolState.invite = got.invite ? {until: got.until} : null;
+    }
   } catch (e) {
     console.error(e);
   }
   poolMemAt = poolPolls;
   membersNote(line, ok);
+  drawInvite(poolState);
+  if (poolInvite && body.invite) $("pool-inv-copy").focus();
   await pollAgain();
   poolMemSending = false;
   memberButtons();
@@ -1957,4 +1984,32 @@ function membersError(status, answer) {
 function membersNote(html, ok) {
   $("pool-mem-note").innerHTML = html;
   $("pool-mem-note").className = ok ? "muted small" : "pool-est-note";
+}
+
+/**
+ * Shows the invite part: the address form while no invite is open; else when it runs out and Cancel invite, with the
+ * invite itself above them only while this page holds it from its own Create invite. After a reload, once the page
+ * forgot it, or when the invite's answer never came, the page says only that one is open.
+ */
+function drawInvite(p) {
+  const open = p && p.invite, text = open && poolInvite ? poolInvite.text : "";
+  $("pool-inv-form").hidden = Boolean(open);
+  $("pool-inv-new").hidden = !text;
+  $("pool-inv-text").textContent = text;
+  $("pool-inv-open").hidden = !open;
+  $("pool-inv-until").textContent = !open ? "" : text ? `It runs out at ${clock(open.until)}.`
+    : `An invite is open until ${clock(open.until)}. It cannot be shown again: if you do not have it, cancel it and make a new one.`;
+  if (!text) $("pool-inv-copied").textContent = "";
+}
+
+/** Copies the shown invite to the clipboard and says whether that worked. */
+async function copyInvite() {
+  if (!poolInvite) return;
+  let line = "Copied.";
+  try {
+    await navigator.clipboard.writeText(poolInvite.text);
+  } catch (e) {
+    line = "Could not copy: select the text and copy it by hand.";
+  }
+  $("pool-inv-copied").textContent = line;
 }
