@@ -120,6 +120,8 @@ INVITE = "strata-net:bWFkZS11cCBpbnZpdGUgZm9yIHRlc3Rz"
 ONLY_HERE = "Members are managed on the main PC itself: open this page there (localhost) or through an ssh tunnel."
 NO_ANSWER = "No answer from the server. The change may still have been made: the lists below show what is true now."
 OPEN = "It cannot be shown again: if you do not have it, cancel it and make a new one."
+HOST_NAME = ("A PC's certificate holds the PC's host name, or the name given to --stage-keygen when its key was made, so "
+             "whoever reaches one of these ports sees that name in the TLS handshake.")
 LOCALHOST = "That is this same address with localhost as its host name, opened on the main PC or through an ssh tunnel to it."
 
 
@@ -1744,6 +1746,7 @@ class PoolTab(unittest.TestCase):
                 for text in ("off the links between PCs", "this PC's peers/ folder", "key folder can act as that PC",
                              "ports take connections from anyone"):
                     self.assertIn(text, " ".join(items))
+                self.assertIn(HOST_NAME, items)
 
     def test_the_protection_lines_link_to_the_security_page(self):
         """The Overview's protection line under each pool and the Members page's both link here, and the page switch

@@ -177,11 +177,12 @@ strata --stage-keygen /opt/strata/stage-tls pc-b      # on the worker PC; on the
 ```
 
 The folder then holds `key.pem` (this PC's private key; it stays on this PC), `cert.pem` (its certificate, with the
-name given and a SHA-256 fingerprint, also printed) and an empty `peers/`. Copy the main PC's `cert.pem` into the
-worker's `peers/` (as `pc-a.pem`) and the worker's into the main PC's `peers/` (as `pc-b.pem`), by any route (scp, a
-USB stick): a certificate is not secret, but every certificate in a `peers/` folder may link with that PC, so put only
-your own PCs' there. Compare the fingerprint the other PC printed with the one in this PC's log when it first links
-(the log shows its first 16 hex digits).
+name given and a SHA-256 fingerprint, also printed) and an empty `peers/`. Without a name the certificate holds the
+PC's host name, and a TLS handshake shows the certificate to anyone who reaches the PC's agent's, engine's or an open
+invite's port. Copy the main PC's `cert.pem` into the worker's `peers/` (as `pc-a.pem`) and the worker's into the main
+PC's `peers/` (as `pc-b.pem`), by any route (scp, a USB stick): a certificate is not secret, but every certificate in a
+`peers/` folder may link with that PC, so put only your own PCs' there. Compare the fingerprint the other PC printed
+with the one in this PC's log when it first links (the log shows its first 16 hex digits).
 
 **2. Start the worker first** (the worker PC, here 192.0.2.11, running layers 26-47):
 
