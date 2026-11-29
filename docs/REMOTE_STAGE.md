@@ -485,6 +485,10 @@ the rows cross at half the bytes, and answers differ only in rounding. Only the 
 `python tools/stage_tune.py stop pool/cluster.json pool` stops the workers that `start` started, each on its own
 port (from `pool/nodes.json`); other workers on those PCs keep running.
 
+Once the server serves `pool/main.json`, another layout of the cluster's PCs (other cuts, another member) can be saved
+on the Pools page and applied through `POST /pool/apply`, without the command line: see
+[Applying a layout](#applying-a-layout-post-poolapply).
+
 ## More than two PCs (relay workers)
 
 A middle worker runs a range of layers and hands its rows to the next worker; the next worker's reply comes back
@@ -1336,9 +1340,9 @@ ended with an error (`"failed"`); its `"error"` holds a short reason only when t
 stopped. A link whose saved entry is an error carries that short reason as `"error"`, and the page reads "Test failed:
 REASON" there. After a check the page saw running it says "Test finished." or "Test finished. N of M links could not
 be tested."; a page opened later shows no such line. One check runs at a time: a second one, or one asked while a
-request is being served, gets 409. A request that arrives while a check runs is served as usual, but both are slower
-then, since the check's transfers share the link: the request takes longer and the numbers measured meanwhile read low.
-No drive is tested from here.
+request is being served or a layout is being applied, gets 409. A request that arrives while a check runs is served as
+usual, but both are slower then, since the check's transfers share the link: the request takes longer and the numbers
+measured meanwhile read low. No drive is tested from here.
 
 `POST /pool/estimate` answers "what if" for the serving model (JSON from the server's own page, with the API key when
 there is one). It takes up to 12 rows, each a layout of approved PCs and made-up ones in chain order, the first the
@@ -1406,8 +1410,139 @@ standby, and it holds no layers. A body of another shape gets 400. A pool of ano
 that is not in the cluster file, gets 409: the page read an older pool and has to load it again. The file is written
 whole, through a temporary file beside it, with only those fields; the answer is `{"ok": true}`, and the next
 `GET /pool` works out the drafts' estimates. Two saves: the last one wins. Saving never touches an engine, an agent or
-the cluster file, and nothing serves differently until a layout is applied, which this build cannot do. A pool whose
-first PC is not this PC (which holds the first layers), or a ring, can be saved but can never be applied.
+the cluster file, and nothing serves differently until a layout is applied (below). A pool whose first PC is not this PC
+(which holds the first layers), or a ring, can be saved but can never be applied.
+
+### Applying a layout (`POST /pool/apply`)
+
+`POST /pool/apply` switches the pool to a saved pool: it stops the engines, starts them with the new ranges, and puts
+the old layout back when a start fails. It is guarded like `POST /pool/check` (JSON from the server's own page, else
+415; the API key when there is one). The body names a pool of `pools.json` as it is saved: `{"name": "Pool B", "pcs":
+[ID, ID], "cuts": [32]}`. The answers:
+
+- **202** `{"ok": true}`: every check below passed, and the apply runs on a thread of its own. `GET /pool`'s
+  `"apply"` follows it.
+- **400** for a body of another shape; **404** without a pool, or without a saved pool of that name.
+- **409** `layout_stale` when the body is not that pool as `pools.json` holds it (the page read an older file) or the
+  pool is of another model than the one served; `check_running` while a link test runs, `apply_running` while another
+  apply runs; `settings_saving` while the Settings view saves the run config; `apply_refused` with one of the lines
+  below, or "The server is shutting down." while it does.
+
+Everything that refuses an apply is checked before anything stops, in this order, and the first that holds is the
+answer. The agents are only asked (`/info`, `/ranges`, `/fetch`), each call for at most 10 s; nothing is written,
+started or stopped:
+
+| What | The line |
+|---|---|
+| A ring | A ring cannot be applied: the engine runs only a chain. |
+| The first PC is not this PC | Its first PC must be Main PC, which holds the first layers and the head. |
+| It serves already | This layout is already serving. |
+| A member not approved | PC 3 is not approved yet: approve it or move it to standby. |
+| A member's agent does not answer `/info` | PC 3 does not answer: start its agent, then try again. |
+| Another release (the agent's `"engine"` against this PC's; two unknown ones count as the same) | PC 3 runs release A, this PC runs B: update it first. |
+| The new run config cannot be made (`stage_tune.py`'s own checks of the split, the members and their trust) | The new run config could not be made: the server's log says why. |
+| A member's model is set in its own `node.json` | PC 3's model is set in its node.json, so this server cannot see its files: name the model in the cluster file. |
+| A member lacks a byte of its new layers (the same check as `start`'s, above) | PC 3 does not hold layers 30 to 47 on its drive: download the model there (stage_fetch.py), then apply. |
+| A member's new port runs, supervises or is about to restart a worker the old `nodes.json` does not name | PC 3 already runs a worker on its port that this pool did not start. |
+| An old worker no longer runs the layers of the old `nodes.json`, or the engine does not link to its first worker | The pool was changed from outside since it was started: start it again by hand (stage_tune.py start), then apply. |
+| The run config has no `"pool_facts"` | The model's facts were never saved: start the pool once more with stage_tune.py start, then apply. |
+| A PC of the layout has no RAM figure in `check.json` (a link test fills it in) | PC 3's RAM is not known yet, so the fit cannot be checked: run a link test first. |
+| It does not fit (each PC's RAM less 6144 MiB, or its `ram_keep_mib`; a PC without a measured speed does fit) | This layout does not fit: REASON. |
+| The planner failed or took too long, so the fit is not known | The fit could not be checked: the server's log says why. |
+| A link between neighbours of the chain was never tested | The link between Main PC and PC 3 was never tested: run a link test first. |
+| A `before_load` command or `model_control` in the run config (another program could take the GPU meanwhile) | This server runs a before_load command or model_control, so another program could take the GPU while the engines restart: apply by hand (stage_tune.py start). |
+| A member's agent runs a download | PC 3 is downloading a model: try again when it ends. |
+| A member's agent does not answer whether it runs one | PC 3 does not answer: start its agent, then try again. |
+| No `nodes.json` beside the run config, or a run config without `"pool_members"` | This pool was started by an older stage_tune.py: start it once more from the command line. |
+| The run config's file changed since the server started (a Settings save, an edit by hand) | The run config changed since this server started. Restart the server, then apply. |
+| An agent's answer cannot be read | The checks could not be finished: the server's log says why. |
+
+Then the apply, in this order:
+
+1. **Waiting for requests.** From here a new request to `/v1/chat/completions`, `/v1/messages` or `/v1/responses` gets
+   503 with `Retry-After: 30` and "The pool is changing its layout. Try again in a minute or two." (code
+   `pool_applying`), and so does `POST /load`. `POST /unload` and the idle unload answer busy while the engine runs and
+   "not loaded" once it is down. A request that was running or queued before is answered on the old layout: the apply
+   waits for it, at most 300 s. Past that nothing is changed, requests are served again, and the result says so. Then
+   every check above is asked once more, since the wait can be long: one that refuses now changes nothing either, and
+   the result is `unchanged` with its line (the pool's own line when `pools.json` changed meanwhile).
+2. **Stopping.** `apply.json` is written beside the run config, this PC's engine stops, and every worker of the old
+   `nodes.json` is stopped, each on its own port. One that does not stop counts as a failed start: no new worker starts.
+3. **Starting a worker**, one step for each, the last of the chain first, through its agent as `stage_tune.py start`
+   does it.
+4. **Starting Main PC**: the engine starts again on its own arguments with only `--layer-split`, `--split-device`,
+   `--remote-stage` and `STRATA_REMOTE_ROWS` changed, with one try. Its READY is waited for at most 300 s, whatever
+   `engine_ready_s` says; then the server does what follows any load (a saved conversation comes back, the VRAM
+   reserve a client asked for is applied again). No `--plan-sizes` run happens: the saved facts are kept.
+5. **Done**: `nodes.json` is written, then the run config (every Settings edit and the saved facts kept), then
+   `apply.json` is deleted, and `GET /pool` reads the new layout as serving. When only that delete fails, the result is
+   still `applied` and the log says so.
+
+One call to an agent takes at most 660 s. From the step times of the two-PC runs measured so far, requests get 503s for
+about 68 to 104 s; a way back takes about as long again. A link test, a model switch and a Settings save answer 409
+while an apply runs.
+
+The worst case, from the caps in the code: 300 s of waiting for requests; the checks asked again (10 s for each agent
+call: three for each new member and one for each of its model files, one for each old member, and up to 60 s for the
+planner); up to 45 s for this PC's engine to stop; 660 s for each old worker's stop; 660 s for each new worker's start,
+and 660 s more for the stop of the one that fails; 360 s for Main PC (READY, then 60 s to end a start that did not get
+there). A way back adds 660 s for each new worker's stop, 660 s for each old worker's start (and 660 s for a failing
+one's stop) and 360 s for Main PC. Not all of these fall on one path: after a new worker fails Main PC is not started,
+and after an old worker fails on the way back it is not started again. The longest path with one old and one new
+worker is a Main PC that does not start and then an old worker that does not start either: 300 + 45 + 660 (the old
+worker's stop) + 660 (the new worker's start) + 360 (Main PC) + 660 (the new worker's stop) + 660 (the old worker's
+start) + 660 (its stop) = 4,005 s. So a client can be kept at 503 for up to about 67 minutes plus the checks; each more
+worker adds up to 1,320 s.
+
+**The way back.** When a step fails, the engine gets its old arguments back, every new worker that started is stopped by
+its agent and port (a failing one too, when its agent took the port or did not answer), the old workers start again
+from the old `nodes.json`, and the engine starts on its old arguments with one try. The files were never changed, so
+`apply.json` is deleted: the result is `back`, "Pool B could not start: REASON. The old layout serves again." The
+reasons are fixed: `Main PC's engine did not stop`, `Server 2's worker did not stop`, `Server 2's worker did not
+start`, `Main PC's engine did not start`, `its files could not be written`, `an agent's answer could not be read`; an
+agent's or the engine's own words go only to the server's log. A new worker that does not stop on the way back is
+named in the log and at the end of the line ("A worker of the new layout may still run on PC 3."). When the way back
+fails too, nothing serves: the engine is ended (it may still have run on the new layout), the result is `down`,
+`apply.json` stays, and the server's log names the command that starts the old workers. The next request starts this
+PC's engine again on its old arguments, as after any crash. When Main PC's start does not reach READY in 300 s and then
+cannot be ended either, on the apply or on the way back, that start still holds the engine, so it is not started
+again: the result is `down` with its own line, "Pool B could not start, and the old layout did not come back either:
+REASON. Nothing serves now, and the engine cannot start again until this server is restarted: start the old workers
+with stage_tune.py apply, the pool's cluster file and the run config's folder, then restart the server. Its files
+still hold the old layout, so it comes up on it." On the apply, REASON is that Main PC's engine did not stop.
+An error nobody expected ends the apply as `down` too, with the reason that an agent's answer could not be read.
+
+What is on disk:
+
+| When | The run config | `nodes.json` | `apply.json` |
+|---|---|---|---|
+| Before the apply, and while it waits for requests | old | old | none |
+| From stopping until Main PC is up | old | old | `{"v": 1, "pool", "from": {"main", "nodes"}, "to": {"main", "nodes"}}` |
+| Done | new (written second) | new (written first) | deleted last |
+| After a way back | old | old | deleted |
+| After a way back that failed | old | old | kept |
+
+`GET /pool`'s `"apply"` says how it goes: `{"running", "pool", "step", "pc", "step_s", "done", "steps", "result",
+"line", "at"}`. `step` is `waiting`, `stopping`, `worker` (with the PC's name in `pc`), `main` or `back`, and `step_s`
+the seconds spent in it; `done` and `steps` count the steps (a way back adds one); `result` is `applied`, `back`,
+`down` or `unchanged` (nothing was changed) with its fixed `line`, and `at` when it ended. It holds no agent's or
+engine's text. A `STRATA_REMOTE_ROWS` that `stage_tune.py start` wrote stays in the new run config, even when every
+member of the new layout is on the LAN.
+
+**A server stopped in the middle.** A server's start never starts or stops a worker. When it finds `apply.json` beside
+its run config, it reads it against the files, and writes only files:
+
+- both files already hold the new layout (only the delete of `apply.json` failed): `apply.json` is removed and the
+  log says nothing was cut off;
+- the run config is the old one but `nodes.json` holds the new layout (cut off between the two writes): the old
+  `nodes.json` is written back from `apply.json`, and the log says so;
+- otherwise an apply was cut off: the log says so, that the old workers may be down, and the command that starts them
+  again, and names every PC whose worker of the new layout may still run. `GET /pool`'s `"apply"` reads `down` with
+  that line.
+
+The old run config and `nodes.json` are then whole on disk, so `python tools/stage_tune.py apply CLUSTER OUTDIR` starts
+the old workers and removes `apply.json` (and so does `stage_tune.py start`); the next request then starts this PC's
+engine. A worker of the new layout that still runs is stopped through its agent (`/stop` with its port).
 
 ## What is turned off or refused
 
