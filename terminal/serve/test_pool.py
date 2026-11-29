@@ -22,7 +22,7 @@ from unittest import mock
 
 from serve.frontend import ChatTemplate
 from serve.server import ByteTokenizer, MockEngine, Service, serve
-from serve import members, pool, stages
+from serve import members, pool, pool_apply, stages
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import pool_check  # noqa: E402
@@ -30,6 +30,7 @@ import pool_estimate  # noqa: E402
 import pool_members  # noqa: E402
 import stage_join as sj  # noqa: E402
 import stage_node as sn  # noqa: E402
+import stage_tune  # noqa: E402
 from test_stage_node import OPENSSL, make_keys  # noqa: E402
 
 GPUS = [{"name": "RTX 3080", "vram_mib": 10240, "free_mib": 9000, "used_mib": 1240, "pcie_gen": "4",
@@ -1424,6 +1425,31 @@ class MembersTest(unittest.TestCase):
         self.assertEqual(([n["name"] for n in pool_members.read_nodes(self.cluster)], self.link_test("a")),
                          (["Server 2"], set()))
         self.assertNotIn(self.fp["b"], pool_members.trusted(self.main))
+
+    def test_link_tests_and_applies_reach_no_other_member(self):
+        """PC 5's entry gives Server 2's agent address: a link test of PC 5 and an apply with it send Server 2 nothing,
+        the apply is refused as PC 5 not answering, and a worker entry at that address reaches nobody, Server 2's own
+        name included, nor does one without a cluster entry."""
+        url = self.agent("a")
+        p = self.pool(["a", "h"], {"h": url})
+        Path(self.cluster.parent, "check.json").write_text(json.dumps({"v": 1, "pcs": {}, "links": []}))
+        g = p.gather()
+        self.seen["a"].clear()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(p.start_check({"pair": [self.here, self.id["h"]]})[0], 200)
+            t0 = time.time()
+            while p.check["running"] and time.time() - t0 < 60:
+                time.sleep(0.05)
+            self.assertEqual(pool_apply.refusal(p, g, {"name": "Pool B", "model": "m", "pcs": [self.here, self.id["h"]],
+                                                       "cuts": [30], "path": "chain"}),
+                             (pool_apply.SILENT.format(pc="PC 5"), None))
+            stopped = stage_tune.stop_workers([(pool_apply.member_node(g, {"name": name, "agent": agent}), 7841)
+                                               for name, agent in (("PC 5", url), ("Server 2", url), ("Server 9", url),
+                                                                   ("Server 9", "https://127.0.0.1:1"))], 5)
+        self.assertEqual(self.seen["a"], [])
+        self.assertTrue(all(" still runs " in line for line in stopped), stopped)
+        saved = pool_check.read_results(Path(self.cluster.parent, "check.json"))
+        self.assertNotIn("info", saved["pcs"].get(self.id["h"], {}))
 
     def test_a_redirect_is_not_followed(self):
         """Server 2's agent sends its /info, and the link test's transfer to it, to another address with its own key:

@@ -29,6 +29,7 @@ import pool_check
 import pool_estimate
 import stage_node
 import stage_tune
+from serve.members import node as pinned_node
 from serve import pool as pools
 
 WORDS = "The pool is changing its layout. Try again in a minute or two."
@@ -112,6 +113,24 @@ def drain(svc, wait_s: float = WAIT_S) -> bool:
         svc.fifo.release()
 
 
+def entry_of(g: dict, spec: dict) -> tuple[str, dict] | None:
+    """The cluster entry (of `g`, Pool.gather's) of a nodes.json entry as (its name, the entry): the one entry with
+    the same agent address, None when no entry or more than one has it.  The name is not compared: nodes.json keeps
+    the name a worker was started under, and an entry without one is "PC n" here."""
+    agent = stage_node.agent_url(str(spec.get("agent") or ""))
+    same = [(name, s) for _, name, s, _ in g["pcs"]
+            if s is not None and stage_node.agent_url(str(s.get("agent") or "")) == agent]
+    return same[0] if len(same) == 1 else None
+
+
+def member_node(g: dict, spec: dict) -> pool_check.Node:
+    """A nodes.json entry's agent as serve/members.py's node: pinned to the certificate of its cluster entry
+    (entry_of) and named as that entry is; without one, its calls fail before any connection."""
+    entry = entry_of(g, spec)
+    pin = {"name": entry[0], "fingerprint": entry[1]["fingerprint"]} if entry else {"fingerprint": ""}
+    return pinned_node(g["keys"], {**spec, **pin})
+
+
 def refusal(p, g: dict, pool: dict) -> tuple[str | None, dict | None]:
     """Why the saved pool `pool` cannot be applied by the server of `p` (a Pool; `g` its gather()), checked in this
     order, the first that holds: a ring; a first PC that is not this PC; already serving; a member that is not
@@ -146,7 +165,7 @@ def refusal(p, g: dict, pool: dict) -> tuple[str | None, dict | None]:
         return NOT_MADE, None
 
     def node(spec: dict, name: str) -> pool_check.Node:
-        return pool_check.Node({"host": "-", "agent": "", **spec, "name": name}, ctx)
+        return pinned_node(g["keys"], {"host": "-", **spec, "name": name})
 
     infos, mine = {}, stage_node.release()
     for pid in members:
@@ -164,7 +183,8 @@ def refusal(p, g: dict, pool: dict) -> tuple[str | None, dict | None]:
     try:
         cluster = json.loads(p.file.read_text(encoding="utf-8"))
         cfg, reqs = stage_tune.prepare(cluster, outdir, ",".join(map(str, pool["cuts"])), str(p.run_config), p.file,
-                                       ",".join(names[pid] for pid in members), ASK_S)
+                                       ",".join(names[pid] for pid in members), ASK_S,
+                                       lambda s: pinned_node(g["keys"], s))
     except (SystemExit, OSError, ValueError, KeyError, TypeError) as e:
         log(f"the new run config could not be made: {e}")
         return NOT_MADE, None
@@ -172,7 +192,7 @@ def refusal(p, g: dict, pool: dict) -> tuple[str | None, dict | None]:
         if not spec.get("model"):
             return OWN_MODEL.format(pc=names[pid]), None
         try:
-            stage_tune.check_held(ctx, cfg, [spec], ASK_S)
+            stage_tune.check_held(ctx, cfg, [spec], ASK_S, lambda s: member_node(g, s))
         except SystemExit as e:
             log(str(e))
             top = spec.get("end") or p.facts.get("layers")
@@ -189,20 +209,20 @@ def refusal(p, g: dict, pool: dict) -> tuple[str | None, dict | None]:
         if (spec["agent"], spec["port"]) not in ours and \
                 any(port.get(k) for k in ("running", "supervised", "next_restart_at")):
             return FOREIGN.format(pc=names[pid]), None
-    asked = {spec["agent"]: infos[pid] for pid, spec in zip(members, reqs)}
+    asked = {(spec["name"], spec["agent"]): infos[pid] for pid, spec in zip(members, reqs)}
     for s in old or []:
-        info = asked.get(s["agent"]) or node(s, s["name"]).call("/info", timeout=ASK_S)
+        n = member_node(g, s)
+        info = asked.get((n.name, s["agent"])) or n.call("/info", timeout=ASK_S)
         if not info.get("ok"):
-            log(f"{s['name']} does not answer: {info.get('error')}")
-            return SILENT.format(pc=s["name"]), None
+            log(f"{n.name} does not answer: {info.get('error')}")
+            return SILENT.format(pc=n.name), None
         port = (info.get("ports") or {}).get(str(s["port"])) or {}
         if (port.get("begin"), port.get("end")) != (s.get("begin"), s.get("end")):
-            log(f"{s['name']}'s worker on port {s['port']} runs layers {port.get('begin')} to {port.get('end')}, not "
+            log(f"{n.name}'s worker on port {s['port']} runs layers {port.get('begin')} to {port.get('end')}, not "
                 f"those of nodes.json")
             return OUTSIDE, None
     if old:
-        first = next((n for n in cluster.get("nodes") or [] if isinstance(n, dict) and n.get("name") == old[0]["name"]),
-                     {})
+        first = (entry_of(g, old[0]) or ("", {}))[1]
         if f"{first.get('host')}:{old[0]['port']}" != pools.flags(p.spawn()[1]).get("--remote-stage"):
             log(f"the engine does not link to {old[0]['name']}, the first worker of nodes.json")
             return OUTSIDE, None
@@ -246,6 +266,7 @@ def refusal(p, g: dict, pool: dict) -> tuple[str | None, dict | None]:
     if now != p.written:
         return CHANGED, None
     return None, {"pool": pool, "cfg": cfg, "reqs": reqs, "old": old, "ctx": ctx, "outdir": outdir,
+                  "node": lambda s: member_node(g, s),
                   "spawn": respawned(p.svc.engine.spawn, cfg)}
 
 
@@ -497,7 +518,7 @@ def run(p, plan: dict) -> tuple[str, str]:
 def forward(p, plan: dict, started: list) -> str | None:
     """The old workers stopped and the new ones started, the last first, each started one added to `started` (and one
     whose start raised, as its port may have changed): the reason the first that failed gives, None when all went."""
-    olds = [(pool_check.Node({"host": "-", **s}, plan["ctx"]), s["port"]) for s in plan["old"]]
+    olds = [(plan["node"](s), s["port"]) for s in plan["old"]]
     lines = stage_tune.stop_workers(olds, CALL_S)
     for line in lines:
         log(line)
@@ -506,9 +527,9 @@ def forward(p, plan: dict, started: list) -> str | None:
         return WHY_STOP.format(pc=stuck)
     for spec in reversed(plan["reqs"]):
         step(p, "worker", spec["name"])
-        worker = (pool_check.Node({"host": "-", **spec}, plan["ctx"]), spec["port"])
+        worker = (plan["node"](spec), spec["port"])
         try:
-            failed = stage_tune.start_workers(plan["ctx"], [spec], CALL_S)
+            failed = stage_tune.start_workers(plan["ctx"], [spec], CALL_S, plan["node"])
         except Exception:
             started.append(worker)
             raise
@@ -538,7 +559,7 @@ def back(p, plan: dict, started: list, old_spawn: tuple, why: str, workers: bool
         for (n, _), line in zip(started, lines):
             log(line)
             left += [] if line.endswith(" stopped") else [n.name]
-        failed = stage_tune.start_workers(plan["ctx"], plan["old"], CALL_S) if workers else None
+        failed = stage_tune.start_workers(plan["ctx"], plan["old"], CALL_S, plan["node"]) if workers else None
     except Exception as e:
         failed = ("an agent", repr(e))
     if failed:

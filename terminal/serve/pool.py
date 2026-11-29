@@ -1219,20 +1219,20 @@ class Pool:
         (pool_check.pc_reading), then the pairs tested in rounds (pool_check.check_links), this PC's straight from
         here and the others through a PC's /send.  check.json is written after every round with the entries of those
         PCs and of the pairs tested so far put in (pool_check.merge: a failed test keeps a measured result), so a check
-        that stops loses no other result.  "failed" counts the pairs that ended with an error.  A failure of the whole
-        check leaves a fixed reason in "error" and its own text in the server's log."""
+        that stops loses no other result.  Each node is reached pinned to its own certificate (members.node).
+        "failed" counts the pairs that ended with an error.  A failure of the whole check leaves a fixed reason in
+        "error" and its own text in the server's log."""
         path = self.file.parent / "check.json"
         try:
-            ctx = stage_node.tls_context(Path(g["keys"]), False)
+            stage_node.tls_context(Path(g["keys"]), False)
         except (OSError, ssl.SSLError, ValueError) as e:
             print(f"[strata] pool: the check cannot start: {e}", flush=True)
             self.check = {**self.check, "running": False, "error": NO_KEYS}
             return
         try:
             ids = {x for p in wanted for x in p}
-            nodes = [types.SimpleNamespace(id=pid, name=name, agent=None) if spec is None else pool_check.Node(
-                {"host": "", "agent": "", **spec, "name": name, "fingerprint": pid}, ctx)
-                for pid, name, spec, _ in g["pcs"] if pid in ids]
+            nodes = [types.SimpleNamespace(id=pid, name=name, agent=None) if spec is None else
+                     members.node(g["keys"], {**spec, "name": name}) for pid, name, spec, _ in g["pcs"] if pid in ids]
             now = int(time.time())
             pcs = {n.id: pool_check.pc_reading(n, now)[1] for n in nodes}
             gone, failed = pool_check.unreachable(nodes, pcs, now, wanted)

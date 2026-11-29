@@ -1,8 +1,8 @@
 """A pool's members from the server (docs/REMOTE_STAGE.md, "Members"): the certificates handed between members and
 the protection lines of GET /pool that rest on the members' reports.
 
-The Pools page's /info and the handout are pinned to each member's own certificate (node), so a cluster entry that
-gives another member's agent address reaches nobody.
+Every call the pool code makes to a member (the Pools page, the handout, the link test and the apply) is pinned to that
+member's own certificate (node), so a cluster entry that gives another member's agent address reaches nobody.
 """
 from __future__ import annotations
 
