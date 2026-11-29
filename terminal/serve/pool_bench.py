@@ -691,10 +691,10 @@ def result_file(row: dict, facts: dict, extra: list[str], key) -> dict:
     place in the chain with its layers, GPUs, RAM (to the GiB) and drive from `facts` (check.json's "pcs" shape; no
     CPU, no name, no id), each neighbour link (kind, ping, rates to two figures), the estimate taken before the run,
     the five measured figures and the differences.  A name that is not plain text is left out (the model's) or reads
-    "unknown" (a GPU's).  Then every string is proved: strata_bench.redactor, given `extra` (secrets) and the API key
-    `key`, must change nothing, and no string but the release may hold a dotted IPv4 form, none "/", "\\", "@" or
+    "unknown" (a GPU's).  Then every string is proved: bench_redaction.redactor, given `extra` (secrets) and the API
+    key `key`, must change nothing, and no string but the release may hold a dotted IPv4 form, none "/", "\\", "@" or
     ":".  A field the proof refuses, or a name left out, is null and named in "left_out"."""
-    import strata_bench
+    import bench_redaction
     left, model = [], row.get("model") if isinstance(row.get("model"), dict) else {}
     pcs, cuts = row["layout"]["pcs"], row["layout"]["cuts"]
     layers = model.get("layers") if type(model.get("layers")) is int else None
@@ -740,7 +740,7 @@ def result_file(row: dict, facts: dict, extra: list[str], key) -> dict:
            "difference_pct": {f: number((row.get("diff") or {}).get(f), -1e12) for f in FIGURES}}
     left += [k for k, v in (("engine", out["engine"] if row.get("engine") else ""),
                             ("model.name", out["model"]["name"] if name else "")) if v is None]
-    red = strata_bench.redactor(extra, key)
+    red = bench_redaction.redactor(extra, key)
 
     def proved(x, path: str):
         if isinstance(x, dict):

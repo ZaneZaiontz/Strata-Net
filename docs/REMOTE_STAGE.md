@@ -1755,7 +1755,7 @@ digits, spaces and `()._+-`; each PC by its place in the chain, never by its nam
 characters above), its RAM to the GiB and its
 drive's kind (`nvme`, `sata`, `hdd`, `usb`), PCIe generation and read rate (two significant figures); no CPU; each
 link's kind, ping (to 0.1 ms) and rates in chain order (two significant figures), never its region. Then every string
-of the file is checked: the redactor of `strata_bench.py` (this PC's host and user names, home and temp folders,
+of the file is checked: the redactor of `bench_redaction.py` (this PC's host and user names, home and temp folders,
 private addresses), given the API key and every PC's id, fingerprint, name, host and agent address and every saved
 pool's name, must change nothing; no string may hold `/`, `\`, `@` or `:`, nor, but the release, a dotted IPv4 form.
 A field that fails is null and named in `left_out` by its path (`engine`, `model.name`, `layout.0.gpus.1.name`), and
