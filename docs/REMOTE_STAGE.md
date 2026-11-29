@@ -1451,8 +1451,9 @@ the old layout back when a start fails. It is guarded like `POST /pool/check` (J
 - **400** for a body of another shape; **404** without a pool, or without a saved pool of that name.
 - **409** `layout_stale` when the body is not that pool as `pools.json` holds it (the page read an older file) or the
   pool is of another model than the one served; `check_running` while a link test runs, `apply_running` while another
-  apply runs; `settings_saving` while the Settings view saves the run config; `apply_refused` with one of the lines
-  below, or "The server is shutting down." while it does.
+  apply runs, `members_running` while a members action runs, `bench_running` while a benchmark runs; `settings_saving`
+  while the Settings view saves the run config; `apply_refused` with one of the lines below, or "The server is shutting
+  down." while it does.
 
 Everything that refuses an apply is checked before anything stops, in this order, and the first that holds is the
 answer. The agents are only asked (`/info`, `/ranges`, `/fetch`), each call for at most 10 s; nothing is written,
@@ -1802,10 +1803,10 @@ and the log names both folders.
 **The answers.** 200 `{"ok": true, "message": LINE}` (an invite and a removal answer more, below); 400 for another
 body; 404 without a pool; 409 `{"error": {"type": "members_refused", "message": LINE}}` with the command line's own
 line ("No PC with this id is waiting.", "PC 3 serves now. Apply a layout without it first, then remove it.", "The main
-PC cannot be removed.", "That name is taken." and the others), or `check_running`, `apply_running` or
-`members_running` ("The members are being changed. Try again in a moment.") while a link test, an apply or another
-action runs, since every action but `cancel` waits for none to run; 500 when a file cannot be written (why, in the
-log only). The route's own answers are sent with `Cache-Control: no-store` (the guard's refusals hold nothing to
+PC cannot be removed.", "That name is taken." and the others), or `check_running`, `apply_running`, `bench_running` or
+`members_running` ("The members are being changed. Try again in a moment.") while a link test, an apply, a benchmark or
+another action runs, since every action but `cancel` waits for none to run; 500 when a file cannot be written (why, in
+the log only). The route's own answers are sent with `Cache-Control: no-store` (the guard's refusals hold nothing to
 keep).
 
 **An invite** runs `stage_join.py`'s listener inside the server, with its limits, on the port of `address` (7839 when
@@ -1848,13 +1849,13 @@ folder accepts, not pinned to each member: it only reads (`GET /info` and `GET /
 the main's own run config ([The Monitor's Workers card](#the-monitors-workers-card)).
 
 **A removal** is refused for a PC of the serving layout (this PC and the run config's `"pool_members"`), for this PC,
-and while a link test or an apply runs. A run config without `"pool_members"` (one an older `stage_tune.py start` wrote)
-does not say which members serve, so every member counts as serving and every removal is refused: start the pool once
-more with `stage_tune.py start`, or remove the PC on the command line with `--not-serving` when no running layout uses
-it. It writes in the command line's order (`"removed"`, `peers/`, the cluster entry), then the handout drops the PC from
-every member. Running workers are not restarted. The message is "PC 3 removed. Engines started before now still accept
-it until they restart.", and `"still"` lists, from each member's own report after the handout, every member that may
-still trust the removed PC:
+and while a link test, an apply or a benchmark runs. A run config without `"pool_members"` (one an older
+`stage_tune.py start` wrote) does not say which members serve, so every member counts as serving and every removal is
+refused: start the pool once more with `stage_tune.py start`, or remove the PC on the command line with `--not-serving`
+when no running layout uses it. It writes in the command line's order (`"removed"`, `peers/`, the cluster entry), then
+the handout drops the PC from every member. Running workers are not restarted. The message is "PC 3 removed. Engines
+started before now still accept it until they restart.", and `"still"` lists, from each member's own report after the
+handout, every member that may still trust the removed PC:
 
 - "PC 2 did not answer and may still trust it: it is told when it answers."
 - "PC 2's agent is too old to say what it trusts: look in its peers/ and link-test/ by hand."
@@ -1868,19 +1869,18 @@ still trust the removed PC:
 - `"invite"`: `{"until": EPOCH}` while an invite is open, else `null`. Never the invite.
 - Two lines of `"protection"`, each only while its proof holds, from each approved member's own `/info` (pinned, as
   above) at the last look, after `tls` and before `relay`:
-  - `control`, "a PC takes control only from the overseer": this PC's own agent takes orders from this PC alone (it
-    has an `overseers/` folder with no other certificate), and every approved member reports exactly itself and this
-    PC as the PCs that drive its agent, and this PC alone in its `peers/` (a PC there drives the member's worker as a
-    main process). A member that did not answer or does not report, a second overseer, and a copy made by hand in a
-    member's `peers/` each leave it out. It rests on each member's word, which is enough for a line about members
-    that tell the truth: a member that lies misstates only its own PC.
-  - `invite`, "removing a member removes its certificate from every PC": every approved member answered with its lists
-    and has this PC among its drivers (so it can be told), no member and not this PC holds a removed PC's certificate in
-    `peers/`, `link-test/` or `overseers/`, and after a removal every member was seen with no worker running and no
-    removed PC in its `peers/` since then (a worker reads `peers/` when it starts, so one started before, or while a
-    copy by hand was there, may still accept the removed PC). That last part is known only to the running server: after
-    its restart, once any PC was ever removed, a member that runs a worker leaves the line out until it is seen without
-    one.
+  - `control`, "members take orders only from this PC and themselves": this PC's own agent takes orders from this PC
+    alone (it has an `overseers/` folder with no other certificate), and every approved member reports exactly itself
+    and this PC as the PCs that drive its agent, and this PC alone in its `peers/` (a PC there drives the member's
+    worker as a main process). A member that did not answer or does not report, a second overseer, and a copy made by
+    hand in a member's `peers/` each leave it out. It rests on each member's word, which is enough for a line about
+    members that tell the truth: a member that lies misstates only its own PC.
+  - `invite`, "3 PCs approved" (the count of approved PCs): every approved member answered with its lists and has this
+    PC among its drivers (so it can be told), no member and not this PC holds a removed PC's certificate in `peers/`,
+    `link-test/` or `overseers/`, and after a removal every member was seen with no worker running and no removed PC in
+    its `peers/` since then (a worker reads `peers/` when it starts, so one started before, or while a copy by hand was
+    there, may still accept the removed PC). That last part is known only to the running server: after its restart,
+    once any PC was ever removed, a member that runs a worker leaves the line out until it is seen without one.
   - `neighbours` is never listed: every member gets every other member's certificate, not only its neighbours'.
 
 ## What is turned off or refused
