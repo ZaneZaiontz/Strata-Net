@@ -87,6 +87,9 @@ STALE = "The pool changed since this page read it. Reload the page and try again
 NOT_SAVED = "The layout could not be saved."
 APPLY_RUNNING = "A layout is being applied. Try again when it ends."
 BUSY = {"check": ("check_running", RUNNING), "apply": ("apply_running", APPLY_RUNNING)}
+NO_APPLY = {"running": False, "pool": None, "step": None, "pc": None, "done": 0, "steps": 0, "result": None,
+            "line": None, "at": None}
+APPLY_FILE = "apply.json"
 
 
 def flags(args) -> dict:
@@ -563,6 +566,7 @@ class Pool:
         self.busy, self.asked_at, self.waited, self.bytes = False, 0.0, False, 0
         self.check = dict(NO_CHECK)
         self.doing: dict | None = None
+        self.apply_state, self.step_at = dict(NO_APPLY), 0.0
         self.first = threading.Event()
         self.said: set[str] = set()
         self.estimating = threading.Lock()
@@ -677,6 +681,8 @@ class Pool:
                 "pools": [{**p, "applied": self.applied(p, g), **self.found(p, g)} for p in g["pools"]],
                 "serving": {**serving, **self.found(serving, g)},
                 "standby": g["standby"],
+                "apply": {**self.apply_state,
+                          "step_s": int(time.time() - self.step_at) if self.apply_state["running"] else None},
                 "protection": PROTECTION + (["api_key"] if self.svc.api_key else [])}
 
     def occupy(self, what: str) -> dict | None:
