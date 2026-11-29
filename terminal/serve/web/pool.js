@@ -565,21 +565,28 @@ function protectText(keys, pcs, links, relayed) {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-/** Returns what sits under a pool's switch: the map, the ring's preview note, the protection line and the pool's links in full. */
+/** Returns what sits under a pool's switch: the map with the ring's preview note and the protection line, then the figures beside the pool's links in full. */
 function poolDrawHtml(p, pool, path) {
+  const [map, links] = poolMapParts(p, pool, path);
+  const names = Object.fromEntries(p.pcs.map((pc) => [pc.id, pc.name]));
+  return `${map}
+    <div class="pool-stack">${poolFiguresHtml(pool, noEstimateText(p, pool), names)}
+      ${links}</div>`;
+}
+
+/** Returns a pool's map, the ring's preview note and the protection line as one block, and the table of its links in full. */
+function poolMapParts(p, pool, path) {
   const links = p.links || [];
   const {ok, pairs} = poolLinks(pool, p.pcs, path);
   const svg = poolMapSvg(pool, p.pcs, links, path, p.models || [], p.protection || []);
   const relayed = pairs.some(([a, b]) => (linkBetween(links, a, b) || {}).kind === "relayed");
   const protect = protectText(p.protection || [], ok.length, pairs.length, relayed);
   const name = (id) => esc(pcOf(p.pcs, id).name);
-  const names = Object.fromEntries(p.pcs.map((pc) => [pc.id, pc.name]));
   const rows = pairs.map(([a, b]) => `<tr><td>${name(a)} to ${name(b)}</td><td>${linkLines(linkBetween(links, a, b)).join(" · ")}</td></tr>`);
-  return `<div class="pool-stack${ok.length > 5 ? " pool-wide" : ""}">${svg ?`<div class="pool-drawing">${svg}</div>` : ""}
+  return [`<div class="pool-stack${ok.length > 5 ? " pool-wide" : ""}">${svg ?`<div class="pool-drawing">${svg}</div>` : ""}
       ${path === "ring" && ok.length > 2 ? `<p class="muted small wk-note">Ring preview: the engine has only the chain, so the pool still runs as a chain.</p>` : ""}
-      <p class="muted small wk-note">${protect}</p></div>
-    <div class="pool-stack">${poolFiguresHtml(pool, noEstimateText(p, pool), names)}
-      <div class="table-wrap"><table class="st-table"><tbody>${rows.join("")}</tbody></table></div></div>`;
+      <p class="muted small wk-note">${protect}</p></div>`,
+          `<div class="table-wrap"><table class="st-table"><tbody>${rows.join("")}</tbody></table></div>`];
 }
 
 /**
@@ -639,6 +646,12 @@ function modelText(name, model) {
           model && Number.isInteger(model.layers) ? `${model.layers} layers` : ""].filter(Boolean).join(" · ");
 }
 
+/** Returns the chain / ring switch with path picked. */
+function pathPickHtml(path) {
+  return `<div class="seg pool-path" role="radiogroup" aria-label="Path">${[["chain", "Chain"], ["ring", "Ring (preview)"]].map(([k, text]) =>
+    `<button type="button" role="radio" data-path="${k}" aria-checked="${k === path}">${text}</button>`).join("")}</div>`;
+}
+
 /** Returns the pools the Overview draws: what serves first when no saved pool is applied, then the saved pools. */
 function overviewPools(p) {
   const shown = p.serving && !(p.pools || []).some((x) => x.applied) ? [{...p.serving, name: POOL_SERVING, applied: true}] : [];
@@ -650,9 +663,7 @@ function poolCardHtml(p, pool, i) {
   const model = (p.models || []).find((m) => m.name === pool.model);
   const path = poolPaths.get(pool.pcs.join()) || (pool.path === "ring" ? "ring" : "chain");
   const about = modelText(pool.model, model);
-  const pick = poolLinks(pool, p.pcs, path).ok.length > 2
-    ? `<div class="seg pool-path" role="radiogroup" aria-label="Path">${[["chain", "Chain"], ["ring", "Ring (preview)"]].map(([k, text]) =>
-      `<button type="button" role="radio" data-path="${k}" aria-checked="${k === path}">${text}</button>`).join("")}</div>` : "";
+  const pick = poolLinks(pool, p.pcs, path).ok.length > 2 ? pathPickHtml(path) : "";
   return `<div class="st-card wk-card" data-pool="${i}">
     <div class="req-head"><div><span class="card-title">${esc(pool.name)}</span>${pool.applied ? "" : ` <span class="pool-ex">Draft, not applied</span>`} <span class="muted small">${about}</span></div>${pick}</div>
     <div class="pool-cols2" data-draw>${poolDrawHtml(p, pool, path)}</div></div>`;
