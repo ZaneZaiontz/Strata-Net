@@ -1,0 +1,311 @@
+"""A pool's members: members.json, beside the cluster file (tools/stage_tune.py's), holds the PCs that joined with an
+invite (tools/stage_join.py) and wait for an admin's approval, and the fingerprints of the PCs removed from the pool:
+
+    {"v": 1, "waiting": [{"fingerprint": FP, "name": "PC 3", "agent": "HOST:PORT", "at": EPOCH_S, "pem": PEM}],
+     "removed": [FP, ...]}
+
+A waiting PC is in no folder of the key folder and not in the cluster file, so nothing here trusts it or calls it.
+Every change reads and writes the file whole while it holds members.lock beside it, the join listener and the command
+line alike.  A change to more than one file goes in an order a crash cannot turn into trust nobody sees: approve
+writes the cluster entry, then the certificate in peers/, then drops the waiting entry; remove adds the fingerprint to
+"removed", then deletes the certificate from every file of peers/, then the cluster entry.  recover() finishes a
+half-done one.
+
+Each action returns (True, what it did) or (False, why not, in one plain line); a file that cannot be read or written
+raises OSError or ValueError.  None of them ends the process.  A PC's id is the first 16 hex characters of its
+certificate's fingerprint.
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import re
+import ssl
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pool_check  # noqa: E402
+import stage_join  # noqa: E402
+import stage_node  # noqa: E402
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
+
+MEMBERS = "members.json"
+LOCK = "members.lock"
+NAME = re.compile(r"[A-Za-z0-9._-]([A-Za-z0-9 ._-]{0,30}[A-Za-z0-9._-])?")
+HEX16 = re.compile(r"[0-9A-Fa-f]{16}")
+NOT_WAITING = "No PC with this id is waiting."
+BAD_ID = "An id is 16 hex characters (stage_join.py list shows them)."
+NAME_RULE = "A name is 1 to 32 letters, digits, spaces, dots, dashes or underscores."
+
+
+@contextlib.contextmanager
+def locked(cluster: Path):
+    """Holds members.lock beside the cluster file while the block runs: one process or thread at a time.  The lock is
+    the system's lock on the open file, so it ends with a process that dies holding it (on Windows a wait gives up
+    with one plain line after about 10 s)."""
+    cluster.parent.mkdir(parents=True, exist_ok=True)
+    with open(cluster.with_name(LOCK), "a+b") as f:
+        f.seek(0)
+        if os.name == "nt":
+            try:
+                msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+            except OSError:
+                raise TimeoutError(f"{f.name} is held by another stage_join or the server: try again when it is "
+                                   "done") from None
+        else:
+            fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            f.seek(0)
+            if os.name == "nt":
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def well_formed(w) -> bool:
+    """A waiting entry with a fingerprint, a name, an agent address and a join time."""
+    try:
+        stage_join.split_address(w["agent"])
+        return bool(stage_join.FINGERPRINT.fullmatch(w["fingerprint"])) and isinstance(w["name"], str) \
+            and type(w["at"]) in (int, float)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def load(cluster: Path) -> dict:
+    """members.json beside the cluster file (empty lists without the file), a waiting entry that is not well_formed
+    left out; ValueError when the file is not shaped so."""
+    p = cluster.with_name(MEMBERS)
+    if not p.exists():
+        return {"v": 1, "waiting": [], "removed": []}
+    m = json.loads(p.read_text(encoding="utf-8"))
+    if not (isinstance(m, dict) and m.get("v") == 1 and isinstance(m.get("waiting"), list)
+            and isinstance(m.get("removed"), list) and all(isinstance(f, str) for f in m["removed"])):
+        raise ValueError(f"{p}: not a members file ({{\"v\": 1, \"waiting\": [...], \"removed\": [...]}})")
+    m["waiting"] = [w for w in m["waiting"] if well_formed(w)]
+    return m
+
+
+def save(cluster: Path, m: dict) -> None:
+    stage_join.write_json(cluster.with_name(MEMBERS), m)
+
+
+def read_nodes(cluster: Path) -> list:
+    """The cluster file's "nodes" ([] without the file)."""
+    return stage_join.cluster_nodes(json.loads(cluster.read_text(encoding="utf-8"))) if cluster.exists() else []
+
+
+def node_fp(node: dict) -> str:
+    return str(node.get("fingerprint", "")).lower()
+
+
+def peer_files(d: Path) -> dict[Path, list[str]]:
+    """Each certificate file of d/peers/ (the files the engine and the agent read) and the certificates in it."""
+    if not (d / "peers").is_dir():
+        return {}
+    return {p: stage_node.PEM_CERT.findall(p.read_text(encoding="ascii", errors="replace"))
+            for p in sorted((d / "peers").iterdir()) if p.suffix in (".pem", ".crt") and p.is_file()}
+
+
+def trusted(d: Path) -> set[str]:
+    """The fingerprints of every certificate in d/peers/."""
+    return {stage_join.fingerprint(c) for certs in peer_files(d).values() for c in certs}
+
+
+def waiting_entry(m: dict, pc_id: str) -> dict | None:
+    return next((w for w in m["waiting"] if w["fingerprint"][:16] == pc_id.lower()), None)
+
+
+def stored_pem(w: dict) -> str | None:
+    """A waiting entry's certificate when it is the canonical text the join stored (stage_join.canonical_pem), loads
+    and has the entry's fingerprint."""
+    try:
+        pem = stage_join.canonical_pem(str(w.get("pem")))
+        if pem == w.get("pem") and stage_join.fingerprint(pem) == w["fingerprint"]:
+            ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=pem)
+            return pem
+    except (ValueError, OSError):
+        pass
+    return None
+
+
+def next_name(nodes: list, waiting: list) -> str:
+    """"PC n" for a PC that joins: n the number of PCs with it (this PC, the members and the waiting PCs), raised
+    until no PC has that name."""
+    taken = {pool_check.pc_name(n, i) for i, n in enumerate(nodes, 1)} | {w["name"] for w in waiting}
+    n = len(nodes) + len(waiting) + 2
+    while f"PC {n}" in taken:
+        n += 1
+    return f"PC {n}"
+
+
+def add_waiting(cluster: Path, d: Path, pem: str, agent: str) -> tuple[bool, str]:
+    """A joined PC's waiting entry, named by next_name, and nothing else: (True, its name).  Refused when its
+    certificate is this PC's own, in peers/, waiting, removed or in the cluster file already."""
+    fp = stage_join.fingerprint(pem)
+    with locked(cluster):
+        m, nodes = load(cluster), read_nodes(cluster)
+        why = ("it is this PC's own certificate"
+               if fp in stage_node.fingerprints((d / "cert.pem").read_text(encoding="ascii")) else
+               "its certificate is in peers/ already" if fp in trusted(d) else
+               "it waits for approval already" if any(w["fingerprint"] == fp for w in m["waiting"]) else
+               "it was removed from the pool" if fp in m["removed"] else
+               f"its certificate is in {cluster.name} already" if any(node_fp(n) == fp for n in nodes) else None)
+        if why:
+            return False, why
+        name = next_name(nodes, m["waiting"])
+        m["waiting"].append({"fingerprint": fp, "name": name, "agent": agent, "at": int(time.time()), "pem": pem})
+        save(cluster, m)
+    return True, name
+
+
+def approve(cluster: Path, d: Path, pc_id: str) -> tuple[bool, str]:
+    """A waiting PC made a member: its cluster entry (stage_join.record_node), its certificate in d/peers/, then its
+    waiting entry dropped.  The stored certificate is checked again first; a PC whose agent address is already a
+    member's is refused.  When peers/ cannot be written the cluster file is put back."""
+    with locked(cluster):
+        m = load(cluster)
+        w = waiting_entry(m, pc_id)
+        if w is None:
+            return False, NOT_WAITING
+        if w["fingerprint"] in m["removed"]:
+            return False, f"{w['name']} was removed from the pool: refuse it."
+        pem = stored_pem(w)
+        if pem is None:
+            return False, f"{w['name']}'s stored certificate does not load: refuse it."
+        if any(stage_node.agent_url(str(n.get("agent", ""))) == f"https://{w['agent']}" for n in read_nodes(cluster)):
+            return False, f"A member's agent is at {w['agent']} already: {w['name']} cannot be approved."
+        name, old = stage_join.record_node(cluster, d, w["name"], pem, w["agent"])
+        try:
+            stage_join.write_cert(d / "peers", pem, name)
+        except OSError:
+            if old is None:
+                cluster.unlink()
+            else:
+                cluster.write_bytes(old)
+            raise
+        m["waiting"].remove(w)
+        save(cluster, m)
+    return True, f"{name} approved: its certificate is in peers/ and its entry in {cluster.name}."
+
+
+def refuse(cluster: Path, pc_id: str) -> tuple[bool, str]:
+    """A waiting PC's entry dropped; nothing else was written for it."""
+    with locked(cluster):
+        m = load(cluster)
+        w = waiting_entry(m, pc_id)
+        if w is None:
+            return False, NOT_WAITING
+        m["waiting"].remove(w)
+        save(cluster, m)
+    return True, f"{w['name']} refused: nothing of it is kept here."
+
+
+def forget(cluster: Path, d: Path, fp: str) -> tuple[bool, bool]:
+    """The certificate `fp` deleted from every file of d/peers/ (a file left with none is deleted), then every cluster
+    entry with that fingerprint; whether each was there."""
+    changed = False
+    for p, certs in peer_files(d).items():
+        keep = [c for c in certs if stage_join.fingerprint(c) != fp]
+        if len(keep) == len(certs):
+            continue
+        changed = True
+        if keep:
+            tmp = p.with_suffix(".tmp")
+            tmp.write_bytes("".join(c + "\n" for c in keep).encode("ascii"))
+            os.replace(tmp, p)
+        else:
+            p.unlink()
+    nodes = read_nodes(cluster)
+    entry = any(node_fp(n) == fp for n in nodes)
+    if entry:
+        cl = json.loads(cluster.read_text(encoding="utf-8"))
+        cl["nodes"] = [n for n in nodes if node_fp(n) != fp]
+        stage_join.write_json(cluster, cl)
+    return changed, entry
+
+
+def remove(cluster: Path, d: Path, pc_id: str, serving) -> tuple[bool, str]:
+    """A member removed on this PC's side: its fingerprint added to "removed", then forget().  Refused for this PC and
+    for a member whose id is in `serving` (the ids that serve now)."""
+    if not HEX16.fullmatch(pc_id):
+        return False, BAD_ID
+    pc_id = pc_id.lower()
+    if pc_id == stage_node.own_id(d):
+        return False, "The main PC cannot be removed."
+    with locked(cluster):
+        m = load(cluster)
+        node = next(((i, n) for i, n in enumerate(read_nodes(cluster), 1) if node_fp(n)[:16] == pc_id), None)
+        if node is None:
+            return False, "No member has this id."
+        name, fp = pool_check.pc_name(node[1], node[0]), node_fp(node[1])
+        if pc_id in serving:
+            return False, f"{name} serves now. Apply a layout without it first, then remove it."
+        if fp not in m["removed"]:
+            m["removed"].append(fp)
+            save(cluster, m)
+        forget(cluster, d, fp)
+    return True, (f"{name} removed: its certificate is out of peers/ and its entry out of {cluster.name}. Engines "
+                  "running now still accept it until they restart, and other members keep their copy of it.")
+
+
+def rename(cluster: Path, pc_id: str, name: str) -> tuple[bool, str]:
+    """A member's or a waiting PC's new name: NAME_RULE, not 16 hex characters (an id), not this PC's, and no name
+    another PC has."""
+    if not NAME.fullmatch(name):
+        return False, NAME_RULE
+    if HEX16.fullmatch(name):
+        return False, "A name of 16 hex characters reads as an id: pick another."
+    if not HEX16.fullmatch(pc_id):
+        return False, BAD_ID
+    with locked(cluster):
+        m, nodes = load(cluster), read_nodes(cluster)
+        named = [(pool_check.pc_name(n, i), node_fp(n), n, False) for i, n in enumerate(nodes, 1)] + \
+                [(w["name"], w["fingerprint"], w, True) for w in m["waiting"]]
+        target = next((x for x in named if x[1][:16] == pc_id.lower()), None)
+        if target is None:
+            return False, "No PC has this id."
+        if name == pool_check.MAIN or any(x[0] == name for x in named if x is not target):
+            return False, "That name is taken."
+        target[2]["name"] = name
+        if target[3]:
+            save(cluster, m)
+        else:
+            cl = json.loads(cluster.read_text(encoding="utf-8"))
+            cl["nodes"] = nodes
+            stage_join.write_json(cluster, cl)
+    return True, f"{target[0]} is now {name}. A --members list with the old name stops working."
+
+
+def recover(cluster: Path, d: Path) -> list[str]:
+    """Finishes what a crash cut off, under the lock (at start, never while a page is read): a waiting PC that has a
+    cluster entry gets its certificate in peers/ and loses its waiting entry; a removed PC's certificate and cluster
+    entry are deleted.  A line for each PC finished."""
+    lines = []
+    with locked(cluster):
+        m, fps = load(cluster), {node_fp(n) for n in read_nodes(cluster)}
+        for w in [w for w in m["waiting"] if w["fingerprint"] in fps]:
+            pem = stored_pem(w)
+            if pem is None:
+                lines.append(f"{w['name']}: its approval was cut off and its stored certificate does not load")
+                continue
+            stage_join.write_cert(d / "peers", pem, w["name"])
+            m["waiting"].remove(w)
+            save(cluster, m)
+            lines.append(f"{w['name']}: its approval was cut off and is finished now")
+        for fp in m["removed"]:
+            peers, entry = forget(cluster, d, fp)
+            if entry:
+                lines.append(f"{fp[:16]}: its removal was cut off and is finished now")
+            elif peers:
+                lines.append(f"{fp[:16]}: a removed PC's certificate was found in peers/ and deleted")
+    return lines
