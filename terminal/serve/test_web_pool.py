@@ -4,6 +4,8 @@ Above those, one card per pool from GET /pool with its map, protection line, fiv
 and links, then the standby PCs.
 PCs and links: every PC's hardware and every link's test result from GET /pool, and a PC's details panel.
 Estimator: the POST /pool/estimate body built from the form, the answer drawn, and a line for each failed call.
+Layout: the draft's lanes, estimate and save, and Apply: the page's own refusals, the dialog, the POST /pool/apply
+answers, the progress and the result's banner.
 Runs pool.js (and the app.js helpers it shares) under node with stand-ins for the page.
 
     python -m pytest serve/test_web_pool.py
@@ -92,6 +94,21 @@ def chain_state(n: int) -> dict:
                        "estimate": None, "measured": None}], "standby": [], "protection": []}
 
 
+NO_APPLY = {"running": False, "pool": None, "step": None, "pc": None, "step_s": None, "done": 0, "steps": 0, "result": None,
+            "line": None, "at": None}
+
+
+def apply_state() -> dict:
+    """pool_state() as the server can give it: Server 1 and Server 2 serving at cut 30 with no saved pool of that
+    layout, and Pool B saved as a draft, Server 1 at the head and PC 3 from layer 24."""
+    p = pool_state()
+    p["pools"] = [{"name": "Pool B", "model": "Model A", "pcs": [S1, PC3], "cuts": [24], "path": "chain", "applied": False,
+                   "estimate": None, "measured": None}]
+    p["serving"] = {"model": "Model A", "pcs": [S1, S2], "cuts": [30], "path": "chain", "estimate": None, "measured": None}
+    p["standby"], p["apply"] = [], dict(NO_APPLY)
+    return p
+
+
 def estimate(**kw) -> dict:
     """An estimate object with numbers: ranges for prose and the 30K prompt, one number for the rest."""
     e = {"ok": True, "why": None, "prose_tok_s": [38.8, 53.5], "code_tok_s": [70.0, 70.0],
@@ -101,6 +118,11 @@ def estimate(**kw) -> dict:
 
 
 SEEN = {"prose_tok_s": 46.21, "code_tok_s": 71.7, "first_token_s": 0.47, "prompt_4k_s": 3.1, "prompt_30k_s": 66.0}
+
+
+def banner(els: dict, page: str = "lay") -> str:
+    """The apply's banner on the Layout page ("lay") or the Overview ("over"): its line, then the seconds beside it."""
+    return els[f"pool-apply-{page}-line"]["innerHTML"] + els[f"pool-apply-{page}-time"]["textContent"]
 
 
 def numbers(tag: str, *names: str) -> list:
@@ -499,6 +521,41 @@ class PoolTab(unittest.TestCase):
         p["pools"][0]["applied"] = True
         cards = self.render_state(p)["pool-maps"]["innerHTML"]
         self.assertNotIn("Serving now", cards)
+
+    def test_nothing_reads_as_serving_while_the_engines_are_down(self):
+        """While an apply has stopped the engines and after "down", GET pool's serving and applied still name the old
+        layout: its card is named or marked as not serving, the details panel says so, and Apply does not call it
+        serving.  While the apply only waits for requests, the old layout still serves.  A "down" that comes with no
+        other change draws the cards again."""
+        down = {**NO_APPLY, "result": "down", "line": "Nothing serves now.", "at": 1764201600}
+        stopping = {**NO_APPLY, "running": True, "pool": "Pool B", "step": "stopping", "done": 1, "steps": 4, "step_s": 2}
+        waiting = {**stopping, "step": "waiting", "done": 0}
+        seen = []
+        for apply in (down, stopping, waiting):
+            saved, mirror = pool_state(), pool_state()
+            mirror["pools"] = []
+            mirror["serving"] = {"model": "Model A", "pcs": [S1, S2], "cuts": [30], "path": "chain", "estimate": None,
+                                 "measured": None}
+            for p in (saved, mirror):
+                p["apply"] = apply
+                els = self.layout(f"showPc({json.dumps(S1)}); poolLayout.selected = 0; openApply();", p)
+                seen.append([els["pool-maps"]["innerHTML"].split("</span>")[0].split(">")[-1],
+                             "Not serving now: see the line above" in els["pool-maps"]["innerHTML"],
+                             els["pc-panel"]["innerHTML"].split('<p class="muted">')[1].split("</p>")[0],
+                             els["pool-lay-note"]["innerHTML"]])
+        busy = "An apply is running. Try again when it ends."
+        self.assertEqual(seen, [
+            ["Pool A", True, "Head of Pool A · layers 0–29 (not serving now)", ""],
+            ["Not serving now", False, "Head of Not serving now · layers 0–29", "Add a pool with New pool."],
+            ["Pool A", True, "Head of Pool A · layers 0–29 (not serving now)", busy],
+            ["Not serving now", False, "Head of Not serving now · layers 0–29", busy],
+            ["Pool A", False, "Head of Pool A · layers 0–29", busy],
+            ["Serving now", False, "Head of Serving now · layers 0–29", busy]])
+        after = {**pool_state(), "apply": down}
+        els = self.run_page(f"""let body = {json.dumps(json.dumps(pool_state()))};
+            globalThis.fetch = async () => ({{ok: true, text: async () => body}});
+            await loadPoolState(); body = {json.dumps(json.dumps(after))}; poolAskedAt = 0; await loadPoolState();""")
+        self.assertIn("Not serving now: see the line above", els["pool-maps"]["innerHTML"])
 
     def test_the_details_panel_says_what_serves_before_a_draft(self):
         """Screenshot 57's state: a draft Pool A of Server 1 alone, Server 2 on its standby, and Server 1 and Server 2
@@ -1009,6 +1066,177 @@ class PoolTab(unittest.TestCase):
             {"name": "<i>B", "model": "Model A", "pcs": [PC3], "cuts": [], "path": "chain"}], "standby": []}])
         self.assertEqual([x[0] for x in sent], ["pool/layout"] * 3 + ["pool"])
 
+    def apply_page(self, after: str, p: dict | None = None) -> dict:
+        """The Layout page on apply_state() (or `p`) with Pool B selected and the Apply button focusable, then `after`."""
+        return self.layout("$('pool-lay-apply').focus = () => { els.focused = {innerHTML: 'apply'}; };\n"
+                           "poolLayout.selected = 0;\n" + after, p or apply_state())
+
+    def test_the_page_refuses_an_apply_before_any_request(self):
+        """An apply, a link test or a save in flight, an unsaved change, a ring, a head that is not this PC and a pool that
+        serves each get their line under the buttons, and nothing is sent or opened.  Pool B as saved opens the dialog."""
+        ring, head = apply_state(), apply_state()
+        ring["pools"][0].update(name="Pool C", pcs=[S1, S2, PC3], cuts=[16, 32], path="ring")
+        head["pools"][0].update(name="Pool D", pcs=[S2, PC3])
+        first = [self.apply_page("openApply();", p)["pool-lay-note"]["innerHTML"] for p in (pool_state(), ring, head)]
+        els = self.apply_page("""const sent = [], lines = []; globalThis.fetch = async (url) => { sent.push(url); return {ok: false, status: 500}; };
+            const tryIt = () => { openApply(); lines.push($('pool-lay-note').innerHTML); };
+            poolLayout.pools[0].cuts = [20]; tryIt(); poolLayout.pools[0].cuts = [24];
+            poolState.apply = {running: true}; tryIt(); poolState.apply = null;
+            poolRunning = true; tryIt(); poolRunning = false; poolSaving = true; tryIt(); poolSaving = false;
+            els.refused = {innerHTML: [...lines], sent, open: Boolean($('pool-apply').open)};
+            tryIt(); els.opened = {innerHTML: lines.at(-1), open: $('pool-apply').open};""")
+        self.assertEqual(first + els["refused"]["innerHTML"], [
+            "This layout is already serving.",
+            "Ring preview: the estimate is for a ring, which the engine does not have yet. A ring can never be applied.",
+            "This pool can be saved but never applied: its first PC must be Server 1, which holds the first layers.",
+            "Save the draft first: Apply uses the saved layout.",
+            "An apply is running. Try again when it ends.",
+            "A link test is running. Apply when it ends.",
+            "The draft is being saved. Apply when it is saved."])
+        self.assertEqual((els["refused"]["sent"], els["refused"]["open"]), ([], False))
+        self.assertEqual(els["opened"], {"innerHTML": "", "open": True})
+
+    def test_the_dialog_says_what_stops_and_closes_back_to_the_button(self):
+        els = self.apply_page("""openApply(); els.title = {innerHTML: $('pool-apply-title').innerHTML};
+            let stopped = false; const kept = $('pool-apply').oncancel({preventDefault() { stopped = true; }}) === false;
+            $('pool-apply-cancel').onclick(); $('pool-apply').onclose(); els.closed = {innerHTML: [$('pool-apply').open, stopped || kept]};""")
+        text = els["pool-apply-text"]["innerHTML"]
+        self.assertEqual(els["title"]["innerHTML"], "Apply Pool B?")
+        for words in ("The engines on Server 1, Server 2 and PC 3 stop and start again with the new layers.",
+                      'nothing is served, and requests get "try again".',
+                      "A request that is running is waited for first, up to five minutes.",
+                      "the layout serving now is put back."):
+            self.assertIn(words, " ".join(text.split()))
+        self.assertNotIn("Only one pool", text)
+        self.assertEqual(els["closed"]["innerHTML"], [False, False])
+        self.assertEqual(els["focused"]["innerHTML"], "apply")
+        self.assertEqual(els["pool-apply-cancel"]["aria-disabled"], "false")
+
+    def test_the_request_and_each_answer(self):
+        """The saved pool's name, PCs and cuts, sent once from the dialog: a refusal line with "<" shows escaped and keeps
+        the dialog open, stale gets the reload line, 400, 404 and another status a plain line each, and the buttons are
+        usable after every one.  202 closes the dialog and the progress shows from GET pool."""
+        running = {**apply_state(), "apply": {**NO_APPLY, "running": True, "pool": "Pool B", "step": "stopping", "step_s": 3,
+                                             "done": 1, "steps": 4}}
+        answers = [[409, {"error": {"type": "apply_refused", "message": "PC 3 runs release <a>, this PC runs b: update it first."}}],
+                   [409, {"error": {"type": "layout_stale", "message": "stale"}}], [400, {}], [404, {}], [500, {}],
+                   [202, {"ok": True}]]
+        els = self.apply_page(f"""const answers = {json.dumps(answers)}, sent = [], seen = [];
+            globalThis.fetch = async (url, opts) => {{ if (url === 'pool') return {{ok: true, text: async () => {json.dumps(json.dumps(running))}}};
+              sent.push([url, opts.method, JSON.parse(opts.body)]); const a = answers.shift();
+              return {{ok: a[0] < 300, status: a[0], json: async () => a[1]}}; }};
+            openApply(); const pool = poolState.pools[0];
+            for (let i = 0; i < 5; i++) {{ await sendApply(pool);
+              seen.push([$('pool-apply-note').innerHTML, $('pool-apply').open, $('pool-apply-go')['aria-disabled'], $('pool-lay-apply')['aria-disabled']]); }}
+            const first = sendApply(pool); await sendApply(pool); await first;
+            els.seen = {{innerHTML: seen, sent}}; els.after = {{innerHTML: [$('pool-apply').open, $('pool-lay-apply')['aria-disabled'], $('pool-lay-save')['aria-disabled']]}};""")
+        usable = [True, "false", "false"]
+        self.assertEqual(els["seen"]["innerHTML"], [
+            ["PC 3 runs release &lt;a&gt;, this PC runs b: update it first.", *usable],
+            ["The pool changed since this page read it. Reload the page and try again.", *usable],
+            ["The server could not read the request. Reload the page and try again.", *usable],
+            ["The server has no saved pool of that name. Reload the page and try again.", *usable],
+            ["The server could not start the apply (status 500).", *usable]])
+        self.assertEqual(els["seen"]["sent"], [["pool/apply", "POST", {"name": "Pool B", "pcs": [S1, PC3], "cuts": [24]}]] * 6)
+        self.assertEqual(els["after"]["innerHTML"], [False, "true", "true"])
+        self.assertEqual(banner(els), "Applying Pool B: stopping the engines (step 2 of 4) · 3 s")
+        self.assertEqual(banner(els, "over"), banner(els))
+        self.assertFalse(els["pool-apply-over"]["hidden"])
+
+    def test_a_refusal_for_a_dialog_closed_meanwhile_shows_under_the_buttons(self):
+        """A second Escape closed the dialog while the request was out: the refusal that comes back shows under the
+        Layout's buttons, where the admin sees it."""
+        answer = {"error": {"type": "apply_refused", "message": "PC 3 is downloading a model: try again when it ends."}}
+        els = self.apply_page(f"""globalThis.fetch = async () => ({{ok: false, status: 409, json: async () => ({json.dumps(answer)})}});
+            openApply(); const pending = sendApply(poolState.pools[0]); $('pool-apply').close(); await pending;""")
+        self.assertEqual(els["pool-lay-note"]["innerHTML"], "PC 3 is downloading a model: try again when it ends.")
+
+    def test_no_answer_asks_whether_the_apply_started_after_all(self):
+        """The request gets no answer: the line says the apply may still start and GET pool is asked at once.  With
+        nothing running the dialog stays open and usable; once GET pool shows the apply running, the dialog closes and
+        the progress shows."""
+        idle = apply_state()
+        running = {**idle, "apply": {**NO_APPLY, "running": True, "pool": "Pool B", "step": "waiting", "step_s": 1, "steps": 4}}
+        els = self.apply_page(f"""let body = {json.dumps(json.dumps(idle))}, asked = 0;
+            globalThis.fetch = async (url) => {{ if (url === 'pool') {{ asked++; return {{ok: true, text: async () => body}}; }} throw new TypeError('timed out'); }};
+            openApply(); const pool = poolState.pools[0]; await sendApply(pool);
+            els.idle = {{innerHTML: [$('pool-apply-note').innerHTML, $('pool-apply').open, asked, $('pool-apply-go')['aria-disabled']]}};
+            body = {json.dumps(json.dumps(running))}; await sendApply(pool);
+            els.running = {{innerHTML: [$('pool-apply').open, asked, $('pool-lay-apply')['aria-disabled']]}};""")
+        line = "No answer from the server. It may still start the apply: its progress shows here if it does."
+        self.assertEqual(els["idle"]["innerHTML"], [line, True, 1, "false"])
+        self.assertEqual(els["running"]["innerHTML"], [False, 2, "true"])
+        self.assertEqual(banner(els), "Applying Pool B: waiting for a running request (step 1 of 4) · 1 s")
+
+    def test_a_poll_sent_before_the_apply_started_keeps_it_running(self):
+        """GET pool was already out when the 202 came: its answer, from before the apply, does not bring the idle state
+        back, so the progress stays and the buttons stay disabled."""
+        els = self.apply_page(f"""let release; const out = new Promise((r) => {{ release = r; }});
+            globalThis.fetch = async (url) => {{ if (url !== 'pool') return {{ok: true, status: 202, json: async () => ({{ok: true}})}};
+              await out; return {{ok: true, text: async () => {json.dumps(json.dumps(apply_state()))}}}; }};
+            poolAskedAt = 0; const poll = loadPoolState(); openApply(); await sendApply(poolState.pools[0]); release(); await poll;
+            els.after = {{innerHTML: [poolState.apply, $('pool-lay-apply')['aria-disabled']]}};""")
+        self.assertEqual(els["after"]["innerHTML"], [{"running": True, "pool": "Pool B", "step": None}, "true"])
+        self.assertEqual(banner(els), "Applying Pool B…")
+
+    def test_each_step_in_words_while_every_apply_and_save_button_waits(self):
+        """GET pool's apply as another browser sees it: each step's line on both pages, the pages not drawn again, Apply,
+        Save and the dialog's Apply disabled, a save refused, and GET pool asked every second until it ends.  When only
+        the seconds change, the announced line is not written again."""
+        steps = [{"step": "waiting", "done": 0, "steps": 4, "step_s": 12},
+                 {"step": "stopping", "done": 1, "steps": 4, "step_s": 0},
+                 {"step": "worker", "pc": "Server <2>", "done": 2, "steps": 4, "step_s": 41},
+                 {"step": "main", "done": 3, "steps": 4, "step_s": 7.6},
+                 {"step": "back", "done": 4, "steps": 5, "step_s": 30}]
+        states = [{**apply_state(), "apply": {**NO_APPLY, "running": True, "pool": "Pool B", **s}} for s in steps]
+        later = {**states[0], "apply": {**states[0]["apply"], "step_s": 13}}
+        els = self.apply_page(f"""const states = {json.dumps(states)}, seen = []; let body, asked = 0, posted = 0;
+            const shown = (w) => $(`pool-apply-${{w}}-line`).innerHTML + $(`pool-apply-${{w}}-time`).textContent;
+            globalThis.fetch = async (url) => {{ if (url !== 'pool') {{ posted++; return {{ok: true, status: 200, json: async () => ({{}})}}; }}
+              asked++; return {{ok: true, text: async () => body}}; }};
+            body = JSON.stringify(states[0]); poolAskedAt = 0; await loadPoolState(); $('pool-apply-lay-line').innerHTML = 'kept';
+            body = {json.dumps(json.dumps(later))}; poolAskedAt = 0; await loadPoolState(); els.tick = {{innerHTML: shown('lay')}};
+            for (const s of states) {{ body = JSON.stringify(s); poolAskedAt = Date.now() - 1500; await loadPoolState(); els['pool-pcs'].innerHTML = 'kept';
+              seen.push([shown('lay'), shown('over') === shown('lay'),
+                         ...['pool-lay-apply', 'pool-lay-save', 'pool-apply-go'].map((id) => $(id)['aria-disabled'])]); }}
+            await saveLayout(); els.seen = {{innerHTML: seen, asked, posted, note: $('pool-lay-note').innerHTML, pcs: els['pool-pcs'].innerHTML}};""")
+        on = [True, "true", "true", "true"]
+        self.assertEqual(els["seen"]["innerHTML"], [
+            ["kept · 12 s", False, "true", "true", "true"],
+            ["Applying Pool B: stopping the engines (step 2 of 4) · 0 s", *on],
+            ["Applying Pool B: starting Server &lt;2&gt; (step 3 of 4) · 41 s", *on],
+            ["Applying Pool B: starting Server 1 (step 4 of 4) · 8 s", *on],
+            ["Applying Pool B: putting the old layout back (step 5 of 5) · 30 s", *on]])
+        self.assertEqual(els["tick"]["innerHTML"], "kept · 13 s")
+        self.assertEqual((els["seen"]["asked"], els["seen"]["posted"], els["seen"]["pcs"]), (7, 0, "kept"))
+        self.assertEqual(els["seen"]["note"], "An apply is running. Try again when it ends.")
+
+    def test_each_result_stays_as_a_banner(self):
+        """Applied, the old layout back, nothing serves (as an error) and nothing changed show when they ended and the
+        server's line as it comes, escaped, and so does the line after a cut-off apply; with no result there is no
+        banner."""
+        ended = [("applied", "Pool B", "Pool B serves now."),
+                 ("back", "Pool B", "Pool B could not start: Server 2's worker did not start. The old layout serves again."),
+                 ("down", "Pool B", "Pool B could not start, and the old layout did not come back either: an agent's answer "
+                                    "could not be read. Nothing serves now: start the old workers <by hand>."),
+                 ("unchanged", "Pool B", "Nothing was changed: a request still ran after 5 minutes. Try again when the server is idle."),
+                 ("down", None, "An apply was cut off when the server stopped: the old layout's files are whole, but its workers may be down.")]
+        states = [{**NO_APPLY, "pool": pool, "result": result, "line": line, "at": 1764201600} for result, pool, line in ended]
+        els = self.apply_page(f"""const seen = [];
+            for (const a of [...{json.dumps(states)}, {json.dumps(NO_APPLY)}]) {{ poolState.apply = a; showPoolApply(a);
+              seen.push([$('pool-apply-over-line').innerHTML + $('pool-apply-over-time').textContent, $('pool-apply-over').className, $('pool-apply-over').hidden, $('pool-lay-apply')['aria-disabled']]); }}
+            els.seen = {{innerHTML: seen, when: clock(1764201600)}};""")
+        seen, when = els["seen"]["innerHTML"], els["seen"]["when"]
+        self.assertEqual([s[1] for s in seen], ["pool-banner applied", "pool-banner back", "pool-banner down",
+                                                "pool-banner unchanged", "pool-banner down", "pool-banner"])
+        self.assertTrue(when)
+        self.assertEqual([s[0] for s in seen[:5]], [f"At {when}: " + line.replace("<", "&lt;").replace(">", "&gt;").replace("'", "&#39;")
+                                                    for _, _, line in ended])
+        self.assertEqual([s[2] for s in seen], [False] * 5 + [True])
+        self.assertEqual({s[3] for s in seen}, {"false"})
+        html = (WEB / "index.html").read_text(encoding="utf-8")
+        self.assertIn("<p class=\"muted small\">A saved draft does not serve until it is applied.</p>", html)
+
     def test_a_failed_poll_keeps_the_last_pool_data(self):
         els = self.run_page(
             f"const body = {json.dumps(json.dumps(pool_state()))}; let answer = 'ok';\n"
@@ -1023,7 +1251,7 @@ class PoolTab(unittest.TestCase):
             "els.kept = {hidden: els['pool-pages'].hidden, running: [down, poolRunning]};\n"
             "answer = 404; poolAskedAt = 0; await loadPoolState();")
         bad = els["bad"]
-        self.assertEqual(bad["innerHTML"], '{"pcs":5,"check":null}')
+        self.assertEqual(bad["innerHTML"], '{"pcs":5,"check":null,"apply":null,"down":false}')
         self.assertIn("Server 1", bad["pcs"])
         self.assertIn("Pool A", bad["maps"])
         self.assertEqual(bad["state"], pool_state())

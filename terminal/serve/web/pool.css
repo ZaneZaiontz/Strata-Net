@@ -74,6 +74,18 @@
 
 .pool-banner { margin: 0; padding: 12px 16px; border-radius: var(--st-r-md); background: var(--st-info-tint); color: var(--st-info-text);
                font-size: var(--st-fs-md); font-weight: 500; }
+.pool-banner.applied { background: var(--st-accent-tint); color: var(--st-accent-text); }
+.pool-banner.back, .pool-banner.unchanged { background: var(--st-warn-tint); color: var(--st-warn-text); }
+.pool-banner.down { background: var(--st-danger-tint); color: var(--st-danger-text); }
+.pool-apply { width: min(460px, calc(100vw - 32px)); box-sizing: border-box; padding: var(--st-s-4); border: 1px solid var(--st-line);
+              border-top: 3px solid var(--st-warn); border-radius: var(--st-r-md); background: var(--st-surface); color: var(--st-ink);
+              box-shadow: var(--st-sh-pop); }
+.pool-apply[open] { display: flex; flex-direction: column; gap: var(--st-s-3); }
+.pool-apply::backdrop { background: rgba(0, 0, 0, .5); }
+.pool-apply p { margin: 0; }
+.pool-apply .pool-est-note { font-size: var(--st-fs-sm); }
+.pool-apply .pool-est-note:empty { display: none; }
+.pool-apply-buttons { display: flex; justify-content: flex-end; gap: var(--st-s-2); }
 .pool-est { display: grid; align-items: start; grid-template-columns: minmax(0, 1fr) minmax(0, 480px); gap: var(--st-s-5); }
 .pool-est .st-input { height: 36px; min-width: 0; padding: 0 10px; font-size: var(--st-fs-sm); }
 .pool-est .st-field { gap: 4px; font-size: var(--st-fs-sm); color: var(--st-ink-soft); }

@@ -123,6 +123,8 @@ const POOL_TEST_FIRST = "No estimate yet. Test this pool's links first, on the P
 const POOL_NOT_MEASURED = "No estimate yet. This build does not measure a pool of three or more PCs while it serves, so it cannot work one out.";
 const POOL_DRAFT_WAIT = "No estimate yet. A draft's estimate is worked out while no request is being served.";
 const POOL_SERVING = "Serving now";
+const POOL_NOT_SERVING = "Not serving now";
+const POOL_OFF = "Not serving now: see the line above";
 const POOL_MAP_MAX = 8;
 const POOL_BUSY = {check_running: "A check is already running.", request_running: "A request is being served. Try again in a moment."};
 const POOL_CANT = "Could not start the test.";
@@ -141,14 +143,17 @@ let poolState = null, poolPage = "overview", poolAskedAt = 0, poolAsking = false
 let poolWhat = null, poolLayout = null, poolShown = "overview";
 
 /**
- * Asks for GET pool at most every 5 s while the Pools tab is open, and every second while a check runs (a check on a
- * LAN takes about a second), one request at a time. The pages are drawn again only when something other than the check
- * changed, so focus and selection survive a running check, which only updates the progress line. On a 404 the tab stays
- * as it was, and any other failure keeps the last answer on the page and goes back to the 5 s pace.
+ * Asks for GET pool at most every 5 s while the Pools tab is open, and every second while a check or an apply runs (a
+ * check on a LAN takes about a second), one request at a time. The pages are drawn again only when something other than
+ * the check or the apply changed, so focus and selection survive them, which only update their lines. On a 404 the tab
+ * stays as it was, and any other failure keeps the last answer on the page and goes back to the 5 s pace (a running
+ * apply keeps the 1 s pace). An answer to a request sent before this page's apply started keeps the page's own apply
+ * state, so it cannot show the old one again.
  */
 async function loadPoolState() {
-  if (poolAsking || Date.now() - poolAskedAt < (poolRunning ? 1000 : 5000)) return;
+  if (poolAsking || Date.now() - poolAskedAt < (poolRunning || poolApplying() ? 1000 : 5000)) return;
   poolAsking = true;
+  const asked = ++poolPolls;
   poolAskedAt = Date.now();
   try {
     const r = await fetch("pool", {headers: headers(), signal: AbortSignal.timeout(5000)});
@@ -158,14 +163,17 @@ async function loadPoolState() {
     }
     const text = r.ok ? await r.text() : null;
     const p = text === null ? null : JSON.parse(text);
-    const key = p && typeof p === "object" ? JSON.stringify({...p, check: null}) : text;
+    if (p && poolState && asked <= poolPollsAtStart) p.apply = poolState.apply;
+    const key = p && typeof p === "object" ? JSON.stringify({...p, check: null, apply: null, down: servesNothing(p)}) : text;
     if (key !== poolText) {
       poolText = key;
       renderPoolState(p);
     } else if (poolState && p) {
       poolState.check = p.check;
+      poolState.apply = p.apply;
     }
     showPoolCheck(poolState && poolState.check);
+    showPoolApply(poolState && poolState.apply);
   } catch (e) {
     poolRunning = false;
     console.error(e);
@@ -443,11 +451,13 @@ function matrixHtml(pcs, links) {
 
 /**
  * Returns where a PC sits now (head or stage of what serves with its layers, not approved yet, or on standby with no
- * layers), then the draft that holds it, if one does, marked as a draft.
+ * layers), then the draft that holds it, if one does, marked as a draft. While nothing serves, the layout the files
+ * still hold is marked as not serving.
  */
 function placeText(p, id) {
-  const serving = servingOf(p).pool, draft = (p.pools || []).find((x) => !x.applied && x.pcs.includes(id));
-  const now = serving && serving.pcs.includes(id) ? roleText(p, {name: POOL_SERVING, ...serving}, id) : "On standby, holds no layers";
+  const serving = servingOf(p).pool, draft = (p.pools || []).find((x) => !x.applied && x.pcs.includes(id)), off = servesNothing(p);
+  const role = serving && serving.pcs.includes(id) && roleText(p, {name: off ? POOL_NOT_SERVING : POOL_SERVING, ...serving}, id);
+  const now = !role ? "On standby, holds no layers" : off && serving.name ? `${role} (not serving now)` : role;
   return draft ? `${now}. ${roleText(p, draft, id)} (draft, not applied)` : now;
 }
 
@@ -663,20 +673,37 @@ function pathPickHtml(path) {
     `<button type="button" role="radio" data-path="${k}" aria-checked="${k === path}">${text}</button>`).join("")}</div>`;
 }
 
-/** Returns the pools the Overview draws: what serves first when no saved pool is applied, then the saved pools. */
+/**
+ * Returns the pools the Overview draws: what serves first when no saved pool is applied (named as not serving while
+ * nothing serves), then the saved pools.
+ */
 function overviewPools(p) {
-  const shown = p.serving && !(p.pools || []).some((x) => x.applied) ? [{...p.serving, name: POOL_SERVING, applied: true}] : [];
+  const name = servesNothing(p) ? POOL_NOT_SERVING : POOL_SERVING;
+  const shown = p.serving && !(p.pools || []).some((x) => x.applied) ? [{...p.serving, name, applied: true}] : [];
   return [...shown, ...(p.pools || [])];
 }
 
-/** Returns the Overview's card of one pool: its name (marked when it is a draft) and model, the chain / ring switch for three or more PCs, and its map. */
+/**
+ * Returns whether nothing serves though GET pool's serving and applied, read from the files, still name the old
+ * layout: while an apply has gone past waiting for requests, and after one ended "down" (also a cut-off one).
+ */
+function servesNothing(p) {
+  const a = p.apply || {};
+  return a.running ? Boolean(a.step) && a.step !== "waiting" : a.result === "down";
+}
+
+/**
+ * Returns the Overview's card of one pool: its name (marked when it is a draft, or when it is the applied saved pool
+ * while nothing serves) and model, the chain / ring switch for three or more PCs, and its map.
+ */
 function poolCardHtml(p, pool, i) {
   const model = (p.models || []).find((m) => m.name === pool.model);
   const path = poolPaths.get(pool.pcs.join()) || (pool.path === "ring" ? "ring" : "chain");
   const about = modelText(pool.model, model);
   const pick = poolLinks(pool, p.pcs, path).ok.length > 2 ? pathPickHtml(path) : "";
+  const mark = !pool.applied ? "Draft, not applied" : servesNothing(p) && (p.pools || []).includes(pool) ? POOL_OFF : "";
   return `<div class="st-card wk-card" data-pool="${i}">
-    <div class="req-head"><div><span class="card-title">${esc(pool.name)}</span>${pool.applied ? "" : ` <span class="pool-ex">Draft, not applied</span>`} <span class="muted small">${about}</span></div>${pick}</div>
+    <div class="req-head"><div><span class="card-title">${esc(pool.name)}</span>${mark ? ` <span class="pool-ex">${mark}</span>` : ""} <span class="muted small">${about}</span></div>${pick}</div>
     <div class="pool-cols2" data-draw>${poolDrawHtml(p, pool, path)}</div></div>`;
 }
 
@@ -1029,6 +1056,16 @@ const LAY_GONE = "A PC of the saved layout is no longer in the PC list and was l
 const LAY_SAVED = "Saved as a draft.";
 const LAY_NOT_SAVED = "The draft could not be saved.";
 const LAY_STALE = "The pool changed since this page read it. Reload the page and try again.";
+const LAY_UNSAVED = "Save the draft first: Apply uses the saved layout.";
+const LAY_SERVES = "This layout is already serving.";
+const LAY_APPLYING = "An apply is running. Try again when it ends.";
+const LAY_TESTING = "A link test is running. Apply when it ends.";
+const LAY_SAVING = "The draft is being saved. Apply when it is saved.";
+const APPLY_STATUS = {400: "The server could not read the request. Reload the page and try again.",
+                      404: "The server has no saved pool of that name. Reload the page and try again."};
+const APPLY_NO_ANSWER = "No answer from the server. It may still start the apply: its progress shows here if it does.";
+const APPLY_STEPS = {waiting: "waiting for a running request", stopping: "stopping the engines", back: "putting the old layout back"};
+let poolSaving = false, poolSending = false, poolPolls = 0, poolPollsAtStart = 0, poolApplyLine = "";
 
 /**
  * Starts the Layout over from GET pool: the saved pools (or the one that mirrors what serves), each without the PCs
@@ -1062,6 +1099,7 @@ function startLayout() {
   $("pool-lay-best").onclick = useLayoutBest;
   $("pool-lay-reset").onclick = startLayout;
   $("pool-lay-save").onclick = saveLayout;
+  $("pool-lay-apply").onclick = openApply;
   drawLayout();
   askLayoutSoon();
 }
@@ -1260,14 +1298,20 @@ function layoutBest() {
   return same ? null : best.layout;
 }
 
-/** Returns why the selected pool can never be applied as it is (its head is not this PC, a ring) and which of its PCs hold no layers, as lines. */
-function layoutFactsHtml(p, pool) {
+/** Returns why a pool can never be applied as it is (its head is not this PC, a ring) as lines, none when it can be. */
+function neverLines(p, pool) {
   const ok = poolLinks(pool, p.pcs, "chain").ok;
   const head = ok.length && ok[0] !== p.self
     ? `This pool can be saved but never applied: its first PC must be ${esc(pcOf(p.pcs, p.self).name)}, which holds the first layers.` : "";
-  const lines = [head, pool.path === "ring" && ok.length > 2 ? LAY_RING : "",
+  return [head, pool.path === "ring" && ok.length > 2 ? LAY_RING : ""].filter(Boolean);
+}
+
+/** Returns why the selected pool can never be applied as it is and which of its PCs hold no layers, as lines. */
+function layoutFactsHtml(p, pool) {
+  const ok = poolLinks(pool, p.pcs, "chain").ok;
+  const lines = [...neverLines(p, pool),
                  ...pool.pcs.filter((id) => !ok.includes(id)).map((id) => `${esc(pcOf(p.pcs, id).name)} waits for approval and holds no layers.`)];
-  return lines.filter(Boolean).map((x) => `<p class="muted small wk-note">${x}</p>`).join("");
+  return lines.map((x) => `<p class="muted small wk-note">${x}</p>`).join("");
 }
 
 /**
@@ -1513,10 +1557,16 @@ function layoutProblem(w) {
 
 /**
  * Saves the draft with POST pool/layout and says how it went; GET pool is asked again so the Overview shows it. Cuts that
- * no longer fit are filled in again and drawn instead, so the admin sees them before saving.
+ * no longer fit are filled in again and drawn instead, so the admin sees them before saving. Nothing is saved while an
+ * apply runs or another save is out.
  */
 async function saveLayout() {
   const w = poolLayout, problem = layoutProblem(w);
+  if (poolSaving) return;
+  if (poolApplying()) {
+    layoutNote(LAY_APPLYING);
+    return;
+  }
   if (w.pools.some(cutsUnfit)) {
     drawLayout();
     return;
@@ -1528,7 +1578,8 @@ async function saveLayout() {
   const model = layoutModel().name;
   const body = {v: 1, pools: w.pools.map((x) => ({name: x.name.trim(), model, pcs: x.pcs, cuts: x.cuts.map(Number), path: sentPath(x)})),
                 standby: layoutStandby()};
-  $("pool-lay-save").disabled = true;
+  poolSaving = true;
+  poolButtons();
   let line = LAY_NOT_SAVED;
   try {
     const r = await fetch("pool/layout", {method: "POST", headers: headers(true), body: JSON.stringify(body), signal: AbortSignal.timeout(10000)});
@@ -1539,11 +1590,162 @@ async function saveLayout() {
   } catch (e) {
     console.error(e);
   }
-  $("pool-lay-save").disabled = false;
+  poolSaving = false;
+  poolButtons();
   if (poolLayout !== w) return;
   layoutNote(line || LAY_SAVED, !line);
   if (!line) {
     poolAskedAt = 0;
     loadPoolState();
   }
+}
+
+/** Returns whether an apply runs, as the last GET pool says, whichever browser started it. */
+function poolApplying() {
+  return Boolean(poolState && poolState.apply && poolState.apply.running);
+}
+
+/**
+ * Marks Apply, Save and the dialog's Apply disabled while an apply runs, and each while its own request is out (Cancel
+ * too while the apply's is). They stay focusable (aria-disabled), so a pressed button keeps the keyboard focus.
+ */
+function poolButtons() {
+  const running = poolApplying();
+  for (const [id, busy] of [["pool-lay-apply", poolSending], ["pool-apply-go", poolSending], ["pool-lay-save", poolSaving]]) {
+    $(id).setAttribute("aria-disabled", String(running || busy));
+  }
+  $("pool-apply-cancel").setAttribute("aria-disabled", String(poolSending));
+  $("pool-apply-go").textContent = poolSending ? "Checking…" : "Apply";
+}
+
+/** Returns whether the Layout's pools differ from the saved ones as a save would send them, or hold cuts that no longer fit. */
+function layoutUnsaved(w, p) {
+  const shape = (x) => [x.name, x.pcs, x.cuts, x.path];
+  const mine = w.pools.map((x) => shape({name: x.name.trim(), pcs: x.pcs, cuts: x.cuts.map(Number), path: sentPath(x)}));
+  return w.pools.some(cutsUnfit) || JSON.stringify(mine) !== JSON.stringify((p.pools || []).map(shape));
+}
+
+/**
+ * Returns why the page will not apply the selected pool, before any request: an apply, a link test or a save in flight,
+ * an unsaved change, a pool that can never be applied, or one that already serves (not said while nothing serves);
+ * else "".
+ */
+function applyRefusal(w, p) {
+  if (poolApplying()) return LAY_APPLYING;
+  if (poolRunning) return LAY_TESTING;
+  if (poolSaving) return LAY_SAVING;
+  if (!w.pools[w.selected]) return LAY_NO_POOL;
+  if (layoutUnsaved(w, p)) return LAY_UNSAVED;
+  const pool = p.pools[w.selected];
+  return neverLines(p, pool)[0] || (pool.applied && !servesNothing(p) ? LAY_SERVES : "");
+}
+
+/**
+ * Opens the Apply dialog for the selected pool as it is saved, or says under the buttons why the page will not apply it.
+ * The dialog names the PCs whose engines stop: those that serve now and those of the pool.
+ * Escape and Cancel close it, except while its request is out, and focus goes back to Apply.
+ */
+function openApply() {
+  const w = poolLayout, p = poolState, line = applyRefusal(w, p);
+  layoutNote(line);
+  if (line) return;
+  const pool = p.pools[w.selected], now = servingOf(p).pool, dialog = $("pool-apply");
+  const ids = new Set([...(now ? poolLinks(now, p.pcs, "chain").ok : []), ...poolLinks(pool, p.pcs, "chain").ok]);
+  const names = [...ids].map((id) => esc(pcOf(p.pcs, id).name));
+  const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0] || "the pool's PCs";
+  $("pool-apply-title").innerHTML = `Apply ${esc(pool.name)}?`;
+  $("pool-apply-text").innerHTML = `<p>The engines on ${list} stop and start again with the new layers. For about one to two minutes
+    nothing is served, and requests get "try again". A request that is running is waited for first, up to five minutes. If a
+    start fails, the layout serving now is put back.</p>`;
+  $("pool-apply-note").innerHTML = "";
+  dialog.oncancel = (e) => {
+    if (poolSending) e.preventDefault();
+  };
+  dialog.onclose = () => $("pool-lay-apply").focus();
+  $("pool-apply-cancel").onclick = () => poolSending || dialog.close();
+  $("pool-apply-go").onclick = () => sendApply(pool);
+  dialog.showModal();
+  poolButtons();
+}
+
+/**
+ * Sends POST pool/apply once for the saved pool shown in the dialog, from its Apply only. 202 closes the dialog and
+ * the progress shows; any other answer keeps the dialog open with its line (nothing was changed), and every button is
+ * usable again. With no answer the server may still start it after its checks, so GET pool is asked at once, and the
+ * dialog closes when that shows the apply running. A line for a dialog that was closed meanwhile (Chrome lets a second
+ * Escape through) goes under the Layout's buttons.
+ */
+async function sendApply(pool) {
+  if (poolSending) return;
+  if (poolApplying()) {
+    $("pool-apply-note").innerHTML = LAY_APPLYING;
+    return;
+  }
+  poolSending = true;
+  poolButtons();
+  $("pool-apply-note").innerHTML = "";
+  let line = APPLY_NO_ANSWER, answered = false;
+  try {
+    const r = await fetch("pool/apply", {method: "POST", headers: headers(true), body: JSON.stringify({name: pool.name, pcs: pool.pcs, cuts: pool.cuts}),
+                                         signal: AbortSignal.timeout(120000)});
+    const got = await r.json().catch(() => ({}));
+    line = r.status === 202 ? "" : applyError(r.status, got);
+    answered = true;
+  } catch (e) {
+    console.error(e);
+  }
+  poolSending = false;
+  $("pool-apply-note").innerHTML = line;
+  if (line && !$("pool-apply").open) layoutNote(line);
+  if (!line) {
+    poolState.apply = {running: true, pool: pool.name, step: null};
+    poolPollsAtStart = poolPolls;
+  }
+  showPoolApply(poolState.apply);
+  if (line && answered) return;
+  poolAskedAt = 0;
+  await loadPoolState();
+}
+
+/**
+ * Returns the line for a POST pool/apply that did not start: a 409's line from the server (the page's reload line when
+ * its pool is stale), else a plain line per status.
+ */
+function applyError(status, answer) {
+  const e = (answer && answer.error) || {};
+  if (status === 409) return e.type === "layout_stale" ? LAY_STALE : esc(e.message || "The server refused the apply.");
+  return lookup(APPLY_STATUS, status) || `The server could not start the apply (status ${status}).`;
+}
+
+/**
+ * Returns the line of GET pool's apply and the seconds beside it, [line, seconds]: while it runs, the pool, its step in
+ * words and the step's count, then the seconds spent in it; after it, when it ended and the server's fixed line as it
+ * comes (also the one a server shows after a cut-off apply), since the server keeps that line until the next apply or
+ * its restart.
+ */
+function applyText(a, p) {
+  if (!a) return ["", ""];
+  if (!a.running) return [a.line ? `${a.at ? `At ${esc(clock(a.at))}: ` : ""}${esc(a.line)}` : "", ""];
+  const step = a.step === "worker" ? `starting ${esc(a.pc)}` : a.step === "main" ? `starting ${esc(pcOf(p.pcs, p.self).name)}` : lookup(APPLY_STEPS, a.step);
+  return step ? [`Applying ${esc(a.pool)}: ${step} (step ${Math.min(a.done + 1, a.steps)} of ${a.steps})`, ` · ${fmt(a.step_s || 0)} s`]
+    : [`Applying ${esc(a.pool)}…`, ""];
+}
+
+/**
+ * Shows an apply's progress or result on the Layout page and as the Overview's banner, coloured by its result, and
+ * marks the buttons. The line is a live region written only when it changes, so a screen reader reads each step once;
+ * the seconds tick beside it, outside the region. A running apply closes the Apply dialog unless its own request is
+ * still out.
+ */
+function showPoolApply(a) {
+  const [line, seconds] = applyText(a, poolState), tone = a && !a.running && a.result ? ` ${a.result}` : "", fresh = line !== poolApplyLine;
+  poolApplyLine = line;
+  for (const id of ["pool-apply-over", "pool-apply-lay"]) {
+    if (fresh) $(`${id}-line`).innerHTML = line;
+    $(`${id}-time`).textContent = seconds;
+    $(id).hidden = !line;
+    $(id).className = `pool-banner${tone}`;
+  }
+  if (a && a.running && !poolSending && $("pool-apply").open) $("pool-apply").close();
+  poolButtons();
 }
