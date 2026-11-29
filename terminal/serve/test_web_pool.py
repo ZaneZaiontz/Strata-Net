@@ -1032,7 +1032,7 @@ class PoolTab(unittest.TestCase):
     def test_cuts_follow_an_approval_that_changed(self):
         """PC 3 waits for approval in Pool A, then is approved while the page is open: the estimate asks with three
         PCs and two cuts, not the body the server would refuse, and the lanes are drawn again with a line, so the boxes
-        show those cuts.  A save in that state draws the new cuts and saves nothing; the next save sends them."""
+        show those cuts.  A save in that state draws the new cuts, saves nothing and says so; the next save sends them."""
         p = pool_state()
         p["pcs"][2]["approved"] = False
         p["pools"][0]["pcs"] = [S1, S2, PC3]
@@ -1041,9 +1041,10 @@ class PoolTab(unittest.TestCase):
         self.assertIn('data-cut="0:1" value="32"', els["pool-lanes"]["innerHTML"])
         self.assertEqual(els["pool-lay-note"]["innerHTML"], "Pool A: the cuts were filled in again because a PC's approval changed.")
         els = self.layout("""const sent = []; globalThis.fetch = async (url, opts) => { if (url === 'pool/layout') sent.push(JSON.parse(opts.body).pools[0].cuts); return {ok: true, status: 200, json: async () => ({ok: true})}; };
-            poolState.pcs[2].approved = true; await saveLayout(); const first = sent.length; await saveLayout();
+            poolState.pcs[2].approved = true; await saveLayout(); const first = [sent.length, $('pool-lay-note').innerHTML]; await saveLayout();
             els.sent = {innerHTML: [first, sent]};""", p)
-        self.assertEqual(els["sent"]["innerHTML"], [0, [[16, 32]]])
+        self.assertEqual(els["sent"]["innerHTML"], [[0, "Pool A: the cuts were filled in again because a PC's approval changed. "
+                                                        "Nothing was saved: check the cuts and save again."], [[16, 32]]])
 
     def test_saving_a_draft(self):
         """The body is the file's shape with standby and the serving model; a name used twice is caught first; 409 and

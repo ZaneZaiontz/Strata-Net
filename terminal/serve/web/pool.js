@@ -1061,6 +1061,7 @@ const LAY_SERVES = "This layout is already serving.";
 const LAY_APPLYING = "An apply is running. Try again when it ends.";
 const LAY_TESTING = "A link test is running. Apply when it ends.";
 const LAY_SAVING = "The draft is being saved. Apply when it is saved.";
+const LAY_REFILLED = "Nothing was saved: check the cuts and save again.";
 const APPLY_STATUS = {400: "The server could not read the request. Reload the page and try again.",
                       404: "The server has no saved pool of that name. Reload the page and try again."};
 const APPLY_NO_ANSWER = "No answer from the server. It may still start the apply: its progress shows here if it does.";
@@ -1138,16 +1139,16 @@ function layoutNote(html, ok = false) {
 
 /**
  * Draws the Layout: one lane per pool, the standby lane, then the selected pool's map and estimate. Cuts that no longer
- * fit their pool's approved PCs are filled in again first (layoutCuts), and a line says which pools changed, so the
- * boxes always show what is asked for and saved.
+ * fit their pool's approved PCs are filled in again first (layoutCuts), and a line says which pools changed, followed by
+ * more when given, so the boxes always show what is asked for and saved.
  */
-function drawLayout() {
+function drawLayout(more = "") {
   const w = poolLayout, p = poolState, refit = w.pools.filter(cutsUnfit);
   for (const pool of refit) pool.cuts = layoutCuts(pool);
   $("pool-lanes").innerHTML = w.pools.map((pool, i) => laneHtml(p, pool, i, i === w.selected)).join("") + standbyLaneHtml(p);
   $("pool-lay-new").disabled = w.pools.length >= LAY_MAX_POOLS;
   drawLayoutSide();
-  if (refit.length) layoutNote(`${refit.map((x) => esc(x.name)).join(", ")}: the cuts were filled in again because a PC's approval changed.`);
+  if (refit.length) layoutNote(`${refit.map((x) => esc(x.name)).join(", ")}: the cuts were filled in again because a PC's approval changed.${more ? ` ${more}` : ""}`);
 }
 
 /** Returns one pool's lane: its name, the model as text, Remove pool, and its PCs in chain order with a mark for each link between neighbours. */
@@ -1568,7 +1569,7 @@ async function saveLayout() {
     return;
   }
   if (w.pools.some(cutsUnfit)) {
-    drawLayout();
+    drawLayout(LAY_REFILLED);
     return;
   }
   if (problem) {
