@@ -11,7 +11,8 @@ this install's terminal/engine/.  --exe names the engine instead of both.
 
 `invite` makes this PC's key if it has none, and overseers/ if it has none (from then on only this PC drives its
 agent), then prints an invite and serves one join on PORT (default 7839, every IPv4 interface, at most
-MAX_CONNECTIONS at once) until a PC joins, the invite expires (INVITE_HOURS) or Ctrl+C.  HOST:PORT (default: this
+MAX_CONNECTIONS at once and MAX_PER_ADDRESS from one address, each cut off JOIN_DEADLINE_S after it came) until a PC
+joins, the invite expires (INVITE_HOURS) or Ctrl+C.  HOST:PORT (default: this
 PC's address on the default route) is what goes in the invite: the address the joining PC reaches, a forwarded port
 or a tailnet address too.  With --cluster, the joined PC goes into FILE's "nodes" (tools/stage_tune.py's cluster.json):
 its name, its certificate's fingerprint, its agent, that address as "host" and port 7841, over the entry with that
@@ -35,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import hashlib
 import hmac
 import http.client
@@ -61,6 +63,9 @@ JOIN_PORT = 7839
 AGENT_PORT = 7840
 MAX_BODY = 16 << 10
 MAX_CONNECTIONS = 16
+MAX_PER_ADDRESS = 2
+JOIN_DEADLINE_S = 15
+MAX_REFUSED_SHOWN = 16
 DEFAULT_ROUTE_PROBE = ("192.0.2.1", 9)
 ADDRESS = re.compile(r"(\[[0-9A-Fa-f:.]{2,45}\]|[A-Za-z0-9.\-]{1,253})(?::(\d{1,5}))?")
 FINGERPRINT = re.compile(r"[0-9a-f]{64}")
@@ -193,23 +198,32 @@ def write_cert(folder: Path, pem: str, name: str) -> Path:
 
 
 class JoinServer(stage_node.TlsServer):
-    """The join listener: at most MAX_CONNECTIONS at once, one more is closed as it comes, so a flood blocks the
-    invite but does not slow the PC."""
+    """The join listener: at most MAX_CONNECTIONS at once and MAX_PER_ADDRESS from one address, one more is closed as
+    it comes, so a flood blocks the invite but does not slow the PC, and one address cannot hold every slot."""
 
     def __init__(self, addr, handler, ctx: ssl.SSLContext):
-        self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        self.lock, self.open = threading.Lock(), {}
         super().__init__(addr, handler, ctx)
 
     def get_request(self):
         sock, addr = super().get_request()
-        if not self.slots.acquire(blocking=False):
-            sock.close()
-            raise OSError("too many connections")
+        with self.lock:
+            if len(self.open) >= MAX_CONNECTIONS or list(self.open.values()).count(addr[0]) >= MAX_PER_ADDRESS:
+                sock.close()
+                raise OSError("too many connections")
+            self.open[sock] = addr[0]
         return sock, addr
 
     def shutdown_request(self, request):
         super().shutdown_request(request)
-        self.slots.release()
+        with self.lock:
+            self.open.pop(request, None)
+
+
+def cut(sock: socket.socket) -> None:
+    """Ends a connection's reads and writes from another thread, so a read waiting on it returns at once."""
+    with contextlib.suppress(OSError):
+        socket.socket.shutdown(sock, socket.SHUT_RDWR)
 
 
 def cluster_nodes(cl) -> list:
@@ -248,12 +262,17 @@ def make_join_handler(d: Path, invite: Invite, cluster: Path | None = None):
         timeout = stage_node.HANDSHAKE_TIMEOUT_S
 
         def handle(self):
+            """The request, cut off JOIN_DEADLINE_S after its accept however slowly it sends."""
+            deadline = threading.Timer(JOIN_DEADLINE_S, cut, (self.connection,))
+            deadline.start()
             try:
                 self.connection.settimeout(self.timeout)
                 self.connection.do_handshake()
+                super().handle()
             except (ssl.SSLError, OSError):
                 return
-            super().handle()
+            finally:
+                deadline.cancel()
 
         def log_message(self, fmt, *args):
             pass
@@ -270,10 +289,12 @@ def make_join_handler(d: Path, invite: Invite, cluster: Path | None = None):
             with invite.lock:
                 why = self.admit()
             if why:
-                if self.client_address[0] not in refused:
+                if self.client_address[0] not in refused and len(refused) < MAX_REFUSED_SHOWN:
                     refused.add(self.client_address[0])
+                    more = "; other addresses' refusals are not shown either" if len(refused) == MAX_REFUSED_SHOWN \
+                        else ""
                     sys.stderr.write(f"stage_join: {self.client_address[0]} refused: {why} (its next refusals are "
-                                     "not shown)\n")
+                                     f"not shown{more})\n")
                 self.drain()
                 self.answer(403, {"ok": False, "error": "refused"})
 

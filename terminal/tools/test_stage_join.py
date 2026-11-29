@@ -97,9 +97,10 @@ class ListenerCase(unittest.TestCase):
         self.addCleanup(srv.shutdown)
         self.port = srv.server_address[1]
 
-    def post(self, token: str, body=None, fp: str | None = None) -> tuple[int, dict]:
+    def post(self, token: str, body=None, fp: str | None = None, source: str = "127.0.0.1") -> tuple[int, dict]:
         body = body if body is not None else {"cert": self.member_pem, "name": "member", "agent": "127.0.0.1:7840"}
-        c = http.client.HTTPSConnection("127.0.0.1", self.port, timeout=10, context=sj.client_context(fp or self.fp))
+        c = http.client.HTTPSConnection("127.0.0.1", self.port, timeout=10, source_address=(source, 0),
+                                        context=sj.client_context(fp or self.fp))
         try:
             c.request("POST", "/join", body if isinstance(body, bytes) else json.dumps(body),
                       {"Authorization": f"Bearer {token}"})
@@ -176,6 +177,13 @@ class ListenerTest(ListenerCase):
         self.assertEqual(self.err.getvalue().count(" refused: "), 1)
         self.assertEqual(self.peers(), [])
 
+    def test_refusals_shown_are_capped(self):
+        with mock.patch.object(sj, "MAX_REFUSED_SHOWN", 1):
+            for source in ("127.0.0.1", "127.0.0.2"):
+                self.assertEqual(self.post("x" * 43, source=source)[0], 403)
+        self.assertEqual(self.err.getvalue().count(" refused: "), 1)
+        self.assertIn("other addresses' refusals are not shown either", self.err.getvalue())
+
     def test_a_bad_body_does_not_use_the_invite(self):
         for body in (b"x" * (sj.MAX_BODY + 1), b"not json", {"cert": "no certificate", "name": "m", "agent": "a:1"},
                      {"cert": self.member_pem * 2, "name": "m", "agent": "a:1"},
@@ -193,23 +201,47 @@ class ListenerTest(ListenerCase):
         self.assertRegex(name, r"^CONxn{28}-[0-9a-f]{16}\.pem$")
         self.assertEqual((self.admin / "peers" / name).read_text(), self.member_pem)
 
-    def test_connections_beyond_the_cap_are_closed(self):
-        with mock.patch.object(sj, "MAX_CONNECTIONS", 2):
-            srv = sj.JoinServer(("127.0.0.1", 0), sj.make_join_handler(self.admin, self.inv),
-                                sj.server_context(self.admin))
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        self.addCleanup(srv.server_close)
-        self.addCleanup(srv.shutdown)
-        self.port = srv.server_address[1]
-        idle = [socket.create_connection(("127.0.0.1", self.port)) for _ in range(2)]
-        time.sleep(0.5)
-        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as third:
+    def assert_closed(self, source: str = "127.0.0.1") -> None:
+        """A new connection from `source` is closed as it comes."""
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5, source_address=(source, 0)) as s:
             with contextlib.suppress(ConnectionResetError):
-                self.assertEqual(third.recv(1), b"")
-        for s in idle:
-            s.close()
+                self.assertEqual(s.recv(1), b"")
+
+    def test_connections_beyond_the_cap_are_closed(self):
+        with mock.patch.object(sj, "MAX_CONNECTIONS", 2), mock.patch.object(sj, "MAX_PER_ADDRESS", 16):
+            idle = [socket.create_connection(("127.0.0.1", self.port)) for _ in range(2)]
+            time.sleep(0.5)
+            self.assert_closed()
+            for s in idle:
+                s.close()
+            time.sleep(0.5)
+            self.assertEqual(self.post("x" * 43)[0], 403)
+
+    def test_one_address_holds_at_most_two_connections(self):
+        idle = [socket.create_connection(("127.0.0.1", self.port)) for _ in range(sj.MAX_PER_ADDRESS)]
+        self.addCleanup(lambda: [s.close() for s in idle])
         time.sleep(0.5)
-        self.assertEqual(self.post("x" * 43)[0], 403)
+        self.assert_closed()
+        self.assertEqual(self.post("x" * 43, source="127.0.0.2")[0], 403)
+
+    def test_a_slow_request_is_cut_at_its_deadline(self):
+        """One header line every 0.3 s keeps each read under its timeout; the deadline from the accept still ends it."""
+        with mock.patch.object(sj, "JOIN_DEADLINE_S", 1):
+            raw = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+            with sj.client_context(self.fp).wrap_socket(raw) as s:
+                s.settimeout(0.3)
+                start = time.monotonic()
+                s.sendall(b"POST /join HTTP/1.0\r\n")
+                while time.monotonic() - start < 8:
+                    try:
+                        s.sendall(b"X-Slow: 1\r\n")
+                        if s.recv(1) == b"":
+                            break
+                    except TimeoutError:
+                        continue
+                    except OSError:
+                        break
+                self.assertLess(time.monotonic() - start, 4)
 
     def test_a_wrong_fingerprint_is_refused(self):
         with self.assertRaisesRegex(ssl.SSLError, "is not this PC's"):

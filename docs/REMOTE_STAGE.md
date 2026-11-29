@@ -274,7 +274,9 @@ the agent afterwards, since it reads `node.json` only when it starts. Point the 
 same key folder. `--address` is what
 the worker connects to: a LAN address, a forwarded port or a tailnet address (`HOST:PORT`, IPv4, port 7839 by
 default). The listener runs only while an invite waits, and the joining PC must reach it: open the main PC's invite
-port (`JOIN_PORT` in `stage_join.py`, 7839, or the port given in `--address`) in its firewall for the join.
+port (`JOIN_PORT` in `stage_join.py`, 7839, or the port given in `--address`) in its firewall for the join. It takes
+at most 16 connections at once and 2 from one address, and cuts each off 15 s after it came, so a stranger who sends
+slowly cannot keep the joining PC out for the hour.
 
 The member tells the main PC where its agent is: the address its join went out on, unless it gives `join --address
 HOST`. A member behind NAT, reached through a forwarded port, passes its public name or address that way; its
