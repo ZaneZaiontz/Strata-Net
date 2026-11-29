@@ -1146,6 +1146,18 @@ class PoolTab(unittest.TestCase):
             {"name": "<i>B", "model": "Model A", "pcs": [PC3], "cuts": [], "path": "chain"}], "standby": []}])
         self.assertEqual([x[0] for x in sent], ["pool/layout"] * 3 + ["pool"])
 
+    def test_saving_the_pool_that_serves_says_so(self):
+        """Saved as it serves, the line says it is the pool that serves and nothing changes until Apply; with another
+        cut, or while nothing serves, it is a draft."""
+        p = {**pool_state(), "serving": apply_state()["serving"]}
+        els = self.layout("""globalThis.fetch = async () => ({ok: true, status: 200, json: async () => ({ok: true})}); const lines = [];
+            await saveLayout(); lines.push($('pool-lay-note').innerHTML);
+            poolLayout.pools[0].cuts = [32]; await saveLayout(); lines.push($('pool-lay-note').innerHTML); poolLayout.pools[0].cuts = [30];
+            poolState.apply = {result: 'down'}; await saveLayout(); lines.push($('pool-lay-note').innerHTML);
+            els.lines = {innerHTML: lines};""", p)
+        self.assertEqual(els["lines"]["innerHTML"], ["Saved. This is the pool that serves now: nothing changes until Apply.",
+                                                     "Saved as a draft.", "Saved as a draft."])
+
     def test_a_pool_name_is_checked_before_it_is_sent(self):
         """A control character, a direction mark or more than 32 characters after trimming get the page's own line and
         nothing is sent; 32 characters (counted as the server counts them) with spaces round them are sent trimmed."""

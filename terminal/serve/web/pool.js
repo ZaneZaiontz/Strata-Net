@@ -1085,6 +1085,7 @@ const LAY_RING = "Ring preview: the estimate is for a ring, which the engine doe
 const LAY_FULL = `A pool holds at most ${WHAT_MAX_PCS} PCs.`;
 const LAY_GONE = "A PC of the saved layout is no longer in the PC list and was left out.";
 const LAY_SAVED = "Saved as a draft.";
+const LAY_SAVED_SERVES = "Saved. This is the pool that serves now: nothing changes until Apply.";
 const LAY_NOT_SAVED = "The draft could not be saved.";
 const LAY_STALE = "The pool changed since this page read it. Reload the page and try again.";
 const LAY_UNSAVED = "Save the draft first: Apply uses the saved layout.";
@@ -1633,11 +1634,17 @@ async function saveLayout() {
   poolSaving = false;
   poolButtons();
   if (poolLayout !== w) return;
-  layoutNote(line || LAY_SAVED, !line);
+  layoutNote(line || (layoutServes(w.pools[w.selected]) ? LAY_SAVED_SERVES : LAY_SAVED), !line);
   if (!line) {
     poolAskedAt = 0;
     loadPoolState();
   }
+}
+
+/** Returns whether a pool of the Layout is the layout that serves now (its approved PCs, cuts and path are GET pool's serving ones), never while nothing serves. */
+function layoutServes(pool) {
+  const s = poolState.serving, shape = (x) => JSON.stringify([poolLinks(x, poolState.pcs, "chain").ok, x.cuts.map(Number)]);
+  return Boolean(pool && s) && !servesNothing(poolState) && sentPath(pool) === "chain" && shape(pool) === shape(s);
 }
 
 /** Returns whether an apply runs, as the last GET pool says, whichever browser started it. */
