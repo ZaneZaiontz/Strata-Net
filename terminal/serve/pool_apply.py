@@ -71,6 +71,8 @@ RELEASE = "{pc} runs release {theirs}, this PC runs {mine}: update it first."
 NOT_MADE = "The new run config could not be made: the server's log says why."
 OWN_MODEL = ("{pc}'s model is set in its node.json, so this server cannot see its files: name the model in the "
              "cluster file.")
+FLAGS = ("{pc}'s agent would refuse {flags}: add each to extra_allow in its node.json, or take it out of the "
+         "cluster file.")
 NOT_HELD = "{pc} does not hold layers {layers} on its drive: download the model there (stage_fetch.py), then apply."
 FOREIGN = "{pc} already runs a worker on its port that this pool did not start."
 OUTSIDE = ("The pool was changed from outside since it was started: start it again by hand (stage_tune.py start), "
@@ -140,16 +142,17 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False) -> tuple[str | None
     caller that checks the layout it will put back later); a member that is not
     approved, does not answer /info or runs another release; the new run config and nodes.json entries
     (stage_tune.prepare from the run config as its file holds it) cannot be made; a member whose model is set in its
-    own node.json, or that does not hold every byte of its new layers (stage_tune.check_held); a member's new port
-    running, supervised or waiting to restart a worker that the old nodes.json does not name; an old worker that no
-    longer runs the layers of the old nodes.json, or a first worker that is not the one the engine links to (the pool
-    was changed from outside); no saved facts; a PC of the layout without a RAM figure in check.json; a layout that
-    does not fit, or whose fit the planner could not tell (pool.probed with the RAM keep: one without a speed yet
-    passes); a neighbour link never tested; a before_load command or model_control on this server; a member with a
-    download running, or whose agent does not answer for it; no old nodes.json or a run config that is not a pool's;
-    a run config whose file changed since the server started.  Returns (that line, None), or (None, what the apply
-    needs, the engine's new arguments included).  The agents are only asked, each call for at most ASK_S seconds;
-    nothing is written, started or stopped."""
+    own node.json, whose agent would refuse a flag of its new worker (its /info's "extra_allow"; an agent too old to
+    list them is not checked), or that does not hold every byte of its new layers (stage_tune.check_held); a member's
+    new port running, supervised or waiting to restart a worker that the old nodes.json does not name; an old worker
+    that no longer runs the layers of the old nodes.json, or a first worker that is not the one the engine links to
+    (the pool was changed from outside); no saved facts; a PC of the layout without a RAM figure in check.json; a
+    layout that does not fit, or whose fit the planner could not tell (pool.probed with the RAM keep: one without a
+    speed yet passes); a neighbour link never tested; a before_load command or model_control on this server; a member
+    with a download running, or whose agent does not answer for it; no old nodes.json or a run config that is not a
+    pool's; a run config whose file changed since the server started.  Returns (that line, None), or (None, what the
+    apply needs, the engine's new arguments included).  The agents are only asked, each call for at most ASK_S
+    seconds; nothing is written, started or stopped."""
     names = {pid: name for pid, name, _, _ in g["pcs"]}
     specs = {pid: spec for pid, _, spec, _ in g["pcs"]}
     members = pool["pcs"][1:]
@@ -195,6 +198,10 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False) -> tuple[str | None
     for pid, spec in zip(members, reqs):
         if not spec.get("model"):
             return OWN_MODEL.format(pc=names[pid]), None
+        allowed = infos[pid].get("extra_allow")
+        refused = stage_node.refused_flags(spec.get("extra", []), allowed) if isinstance(allowed, list) else []
+        if refused:
+            return FLAGS.format(pc=names[pid], flags=" ".join(refused)), None
         try:
             stage_tune.check_held(ctx, cfg, [spec], ASK_S, lambda s: member_node(g, s))
         except SystemExit as e:

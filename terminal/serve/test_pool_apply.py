@@ -193,6 +193,12 @@ class RefusalTest(Setup):
         def moved():
             self.agents.ports["Server 2"]["7841"]["begin"] = 28
 
+        def flag():
+            cluster = json.loads((self.tmp / "cluster.json").read_text())
+            cluster["nodes"][1]["extra"] = ["--bad-flag", "1"]
+            (self.tmp / "cluster.json").write_text(json.dumps(cluster))
+            answer("/info", {"ok": True, "engine": sn.release(), "ports": {}, "extra_allow": sn.allowed_flags({})})()
+
         def relinked():
             self.engine.spawn = (*self.engine.spawn[:1], ARGS + ["--remote-stage", "192.0.2.99:7841"],
                                  *self.engine.spawn[2:])
@@ -227,6 +233,8 @@ class RefusalTest(Setup):
             ("Pool C", lambda: (self.tmp / "main.json").write_text(json.dumps({**self.cfg, "exe": None})),
              pool_apply.NOT_MADE),
             ("Pool C", own_model, pool_apply.OWN_MODEL.format(pc="PC 3")),
+            ("Pool C", flag, "PC 3's agent would refuse --bad-flag: add each to extra_allow in its node.json, or take "
+                             "it out of the cluster file."),
             ("Pool C", lambda: self.lacking.append("models/owner--m/m.gguf lacks bytes these layers need"),
              "PC 3 does not hold layers 30 to 47 on its drive: download the model there (stage_fetch.py), then apply."),
             ("Pool C", lambda: self.agents.ports["PC 3"].update({"7841": {"running": False, "supervised": False,

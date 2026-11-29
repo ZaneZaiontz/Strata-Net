@@ -61,7 +61,8 @@ out, https://):
                                here; "idle": the free VRAM and RAM last read while no worker of this agent ran;
                                "ports": each port's worker - running, restarts so far, its last exit (code, time),
                                the next start's time and its layers ("begin", "end"); "trust": the ids in peers/
-                               and link-test/ and of the drivers (trust_ids)
+                               and link-test/ and of the drivers (trust_ids); "extra_allow": the engine flags a
+                               /start may add (allowed_flags)
     POST /drive                {"seconds": 2}? (at most 10) - drive_probe on data_dir's model file, one at a time
                                (another meanwhile: 409); /info's "drive" then carries its rates as "read"
     POST /start                {"begin": K, "end": K2?, "next": "host:port"?, "port": 7841, "prefill": 5888,
@@ -1349,8 +1350,7 @@ class Workers:
                 int(req["end"])
         except (KeyError, TypeError, ValueError):
             return {"ok": False, "error": "begin, end, port and prefill must be whole numbers"}
-        allowed = EXTRA_ALLOWED | set(self.cfg.get("extra_allow", []))
-        bad = [str(a) for a in req.get("extra", []) if str(a).startswith("-") and str(a) not in allowed]
+        bad = refused_flags(req.get("extra", []), allowed_flags(self.cfg))
         if bad:
             return {"ok": False, "error": f"flags not allowed here: {bad} (node.json extra_allow)"}
         if (req.get("end") is None) != (req.get("next") is None):
@@ -1533,6 +1533,16 @@ class Workers:
         if not self.running():
             self.idle = idle_reading(gpus, ram)
         return self.idle
+
+
+def allowed_flags(cfg: dict) -> list[str]:
+    """The engine flags a /start may add here: EXTRA_ALLOWED and node.json's "extra_allow" (/info's "extra_allow")."""
+    return sorted(EXTRA_ALLOWED | set(cfg.get("extra_allow", [])))
+
+
+def refused_flags(extra: list, allowed: list) -> list[str]:
+    """The flags of a /start's "extra" that are not in `allowed` (allowed_flags): a /start with any is refused."""
+    return [str(a) for a in extra if str(a).startswith("-") and str(a) not in allowed]
 
 
 def with_libs(env: dict, lib_dirs: list) -> dict:
@@ -1811,7 +1821,7 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
                 info = {"ok": True, "host": platform.node(), "cpus": os.cpu_count(), **pc_info(cfg.get("data_dir")),
                         "workers": workers.running(), "ports": workers.ports(), "bind": cfg["bind"],
                         "gpu_clocks": cfg.get("gpu_clocks"), "restart": bool(cfg.get("restart", True)),
-                        "trust": trust_ids(cfg["_tls"])}
+                        "trust": trust_ids(cfg["_tls"]), "extra_allow": allowed_flags(cfg)}
                 info["idle"] = workers.note_idle(info["gpus"], info["ram"])
                 if info["drive"] and "_drive_read" in cfg:
                     info["drive"]["read"] = cfg["_drive_read"]
