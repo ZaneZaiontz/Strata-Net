@@ -1024,10 +1024,10 @@ class WhatIfRun3Test(unittest.TestCase):
         self.assertEqual((status, same), (200, p.estimates[json.dumps(serving)][1]))
         figures = {k: same[k][0] for k in pool_estimate.FIGURES}
         self.assertEqual(figures, {"prose_tok_s": 67.42, "code_tok_s": 81.28, "first_token_s": 0.55,
-                                   "prompt_4k_s": 3.49, "prompt_30k_s": 14.53})
+                                   "prompt_4k_s": 3.6, "prompt_30k_s": 14.64})
         self.assertEqual({k: made[k] for k in pool_estimate.FIGURES},
                          {"prose_tok_s": [37.71, 37.71], "code_tok_s": [48.82, 48.82], "first_token_s": [0.82, 0.82],
-                          "prompt_4k_s": [7.03, 7.03], "prompt_30k_s": [35.88, 35.88]})
+                          "prompt_4k_s": [7.15, 7.15], "prompt_30k_s": [36.0, 36.0]})
         self.assertEqual((made["assumed"][-2:], made["working"][2]["ms"]), (["same GPU", "typed link"], 13.09))
         self.assertEqual((relayed["prose_tok_s"], relayed["code_tok_s"]), ([37.71, 56.57], [48.82, 73.23]))
         self.assertEqual((one["ok"], one["why"]), (False, f"{S1}'s RAM cannot hold the experts and the K/V copies of "

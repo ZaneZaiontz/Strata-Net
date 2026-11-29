@@ -9,7 +9,9 @@ REFERENCE_COUNTS are the tokens and rows per decode window counted on the relay 
 rows and chunks of 736, on the LAN), used before a pool has served a request.  REQUESTS are the prompts of the three
 reference requests: a chat turn with its conversation cached, and the bench's "4K" and "30K" prompts at their real
 sizes.  RELAYED_DECODE and RELAYED_PROMPT are how far the measured relay rows ran from the planner (design 5.11).
-SHORT_WINDOW is the rows of the windows a main reads a short prompt in instead of a chunk.
+SHORT_WINDOW is the rows of the windows a main reads a short prompt in instead of a chunk.  PROMPT_FIXED_S is what a
+request costs besides its prompt's chunks, which the planner does not price: the intercept of the short prompts of one
+two-PC pool, taken as the same for every pool.  It goes on the 4K and 30K prompt figures, not on the first token.
 """
 from __future__ import annotations
 
@@ -39,6 +41,7 @@ RUNS = (("prose", REQUESTS["chat"]), ("prose", REQUESTS["4k"]), ("prose", REQUES
 RELAYED_DECODE = 1.50
 RELAYED_PROMPT = (0.95, 1.35)
 SHORT_WINDOW = 6
+PROMPT_FIXED_S = 0.115
 FIGURES = ("prose_tok_s", "code_tok_s", "first_token_s", "prompt_4k_s", "prompt_30k_s")
 PURPOSES = {"balanced": [(p, t) for t in ("prose_tok_s", "code_tok_s")
                          for p in ("first_token_s", "prompt_4k_s", "prompt_30k_s")],
@@ -326,7 +329,7 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     without one.  The figures are the requests of REQUESTS, prose and code apart, each a [low, high] range:
     decode up to RELAYED_DECODE and prompts within RELAYED_PROMPT times the planner's figure on a relayed link, and
     for three or more PCs with a link that is not "lan", prompts from the lower to the higher of the planner with
-    split_uplink 0 and 1."""
+    split_uplink 0 and 1.  The 4K and 30K figures add PROMPT_FIXED_S after the range."""
     current = current or {}
     pcs, gpu_time, cuts = layout["pcs"], measured.get("pcs") or {}, list(layout.get("cuts") or [])
     infos = {p: (results["pcs"].get(p) or {}).get("info") or {} for p in pcs}
@@ -407,9 +410,9 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     faster = RELAYED_DECODE if band == "relayed" else 1.0
     low, high = RELAYED_PROMPT if band == "relayed" else (1.0, 1.0)
 
-    def prompt_s(tokens: int) -> list[float]:
+    def prompt_s(tokens: int, fixed: float = 0.0) -> list[float]:
         s = [answers["prose", tokens, split]["prompt_ms"] / 1000 for split in splits]
-        return [round(min(s) * low, 2), round(max(s) * high, 2)]
+        return [round(min(s) * low + fixed, 2), round(max(s) * high + fixed, 2)]
 
     def tok_s(work: str) -> list[float]:
         t = answers[work, REQUESTS["4k"], 0]["decode_tok_s"]
@@ -434,7 +437,8 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
                                       ("long prompts", not all(gpu_time[p].get("long_prompts") for p in pcs))) if why]
     return {"ok": True, "why": None, "prose_tok_s": tok_s("prose"), "code_tok_s": tok_s("code"),
             "first_token_s": windows_s() if short else prompt_s(REQUESTS["chat"]),
-            "prompt_4k_s": prompt_s(REQUESTS["4k"]), "prompt_30k_s": prompt_s(REQUESTS["30k"]), "band": band,
+            "prompt_4k_s": prompt_s(REQUESTS["4k"], PROMPT_FIXED_S),
+            "prompt_30k_s": prompt_s(REQUESTS["30k"], PROMPT_FIXED_S), "band": band,
             "working": gpu + [{"part": "network", "pc": None, "ms": round(network, 2),
                                "source": "measured" if tested else "assumed"},
                               {"part": "drive", "pc": None, "ms": 0.0, "source": "assumed"}],

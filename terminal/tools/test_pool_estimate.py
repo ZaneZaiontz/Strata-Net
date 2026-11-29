@@ -134,7 +134,7 @@ class EstimateTest(unittest.TestCase):
         n = pp.REFERENCE_COUNTS["prose"]["window_tokens"]
         self.assertEqual(e["prose_tok_s"], [round(n * 1000 / 12, 2)] * 2)
         self.assertEqual(e["first_token_s"], [0.1, 0.1])
-        self.assertEqual(e["prompt_30k_s"], [60.27, 60.27])
+        self.assertEqual(e["prompt_30k_s"], [60.39, 60.39])
         self.assertEqual((e["ok"], e["why"], e["band"], e["untested"]), (True, None, "lan", []))
         self.assertEqual(e["working"], [{"part": "gpu", "pc": S1, "ms": round(4 / n, 2), "source": "measured"},
                                         {"part": "gpu", "pc": S2, "ms": round(4 / n, 2), "source": "measured"},
@@ -160,21 +160,21 @@ class EstimateTest(unittest.TestCase):
         e = self.estimate(link(S1, S2, "relayed", 21.0, (22.0, 22.0)))
         t = pp.REFERENCE_COUNTS["prose"]["window_tokens"] * 1000 / 12
         self.assertEqual((e["band"], e["prose_tok_s"]), ("relayed", [round(t, 2), round(t * 1.5, 2)]))
-        self.assertEqual(e["prompt_4k_s"], [round(7.608 * 0.95, 2), round(7.608 * 1.35, 2)])
+        self.assertEqual(e["prompt_4k_s"], [round(7.608 * 0.95 + 0.115, 2), round(7.608 * 1.35 + 0.115, 2)])
         self.assertIn(f"delay={S2}:10.50", self.facts[0])
 
     def test_three_pcs_off_the_lan_run_both_uplink_splits(self):
         e = self.estimate(link(S1, S2, "direct", 30.0, (300.0, 300.0)), link(S2, P3, "lan"), pcs=(S1, S2, P3),
                           cuts=(16, 32))
         self.assertEqual((e["band"], len(self.facts)), ("direct", 8))
-        self.assertEqual(e["prompt_4k_s"], [11.41, 17.12])
+        self.assertEqual(e["prompt_4k_s"], [11.53, 17.23])
         self.assertEqual(e["code_tok_s"][0], e["code_tok_s"][1])
         self.assertEqual(sum("split_uplink=1" in f for f in self.facts), 4)
         e = self.estimate(link(S1, S2, "relayed", 30.0, (30.0, 30.0)), link(S2, P3, "lan"), pcs=(S1, S2, P3),
                           cuts=(16, 32))
-        self.assertEqual(e["prompt_4k_s"], [round(11.412 * 0.95, 2), round(17.118 * 1.35, 2)])
+        self.assertEqual(e["prompt_4k_s"], [round(11.412 * 0.95 + 0.115, 2), round(17.118 * 1.35 + 0.115, 2)])
         e = self.estimate(link(S1, S2), link(S2, P3), pcs=(S1, S2, P3), cuts=(16, 32))
-        self.assertEqual(e["prompt_4k_s"], [11.41, 11.41])
+        self.assertEqual(e["prompt_4k_s"], [11.53, 11.53])
 
     def test_no_gpu_time_or_no_link_numbers_is_needs_test(self):
         for s2 in ({"role": "worker", "layers": 18, "pf_layer_ms": 10.0}, {**MEASURED["pcs"][S2], "role": "main"}):
