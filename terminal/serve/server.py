@@ -8106,14 +8106,15 @@ def make_handler(svc: Service):
             if path == "/config":
                 self._config_post()
                 return
-            if path in ("/pool/check", "/pool/estimate"):
-                if not self._own_page("a pool check or estimate can be asked for"):
+            if path in ("/pool/check", "/pool/estimate", "/pool/layout"):
+                if not self._own_page("a pool check, estimate or layout can be asked for"):
                     return
                 try:
                     req = json.loads(self._body() or b"{}")
                 except ValueError:
                     req = None
-                run = svc.pool and (svc.pool.start_check if path == "/pool/check" else svc.pool.what_if)
+                run = svc.pool and {"/pool/check": svc.pool.start_check, "/pool/estimate": svc.pool.what_if,
+                                    "/pool/layout": svc.pool.save_layout}[path]
                 self._json(*(run(req) if run else (404, {"error": {"message": "no pool data"}})))
                 return
             if path == "/model-control" and svc.model_control:   # switch this port to another model (opt-in)

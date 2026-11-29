@@ -172,6 +172,36 @@ class PureTest(unittest.TestCase):
                     {"new": [pc], "rows": [{"pcs": ["a", "b", "new-1"]}]}):
             self.assertIsNone(pool.what_if_body(bad, g), bad)
 
+    def test_layout_bodies(self):
+        """A good body is saved trimmed and with its fields only; a bad shape is 400, another model or an unknown PC
+        409.  PC 3 is not approved: it may sit in a pool, and the cuts leave it out."""
+        g = {"pcs": [("a", "Main PC", None, True), ("b", "Server 2", {}, True), ("c", "PC 3", {}, False),
+                     ("d", "PC 4", {}, True)], "approved": {"a", "b", "d"}}
+        one = {"name": " Pool A ", "model": "m", "pcs": ["a", "c", "b"], "cuts": [30], "path": "chain", "x": 1}
+        two = {"name": "Pool B", "model": "m", "pcs": ["c"], "cuts": [], "path": "ring"}
+        status, saved = pool.layout_body({"v": 1, "pools": [one], "standby": []}, g, "m", 48)
+        self.assertEqual((status, saved), (200, {"v": 1, "pools": [{"name": "Pool A", "model": "m", "pcs": ["a", "c", "b"],
+                                                                  "cuts": [30], "path": "chain"}], "standby": []}))
+        self.assertEqual(pool.layout_body({"v": 1, "pools": [{**one, "pcs": ["a"], "cuts": []}, two],
+                                           "standby": ["b"]}, g, "m", None)[0], 200)
+        for name in ("Caf\u00e9", "A\u200dB", "Pool\u00a0A", "Pool\u3000A"):
+            self.assertEqual(pool.layout_body({"v": 1, "pools": [{**one, "name": name}]}, g, "m", 48)[0], 200, name)
+        for bad in (None, [], {"pools": [one]}, {"v": 2, "pools": [one]}, {"v": 1, "pools": []},
+                    {"v": 1, "pools": [{**one, "name": f"P{i}", "pcs": [str(i)]} for i in range(9)]},
+                    {"v": 1, "pools": [one], "standby": "c"}, {"v": 1, "pools": ["one"]},
+                    {"v": 1, "pools": [{**one, "name": "  "}]}, {"v": 1, "pools": [{**one, "name": "x" * 33}]},
+                    *({"v": 1, "pools": [{**one, "name": f"Pool{c}A"}]} for c in ("\n", "\x1b", "\u202e")),
+                    {"v": 1, "pools": [one, {**two, "name": "Pool A"}]}, {"v": 1, "pools": [{**one, "pcs": []}]},
+                    {"v": 1, "pools": [{**one, "pcs": ["a"] * 9}]}, {"v": 1, "pools": [{**one, "cuts": [30, 40]}]},
+                    {"v": 1, "pools": [{**one, "cuts": [48]}]}, {"v": 1, "pools": [{**one, "cuts": [0]}]},
+                    {"v": 1, "pools": [{**one, "cuts": ["30"]}]}, {"v": 1, "pools": [{**one, "path": "mesh"}]},
+                    {"v": 1, "pools": [{**one, "pcs": ["a", "b", "d"], "cuts": [20, 10]}]},
+                    {"v": 1, "pools": [{**one, "pcs": ["a", "b", "d"], "cuts": [20, 20]}]},
+                    {"v": 1, "pools": [one], "standby": ["c"]}, {"v": 1, "pools": [one, {**two, "pcs": ["a"]}]}):
+            self.assertEqual(pool.layout_body(bad, g, "m", 48), (400, None), bad)
+        for stale in ({"v": 1, "pools": [{**one, "model": "other"}]}, {"v": 1, "pools": [one], "standby": ["x"]}):
+            self.assertEqual(pool.layout_body(stale, g, "m", 48), (409, None), stale)
+
     def test_a_what_if_room_holds_a_keep_and_the_kv_copies(self):
         kv = {"kv_host_layer": 276825088}
         self.assertEqual(pool.reserve({"ram_mib": 30623}, {}, kv), {**kv, "ram_room": (30623 - 6144) * 2**20})
@@ -388,6 +418,35 @@ class AnswerTest(unittest.TestCase):
         with mock.patch.object(pool_estimate, "plan_split", fake_planner):
             status, answer = self.post_check(url, body)
         self.assertEqual((status, answer["v"], [x["why"] for x in answer["estimates"]]), (200, 1, ["needs test"]))
+
+    def test_the_layout_route_saves_a_draft(self):
+        """The saved pools come back from GET /pool, the one equal to the serving layout applied and the other a
+        draft; the file is written whole and the answers say what they refuse."""
+        httpd = serve(self.svc, port=0)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        url = f"http://127.0.0.1:{httpd.server_address[1]}/pool/layout"
+        serving = {"name": "Pool A", "model": "m", "pcs": [self.here, self.id], "cuts": [30], "path": "chain"}
+        apart = [{**serving, "name": "Pool B", "pcs": [self.here], "cuts": []},
+                 {**serving, "name": "Pool C", "pcs": [self.id], "cuts": []}]
+        body = json.dumps({"v": 1, "pools": [serving], "standby": []}).encode()
+        self.assertEqual(self.post_check(url, body)[0], 404)
+        p = self.pool("https://127.0.0.1:1")
+        self.assertEqual(self.post_check(url, body, "text/plain")[0], 415)
+        self.assertEqual(self.post_check(url, b"[]"), (400, {"error": {"message": pool.BAD_LAYOUT}}))
+        stale = json.dumps({"v": 1, "pools": [{**serving, "model": "other"}]}).encode()
+        self.assertEqual(self.post_check(url, stale), (409, {"error": {"type": "layout_stale", "message": pool.STALE}}))
+        self.assertFalse(Path(self.tmp, "pools.json").exists())
+        p.asked_at = time.time()
+        self.assertEqual(self.post_check(url, body), (200, {"ok": True}))
+        self.assertEqual(p.asked_at, 0.0)
+        for pools, applied in (([serving], [True]), ([{**serving, "cuts": [20]}], [False]), (apart, [False, False])):
+            body = json.dumps({"v": 1, "pools": pools, "standby": []}).encode()
+            self.assertEqual(self.post_check(url, body)[0], 200, pools)
+            got = p.view()
+            self.assertEqual([(x["name"], x["applied"]) for x in got["pools"]],
+                             [(x["name"], a) for x, a in zip(pools, applied)])
+        self.assertEqual(sorted(f.name for f in Path(self.tmp).iterdir() if f.name.startswith("pools")), ["pools.json"])
 
     def checked(self, p: pool.Pool, body: dict) -> dict:
         """The check `body` asks for, started and waited for: GET /pool's "check" after it."""

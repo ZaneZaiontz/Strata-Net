@@ -23,6 +23,9 @@ and GET /pool's "check" shows its rounds.
 POST /pool/estimate (Pool.what_if) answers what-if rows of the serving model: layouts of real PCs and made-up ones,
 on links measured or typed in, each estimated by pool_estimate.estimate from inputs in the shapes the real pool has.
 It runs on the request's own thread, one call at a time, and writes nothing.
+
+POST /pool/layout (Pool.save_layout) saves the page's layout as pools.json, whole.  A saved pool that is not the
+serving layout is a draft: it changes nothing that serves.
 """
 from __future__ import annotations
 
@@ -37,6 +40,7 @@ import statistics
 import threading
 import time
 import types
+import unicodedata
 from pathlib import Path
 
 import pool_check
@@ -73,6 +77,13 @@ BAD_ESTIMATE = ('send {"rows": [{"pcs": [IDS], "cuts": [CUTS]}], "new": [{"id", 
                 'PCs as serve) or "best" in at most one row, at most 7 new PCs, each pair typed once')
 ESTIMATING = "An estimate is already being worked out."
 SAME_GPU, TYPED_LINK = "same GPU", "typed link"
+MAX_POOLS, NAME_MAX = 8, 32
+DIRECTION_MARKS = {"\u200e", "\u200f", *map(chr, range(0x202A, 0x202F)), *map(chr, range(0x2066, 0x206A))}
+BAD_LAYOUT = ('send {"v": 1, "pools": [{"name", "model", "pcs": [IDS], "cuts": [CUTS], "path"}], "standby": [IDS]}: '
+              '1 to 8 pools, each named once in 1 to 32 characters, with 1 to 8 PCs, rising cuts inside the model '
+              'one fewer than its approved PCs and "chain" or "ring", and no PC twice')
+STALE = "The pool changed since this page read it. Reload the page and try again."
+NOT_SAVED = "The layout could not be saved."
 
 
 def flags(args) -> dict:
@@ -478,6 +489,46 @@ def what_if_body(req, g: dict) -> tuple[dict, list, list] | None:
     if sum(x["cuts"] is None for x in layouts) > 1:
         return None
     return made, typed, layouts
+
+
+def layout_body(req, g: dict, model: str, layers) -> tuple[int, dict | None]:
+    """A POST /pool/layout body as (200, pools.json's content), or (400, None) when it is not {"v": 1, "pools": [1 to
+    MAX_POOLS {"name": 1 to NAME_MAX characters once trimmed, none a control character (line breaks included) or one
+    of DIRECTION_MARKS, since a name reaches the server's log; used once; "model"; "pcs": 1 to MAX_PCS ids; "cuts": one
+    fewer than the pool's approved PCs (none without one), rising, from 1 to `layers` - 1 when `layers` is known;
+    "path": "chain" or "ring"}], "standby": [ids]} with no id twice, or (409, None) when a pool's model is not `model`
+    or an id is not a PC of `g` (Pool.gather's): the page read an older pool.  A PC that is not approved may be in a
+    pool or on standby."""
+    if not isinstance(req, dict) or req.get("v") != 1:
+        return 400, None
+    pools, standby = req.get("pools"), req.get("standby", [])
+    if not isinstance(pools, list) or not 1 <= len(pools) <= MAX_POOLS or not isinstance(standby, list) \
+            or not all(type(x) is str for x in standby):
+        return 400, None
+    out, names, top = [], set(), layers - 1 if type(layers) is int else math.inf
+    for p in pools:
+        if not isinstance(p, dict):
+            return 400, None
+        name, pcs, cuts = p.get("name"), p.get("pcs"), p.get("cuts")
+        name = name.strip() if type(name) is str else ""
+        if not 1 <= len(name) <= NAME_MAX or name in names \
+                or any(unicodedata.category(c) == "Cc" or c in DIRECTION_MARKS for c in name) \
+                or type(p.get("model")) is not str \
+                or not isinstance(pcs, list) or not 1 <= len(pcs) <= MAX_PCS or not all(type(x) is str for x in pcs) \
+                or not isinstance(cuts, list) or not all(type(c) is int for c in cuts) \
+                or p.get("path") not in ("chain", "ring"):
+            return 400, None
+        if len(cuts) != max(0, len([x for x in pcs if x in g["approved"]]) - 1) \
+                or any(not 1 <= c <= top for c in cuts) or cuts != sorted(set(cuts)):
+            return 400, None
+        names.add(name)
+        out.append({"name": name, "model": p["model"], "pcs": pcs, "cuts": cuts, "path": p["path"]})
+    ids = [x for p in out for x in p["pcs"]] + standby
+    if len(ids) != len(set(ids)):
+        return 400, None
+    if any(p["model"] != model for p in out) or not set(ids) <= {p[0] for p in g["pcs"]}:
+        return 409, None
+    return 200, {"v": 1, "pools": out, "standby": standby}
 
 
 class Pool:
@@ -955,6 +1006,27 @@ class Pool:
             return self.what_if_rows(g, *asked)
         finally:
             self.estimating.release()
+
+    def save_layout(self, req) -> tuple[int, dict]:
+        """POST /pool/layout: (status, body).  The layout layout_body makes of `req` is written as pools.json, whole,
+        and the next GET /pool starts a refresh, so the drafts get their estimates.  404 without a pool, 400 or 409 as
+        layout_body says, 500 when the file cannot be written (its reason only in the server's log).  No engine,
+        agent or cluster file is touched, and the last save wins."""
+        g = self.gather()
+        if g is None:
+            return 404, {"error": {"message": "no pool data"}}
+        status, saved = layout_body(req, g, self.svc.model, self.facts.get("layers"))
+        if status == 409:
+            return 409, {"error": {"type": "layout_stale", "message": STALE}}
+        if saved is None:
+            return 400, {"error": {"message": BAD_LAYOUT}}
+        try:
+            pool_check.write_results(self.file.parent / "pools.json", saved)
+        except OSError as e:
+            print(f"[strata] pool: the layout could not be saved: {e}", flush=True)
+            return 500, {"error": {"message": NOT_SAVED}}
+        self.asked_at = 0.0
+        return 200, {"ok": True}
 
     def what_if_rows(self, g: dict, made: dict, typed: list, layouts: list) -> tuple[int, dict]:
         """The rows of what_if, (status, body)."""
