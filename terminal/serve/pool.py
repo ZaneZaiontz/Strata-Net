@@ -92,7 +92,8 @@ MEMBERS_RUNNING = "The members are being changed. Try again in a moment."
 BENCH_RUNNING = "A benchmark is running. Try again when it ends."
 BENCH_WORDS = "The pool is running a benchmark. Try again in a few minutes."
 BUSY = {"check": ("check_running", RUNNING), "apply": ("apply_running", APPLY_RUNNING),
-        "members": ("members_running", MEMBERS_RUNNING), "bench": ("bench_running", BENCH_RUNNING)}
+        "members": ("members_running", MEMBERS_RUNNING), "bench": ("bench_running", BENCH_RUNNING),
+        "compare": ("bench_running", BENCH_RUNNING)}
 NO_APPLY = {"running": False, "pool": None, "step": None, "pc": None, "done": 0, "steps": 0, "result": None,
             "line": None, "at": None}
 APPLY_FILE = "apply.json"
@@ -660,7 +661,7 @@ class Pool:
         self.recovered = False
         self.apply_state, self.step_at = dict(NO_APPLY), 0.0
         from serve import pool_bench
-        self.bench_state, self.bench_run = dict(pool_bench.NO_BENCH), None
+        self.bench_state, self.bench_run = pool_bench.cut_off(self), None
         line = cut_off(run_config, self.file) if run_config else None
         if line:
             self.apply_state = {**NO_APPLY, "result": "down", "line": line, "at": int(time.time())}
@@ -787,8 +788,8 @@ class Pool:
 
     def occupy(self, what: str) -> dict | None:
         """What the pool is busy with, kept here alone (a link test "check", an apply "apply", a members action
-        "members", a benchmark "bench"): set to `what` when it is busy with nothing, and its token returned, held until
-        free(token); None while it is busy."""
+        "members", a benchmark "bench", a comparison "compare"): set to `what` when it is busy with nothing, and its
+        token returned, held until free(token); None while it is busy."""
         with self.lock:
             if self.doing is not None:
                 return None
@@ -1204,11 +1205,14 @@ class Pool:
     def save_layout(self, req) -> tuple[int, dict]:
         """POST /pool/layout: (status, body).  The layout layout_body makes of `req` is written as pools.json, whole,
         and the next GET /pool starts a refresh, so the drafts get their estimates.  404 without a pool, 400 or 409 as
-        layout_body says, 500 when the file cannot be written (its reason only in the server's log).  No engine,
-        agent or cluster file is touched, and the last save wins."""
+        layout_body says, the pool's busy answer while an apply or a comparison runs, 500 when the file cannot be
+        written (its reason only in the server's log).  No engine, agent or cluster file is touched, and the last save
+        wins."""
         g = self.gather()
         if g is None:
             return 404, {"error": {"message": "no pool data"}}
+        if (self.doing or {}).get("what") in ("apply", "compare"):
+            return self.busy_answer()
         status, saved = layout_body(req, g, self.svc.model, self.facts.get("layers"))
         if status == 409:
             return 409, {"error": {"type": "layout_stale", "message": STALE}}

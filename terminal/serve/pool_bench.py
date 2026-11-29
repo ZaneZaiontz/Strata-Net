@@ -1,16 +1,22 @@
-"""The real benchmark (docs/REMOTE_STAGE.md, "Benchmarks").
+"""The real benchmark and the comparison (docs/REMOTE_STAGE.md, "Benchmarks").
 
 A benchmark is a short, fixed set of requests (requests) that the server sends to its own engine on the path every
 chat request takes after HTTP (Service.prepare, Service.run), so each is a served request like any other: it lands in
 the server's history with the engine's times and feeds the measured lines of the layout it ran on (Pool.collect).  Its
 five figures come from its own history rows, found by each request's id, with the page's arithmetic (pool.sums,
-pool.seen).  Each prompt starts with a prefix that is new on every run, so nothing is read from a cache; thinking is off,
-no conversation checkpoint is kept, and temperature 0 and neutral penalties are set on the request itself, whatever
-the shared Chat settings say.  One request runs at most REQUEST_S, the whole benchmark at most RUN_S.
+pool.seen).  Each prompt starts with a prefix that is new on every run, so nothing is read from a cache; thinking is
+off, no conversation checkpoint is kept, and temperature 0 and neutral penalties are set on the request itself,
+whatever the shared Chat settings say.  One request runs at most REQUEST_S, the whole benchmark at most RUN_S.
 
 One row per benchmarked layout goes into ROWS_FILE beside the cluster file, the newest ROWS_KEPT kept.  A row never
 feeds an estimate: it keeps what the estimate said, what was measured and the difference.  No prompt, answer, PC name
 or address goes into a row: a PC is its id.
+
+A comparison applies two to four layouts given in the request one after another, each through Apply (serve/
+pool_apply.py) inside the benchmark's hold of the pool, and benchmarks each; the layout that serves is always one of
+them and goes last, so its apply puts it back.  Every layout is put through Apply's refusals before anything runs.
+BENCH_FILE beside the cluster file says, while a comparison runs, which layout served before it: a server that finds
+it at its start says a comparison was cut off and touches nothing.
 """
 from __future__ import annotations
 
@@ -19,6 +25,7 @@ import json
 import threading
 import time
 
+import pool_check
 import pool_estimate
 import stage_node
 from serve import pool as pools
@@ -47,13 +54,28 @@ THREE = "Measured on the whole chain only: no estimate can rest on it yet."
 NO_BENCH = {"running": False, "kind": None, "pool": None, "step": None, "request": 0, "requests": 0, "layout": 0,
             "layouts": 0, "result": None, "line": None, "at": None}
 SERVING_NOW = "Serving now"
-BAD_BENCH = 'send {} to benchmark the layout that serves'
+MAX_LAYOUTS = 4
+BENCH_FILE = "bench.json"
+BAD_BENCH = ('send {} to benchmark the layout that serves, or {"layouts": [{"name", "pcs": [IDS], "cuts": [CUTS]}]} to '
+             'compare 2 to 4 layouts of the serving model, each checked as a saved pool is, named once and none twice '
+             '(at most 3 when the layout that serves is not among them: it is added)')
 ONE_PC = "A layout of one PC alone is not benchmarked in this build."
 NOT_LOADED = "The model is not loaded: send it a request, then run the benchmark."
 SWITCHING = "The model is being switched."
 IDLE = "No benchmark is running."
 DONE_ONE = "The benchmark of {pool} ran."
 BROKEN = "The benchmark stopped on an error: the server's log says why."
+BROKEN_BACK = "The comparison stopped on an error: the server's log says why. {pool} serves again."
+DONE_COMPARE = "The comparison ran: {pool} serves again."
+CANCELLED_COMPARE = "The comparison was cancelled: {pool} serves again."
+NOT_BACK = "{pool} could not be put back after the comparison: {line} {now} serves now."
+NOT_RECORDED = "Nothing was run: bench.json could not be written beside the cluster file."
+CUT_OFF = "A comparison was cut off when the server stopped, so the last layout it applied may still serve."
+NOT_PUT_BACK = ("A comparison did not put back the layout that served before it, so the last layout it applied may "
+                "still serve.")
+CUT_FROM = (" The layout from before was {pool} on {pcs} (cut at {cuts}): to put it back, save it on the Layout page "
+            "and apply it.")
+REMOVED = "a removed PC"
 
 
 def log(msg: str) -> None:
@@ -277,15 +299,56 @@ def refused(kind: str, line: str) -> tuple[int, dict]:
 
 def asked(p, req, g: dict) -> tuple[int, dict] | list[dict]:
     """The layouts a POST /pool/bench body asks for, in the order they run, each {"name", "pcs", "cuts"}, or the
-    answer that refuses the body: {} is the layout that serves (named as the saved pool equal to it, else
-    SERVING_NOW); 400 BAD_BENCH for another body; 409 ONE_PC for a layout of one PC."""
-    if req != {}:
-        return 400, {"error": {"message": BAD_BENCH}}
-    serving = g["serving"]
-    name = next((x["name"] for x in g["pools"] if p.applied(x, g)), SERVING_NOW)
-    if len(serving["pcs"]) < 2:
+    answer that refuses the body.  {} is the layout that serves, named as the saved pool equal to it, else SERVING_NOW.
+    {"layouts": [...]} is a comparison: 2 to MAX_LAYOUTS layouts, each checked as POST /pool/layout checks a pool of
+    the serving model (pool.layout_body), named once and none twice; the one that serves goes last, and is added
+    (named as above) when it is not among them.  400 BAD_BENCH for another body, 409 "layout_stale" for a layout that
+    no longer fits the server, 409 ONE_PC for a layout of one PC."""
+    serving, bad = g["serving"], (400, {"error": {"message": BAD_BENCH}})
+    now = {"name": next((x["name"] for x in g["pools"] if p.applied(x, g)), SERVING_NOW), "pcs": serving["pcs"],
+           "cuts": serving["cuts"]}
+    if req == {}:
+        layouts = [now]
+    else:
+        given = req.get("layouts") if isinstance(req, dict) and list(req) == ["layouts"] else None
+        if not isinstance(given, list) or not 2 <= len(given) <= MAX_LAYOUTS \
+                or not all(isinstance(x, dict) and set(x) == {"name", "pcs", "cuts"} for x in given):
+            return bad
+        layouts = []
+        for x in given:
+            status, saved = pools.layout_body({"v": 1, "pools": [{**x, "model": p.svc.model, "path": "chain"}]}, g,
+                                              p.svc.model, p.facts.get("layers"))
+            if status == 409:
+                return refused("layout_stale", pools.STALE)
+            if saved is None:
+                return bad
+            layouts.append({k: saved["pools"][0][k] for k in ("name", "pcs", "cuts")})
+        kept = next((x for x in layouts if p.applied({**x, "model": p.svc.model, "path": "chain"}, g)), None)
+        if kept is None and len(layouts) == MAX_LAYOUTS:
+            return bad
+        layouts = [x for x in layouts if x is not kept] + [kept or now]
+        if len({x["name"] for x in layouts}) < len(layouts) \
+                or len({json.dumps([x["pcs"], x["cuts"]]) for x in layouts}) < len(layouts):
+            return bad
+    if any(len(x["pcs"]) < 2 for x in layouts):
         return refused("bench_refused", ONE_PC)
-    return [{"name": name, "pcs": serving["pcs"], "cuts": serving["cuts"]}]
+    return layouts
+
+
+def checked(p, g: dict, layouts: list[dict]) -> tuple[int, dict] | None:
+    """Apply's refusals (pool_apply.refusal) asked of every layout of a comparison before anything runs, the last (the
+    one that serves, put back at the end) without "already serving": the first that refuses answers 409
+    "apply_refused" with the layout's name and its line."""
+    for i, x in enumerate(layouts):
+        try:
+            line, _ = pool_apply.refusal(p, g, {**x, "model": p.svc.model, "path": "chain"},
+                                         serves_ok=i == len(layouts) - 1)
+        except Exception as e:
+            log(f"the checks stopped: {e!r}")
+            line = pool_apply.CHECKS_BROKEN
+        if line:
+            return refused("apply_refused", f"{x['name']}: {line}")
+    return None
 
 
 def flagged(p, one: bool) -> tuple[int, dict] | None:
@@ -307,33 +370,47 @@ def flagged(p, one: bool) -> tuple[int, dict] | None:
 
 
 def start(p, req) -> tuple[int, dict]:
-    """POST /pool/bench: (status, body).  202 {"ok": true} once the benchmark holds the pool (Pool.occupy) and the
-    flag (flagged), and it runs on a thread of its own (GET /pool's "bench" follows it); else 404 without pool data,
-    asked's refusals, the pool's busy answer, "settings_saving" during a Settings save, or flagged's refusals.  Nothing
-    is sent and no file is written before 202."""
+    """POST /pool/bench: (status, body).  202 {"ok": true} once the run holds the pool (Pool.occupy: "bench", or
+    "compare" for a comparison) and the flag (flagged), a comparison's layouts passed Apply's refusals (checked) and
+    its BENCH_FILE is written; it runs on a thread of its own (GET /pool's "bench" follows it).  Else 404 without pool
+    data, asked's refusals, the pool's busy answer, "settings_saving" during a Settings save, checked's or flagged's
+    refusals, or 500 NOT_RECORDED.  Before it the agents are only asked: nothing is started, applied or written; a
+    BENCH_FILE a cut-off comparison left is removed then."""
     g = p.gather()
     if g is None:
         return 404, {"error": {"message": "no pool data"}}
     layouts = asked(p, req, g)
     if isinstance(layouts, tuple):
         return layouts
-    token = p.occupy("bench")
+    many = len(layouts) > 1
+    token = p.occupy("compare" if many else "bench")
     if token is None:
         return p.busy_answer()
     if not p.svc.config_lock.acquire(blocking=False):
         answer = refused("settings_saving", pool_apply.SAVING)
     else:
         try:
-            answer = flagged(p, True)
+            answer = (checked(p, g, layouts) if many else None) or flagged(p, not many)
         finally:
             p.svc.config_lock.release()
     if answer:
         p.free(token)
         return answer
-    run = p.bench_run = Run(token)
-    p.bench_state = {**NO_BENCH, "running": True, "kind": "one", "pool": layouts[0]["name"], "layout": 1,
-                     "layouts": 1}
-    threading.Thread(target=one, args=(p, run, layouts[0]), daemon=True, name="pool-bench").start()
+    run, path = Run(token), p.file.parent / BENCH_FILE
+    try:
+        path.unlink(missing_ok=True)
+        if many:
+            pool_check.write_results(path, {"v": 1, "from": layouts[-1], "layouts": [x["name"] for x in layouts],
+                                            "at": int(run.started)})
+    except OSError as e:
+        log(f"{BENCH_FILE} cannot be written: {e}")
+        released(p, run)
+        return 500, {"error": {"message": NOT_RECORDED}}
+    p.bench_run = run
+    p.bench_state = {**NO_BENCH, "running": True, "kind": "compare" if many else "one", "pool": layouts[0]["name"],
+                     "layout": 1, "layouts": len(layouts)}
+    threading.Thread(target=compare if many else one, args=(p, run, layouts if many else layouts[0]), daemon=True,
+                     name="pool-bench").start()
     return 202, {"ok": True}
 
 
@@ -353,6 +430,117 @@ def one(p, run: Run, x: dict) -> None:
         ended(p, "failed", BROKEN)
     finally:
         released(p, run)
+
+
+def compare(p, run: Run, layouts: list[dict]) -> None:
+    """A comparison of `layouts` (the one that served last), waited for: every estimate taken first (estimates); then
+    for each layout its apply (pool_apply.apply inside the run's hold, the layout as given) and, when it serves, its
+    benchmark (measure), what it measured gathered (collected) and its row.  A layout refused at its turn, or that ends
+    "unchanged" or "back", gets a row that says so ("refused", "did not start") and the comparison goes on; "down"
+    stops it at once with Apply's line; a server that shuts down cuts it off (BENCH_FILE kept).  A cancel stops it
+    after the step that runs, then the layout that served is applied again (restored).  When that last apply does not
+    end "applied", the result says what serves now.  An error nothing else catches while another layout serves puts
+    the one that served back the same way and ends "failed" (BROKEN_BACK), or as restored says.  BENCH_FILE is removed
+    at the end once the layout that served serves again (or no other layout was applied), and kept otherwise."""
+    kept, serves, last = layouts[-1], layouts[-1]["name"], len(layouts) - 1
+    try:
+        found = estimates(p, p.gather(), layouts)
+        for i, x in enumerate(layouts):
+            if run.cancel.is_set():
+                break
+            p.bench_state = {**p.bench_state, "step": "apply", "pool": x["name"], "layout": i + 1, "request": 0,
+                             "requests": 0}
+            result, line = pool_apply.apply(p, x["name"], x["pcs"], x["cuts"], inside=run.token, own=True)
+            if line == pool_apply.DRAINING:
+                return ended(p, "cut off", CUT_OFF)
+            g = p.gather()
+            if result != "applied" and line != pool_apply.SERVES:
+                part = {"result": "refused" if result == "unchanged" else "did not start", "line": line}
+                save(p, made(p, g, x["name"], x, *found[i], int(run.started), part, links(p, g, x["pcs"])))
+                if result == "down":
+                    return ended(p, "down", line)
+                if i == last:
+                    return ended(p, "not restored", NOT_BACK.format(
+                        pool=kept["name"], line=line.replace(pool_apply.OLD_SERVES, ""), now=serves))
+                continue
+            serves = x["name"]
+            near = links(p, g, x["pcs"])
+            part = measure(p, run, long_ok(p, near, g["here"]))
+            collected(p)
+            save(p, made(p, g, x["name"], x, *found[i], int(run.started), part, near))
+        if serves != kept["name"]:
+            if not restored(p, run, kept, serves):
+                return
+            serves = kept["name"]
+        stopped = run.cancel.is_set()
+        ended(p, "cancelled" if stopped else "ok",
+              (CANCELLED_COMPARE if stopped else DONE_COMPARE).format(pool=kept["name"]))
+    except Exception as e:
+        log(f"the comparison stopped: {e!r}")
+        if serves == kept["name"]:
+            ended(p, "failed", BROKEN)
+        else:
+            try:
+                if restored(p, run, kept, serves):
+                    serves = kept["name"]
+                    ended(p, "failed", BROKEN_BACK.format(pool=kept["name"]))
+            except Exception as e:
+                log(f"the restore stopped: {e!r}")
+                ended(p, "failed", BROKEN)
+    finally:
+        if p.bench_state["result"] != "cut off" and serves == kept["name"]:
+            try:
+                (p.file.parent / BENCH_FILE).unlink(missing_ok=True)
+            except OSError as e:
+                log(f"{BENCH_FILE} cannot be removed: {e}")
+        released(p, run)
+
+
+def restored(p, run: Run, kept: dict, serves: str) -> bool:
+    """The layout that served before the comparison, `kept`, applied again while the layout `serves` serves: True once
+    it serves, else False with the end said: "cut off" while the server shuts down, "down" with Apply's line, or "not
+    restored" (NOT_BACK, naming `serves`)."""
+    p.bench_state = {**p.bench_state, "step": "restore", "pool": kept["name"], "request": 0, "requests": 0}
+    result, line = pool_apply.apply(p, kept["name"], kept["pcs"], kept["cuts"], inside=run.token, own=True)
+    if line == pool_apply.DRAINING:
+        ended(p, "cut off", CUT_OFF)
+    elif result == "down":
+        ended(p, "down", line)
+    elif result != "applied" and line != pool_apply.SERVES:
+        ended(p, "not restored", NOT_BACK.format(pool=kept["name"], line=line.replace(pool_apply.OLD_SERVES, ""),
+                                                 now=serves))
+    else:
+        return True
+    return False
+
+
+def cut_off(p) -> dict:
+    """GET /pool's "bench" at the server's start: a BENCH_FILE beside the cluster file means a comparison was cut off
+    when the server stopped or did not put back the layout that served before it, which its line says (NOT_PUT_BACK,
+    and CUT_FROM with that layout, its PCs named as the cluster file names them, when both files can be read), as one
+    line of the log does.  Nothing is applied and no other file is changed: what serves is what the run config holds.
+    When that is the layout from before (its PCs and cuts), it was put back since: nothing is said and the file is
+    removed."""
+    path = p.file.parent / BENCH_FILE
+    if not path.exists():
+        return dict(NO_BENCH)
+    try:
+        was = json.loads(path.read_text(encoding="utf-8"))["from"]
+        now = pools.serving_layout([*was["pcs"][:1], *(m.lower() for m in p.config.get("pool_members") or [])],
+                                   p.spawn()[1], p.cuts)
+        if [now["pcs"], now["cuts"]] == [was["pcs"], was["cuts"]]:
+            path.unlink()
+            return dict(NO_BENCH)
+        nodes = enumerate(json.loads(p.file.read_text(encoding="utf-8")).get("nodes") or [], 1)
+        names = {str(n.get("fingerprint") or "").lower()[:16]: pool_check.pc_name(n, i) for i, n in nodes
+                 if isinstance(n, dict)}
+        pcs = [pool_check.MAIN, *(names.get(x, REMOVED) for x in was["pcs"][1:])]
+        line = NOT_PUT_BACK + CUT_FROM.format(pool=str(was["name"]), pcs=", ".join(pcs),
+                                              cuts=", ".join(str(int(c)) for c in was["cuts"]))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        line = NOT_PUT_BACK
+    log(f"{path} was left by a comparison: {line} Nothing was changed.")
+    return {**NO_BENCH, "kind": "compare", "result": "cut off", "line": line, "at": int(time.time())}
 
 
 def ended(p, result: str, line: str) -> None:

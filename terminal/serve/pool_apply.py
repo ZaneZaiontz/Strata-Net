@@ -45,7 +45,8 @@ SAVING = "The settings are being saved. Try again in a moment."
 APPLIED = "{pool} serves now."
 DRAINED = "Nothing was changed: a request still ran after 5 minutes. Try again when the server is idle."
 NOT_RECORDED = "Nothing was changed: apply.json could not be written beside the run config."
-BACK = "{pool} could not start: {why}. The old layout serves again."
+OLD_SERVES = " The old layout serves again."
+BACK = "{pool} could not start: {why}." + OLD_SERVES
 DOWN = ("{pool} could not start, and the old layout did not come back either: {why}. Nothing serves now: start the "
         "agent of every worker that does not answer, then start the old workers with stage_tune.py apply (the "
         "server's log gives the whole command), then send a request.")

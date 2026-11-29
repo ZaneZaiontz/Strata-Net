@@ -217,8 +217,8 @@ class Route(Setup):
         self.collects = []
         for patch in (mock.patch.object(pool.Pool, "what_if_rows", lambda p, g, made, typed, layouts:
                                         (200, {"v": 1, "estimates": [dict(EST) for _ in layouts]})),
-                      mock.patch.object(pool.Pool, "collect",
-                                        lambda p, g: self.collects.append(g["serving"]["cuts"]))):
+                      mock.patch.object(pool.Pool, "collect", lambda p, g: self.collects.append(
+                          (g["serving"]["pcs"][-1], g["serving"]["cuts"][0])))):
             patch.__enter__()
             self.addCleanup(patch.__exit__, None, None, None)
         self.httpd = serve(self.svc, port=0)
@@ -276,7 +276,7 @@ class BenchTest(Route):
         text = json.dumps(row)
         for private in ("Server 2", "example", "192.0.2", "Request ", "lighthouse", str(self.tmp)):
             self.assertNotIn(private, text)
-        self.assertEqual((self.collects, self.svc.applying, self.p.doing), ([[30], [30]], None, None))
+        self.assertEqual((self.collects, self.svc.applying, self.p.doing), ([(S2, 30)] * 2, None, None))
 
     def test_every_refusal_sends_nothing_and_writes_nothing(self):
         def status(key, value):
@@ -344,6 +344,279 @@ class BenchTest(Route):
         self.assertEqual((self.svc.applying, self.p.doing), (None, None))
         self.assertEqual(self.call("/pool/bench/cancel", {}), (409, {"error": {"type": "bench_idle",
                                                                                "message": pool_bench.IDLE}}))
+
+
+WIDE = {"name": "Wide", "pcs": [HERE, S2], "cuts": [34]}
+OTHER = {"name": "Other", "pcs": [HERE, S3], "cuts": [30]}
+SERVING = {"name": "Pool A", "pcs": [HERE, S2], "cuts": [30]}
+
+
+class CompareTest(Route):
+    """POST /pool/bench {"layouts": [...]}: the layouts applied in turn, the serving one last, and how it ends."""
+
+    def compared(self, layouts: list[dict]) -> dict:
+        """The comparison of `layouts` run to its end: GET /pool's "bench" then."""
+        self.assertEqual(self.call("/pool/bench", {"layouts": layouts}), (202, {"ok": True}))
+        return self.wait()
+
+    def applies(self) -> list[tuple[str, str]]:
+        """Each start of the main engine as (its worker's address, its split)."""
+        return [(pool.flags(c[2][0])["--remote-stage"], pool.flags(c[2][0])["--layer-split"]) for c in self.calls
+                if c[1] == "restart"]
+
+    def ends(self) -> list[tuple[str, str, str | None]]:
+        return [(r["pool"], r["result"], r["line"]) for r in self.rows()]
+
+    def test_the_layouts_in_turn_with_the_serving_one_last(self):
+        seen = []
+        real = pool_bench.measure
+        with mock.patch.object(pool_bench, "measure", lambda p, run, long: (
+                seen.append((self.p.bench_state["pool"], (self.tmp / "bench.json").exists(), self.svc.applying)),
+                real(p, run, long))[1]):
+            got = self.compared([WIDE, OTHER])
+        self.assertEqual((got["kind"], got["result"], got["line"], got["layouts"]),
+                         ("compare", "ok", "The comparison ran: Pool A serves again.", 3))
+        self.assertEqual(self.applies(), [("192.0.2.12:7841", "34"), ("192.0.2.13:7841", "30"),
+                                          ("192.0.2.12:7841", "30")])
+        self.assertEqual(seen, [(x, True, pool.BENCH_WORDS) for x in ("Wide", "Other", "Pool A")])
+        self.assertEqual(self.ends(), [("Wide", "ok", None), ("Other", "ok", None), ("Pool A", "ok", None)])
+        self.assertEqual(len({r["run"] for r in self.rows()}), 1)
+        self.assertEqual(self.collects, [(S2, 30), (S2, 34), (S3, 30), (S2, 30)])
+        self.assertEqual((self.p.gather()["serving"]["cuts"], json.loads((self.tmp / "pools.json").read_text())["pools"],
+                          (self.tmp / "bench.json").exists(), self.svc.applying, self.p.doing),
+                         ([30], self.pools, False, None, None))
+
+    def test_the_serving_layout_named_in_the_request_goes_last(self):
+        got = self.compared([{**SERVING, "name": "Now"}, WIDE])
+        self.assertEqual((got["result"], self.ends()), ("ok", [("Wide", "ok", None), ("Now", "ok", None)]))
+
+    def test_a_layout_refused_or_back_at_its_turn_gets_a_row_and_it_goes_on(self):
+        """The serving layout then still serves at its turn ("already serving"), so it is benchmarked without an
+        apply."""
+        real = pool_apply.checked_again
+        fetching = "Server 2 is downloading a model: try again when it ends."
+        self.agents.say[("PC 3", "/start")] = {"ok": False, "error": "no model"}
+        with mock.patch.object(pool_apply, "checked_again", lambda p, plan: (fetching, None)
+                               if plan["pool"]["name"] == "Wide" else real(p, plan)):
+            got = self.compared([WIDE, OTHER])
+        back = "Other could not start: PC 3's worker did not start. The old layout serves again."
+        self.assertEqual(self.ends(), [("Wide", "refused", fetching), ("Other", "did not start", back),
+                                       ("Pool A", "ok", None)])
+        self.assertEqual((got["result"], self.applies()), ("ok", [("192.0.2.12:7841", "30")]))
+
+    def test_down_stops_at_once(self):
+        self.agents.say[("PC 3", "/start")] = {"ok": False, "error": "no model"}
+        self.agents.say[("Server 2", "/start")] = {"ok": False, "error": "no model"}
+        got = self.compared([OTHER, WIDE])
+        self.assertEqual((got["result"], self.ends()[0][:2], len(self.rows())), ("down", ("Other", "did not start"), 1))
+        self.assertTrue(got["line"].startswith("Other could not start, and the old layout did not come back either"))
+        self.assertEqual((self.applies(), self.svc.applying, self.p.doing, (self.tmp / "bench.json").exists()),
+                         ([], None, None, False))
+
+    def test_a_restore_that_does_not_end_applied_says_what_serves(self):
+        for how in ("back", "unchanged", "down"):
+            with self.subTest(how=how):
+                self.setUp()
+                real, after = pool_apply.checked_again, {}
+                if how == "back":
+                    after[("Server 2", "/start")] = {"ok": False, "error": "no model"}
+                if how == "down":
+                    after.update({("Server 2", "/start"): {"ok": False, "error": "no model"},
+                                  ("PC 3", "/start"): {"ok": False, "error": "no model"}})
+                refuse = how == "unchanged"
+                with mock.patch.object(pool_bench, "collected", lambda p: self.agents.say.update(after)), \
+                        mock.patch.object(pool_apply, "checked_again", lambda p, plan: (pool_apply.HOOKS, None)
+                                          if refuse and plan["pool"]["name"] == "Pool A" else real(p, plan)):
+                    got = self.compared([OTHER, SERVING])
+                line = {"back": "Pool A could not start: Server 2's worker did not start.",
+                        "unchanged": pool_apply.HOOKS}.get(how)
+                if how == "down":
+                    self.assertEqual(got["result"], "down")
+                    self.assertTrue(got["line"].startswith("Pool A could not start, and the old layout did not"))
+                else:
+                    self.assertEqual((got["result"], got["line"]), ("not restored", f"Pool A could not be put back "
+                                                                                    f"after the comparison: {line} "
+                                                                                    "Other serves now."))
+                self.assertEqual(self.ends()[0][:2], ("Other", "ok"))
+                self.assertEqual(self.ends()[1][:2], ("Pool A", "refused" if refuse else "did not start"))
+                self.assertEqual((self.svc.applying, self.p.doing, (self.tmp / "bench.json").exists()),
+                                 (None, None, True))
+                self.doCleanups()
+
+    def test_a_cancel_in_a_request_and_in_an_apply_then_the_restore(self):
+        self.requests.hang = {2}
+        self.assertEqual(self.call("/pool/bench", {"layouts": [WIDE, OTHER]}), (202, {"ok": True}))
+        self.wait(lambda b: b["pool"] == "Wide" and b["request"] == 2)
+        self.assertEqual(self.call("/pool/bench/cancel", {}), (200, {"ok": True}))
+        got = self.wait()
+        self.assertEqual((got["result"], got["line"]), ("cancelled", "The comparison was cancelled: Pool A serves "
+                                                                      "again."))
+        self.assertEqual((self.ends(), self.applies()), ([("Wide", "cancelled", "The benchmark was cancelled at "
+                                                                                "request 2 of 12.")],
+                                                         [("192.0.2.12:7841", "34"), ("192.0.2.12:7841", "30")]))
+        self.setUp()
+        gate, real = threading.Event(), pool_apply.drain
+        with mock.patch.object(pool_apply, "drain", lambda svc, w: (gate.wait(10), real(svc, w))[1]):
+            self.assertEqual(self.call("/pool/bench", {"layouts": [WIDE, OTHER]}), (202, {"ok": True}))
+            self.wait(lambda b: b["step"] == "apply")
+            self.assertEqual(self.call("/pool/bench/cancel", {}), (200, {"ok": True}))
+            gate.set()
+            got = self.wait()
+        self.assertEqual((got["result"], self.applies()), ("cancelled", [("192.0.2.12:7841", "34"),
+                                                                         ("192.0.2.12:7841", "30")]))
+        self.assertEqual((self.ends(), self.requests.asked), ([("Wide", "cancelled", "The benchmark was cancelled at "
+                                                                                     "request 1 of 12.")], []))
+
+    def test_an_error_after_a_layout_applied_puts_the_serving_one_back(self):
+        """The end says what serves, and bench.json stays when the serving layout could not be put back."""
+        for refuse in (False, True):
+            with self.subTest(refuse=refuse):
+                self.setUp()
+                real = pool_apply.checked_again
+                with mock.patch.object(pool_bench, "collected", side_effect=RuntimeError("an error")), \
+                        mock.patch.object(pool_apply, "checked_again", lambda p, plan: (pool_apply.HOOKS, None)
+                                          if refuse and plan["pool"]["name"] == "Pool A" else real(p, plan)):
+                    got = self.compared([OTHER, SERVING])
+                line = f"Pool A could not be put back after the comparison: {pool_apply.HOOKS} Other serves now." \
+                    if refuse else "The comparison stopped on an error: the server's log says why. Pool A serves again."
+                self.assertEqual((got["result"], got["line"], (self.tmp / "bench.json").exists()),
+                                 ("not restored" if refuse else "failed", line, refuse))
+                self.assertEqual(self.applies(),
+                                 [("192.0.2.13:7841", "30")] + [("192.0.2.12:7841", "30")] * (not refuse))
+                self.assertEqual((self.svc.applying, self.p.doing), (None, None))
+                self.doCleanups()
+
+    def test_a_restore_after_an_error_that_ends_back_says_what_serves(self):
+        def broken(p):
+            self.agents.say[("Server 2", "/start")] = {"ok": False, "error": "no model"}
+            raise RuntimeError("an error")
+
+        with mock.patch.object(pool_bench, "collected", broken):
+            got = self.compared([OTHER, SERVING])
+        self.assertEqual((got["result"], got["line"]), ("not restored", "Pool A could not be put back after the "
+                                                                        "comparison: Pool A could not start: Server "
+                                                                        "2's worker did not start. Other serves now."))
+
+    def test_a_restore_that_raises_after_an_error_still_ends(self):
+        with mock.patch.object(pool_bench, "collected", side_effect=RuntimeError("an error")), \
+                mock.patch.object(pool_bench, "restored", side_effect=RuntimeError("another error")):
+            got = self.compared([OTHER, SERVING])
+        self.assertEqual((got["result"], got["line"], (self.tmp / "bench.json").exists()),
+                         ("failed", pool_bench.BROKEN, True))
+        self.assertEqual((self.svc.applying, self.p.doing), (None, None))
+
+    def test_a_shutdown_at_a_turn_cuts_it_off(self):
+        real = pool_bench.estimates
+        with mock.patch.object(pool_bench, "estimates", lambda p, g, layouts: (
+                setattr(self.svc, "draining", True), real(p, g, layouts))[1]):
+            got = self.compared([WIDE, OTHER])
+        self.assertEqual((got["result"], got["line"], (self.tmp / "bench.json").exists(), self.applies()),
+                         ("cut off", pool_bench.CUT_OFF, True, []))
+
+    def test_a_shutdown_in_the_restore_after_a_cancel_cuts_it_off(self):
+        self.requests.hang = {2}
+        self.assertEqual(self.call("/pool/bench", {"layouts": [WIDE, OTHER]}), (202, {"ok": True}))
+        self.wait(lambda b: b["pool"] == "Wide" and b["request"] == 2)
+        self.svc.draining = True
+        self.assertEqual(self.call("/pool/bench/cancel", {}), (200, {"ok": True}))
+        got = self.wait()
+        self.assertEqual((got["result"], got["line"], (self.tmp / "bench.json").exists(), self.applies()),
+                         ("cut off", pool_bench.CUT_OFF, True, [("192.0.2.12:7841", "34")]))
+
+    def test_a_layout_save_is_refused_meanwhile(self):
+        self.requests.hang = {1}
+        self.assertEqual(self.call("/pool/bench", {"layouts": [WIDE, OTHER]}), (202, {"ok": True}))
+        self.wait(lambda b: b["step"] == "bench")
+        body = {"v": 1, "pools": self.pools[:1], "standby": []}
+        self.assertEqual(self.call("/pool/layout", body), (409, {"error": {"type": "bench_running",
+                                                                           "message": pool.BENCH_RUNNING}}))
+        self.call("/pool/bench/cancel", {})
+        self.wait()
+        self.p.doing = {"what": "apply"}
+        self.assertEqual(self.call("/pool/layout", body)[1]["error"]["type"], "apply_running")
+        self.p.doing = None
+        self.assertEqual(self.call("/pool/layout", body), (200, {"ok": True}))
+
+    def test_every_refusal_of_a_comparison_runs_nothing(self):
+        bad = (400, {"error": {"message": pool_bench.BAD_BENCH}})
+
+        def refuses(layout):
+            return lambda: setattr(self, "probe", mock.patch.object(pool, "probed", side_effect=lambda exe, m, lay, *a: {
+                "why": "PC 3's RAM is too small" if lay["pcs"] == layout["pcs"] and lay["cuts"] == layout["cuts"]
+                else "needs test"}).__enter__())
+
+        rows = [
+            ({"layouts": [WIDE]}, bad, None),
+            ({"layouts": [WIDE, OTHER, {**WIDE, "name": "W2", "cuts": [36]}, {**WIDE, "name": "W3", "cuts": [38]}]},
+             bad, None),
+            ({"layouts": [WIDE, {**WIDE, "name": "Again"}]}, bad, None),
+            ({"layouts": [WIDE, {**OTHER, "name": "Wide"}]}, bad, None),
+            ({"layouts": [WIDE, {**OTHER, "path": "chain"}]}, bad, None),
+            ({"layouts": [WIDE, {**OTHER, "cuts": [30, 40]}]}, bad, None),
+            ({"layouts": [WIDE, {**OTHER, "name": "Pool A"}]}, bad, None),
+            ({"layouts": [WIDE, {**OTHER, "pcs": [HERE, "0" * 16], "cuts": []}]},
+             (409, {"error": {"type": "layout_stale", "message": pool.STALE}}), None),
+            ({"layouts": [WIDE, {"name": "Alone", "pcs": [HERE], "cuts": []}]},
+             (409, {"error": {"type": "bench_refused", "message": pool_bench.ONE_PC}}), None),
+            ({"layouts": [WIDE, {**OTHER, "cuts": []}]}, (409, {"error": {"type": "apply_refused", "message":
+                                                                          "Other: PC 3 is not approved yet: approve "
+                                                                          "it or move it to standby."}}),
+             lambda: setattr(self, "trusted", {S2 + "0" * 48})),
+            ({"layouts": [WIDE, OTHER]}, (409, {"error": {"type": "apply_refused", "message":
+                                                          "Pool A: This layout does not fit: PC 3's RAM is too "
+                                                          "small."}}), refuses(SERVING)),
+            ({"layouts": [WIDE, OTHER]}, (409, {"error": {"type": "bench_running", "message": pool.BENCH_RUNNING}}),
+             lambda: setattr(self.p, "doing", {"what": "compare"})),
+            ({"layouts": [WIDE, OTHER]}, (409, {"error": {"type": "request_running", "message": pool.SERVING}}),
+             lambda: self.svc.status.__setitem__("busy", True)),
+        ]
+        for body, answer, change in rows:
+            with self.subTest(answer=answer, body=body):
+                self.setUp()
+                if change:
+                    change()
+                doing, before = self.p.doing, self.files()
+                self.assertEqual(pool_bench.start(self.p, body), answer)
+                self.assertEqual((self.requests.asked, self.files(), self.svc.applying, self.p.doing),
+                                 ([], before, None, doing))
+                self.assertEqual([c for c in self.calls if c[1] not in ("/info", "/ranges", "/fetch")], [])
+                if hasattr(self, "probe"):
+                    mock.patch.stopall()
+                    del self.probe
+                self.doCleanups()
+
+    def test_a_start_with_bench_json_touches_nothing(self):
+        """The file was left by a comparison that was cut off or did not put the old layout back, which now does not
+        serve."""
+        (self.tmp / "bench.json").write_text(json.dumps({"v": 1, "from": {**SERVING, "name": "Pool B", "cuts": [32]},
+                                                         "layouts": ["Wide", "Pool B"], "at": 1}))
+        before = self.files()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            p = pool.Pool(self.svc, self.tmp / "cluster.json", self.p.facts, [30], self.cfg, dict(self.cfg),
+                          self.tmp / "main.json")
+        line = "A comparison did not put back the layout that served before it, so the last layout it applied may " \
+               "still serve. The layout from before was Pool B on Main PC, Server 2 (cut at 32): to put it back, " \
+               "save it on the Layout page and apply it."
+        self.assertEqual(out.getvalue().count("\n"), 1)
+        self.assertIn(line, out.getvalue())
+        p.waited = True
+        got = p.view()["bench"]
+        self.assertEqual((got["running"], got["kind"], got["result"], got["line"]), (False, "compare", "cut off", line))
+        self.assertEqual((self.calls, self.files()), ([], before))
+        (self.tmp / "bench.json").write_text("{")
+        with contextlib.redirect_stdout(io.StringIO()):
+            p = pool.Pool(self.svc, self.tmp / "cluster.json", self.p.facts, [30], self.cfg, dict(self.cfg),
+                          self.tmp / "main.json")
+        self.assertEqual(p.bench_state["line"], pool_bench.NOT_PUT_BACK)
+
+    def test_a_start_on_the_layout_from_before_removes_bench_json(self):
+        (self.tmp / "bench.json").write_text(json.dumps({"v": 1, "from": SERVING, "layouts": ["Wide", "Pool A"],
+                                                         "at": 1}))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            p = pool.Pool(self.svc, self.tmp / "cluster.json", self.p.facts, [30], self.cfg, dict(self.cfg),
+                          self.tmp / "main.json")
+        self.assertEqual((out.getvalue(), p.bench_state, (self.tmp / "bench.json").exists(), self.calls),
+                         ("", pool_bench.NO_BENCH, False, []))
 
 
 if __name__ == "__main__":
