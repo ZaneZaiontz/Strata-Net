@@ -19,8 +19,8 @@ BENCH_FILE beside the cluster file says, while a comparison runs, which layout s
 it at its start says a comparison was cut off and touches nothing.
 
 GET /pool/history lists the benchmark rows, a row for each layout the server's own served requests measured, and the
-link tests.  GET /pool/share builds the result file of one benchmark row, for the user to save and post himself: every
-field from a fixed list, a PC by its place in the chain, and every string proved to hold nothing personal.
+link tests.  GET /pool/share builds the result file of one benchmark row, for the user to save and post themselves:
+every field from a fixed list, a PC by its place in the chain, and every string proved to hold nothing personal.
 """
 from __future__ import annotations
 
