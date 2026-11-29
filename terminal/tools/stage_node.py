@@ -184,6 +184,10 @@ NO_CHECK_TIME = 0x200000   # X509_V_FLAG_NO_CHECK_TIME (OpenSSL 1.1.0 and later;
 PEM_CERT = re.compile(r"-----BEGIN CERTIFICATE-----[^-]+-----END CERTIFICATE-----")
 
 
+class NotPinned(ssl.SSLError):
+    """The handshake error for a peer certificate that is not one of the pinned ones."""
+
+
 class PinnedSocket(ssl.SSLSocket):
     """An SSLSocket whose handshake fails unless the peer's certificate is one of its context's `pinned`."""
 
@@ -195,10 +199,10 @@ class PinnedSocket(ssl.SSLSocket):
         der = self.getpeercert(binary_form=True)
         if not der or hashlib.sha256(der).hexdigest() not in pinned:
             # Two arguments: with one, str() of an SSLError is its args tuple.
-            raise ssl.SSLError(ssl.SSL_ERROR_SSL,
-                               f"{peer_name(self) or 'a peer without a certificate'} is not this PC's nor in its "
-                               "peers/, overseers/ or link-test/ folder (an accepted certificate signed it, but it is "
-                               "not one of them)")
+            raise NotPinned(ssl.SSL_ERROR_SSL,
+                            f"{peer_name(self) or 'a peer without a certificate'} is not this PC's nor in its "
+                            "peers/, overseers/ or link-test/ folder (an accepted certificate signed it, but it is "
+                            "not one of them)")
 
 
 class PinnedContext(ssl.SSLContext):

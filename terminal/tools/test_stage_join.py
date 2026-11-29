@@ -407,11 +407,31 @@ class JoinCommandTest(ListenerCase):
         self.assertEqual(sj.default_exe().parent, Path(sj.__file__).resolve().parent.parent / "engine")
 
     def test_a_wrong_fingerprint_changes_nothing(self):
-        with self.assertRaisesRegex(SystemExit, "not the PC this invite is from"):
+        with self.assertRaisesRegex(SystemExit, r"127\.0\.0\.1:\d+ is not the PC this invite is from, no certificate "
+                                                r"was added here \("):
             self.join(fp="0" * 64)
         self.assertEqual(self.peers(self.keys / "peers"), [])
         self.assertFalse((self.keys / "overseers").exists() or self.node_json.exists())
         self.assertFalse(self.inv.done.is_set())
+
+    def test_a_port_that_ends_before_any_certificate_changes_nothing(self):
+        """A used invite behind a tunnel: the connection ends before a certificate is seen, so nobody is blamed."""
+        srv = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(srv.close)
+
+        def read_then_close():
+            c = srv.accept()[0]
+            c.recv(4096)
+            c.close()
+
+        threading.Thread(target=read_then_close, daemon=True).start()
+        text = sj.make_invite(f"127.0.0.1:{srv.getsockname()[1]}", self.fp, self.inv.token)
+        with self.assertRaisesRegex(SystemExit, r"127\.0\.0\.1:\d+ did not answer as an invite does \(the invite may "
+                                                r"be used, cancelled or run out, or something else listens there\), "
+                                                r"no certificate was added here"):
+            sj.join_command(text, self.node_json)
+        self.assertEqual(self.peers(self.keys / "peers"), [])
+        self.assertFalse((self.keys / "overseers").exists() or self.node_json.exists())
 
     def test_a_pc_with_an_overseer_does_not_join_another_pool(self):
         (self.keys / "overseers").mkdir()
