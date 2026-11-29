@@ -126,7 +126,9 @@ const POOL_SERVING = "Serving now";
 const POOL_NOT_SERVING = "Not serving now";
 const POOL_OFF = "Not serving now: see the line above";
 const POOL_MAP_MAX = 8;
-const POOL_BUSY = {check_running: "A check is already running.", request_running: "A request is being served. Try again in a moment."};
+const BENCH_BUSY = "A benchmark is running. Try again when it ends.";
+const POOL_BUSY = {check_running: "A check is already running.", request_running: "A request is being served. Try again in a moment.",
+                   bench_running: BENCH_BUSY};
 const POOL_CANT = "Could not start the test.";
 const POOL_BOX = [116, 44];
 const POOL_OVERSEER = [96, 32];
@@ -193,8 +195,8 @@ async function loadPoolState() {
 /**
  * Shows one page of the Pools tab (the Overview while there is no pool data) and returns the tab's place for the address.
  * The Estimator starts over each time it is shown after another page. The Layout keeps its draft: shown after another
- * page it is drawn again and asks for its estimate again. Tests and results asks for the history each time it is shown
- * after another page. Leaving the Members page forgets the invite it showed.
+ * page it is drawn again and asks for its estimate again. Tests and results asks for the history and starts Compare over
+ * each time it is shown after another page. Leaving the Members page forgets the invite it showed.
  */
 function showPoolPage(page = poolPage) {
   poolPage = POOL_PAGES.includes(page) ? page : "overview";
@@ -214,7 +216,10 @@ function showPoolPage(page = poolPage) {
       startLayout();
     }
   }
-  if (shown === "results" && poolShown !== "results") askHistory();
+  if (shown === "results" && poolShown !== "results") {
+    startCompare();
+    askHistory();
+  }
   poolShown = shown;
   return poolPage === "overview" ? "pool" : `pool/${poolPage}`;
 }
@@ -277,6 +282,7 @@ function renderPoolState(p) {
   drawMembers();
   drawSecurity(p);
   drawHistory();
+  drawCompare();
   if (fresh) askLayoutSoon();
 }
 
@@ -1635,13 +1641,13 @@ function layoutProblem(w) {
 /**
  * Saves the draft with POST pool/layout and says how it went; GET pool is asked again so the Overview shows it. Cuts that
  * no longer fit are filled in again and drawn instead, so the admin sees them before saving. Nothing is saved while an
- * apply runs or another save is out.
+ * apply or a comparison runs or another save is out, and a refusal shows the server's line (the reload line when stale).
  */
 async function saveLayout() {
   const w = poolLayout, problem = layoutProblem(w);
   if (poolSaving) return;
-  if (poolApplying()) {
-    layoutNote(LAY_APPLYING);
+  if (poolApplying() || (poolBenching() && poolState.bench.kind === "compare")) {
+    layoutNote(poolBenching() ? BENCH_BUSY : LAY_APPLYING);
     return;
   }
   if (w.pools.some(cutsUnfit)) {
@@ -1662,7 +1668,7 @@ async function saveLayout() {
     const r = await fetch("pool/layout", {method: "POST", headers: headers(true), body: JSON.stringify(body), signal: AbortSignal.timeout(10000)});
     const got = await r.json().catch(() => ({}));
     if (r.ok) line = "";
-    else if (r.status === 409) line = LAY_STALE;
+    else if (r.status === 409) line = (got.error || {}).type === "layout_stale" ? LAY_STALE : esc((got.error || {}).message || LAY_STALE);
     else if (r.status === 400) line = `The server refused the layout: ${esc((got.error || {}).message || "no reason given")}`;
   } catch (e) {
     console.error(e);
@@ -1711,11 +1717,12 @@ function layoutUnsaved(w, p) {
 }
 
 /**
- * Returns why the page will not apply the selected pool, before any request: an apply, a link test or a save in flight,
- * an unsaved change, a pool that can never be applied, or one that already serves (not said while nothing serves);
- * else "".
+ * Returns why the page will not apply the selected pool, before any request: a benchmark, an apply, a link test or a
+ * save in flight, an unsaved change, a pool that can never be applied, or one that already serves (not said while
+ * nothing serves); else "".
  */
 function applyRefusal(w, p) {
+  if (poolBenching()) return BENCH_BUSY;
   if (poolApplying()) return LAY_APPLYING;
   if (poolRunning) return LAY_TESTING;
   if (poolSaving) return LAY_SAVING;
@@ -1859,8 +1866,9 @@ function durationText(s) {
 
 /**
  * Returns the line of GET pool's bench and the time beside it, [line, time]: while it runs, which layout of how many
- * and its step, or the request it is on, then the time since it started; after it, when it ended and the server's line,
- * shown only when this page saw it run, unless it is a warning or an error (BENCH_TONES).
+ * (only "starting" before an answer has the counts) and its step, or the request it is on, then the time since it
+ * started; after it, when it ended and the server's line, shown only when this page saw it run, unless it is a warning
+ * or an error (BENCH_TONES).
  */
 function benchText(b) {
   if (!b) return ["", ""];
@@ -1868,20 +1876,22 @@ function benchText(b) {
   const pool = b.pool ? esc(b.pool) : "", request = `request ${b.request} of ${b.requests}`;
   const line = b.kind !== "compare" ? `Benchmark${pool ? ` of ${pool}` : ""}: ${b.step === "bench" ? request : "starting"}`
     : b.step === "restore" ? `Comparison: putting ${pool} back`
-      : `Comparison, layout ${b.layout} of ${b.layouts}${pool ? `, ${pool}` : ""}: ${b.step === "bench" ? `benchmarking, ${request}` : lookup(BENCH_STEPS, b.step) || "starting"}`;
+      : !b.layouts ? "Comparison: starting"
+        : `Comparison, layout ${b.layout} of ${b.layouts}${pool ? `, ${pool}` : ""}: ${b.step === "bench" ? `benchmarking, ${request}` : lookup(BENCH_STEPS, b.step) || "starting"}`;
   return [line, b.seconds == null ? "" : ` · ${durationText(b.seconds)} so far`];
 }
 
 /**
  * Shows a benchmark's progress or result on the Overview and on Tests and results, coloured by its result, with Cancel
  * while it runs. The line is a live region written only when it changes; the time ticks beside it. A run that ends
- * while this page watches asks for the history again. A running benchmark closes the benchmark dialog unless its own
- * request is still out.
+ * while this page watches asks for the history again; Compare is drawn again when one starts or ends. A running
+ * benchmark closes the benchmark dialog unless its own request is still out.
  */
 function showPoolBench(b) {
   const running = Boolean(b && b.running), [line, time] = benchText(b), fresh = line !== poolBenchLine;
   const tone = b && !running && b.result ? lookup(BENCH_TONES, b.result) : "";
   if (poolBenchWas && !running) askHistory();
+  if (poolBenchWas !== running) drawCompare();
   poolBenchWas = running;
   poolBenchSeen ||= running;
   if (!running) poolBenchStopping = false;
@@ -2004,6 +2014,7 @@ function historyClick(e) {
 const BENCH_ONE_PC = "One PC alone is not benchmarked in this build.";
 const BENCH_NOT_SERVING = "A benchmark runs only while the pool serves.";
 const BENCH_NO_ANSWER = "No answer from the server. It may still start: its progress shows here if it does.";
+const BENCH_WAIT_MIN = {main: 5, worker: 11, run: 15};
 let poolBenchSending = false, poolBenchGo = "";
 
 /** Returns whether a benchmark or a comparison runs, as the last GET pool says, whichever browser started it. */
@@ -2023,12 +2034,13 @@ function openOneBench() {
   const name = esc(servingOf(poolState).pool.name || POOL_SERVING);
   openBench("[data-bench]", `Run a real benchmark of ${name}?`, `<p>The pool answers a fixed set of test requests one after
     another: prose, code, short questions and a long prompt. Meanwhile every other request gets "try again in a few minutes".
-    It takes a few minutes and stops after 15 minutes at most.</p><p>Nothing is stopped or applied.</p>`, "Run benchmark", {});
+    It takes a few minutes and stops after ${BENCH_WAIT_MIN.run} minutes at most.</p><p>Nothing is stopped or applied.</p>`, "Run benchmark", {});
 }
 
 /**
  * Opens the benchmark dialog with its title and text (HTML) and the button go, which sends body once (sendBench). Escape
- * and Cancel close it, except while its request is out, and focus goes back to the element the selector back finds.
+ * and Cancel close it, except while its request is out, and focus goes back to the element the selector back finds, or
+ * to the progress line's Cancel on Tests and results when a run that started took that element away.
  */
 function openBench(back, title, html, go, body) {
   const dialog = $("pool-bench");
@@ -2039,7 +2051,7 @@ function openBench(back, title, html, go, body) {
   dialog.oncancel = (e) => {
     if (poolBenchSending) e.preventDefault();
   };
-  dialog.onclose = () => document.querySelector(back)?.focus();
+  dialog.onclose = () => (document.querySelector(back) || $("pool-bench-res-stop")).focus();
   $("pool-bench-cancel").onclick = () => poolBenchSending || dialog.close();
   $("pool-bench-go").onclick = () => sendBench(body);
   dialog.showModal();
@@ -2088,6 +2100,211 @@ function benchButtons() {
   $("pool-bench-go").setAttribute("aria-disabled", String(busy));
   $("pool-bench-go").textContent = poolBenchSending ? "Checking…" : poolBenchGo;
   $("pool-bench-cancel").setAttribute("aria-disabled", String(poolBenchSending));
+}
+
+const CMP_MAX = 4;
+const CMP_BEST = "Planner's best";
+const CMP_FULL = "A comparison takes at most four layouts.";
+const CMP_TWICE = "That layout is already in the list.";
+const CMP_ONE_MORE = "Pick at least one more layout to compare with the one that serves.";
+let poolCompare = null;
+
+/** Returns a layout's PCs and cuts as one text, to tell two layouts apart. */
+function shapeOf(x) {
+  return JSON.stringify([x.pcs, (x.cuts || []).map(Number)]);
+}
+
+/** Returns the layout that serves as the server names it in a comparison (the saved pool equal to it, else "Serving now"), {name, pcs, cuts}. */
+function servingLayout(p) {
+  const {pool} = servingOf(p), now = p.serving || {pcs: poolLinks(pool, p.pcs, "chain").ok, cuts: pool.cuts};
+  return {name: pool.name || POOL_SERVING, pcs: now.pcs, cuts: now.cuts};
+}
+
+/** Starts Compare over for the layout that serves: its cuts in the fields, nothing picked or added, and the planner's best asked for its PCs. */
+function startCompare() {
+  const p = poolState, {pool} = servingOf(p), c = {key: "", best: null, added: [], picked: new Set(), cuts: [], line: ""};
+  poolCompare = c;
+  if (!benchRefusal(p, pool)) {
+    const now = servingLayout(p);
+    Object.assign(c, {key: shapeOf(now), cuts: [...now.cuts]});
+    askCompareBest(c, poolLinks(pool, p.pcs, "chain").ok);
+  }
+  drawCompare();
+}
+
+/** Asks POST pool/estimate for the planner's best layout of the serving PCs and keeps it when it has figures; nothing is offered when the call fails. */
+async function askCompareBest(c, ids) {
+  try {
+    const r = await fetch("pool/estimate", {method: "POST", headers: headers(true), body: JSON.stringify({rows: [{pcs: ids, cuts: "best"}]}),
+                                            signal: AbortSignal.timeout(60000)});
+    const got = await r.json().catch(() => ({}));
+    const best = r.ok && Array.isArray(got.estimates) ? got.estimates[0] : null;
+    if (best && best.ok && best.layout) c.best = best.layout;
+  } catch (e) {
+    console.error(e);
+  }
+  if (poolCompare === c) drawCompare();
+}
+
+/**
+ * Returns what Compare lists, in the order a comparison runs them: the planner's best, each saved pool of the serving
+ * model whose head is this PC and that runs as a chain of two PCs or more (as Apply takes it), the cuts that were added,
+ * then the layout that serves, always in and last. Each is {name, pcs, cuts, on}, with "added" for an added cut and
+ * "now" for the serving one; no layout is listed twice and every name is used once, a number after a name taken before.
+ */
+function compareList(p, c) {
+  const now = servingLayout(p), model = servingOf(p).model.name, taken = new Set(), keys = new Set([shapeOf(now)]);
+  const unique = (name) => {
+    let n = name;
+    for (let k = 2; taken.has(n); k++) n = `${name.slice(0, 27)} (${k})`;
+    taken.add(n);
+    return n;
+  };
+  const serving = {...now, name: unique(now.name), on: true, now: true};
+  const saved = (p.pools || []).filter((x) => !x.applied && x.model === model && !neverLines(p, x).length
+    && x.cuts.length === poolLinks(x, p.pcs, "chain").ok.length - 1 && x.cuts.length > 0);
+  const offers = [...(c.best ? [{name: CMP_BEST, ...c.best}] : []), ...saved.map(({name, pcs, cuts}) => ({name, pcs, cuts})),
+                  ...c.added.map((x, added) => ({...x, pcs: now.pcs, added}))].filter((x) => {
+    const fresh = x.pcs.length > 1 && !keys.has(shapeOf(x));
+    keys.add(shapeOf(x));
+    return fresh;
+  });
+  return [...offers.map((x) => ({...x, name: unique(x.name), on: x.added != null || c.picked.has(shapeOf(x)), now: false})), serving];
+}
+
+/**
+ * Draws the Compare card from poolCompare (nothing before Tests and results was first shown; started over when the
+ * layout that serves changed, unless a benchmark runs), its line, and the last comparison. The focused box or button
+ * keeps focus across the draw.
+ */
+function drawCompare() {
+  const p = poolState, c = poolCompare, box = $("pool-cmp"), a = document.activeElement;
+  if (!c) return;
+  if (!poolBenching() && !benchRefusal(p, servingOf(p).pool) && c.key !== shapeOf(servingLayout(p))) return startCompare();
+  const focus = a && a.dataset && box.contains(a) ? Object.entries(a.dataset)[0] : null;
+  box.innerHTML = compareHtml(p, c);
+  box.onclick = compareClick;
+  box.oninput = compareInput;
+  $("pool-cmp-note").innerHTML = c.line;
+  $("pool-cmp-run").innerHTML = compareRunHtml(p);
+  if (focus) (box.querySelector(`[data-${focus[0]}="${CSS.escape(focus[1])}"]`) || box.querySelector('[data-cmp="add"]'))?.focus();
+}
+
+/**
+ * Returns the Compare card: why there is none while a benchmark runs, the pool does not serve or is one PC alone; else
+ * every layout it lists with its layers (a box to pick each, the serving one always picked, Remove for an added one), a
+ * field per cut of the serving PCs with Add, and the button that opens the dialog. At four layouts the boxes not picked
+ * and Add are disabled.
+ */
+function compareHtml(p, c) {
+  const why = poolBenching() ? BENCH_BUSY : benchRefusal(p, servingOf(p).pool);
+  if (why) return `<span class="card-title">Compare</span><p class="muted small wk-note">${why}</p>`;
+  const list = compareList(p, c), full = list.filter((x) => x.on).length >= CMP_MAX, model = layoutModel(), now = list.at(-1);
+  const names = Object.fromEntries(p.pcs.map((pc) => [pc.id, pc.name]));
+  const picks = list.map((x, i) => {
+    const what = `<span><b>${esc(x.name)}</b> <span class="muted">${layersText(x.pcs, x.cuts, model, names)}</span>${x.now ? ` <span class="pool-ex">Serves now: always in, measured last</span>` : ""}</span>`;
+    return x.added != null ? `<div class="pool-pick">${what}<button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-cmp="remove" data-i="${x.added}" aria-label="Remove ${esc(x.name)}">Remove</button></div>`
+      : `<label class="pool-pick"><input type="checkbox" data-pick="${i}"${x.on ? " checked" : ""}${x.now || (full && !x.on) ? " disabled" : ""}>${what}</label>`;
+  });
+  const top = model.layers ? ` max="${model.layers - 1}"` : "";
+  const cuts = now.pcs.slice(1).map((id, j) => `<label class="st-field">${esc(pcOf(p.pcs, id).name)} starts at layer
+    <input class="st-input pool-num" type="number" min="1"${top} step="1" data-cut="${j}" value="${esc(c.cuts[j] ?? "")}"></label>`);
+  return `<div class="req-head"><span class="card-title">Compare</span>
+      <button class="st-btn st-btn--primary pool-btn-sm" type="button" data-cmp="run" data-bench aria-disabled="${poolBenching() || poolBenchSending}">Compare in turn</button></div>
+    <p class="muted small wk-note">Pick up to four layouts of ${modelText(model.name, model)}. Each is applied and benchmarked in turn, and the layout that serves goes last, so it serves again at the end. The planner's best shows when it differs from what serves.</p>
+    <div class="pool-stack">${picks.join("")}</div>
+    <span class="pool-cell-main">The serving PCs with other cuts</span>
+    <div class="pool-lay-head pool-cmp-cuts">${cuts.join("")}<button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-cmp="add" aria-disabled="${full}">Add</button></div>`;
+}
+
+/** Keeps a typed cut in poolCompare, or picks or drops a listed layout (never past four) and draws the card again. */
+function compareInput(e) {
+  const t = e.target, c = poolCompare;
+  if (t.dataset.cut) {
+    c.cuts[Number(t.dataset.cut)] = t.value;
+    return;
+  }
+  if (!t.dataset.pick) return;
+  const list = compareList(poolState, c), key = shapeOf(list[Number(t.dataset.pick)]);
+  if (!t.checked) c.picked.delete(key);
+  else if (list.filter((x) => x.on).length < CMP_MAX) c.picked.add(key);
+  c.line = "";
+  drawCompare();
+}
+
+/** Handles Compare's buttons: Remove takes an added cut away, Add adds the typed cuts as a layout (addCompareCut), and Compare in turn opens the dialog. */
+function compareClick(e) {
+  const b = e.target.closest("[data-cmp]"), c = poolCompare;
+  if (!b) return;
+  const list = compareList(poolState, c), on = list.filter((x) => x.on);
+  if (b.dataset.cmp === "run") return openCompare(on);
+  c.line = b.dataset.cmp === "add" ? addCompareCut(c, list, on.length) : "";
+  if (b.dataset.cmp === "remove") c.added.splice(Number(b.dataset.i), 1);
+  drawCompare();
+}
+
+/**
+ * Adds the serving PCs with the typed cuts as "Cut at N" and returns "", or returns why not: four layouts already, cuts
+ * that do not fit the model, or a layout already listed. A name past the server's 32 characters leaves its last cuts
+ * out ("…").
+ */
+function addCompareCut(c, list, n) {
+  const cuts = c.cuts.map(Number), reason = cutsReason({cuts});
+  if (n >= CMP_MAX) return CMP_FULL;
+  if (reason) return reason;
+  if (list.some((x) => shapeOf(x) === shapeOf({pcs: list.at(-1).pcs, cuts}))) return CMP_TWICE;
+  let shown = cuts.length, name = `Cut at ${cuts.join(", ")}`;
+  while (name.length > 32) name = `Cut at ${cuts.slice(0, --shown).join(", ")}, …`;
+  c.added.push({name, cuts});
+  return "";
+}
+
+/**
+ * Opens the dialog of a comparison of the picked layouts in the order they run, or says that one more is needed. It names
+ * every layout with its layers, says that the checks come first, that the pool is down while each is applied and answers
+ * no client until the end, how long that usually takes and the longest the server's waits allow (BENCH_WAIT_MIN), and
+ * that the layout serving now is put back last.
+ */
+function openCompare(on) {
+  if (poolBenching() || poolBenchSending) return;
+  if (on.length < 2) {
+    poolCompare.line = CMP_ONE_MORE;
+    return drawCompare();
+  }
+  const names = Object.fromEntries(poolState.pcs.map((pc) => [pc.id, pc.name])), model = layoutModel(), now = esc(on.at(-1).name);
+  const {main, worker, run} = BENCH_WAIT_MIN, longest = (k) => (k - 1) * worker + main + run, most = Math.max(...on.map((x) => x.pcs.length));
+  openBench('[data-cmp="run"]', `Compare ${on.length} layouts?`, `<ol class="pool-list">${on.map((x) => `<li><b>${esc(x.name)}</b>: ${layersText(x.pcs, x.cuts, model, names)}</li>`).join("")}</ol>
+    <p>Before anything stops, the server checks every layout with each PC's agent, which can take a minute or two per layout.
+    Then each layout in turn is applied, which stops and starts the engines, and benchmarked. The pool is down while each layout
+    is applied and answers no client until the comparison ends: requests get "try again".</p>
+    <p>Usually an apply takes a minute or two and a benchmark a few minutes. A PC that is slow to start, one that loads the
+    model from a USB drive say, can stretch that: the server waits up to ${main} minutes for ${esc(pcOf(poolState.pcs, poolState.self).name)}'s
+    engine to start and up to ${worker} minutes for each other PC, and a benchmark stops after ${run} minutes. So one layout of
+    ${most} PCs can take up to ${longest(most)} minutes, and these ${on.length} layouts up to
+    ${on.reduce((sum, x) => sum + longest(x.pcs.length), 0)} minutes in all, longer still if a PC is slow to stop or a start
+    fails and the layout before it is started again.</p>
+    <p>${now} is measured last, so the layout serving now is put back at the end.</p>`, "Compare", {layouts: on.map(({name, pcs, cuts}) => ({name, pcs, cuts}))});
+}
+
+/**
+ * Returns the last comparison: the rows of the newest run with more than one benchmark row, side by side in the order
+ * they ran, each layout's PCs and layers and its five figures, and the server's line of each that has one (a layout
+ * without figures shows only its line); nothing when there is none.
+ */
+function compareRunHtml(p) {
+  const rows = ((poolHistory && poolHistory.rows) || []).filter((r) => r.type === "bench");
+  const last = rows.find((r) => rows.filter((x) => x.run === r.run).length > 1);
+  if (!last) return "";
+  const cols = rows.filter((r) => r.run === last.run).reverse(), names = Object.fromEntries(p.pcs.map((pc) => [pc.id, pc.name]));
+  const some = (r) => POOL_FIGURES.some(([k]) => (r.measured || {})[k] != null);
+  const cells = (f) => cols.map((r) => `<td class="num">${f(r)}</td>`).join("");
+  const figures = POOL_FIGURES.map(([key, label, unit, d]) => `<tr><td>${label}</td>${cells((r) => (!some(r) ? "–"
+    : r.measured[key] == null ? `Not run ${badgeHtml("n")}` : `${fmt(r.measured[key], d)} ${unit} ${badgeHtml("m")}`))}</tr>`);
+  const lines = cols.some((r) => r.line) ? `<tr><td>Result</td>${cells((r) => esc(r.line || ""))}</tr>` : "";
+  return `<span class="pool-cell-main">Last comparison, ${esc(clock(last.run))}</span>
+    <div class="table-wrap"><table class="st-table pool-cmp-table"><thead><tr><th></th>${cols.map((r) => `<th class="num">${esc(r.pool)}</th>`).join("")}</tr></thead>
+      <tbody><tr><td>Layout</td>${cells((r) => layersText((r.layout || {}).pcs || [], (r.layout || {}).cuts || [], r.model || {}, names))}</tr>
+        ${figures.join("")}${lines}</tbody></table></div>`;
 }
 
 const MEM_TESTING = "A link test is running. Try again when it ends.";
@@ -2149,9 +2366,9 @@ function memberButtonHtml(act, pc, text, primary = false) {
     aria-label="${text} ${esc(pc.name)}" aria-disabled="${memberBlocked(act)}">${text}</button>`;
 }
 
-/** Returns why the server refuses every members action but Cancel invite now (an apply or a link test runs), or "". */
+/** Returns why the server refuses every members action but Cancel invite now (a benchmark, an apply or a link test runs), or "". */
 function membersRefusal() {
-  return poolApplying() ? LAY_APPLYING : poolRunning ? MEM_TESTING : "";
+  return poolBenching() ? BENCH_BUSY : poolApplying() ? LAY_APPLYING : poolRunning ? MEM_TESTING : "";
 }
 
 /** Returns whether a Members page button that does act is disabled: while a members request is out, and while the pool is busy unless it cancels the invite. */

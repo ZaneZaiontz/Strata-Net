@@ -16,9 +16,13 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from serve import pool as pools, pool_apply, pool_bench  # noqa: E402
 
 WEB = Path(__file__).resolve().parent / "web"
 NODE = shutil.which("node")
@@ -1904,15 +1908,16 @@ class PoolTab(unittest.TestCase):
 
     def test_one_pc_alone_or_a_pool_that_does_not_serve_gets_a_line(self):
         """A serving pool of one PC alone gets the line of this build and no button; so does a pool the Overview reads as
-        not serving, with its own line."""
+        not serving, with its own line.  Compare says the same instead of its form."""
         gone = {**apply_state(), "bench": dict(NO_BENCH)}
         gone["serving"]["workers"] = {S2: "gone"}
         for p, line in ((chain_state(1), "One PC alone is not benchmarked in this build."),
                         (gone, "A benchmark runs only while the pool serves.")):
             with self.subTest(line=line):
-                html = self.render_state(p)["pool-maps"]["innerHTML"]
-                self.assertIn(f'<p class="muted small wk-note">{line}</p>', html)
-                self.assertNotIn("data-bench", html)
+                els = self.render_state(p, "els.maps = {innerHTML: $('pool-maps').innerHTML}; showPoolPage('results');")
+                for html in (els["maps"]["innerHTML"], els["pool-cmp"]["innerHTML"]):
+                    self.assertIn(f'<p class="muted small wk-note">{line}</p>', html)
+                    self.assertNotIn("data-bench", html)
 
     def test_the_card_shows_the_newest_current_benchmark_of_its_layout(self):
         """The serving card's figures get a Benchmark column from the newest row of its layout that is not old, with the
@@ -1980,6 +1985,12 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(starting["pool-bench-over-line"]["innerHTML"] + starting["pool-bench-over-time"]["textContent"],
                          "Benchmark of Serving now: starting · 0 s so far")
 
+    def test_a_comparison_just_started_draws_no_count_it_does_not_have(self):
+        """Right after the 202 the page knows only that a comparison runs: it says it is starting, with no layout count,
+        until an answer brings the counts."""
+        els = self.compare("pick(0); act('run'); await $('pool-bench-go').onclick();")
+        self.assertEqual(els["pool-bench-over-line"]["innerHTML"], "Comparison: starting")
+
     def test_cancel_asks_the_server_to_stop(self):
         """Cancel sends POST pool/bench/cancel once and says what happens next (a layout being applied is finished first),
         and waits until the run ends; a refusal shows the server's line and Cancel is usable again."""
@@ -2045,6 +2056,183 @@ class PoolTab(unittest.TestCase):
                 els = self.render_state({**apply_state(), "apply": a, "bench": b}, "showPoolApply(poolState.apply); showPoolBench(poolState.bench);")
                 self.assertEqual((els["pool-apply-over"]["hidden"], els["pool-apply-lay"]["hidden"]), (hidden, hidden))
         self.assertFalse(self.render_state({**apply_state(), "apply": turn, "bench": comparing}, "showPoolBench(poolState.bench);")["pool-bench-over"]["hidden"])
+
+    def compare(self, after: str, p: dict | None = None, rows: list | None = None) -> dict:
+        """Tests and results opened on `p` (apply_state() by default) with the planner's best at cut 32 and GET
+        pool/history answering `rows`; pick(i, on), cut(j, value) and act(cmp, i) work the Compare card, and sent holds
+        every POST."""
+        best = {**estimate(), "layout": {"pcs": [S1, S2], "cuts": [32]}}
+        return self.render_state({"bench": dict(NO_BENCH), **(p or apply_state())}, f"""const sent = [], history = {json.dumps({"v": 1, "rows": rows or []})};
+            globalThis.fetch = async (url, opts) => {{ if (url === 'pool') return {{ok: true, text: async () => JSON.stringify(poolState)}};
+              if (url === 'pool/history') return {{ok: true, status: 200, json: async () => history}};
+              sent.push([url, JSON.parse(opts.body)]);
+              if (url === 'pool/estimate') return {{ok: true, status: 200, json: async () => ({{estimates: [{json.dumps(best)}]}})}};
+              return {{ok: true, status: 202, json: async () => ({{ok: true}})}}; }};
+            const settle = (ms = 5) => new Promise((r) => setTimeout(r, ms));
+            $('pool-hist').querySelector = () => ({{focus() {{}}}});
+            const pick = (i, checked = true) => $('pool-cmp').oninput({{target: {{dataset: {{pick: String(i)}}, checked}}}});
+            const cut = (j, value) => $('pool-cmp').oninput({{target: {{dataset: {{cut: String(j)}}, value: String(value)}}}});
+            const act = (cmp, i = 0) => $('pool-cmp').onclick({{target: {{closest: () => ({{dataset: {{cmp, i: String(i)}}}})}}}});
+            showPoolPage('results'); await settle();
+            {after}""")
+
+    def test_compare_sends_the_serving_layout_the_best_and_an_own_cut(self):
+        """The card offers the planner's best (asked for the serving PCs), each saved pool Apply would take and the
+        serving layout, always in and measured last; with the best ticked and cut 24 added, the dialog names every layout
+        in the order they run, says the pool is down and for how long, and Compare sends all three."""
+        els = self.compare("""els.list = {innerHTML: $('pool-cmp').innerHTML}; pick(0); cut(0, 24); act('add'); act('run');
+            els.dialog = {innerHTML: [$('pool-bench-title').innerHTML, $('pool-bench-text').innerHTML, $('pool-bench').open, $('pool-bench-go').textContent]};
+            await $('pool-bench-go').onclick(); els.sent = {innerHTML: sent};""")
+        first = els["list"]["innerHTML"]
+        self.assertEqual(re.findall(r"<b>(.*?)</b>", first), ["Planner&#39;s best", "Pool B", "Serving now"])
+        self.assertIn('data-pick="2" checked disabled', first)
+        self.assertNotIn('data-pick="0" checked', first)
+        self.assertIn("Server 1 layers 0–31, Server 2 layers 32–47", first)
+        self.assertIn('data-cut="0" value="30"', first)
+        title, text, opened, go = els["dialog"]["innerHTML"]
+        self.assertEqual((title, opened, go), ("Compare 3 layouts?", True, "Compare"))
+        self.assertEqual(re.findall(r"<li><b>(.*?)</b>", text), ["Planner&#39;s best", "Cut at 24", "Serving now"])
+        for words in ("a minute or two per layout", "The pool is down while each layout is applied and answers no client until the comparison ends",
+                      "Serving now is measured last, so the layout serving now is put back at the end."):
+            self.assertIn(words, " ".join(text.split()))
+        layouts = [{"name": "Planner's best", "pcs": [S1, S2], "cuts": [32]}, {"name": "Cut at 24", "pcs": [S1, S2], "cuts": [24]},
+                   {"name": "Serving now", "pcs": [S1, S2], "cuts": [30]}]
+        self.assertEqual(els["sent"]["innerHTML"], [["pool/estimate", {"rows": [{"pcs": [S1, S2], "cuts": "best"}]}],
+                                                    ["pool/bench", {"layouts": layouts}]])
+        self.assertFalse(els["pool-bench"]["open"])
+
+    def test_the_dialogs_say_only_what_the_servers_caps_allow(self):
+        """Every number in both dialogs comes from the server's caps: a benchmark stops after RUN_S, the main's engine is
+        waited for MAIN_READY_S and each other PC's worker CALL_S, so a layout of k PCs can take (k - 1) CALL_S +
+        MAIN_READY_S + RUN_S and a comparison the sum of its layouts.  When a cap changes, this test fails."""
+        worker, main, run = pool_apply.CALL_S / 60, pool_apply.MAIN_READY_S / 60, pool_bench.RUN_S / 60
+
+        def numbers_in(html):
+            return [float(n) for n in re.findall(r"\d+", html.replace("Server 1", ""))]
+
+        one = self.render_state({**apply_state(), "bench": dict(NO_BENCH)}, "openOneBench();")
+        self.assertEqual(numbers_in(one["pool-bench-text"]["innerHTML"]), [run])
+        self.assertIn("It takes a few minutes", one["pool-bench-text"]["innerHTML"])
+        p = apply_state()
+        p["pools"].append({"name": "Pool C", "model": "Model A", "pcs": [S1, S2, PC3], "cuts": [16, 32], "path": "chain",
+                           "applied": False, "estimate": None, "measured": None})
+        els = self.compare("pick(2); act('run');", p)
+        text = " ".join(els["pool-bench-text"]["innerHTML"].split("</ol>")[1].split())
+        three, two = 2 * worker + main + run, worker + main + run
+        self.assertEqual(numbers_in(text), [main, worker, run, 3, three, 2, three + two])
+        for words in ("Usually an apply takes a minute or two and a benchmark a few minutes.",
+                      "A PC that is slow to start, one that loads the model from a USB drive say, can stretch that:",
+                      "longer still if a PC is slow to stop or a start fails and the layout before it is started again."):
+            self.assertIn(words, text)
+
+    def test_compare_takes_two_to_four_layouts_with_cuts_that_fit(self):
+        """A cut outside the model or not a number, or the layout that serves again, is not added and says why; at four
+        layouts Add and the boxes not ticked are disabled and a fifth is not added; Remove takes an added one away; Compare
+        with the serving layout alone opens nothing and says why."""
+        els = self.compare("""const seen = [], note = () => $('pool-cmp-note').innerHTML;
+            act('run'); seen.push([note(), Boolean($('pool-bench').open)]);
+            for (const v of [0, 48, 'x', 30]) { cut(0, v); act('add'); seen.push(note()); }
+            cut(0, 24); act('add'); pick(0); pick(1); seen.push([note(), /data-cmp="add" aria-disabled="true"/.test($('pool-cmp').innerHTML)]);
+            cut(0, 20); act('add'); seen.push(note());
+            els.full = {innerHTML: $('pool-cmp').innerHTML}; act('remove', 0); seen.push(note());
+            els.seen = {innerHTML: seen};""")
+        seen = els["seen"]["innerHTML"]
+        self.assertEqual(seen[0], ["Pick at least one more layout to compare with the one that serves.", False])
+        self.assertEqual(seen[1:4], ["Each start must be higher than the one before and at most 47."] * 3)
+        self.assertEqual(seen[4], "That layout is already in the list.")
+        self.assertEqual(seen[5], ["", True])
+        self.assertEqual(seen[6], "A comparison takes at most four layouts.")
+        self.assertEqual(re.findall(r"<b>(.*?)</b>", els["full"]["innerHTML"]), ["Planner&#39;s best", "Pool B", "Cut at 24", "Serving now"])
+        self.assertNotIn("Cut at", els["pool-cmp"]["innerHTML"])
+        p = {**apply_state(), "pools": apply_state()["pools"] + [{"name": "Pool C", "model": "Model A", "pcs": [S2, PC3], "cuts": [24],
+                                                                   "path": "chain", "applied": False, "estimate": None, "measured": None}]}
+        self.assertNotIn("Pool C", self.compare("", p)["pool-cmp"]["innerHTML"])
+
+    def test_a_run_that_starts_with_focus_in_compare_draws_its_line(self):
+        """Focus in Compare's form when a benchmark starts: the form gives way to the benchmark's line with nothing left to
+        focus, and the page goes on."""
+        els = self.compare("""document.activeElement = {dataset: {cmp: 'run'}}; $('pool-cmp').contains = () => true; $('pool-cmp').querySelector = () => null;
+            poolState.bench = {running: true, kind: 'compare'}; showPoolBench(poolState.bench); els.done = {innerHTML: true};""")
+        self.assertTrue(els["done"]["innerHTML"])
+        self.assertIn("A benchmark is running. Try again when it ends.", els["pool-cmp"]["innerHTML"])
+
+    def test_a_comparison_that_starts_hands_focus_to_its_cancel(self):
+        """The dialog closes on the 202 and Compare in turn is gone by then, so focus goes to the progress line's Cancel."""
+        els = self.compare("""$('pool-bench-res-stop').focus = () => { els.focused = {innerHTML: 'cancel'}; };
+            pick(0); act('run'); await $('pool-bench-go').onclick(); $('pool-bench').onclose();""")
+        self.assertEqual(els["focused"]["innerHTML"], "cancel")
+        self.assertFalse(els["pool-bench-res-stop"]["hidden"])
+
+    def test_compare_never_uses_a_name_twice(self):
+        """A saved pool called as the serving layout or as an added cut gets a number after its name, and so does the
+        body that is sent."""
+        for name, more, names in (("Serving now", "", ["Planner&#39;s best", "Serving now (2)", "Serving now"]),
+                                  ("Cut at 24", "cut(0, 24); act('add');", ["Planner&#39;s best", "Cut at 24", "Cut at 24 (2)", "Serving now"])):
+            with self.subTest(name=name):
+                p = apply_state()
+                p["pools"][0]["name"] = name
+                els = self.compare(f"{more} pick(1); els.list = {{innerHTML: $('pool-cmp').innerHTML}}; act('run');"
+                                   "await $('pool-bench-go').onclick(); els.sent = {innerHTML: sent.at(-1)};", p)
+                self.assertEqual(re.findall(r"<b>(.*?)</b>", els["list"]["innerHTML"]), names)
+                self.assertIn("A benchmark is running. Try again when it ends.", els["pool-cmp"]["innerHTML"])
+                sent = [x["name"] for x in els["sent"]["innerHTML"][1]["layouts"]]
+                self.assertEqual(len(sent), len(set(sent)))
+
+    def test_an_added_cut_is_named_within_the_servers_limit(self):
+        """The name the page makes for added cuts is whole up to the server's limit for a name and past it leaves its last
+        cuts out, so the comparison's body never carries a name the server refuses."""
+        p = chain_state(8)
+        p["pools"][0]["cuts"] = [6, 12, 18, 24, 30, 36, 42]
+
+        def add(cuts):
+            return "".join(f"cut({j}, {c});" for j, c in enumerate(cuts)) + "act('add');"
+
+        els = self.compare(add([9, 20, 30, 40, 44, 45, 46]) + add([10, 20, 30, 40, 44, 45, 46])
+                           + "act('run'); await $('pool-bench-go').onclick(); els.sent = {innerHTML: sent.at(-1)};", p)
+        names = [x["name"] for x in els["sent"]["innerHTML"][1]["layouts"]][:2]
+        self.assertEqual(names, ["Cut at 9, 20, 30, 40, 44, 45, 46", "Cut at 10, 20, 30, 40, 44, 45, …"])
+        self.assertEqual([len(n) for n in names], [pools.NAME_MAX] * 2)
+
+    def test_the_last_comparison_side_by_side(self):
+        """The rows of the newest run with more than one row, in the order they ran, each layout's figures with its
+        layers, and a layout that was refused with its line instead of figures."""
+        run, none = 1764200000, dict.fromkeys(SEEN)
+        rows = [bench_row(at=run + 900, run=run + 800, pool="Alone"),
+                bench_row(at=run + 600, run=run, pool="Serving now"),
+                bench_row(at=run + 400, run=run, pool="Cut at 24", layout={"pcs": [S1, S2], "cuts": [24]},
+                          measured={**SEEN, "prose_tok_s": 40.5, "prompt_30k_s": None}),
+                bench_row(at=run + 100, run=run, pool="Pool B", layout={"pcs": [S1, PC3], "cuts": [24]}, result="refused",
+                          measured=none, diff=none, line="PC 3 does not answer: start its agent, then try again.")]
+        els = self.compare("els.when = {innerHTML: clock(%d)};" % run, rows=rows)
+        html = els["pool-cmp-run"]["innerHTML"]
+        self.assertIn(f"Last comparison, {els['when']['innerHTML']}", html)
+        self.assertEqual(re.findall(r'<th class="num">(.*?)</th>', html), ["Pool B", "Cut at 24", "Serving now"])
+        self.assertNotIn("Alone", html)
+        prose = row(html, "Prose")
+        self.assertEqual(re.findall(r'<td class="num">(.*?)</td>', prose),
+                         ["–", '40.5 tok/s <span class="pool-trust m">Measured</span>', '46.2 tok/s <span class="pool-trust m">Measured</span>'])
+        self.assertIn('Not run <span class="pool-trust n">Needs test</span>', row(html, "30K prompt"))
+        self.assertIn("Server 1 layers 0–23, PC 3 layers 24–47", row(html, "Layout"))
+        self.assertIn(">PC 3 does not answer: start its agent, then try again.<", row(html, "Result"))
+
+    def test_save_apply_and_members_during_a_benchmark(self):
+        """While a comparison runs the Layout's Save and Apply and the Members actions each say the server's line without a
+        request; a Save the server refuses with a busy line shows that line, and a stale one still asks to reload; a link
+        test refused for a benchmark says so."""
+        busy = "A benchmark is running. Try again when it ends."
+        els = self.apply_page(f"""const sent = [], lines = []; let answer;
+            globalThis.fetch = async (url, opts) => {{ sent.push(url); return {{ok: false, status: 409, json: async () => answer}}; }};
+            poolState.bench = {{...{json.dumps(NO_BENCH)}, running: true, kind: 'compare'}};
+            openApply(); lines.push($('pool-lay-note').innerHTML); await saveLayout(); lines.push($('pool-lay-note').innerHTML, membersRefusal());
+            els.during = {{innerHTML: [...lines], sent: [...sent]}}; poolState.bench = {json.dumps(NO_BENCH)}; lines.length = 0;
+            for (const a of [{{type: 'bench_running', message: '{busy}'}}, {{type: 'layout_stale', message: 'stale'}}]) {{
+              answer = {{error: a}}; await saveLayout(); lines.push($('pool-lay-note').innerHTML); }}
+            answer = {{error: {{type: 'bench_running', message: '{busy}'}}}}; const note = {{textContent: ''}};
+            await startPoolCheck({{}}, {{nextElementSibling: note}}); lines.push(note.textContent);
+            els.after = {{innerHTML: lines, sent}};""")
+        self.assertEqual(els["during"]["innerHTML"], [busy] * 3)
+        self.assertEqual(els["during"]["sent"], [])
+        self.assertEqual(els["after"]["innerHTML"], [busy, "The pool changed since this page read it. Reload the page and try again.", busy])
 
 
 if __name__ == "__main__":
