@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import socket
+import ssl
 import sys
 import tempfile
 import threading
@@ -43,6 +44,18 @@ class RoundsTest(unittest.TestCase):
         nodes = [types.SimpleNamespace(id=x) for x in "abc"]
         gone, failed = pc.unreachable(nodes, {"a": {"error": "refused"}, "b": {}, "c": {}}, 1, {frozenset("ab")})
         self.assertEqual((gone, failed), ({"a"}, [{"a": "a", "b": "b", "at": 1, "error": "refused"}]))
+
+
+class CallTest(unittest.TestCase):
+    def test_no_answer_is_marked_unanswered(self):
+        """A port nobody listens on: Node.call marks its error "unanswered"."""
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        n = pc.Node({"name": "w", "agent": f"https://127.0.0.1:{port}", "host": "127.0.0.1"},
+                    ssl.create_default_context())
+        r = n.call("/start", {}, timeout=5)
+        self.assertEqual((r["ok"], r["unanswered"]), (False, True))
 
 
 @unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")

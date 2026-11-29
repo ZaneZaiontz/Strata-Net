@@ -2035,9 +2035,9 @@ class StartTest(unittest.TestCase):
             self.assertEqual((cfg["pool_facts"], cfg["pool_node_facts"]), ({}, {}))
             self.assertTrue(any("no model facts" in c.args[0] for c in say.call_args_list))
 
-    def two_members(self, t: str, refuse: str | None = None) -> tuple[list, str | None]:
-        """start, then stop, with two faked members (w1 relays to w2), /start refused by `refuse`: the calls (None
-        between start's and stop's) and start's error."""
+    def two_members(self, t: str, refuse: str | None = None, answer: dict | None = None) -> tuple[list, str | None]:
+        """start, then stop, with two faked members (w1 relays to w2), /start of `refuse` answered with `answer`: the
+        calls (None between start's and stop's) and start's error."""
         base = Path(t, "run.json")
         base.write_text(json.dumps({"exe": "/e/strata", "args": ["--native", "m.gguf"]}))
         cluster = {"tls_dir": t, "nodes": [{"name": w, "agent": f"https://{w}.example:7840", "host": "192.0.2.12",
@@ -2046,7 +2046,7 @@ class StartTest(unittest.TestCase):
 
         def call(node, path, body=None, timeout=900, **kw):
             calls.append((node.name, path, body))
-            return {"ok": False, "error": "no model"} if path == "/start" and node.name == refuse else \
+            return answer if path == "/start" and node.name == refuse else \
                 {"ok": True, "gpus": []}
 
         with mock.patch.object(st.Node, "call", call), mock.patch.object(st.stage_node, "client_context"), \
@@ -2059,11 +2059,53 @@ class StartTest(unittest.TestCase):
             st.stop(cluster, Path(t, "out"))
         return calls, err
 
-    def test_a_refused_start_stops_the_workers_it_started(self):
+    def test_a_failed_start_stops_the_ports_it_may_have_changed(self):
+        """The workers started before it are stopped, and its own port when the answer names it (the agent took the
+        port) or no answer came (it may still come up); a refusal without the port leaves that port's old worker."""
+        lost = {"ok": False, "error": "https://w1.example:7840: <urlopen error timed out>", "unanswered": True}
+        for answer, stopped in (({"ok": False, "error": "no model"}, ["w2"]),
+                                ({"ok": False, "port": 7841, "error": "not listening after 600 s"}, ["w2", "w1"]),
+                                (lost, ["w2", "w1"])):
+            with tempfile.TemporaryDirectory() as t:
+                calls, err = self.two_members(t, refuse="w1", answer=answer)
+            self.assertTrue(err.startswith(f"w1: {answer['error']}\n"), err)
+            self.assertTrue(err.endswith("".join(f"\n{w}: the worker on port 7841 stopped" for w in stopped)), err)
+            self.assertEqual([c for c in calls[:calls.index(None)] if c[1] == "/stop"],
+                             [(w, "/stop", {"port": 7841}) for w in stopped])
+
+    def test_a_refused_first_member_stops_nothing(self):
+        """The chain's last member is started first: refused, the pool that served before keeps serving."""
         with tempfile.TemporaryDirectory() as t:
-            calls, err = self.two_members(t, refuse="w1")
-        self.assertIn("w2: the worker on port 7841 stopped", err)
-        self.assertEqual([c for c in calls[:calls.index(None)] if c[1] == "/stop"], [("w2", "/stop", {"port": 7841})])
+            calls, err = self.two_members(t, refuse="w2", answer={"ok": False, "error": "a relay needs end and next"})
+        self.assertTrue(err.startswith("w2: a relay needs end and next"), err)
+        self.assertEqual([c for c in calls[:calls.index(None)] if c[1] == "/stop"], [])
+
+    def test_prepare_keeps_a_pool_run_config_whole(self):
+        """A pool's main.json as the run config: parking and the saved facts kept, one of each layout flag with the
+        new values, "-stages" once, and no pool_facts run."""
+        with tempfile.TemporaryDirectory() as t:
+            base = Path(t, "main.json")
+            base.write_text(json.dumps({"exe": "/e/strata", "model_name": "q-stages", "pool_facts": {"layers": 48},
+                                        "args": ["--native", "m.gguf", "--conversation-cache-mib", "2048",
+                                                 "--layer-split", "20", "--split-device", "0",
+                                                 "--remote-stage", "192.0.2.9:7841", "--layer-split", "24"]}))
+            cluster = {"tls_dir": t, "nodes": [{"name": "w", "agent": "https://192.0.2.12:7840", "host": "192.0.2.12",
+                                                "fingerprint": "ab" * 32}]}
+            with mock.patch.object(st.Node, "call", return_value={"ok": True, "gpus": []}), \
+                    mock.patch.object(st.stage_node, "client_context"), mock.patch.object(st, "say"), \
+                    mock.patch.object(st.stage_node, "tls_dir", return_value=Path(t)), \
+                    mock.patch.object(st, "pool_facts") as facts:
+                cfg, reqs = st.prepare(cluster, Path(t, "out"), "30", str(base), Path(t, "cluster.json"))
+            facts.assert_not_called()
+            self.assertFalse(Path(t, "out").exists())
+        args = cfg["args"]
+        self.assertEqual(st.arg_value(args, "--conversation-cache-mib"), "2048")
+        self.assertEqual([args.count(f) for f in ("--layer-split", "--split-device", "--remote-stage")], [1, 1, 1])
+        self.assertEqual((st.arg_value(args, "--layer-split"), st.arg_value(args, "--remote-stage")),
+                         ("30", "192.0.2.12:7841"))
+        self.assertEqual((cfg["model_name"], cfg["pool_facts"], cfg["pool_cuts"], cfg["pool_members"]),
+                         ("q-stages", {"layers": 48}, [30], ["ab" * 8]))
+        self.assertEqual([r["begin"] for r in reqs], [30])
 
     def test_stop_stops_only_the_ports_start_used(self):
         with tempfile.TemporaryDirectory() as t:
