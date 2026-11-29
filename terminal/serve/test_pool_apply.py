@@ -525,6 +525,50 @@ class ApplyTest(Setup):
         self.svc.pool = None
         self.assertEqual(post(good), (404, {"error": {"message": "no pool data"}}))
 
+    def started(self) -> tuple[pool.Pool, str]:
+        """A server started on the pool's folder: its Pool and its log."""
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            p = pool.Pool(self.svc, self.tmp / "cluster.json", FACTS, [30], self.cfg, copy.deepcopy(self.cfg),
+                          self.tmp / "main.json")
+        p.waited = True
+        return p, out.getvalue()
+
+    def test_a_start_with_apply_json_touches_no_agent(self):
+        """Cut off before the files were written: one line that names the command and the PC whose new worker may
+        still run, no agent asked, no file changed."""
+        new = [{**self.old[0], "name": "PC 3", "agent": "https://pc3.example:7840"}]
+        (self.tmp / "apply.json").write_text(json.dumps({"v": 1, "pool": "Pool C", "from": {"main": self.cfg,
+                                                         "nodes": self.old}, "to": {"main": {}, "nodes": new}}))
+        before = self.files()
+        p, out = self.started()
+        self.assertEqual(len(out.splitlines()), 1)
+        self.assertIn("an apply was cut off", out)
+        self.assertIn(f"stage_tune.py apply {self.tmp / 'cluster.json'} {self.tmp}", out)
+        got = p.view()["apply"]
+        line = pool.CUT_OFF + " Workers of the new layout may still run on PC 3."
+        self.assertEqual((got["running"], got["result"], got["line"]), (False, "down", line))
+        self.assertEqual((self.calls, self.files()), ([], before))
+
+    def test_a_start_puts_the_old_nodes_json_back(self):
+        """Cut off between the two writes: nodes.json holds the new layout, the run config the old one."""
+        new = [{**self.old[0], "name": "PC 3", "agent": "https://pc3.example:7840"}]
+        (self.tmp / "nodes.json").write_text(json.dumps(new))
+        (self.tmp / "apply.json").write_text(json.dumps({"v": 1, "pool": "Pool C", "from": {"main": self.cfg,
+                                                         "nodes": self.old}, "to": {"main": {}, "nodes": new}}))
+        p, out = self.started()
+        self.assertEqual(json.loads((self.tmp / "nodes.json").read_text()), self.old)
+        self.assertIn("the old one is written back", out)
+        self.assertEqual((p.view()["apply"]["result"], self.calls), ("down", []))
+
+    def test_a_start_removes_the_record_of_an_apply_that_ended(self):
+        """Only the delete of apply.json failed: both files hold the new layout, so nothing was cut off."""
+        (self.tmp / "apply.json").write_text(json.dumps({"v": 1, "pool": "Pool C", "from": {"main": {}, "nodes": []},
+                                                         "to": {"main": self.cfg, "nodes": self.old}}))
+        p, out = self.started()
+        self.assertFalse((self.tmp / "apply.json").exists())
+        self.assertIn("nothing was cut off", out)
+        self.assertEqual((p.view()["apply"], self.calls), ({**pool.NO_APPLY, "step_s": None}, []))
+
     def test_the_checks_are_asked_again_after_the_wait(self):
         """What changed while requests were waited for refuses the apply then, before anything stops; so does a pool
         that cannot be read again."""
