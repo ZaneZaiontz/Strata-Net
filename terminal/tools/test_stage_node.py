@@ -1537,6 +1537,22 @@ class TrustListsTest(unittest.TestCase):
         (self.node / sn.LINK_DIR / "junk.pem").unlink()
         self.assertEqual(self.call(self.stranger, "/ping"), 200)
 
+    def test_a_json_body_without_a_sane_length_is_refused(self):
+        self.link(self.stranger)
+        self.serve()
+        for path, length in (("/ping", "-1"), ("/source", "abc")):
+            c = http.client.HTTPSConnection(self.url[len("https://"):], timeout=10,
+                                            context=sn.tls_context(self.stranger, False))
+            self.addCleanup(c.close)
+            c.putrequest("POST", path)
+            c.putheader("Content-Length", length)
+            c.endheaders()
+            r = c.getresponse()
+            self.assertEqual((r.status, r.getheader("Connection")), (400, "close"), length)
+            r.read()
+        self.assertEqual(self.call(self.stranger, "/ping", b"x" * (sn.MAX_JSON_BYTES + 1)), 400)
+        self.assertEqual(self.call(self.stranger, "/ping"), 200)
+
     def test_trust_needs_an_overseers_folder(self):
         self.serve()
         pem = (self.stranger / "cert.pem").read_text()
@@ -1558,7 +1574,7 @@ class TrustListsTest(unittest.TestCase):
                      {"add": [pem["stranger"], "junk"]}, {"add": [pem["node"]]}, {"add": [pem["boss"]]},
                      {"drop": [fp["boss"]]}, {"drop": [fp["node"]]}, {"drop": [fp["neighbour"][:16]]},
                      {"add": pem["stranger"]}, {"add": [pem["stranger"]] * 65},
-                     {"add": [pem["stranger"]], "pad": "x" * sn.MAX_TRUST_BYTES}):
+                     {"add": [pem["stranger"]], "pad": "x" * sn.MAX_JSON_BYTES}):
             before = sorted(os.listdir(folder))
             self.assertEqual(self.post(self.boss, "/trust", body)[0], 400, str(body)[:80])
             self.assertEqual(sorted(os.listdir(folder)), before)

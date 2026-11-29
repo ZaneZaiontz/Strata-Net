@@ -157,7 +157,7 @@ HANDSHAKE_TIMEOUT_S = 10  # a peer's TLS handshake, as a worker allows its main 
 LINK_TEST_PATHS = {"/ping", "/sink", "/source"}
 LINK_DIR = "link-test"
 MAX_LINK_CERTS = 64
-MAX_TRUST_BYTES = 256 << 10
+MAX_JSON_BYTES = 256 << 10
 FINGERPRINT = re.compile(r"[0-9a-f]{64}")
 MAX_LINK_MIB = 64
 MAX_PINGS = 100
@@ -1790,7 +1790,12 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
             return False
 
         def body_json(self) -> dict:
-            n = int(self.headers.get("Content-Length", "0"))
+            """The request's JSON body; ValueError when its Content-Length is not a number from 0 to
+            MAX_JSON_BYTES (a body over that is read and dropped first, up to MAX_LINK_MIB, so the 400 arrives)."""
+            n = int(self.headers.get("Content-Length") or 0)
+            if not 0 <= n <= MAX_JSON_BYTES:
+                Body(self.rfile, min(max(n, 0), MAX_LINK_MIB << 20)).drain()
+                raise ValueError(f"a body is 0 to {MAX_JSON_BYTES >> 10} KiB, not {n} bytes")
             return json.loads(self.rfile.read(n) or b"{}") if n else {}
 
         def do_GET(self):
@@ -1886,10 +1891,6 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
                     left -= len(chunk)
                 self.reply(200, {"ok": True, "bytes": n - left, "seconds": time.perf_counter() - t0},
                            keep=left == 0 and not self.headers.get("Transfer-Encoding"))
-                return
-            if path == "/trust" and int(self.headers.get("Content-Length", "0")) > MAX_TRUST_BYTES:
-                Body(self.rfile, int(self.headers["Content-Length"])).drain()
-                self.reply(400, {"ok": False, "error": f"a /trust body is at most {MAX_TRUST_BYTES >> 10} KiB"})
                 return
             try:
                 req = self.body_json()
