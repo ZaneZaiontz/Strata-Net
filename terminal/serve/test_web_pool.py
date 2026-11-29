@@ -1317,6 +1317,12 @@ class PoolTab(unittest.TestCase):
         self.assertEqual((els["seen"]["asked"], els["seen"]["posted"], els["seen"]["pcs"]), (7, 0, "kept"))
         self.assertEqual(els["seen"]["note"], "An apply is running. Try again when it ends.")
 
+    def test_the_way_back_counts_as_the_server_does(self):
+        """A two-PC apply whose worker did not start: the way back is step 4 of 4, as the server counts it."""
+        back = {**NO_APPLY, "running": True, "pool": "Pool B", "step": "back", "done": 3, "steps": 4, "step_s": 5}
+        els = self.apply_page(f"poolState.apply = {json.dumps(back)}; showPoolApply(poolState.apply);")
+        self.assertEqual(banner(els), "Applying Pool B: putting the old layout back (step 4 of 4) · 5 s")
+
     def test_each_result_stays_as_a_banner(self):
         """Applied, the old layout back, nothing serves (as an error) and nothing changed show when they ended and the
         server's line as it comes, escaped, and so does the line after a cut-off apply; with no result there is no

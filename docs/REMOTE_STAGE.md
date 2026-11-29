@@ -1543,7 +1543,9 @@ What is on disk:
 
 `GET /pool`'s `"apply"` says how it goes: `{"running", "pool", "step", "pc", "step_s", "done", "steps", "result",
 "line", "at"}`. `step` is `waiting`, `stopping`, `worker` (with the PC's name in `pc`), `main` or `back`, and `step_s`
-the seconds spent in it; `done` and `steps` count the steps (a way back adds one); `result` is `applied`, `back`,
+the seconds spent in it; `done` and `steps` count the steps (on a way back `steps` becomes the steps up to the one
+that failed plus one for the way back, so a two-PC apply whose worker does not start reads "step 4 of 4" while the
+old layout is put back, and one whose Main PC does not start reads "step 5 of 5"); `result` is `applied`, `back`,
 `down` or `unchanged` (nothing was changed) with its fixed `line`, and `at` when it ended. It holds no agent's or
 engine's text. A `STRATA_REMOTE_ROWS` that `stage_tune.py start` wrote stays in the new run config, even when every
 member of the new layout is on the LAN.

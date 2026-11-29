@@ -381,7 +381,8 @@ class ApplyTest(Setup):
         self.assertEqual(pool.flags(self.calls[-1][2][0])["--layer-split"], "32")
 
     def test_every_failure_goes_back(self):
-        """Each failure point: the way back's calls, the files as they were, no apply.json, the result "back"."""
+        """Each failure point: the way back's calls, the files as they were, no apply.json, the result "back", and the
+        step count: the steps up to the one that failed and one for the way back."""
         refused = {"ok": False, "error": "a flag outside EXTRA_ALLOWED"}
         died = {"ok": False, "port": 7841, "exit": 1, "error": "the worker ended while loading"}
         lost = {"ok": False, "error": "https://pc3.example:7840: timed out", "unanswered": True}
@@ -414,7 +415,11 @@ class ApplyTest(Setup):
                 self.assertEqual(got, ("back", f"Pool C could not start: {why}. The old layout serves again."))
                 self.assertEqual(self.after_checks(), calls)
                 self.assertEqual(self.files(), before)
-                self.assertEqual(self.p.view()["apply"]["result"], "back")
+                shown = self.p.view()["apply"]
+                self.assertEqual(shown["result"], "back")
+                self.assertEqual((shown["done"], shown["steps"]), {"PC 3's worker did not start": (3, 4),
+                                                                   "Main PC's engine did not start": (4, 5),
+                                                                   "Server 2's worker did not stop": (2, 3)}[why])
                 self.assertEqual((self.svc.applying, self.p.doing), (None, None))
                 self.doCleanups()
 
