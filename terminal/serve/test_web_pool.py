@@ -557,6 +557,21 @@ class PoolTab(unittest.TestCase):
             await loadPoolState(); body = {json.dumps(json.dumps(after))}; poolAskedAt = 0; await loadPoolState();""")
         self.assertIn("Not serving now: see the line above", els["pool-maps"]["innerHTML"])
 
+    def test_a_draft_that_can_never_be_applied_says_so_on_its_card(self):
+        """A ring and a draft headed by another PC than this one say why in the Layout page's words; a draft that can
+        be applied and the pool that serves say nothing of it."""
+        ring, head = apply_state(), apply_state()
+        ring["pools"][0].update(name="Pool C", pcs=[S1, S2, PC3], cuts=[16, 32], path="ring")
+        head["pools"][0].update(name="Pool D", pcs=[S2, PC3])
+        drawn = [self.render_state(p)["pool-maps"]["innerHTML"].split('<div class="st-card wk-card" data-pool=')[1:]
+                 for p in (apply_state(), ring, head)]
+        cards = drawn[0] + drawn[1][1:] + drawn[2][1:]
+        never = ("can be saved but never applied", "A ring can never be applied.")
+        self.assertEqual([[w in c for w in never] for c in cards], [[False, False], [False, False], [False, True], [True, False]])
+        self.assertIn("This pool can be saved but never applied: its first PC must be Server 1, which holds the first layers.", cards[3])
+        self.assertIn("Pool D", cards[3])
+        self.assertIn("Ring preview: the estimate is for a ring, which the engine does not have yet. A ring can never be applied.", cards[2])
+
     def test_the_details_panel_says_what_serves_before_a_draft(self):
         """Screenshot 57's state: a draft Pool A of Server 1 alone, Server 2 on its standby, and Server 1 and Server 2
         serving at cut 30.  The panel says what serves first and names the draft after it."""

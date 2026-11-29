@@ -694,16 +694,19 @@ function servesNothing(p) {
 
 /**
  * Returns the Overview's card of one pool: its name (marked when it is a draft, or when it is the applied saved pool
- * while nothing serves) and model, the chain / ring switch for three or more PCs, and its map.
+ * while nothing serves) and model, the chain / ring switch for three or more PCs, why a draft can never be applied in
+ * the Layout page's words, and its map.
  */
 function poolCardHtml(p, pool, i) {
   const model = (p.models || []).find((m) => m.name === pool.model);
   const path = poolPaths.get(pool.pcs.join()) || (pool.path === "ring" ? "ring" : "chain");
   const about = modelText(pool.model, model);
   const pick = poolLinks(pool, p.pcs, path).ok.length > 2 ? pathPickHtml(path) : "";
+  const never = pool.applied ? [] : neverLines(p, pool);
   const mark = !pool.applied ? "Draft, not applied" : servesNothing(p) && (p.pools || []).includes(pool) ? POOL_OFF : "";
   return `<div class="st-card wk-card" data-pool="${i}">
     <div class="req-head"><div><span class="card-title">${esc(pool.name)}</span>${mark ? ` <span class="pool-ex">${mark}</span>` : ""} <span class="muted small">${about}</span></div>${pick}</div>
+    ${never.map((x) => `<p class="muted small wk-note">${x}</p>`).join("")}
     <div class="pool-cols2" data-draw>${poolDrawHtml(p, pool, path)}</div></div>`;
 }
 
