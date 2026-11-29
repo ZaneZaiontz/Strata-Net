@@ -22,7 +22,8 @@ fingerprint.  The entry and the certificate in peers/ are kept together or not a
 goes into peers/ (its engine may link with this PC's) and overseers/ (it drives this PC's agent), and NODE_JSON is
 written if there is none: the engine, the address the join went out on as "bind", port AGENT_PORT and a data_dir.
 An existing NODE_JSON gets that address as its "bind" and "agent_bind" where they named another one (not an empty
-one or 0.0.0.0, and nothing over loopback), the rest kept.
+one or 0.0.0.0), the rest kept.  A join over loopback (a tunnel) changes nothing there without --address; with it,
+"bind" is that address when this PC can bind it, else 0.0.0.0.
 
 The join is HTTPS, TLS 1.3, with this PC's key.  The joining PC checks this PC's certificate against the invite's
 fingerprint and trusts nothing else; this PC asks for no client certificate.  A request shows the invite's token as
@@ -387,6 +388,20 @@ def rebind(cfg: dict, addr: str) -> bool:
     return bool(changed)
 
 
+def bind_address(local: str, reach: str | None) -> str:
+    """The address node.json listens on: `local`, the address the join went out on, unless that is loopback (a tunnel)
+    and join --address gave `reach`; then `reach` when it is an IP address this PC can bind, else 0.0.0.0 (a name, or an
+    address only a NAT or tunnel in front of this PC has)."""
+    if reach is None or not ipaddress.ip_address(local).is_loopback:
+        return local
+    try:
+        with socket.socket(socket.AF_INET6 if ipaddress.ip_address(reach).version == 6 else socket.AF_INET) as s:
+            s.bind((reach, 0))
+        return reach
+    except (ValueError, OSError):
+        return "0.0.0.0"
+
+
 def invite_command(address: str | None, node_json: Path, exe: Path | None = None,
                    cluster: Path | None = None) -> None:
     host, port = split_address(address or default_address())
@@ -456,12 +471,13 @@ def join_command(text: str, node_json: Path, exe: Path | None = None, address: s
     make_overseers(d, "the PC that sent the invite")
     for folder in ("peers", "overseers"):
         write_cert(d / folder, admin, "overseer")
+    bind = bind_address(local, reach)
     if cfg is None:
         node_json.parent.mkdir(parents=True, exist_ok=True)
         write_json(node_json, {
-            "exe": str(exe), "lib_dirs": [str(exe.parent)], "bind": local, "agent_port": AGENT_PORT,
+            "exe": str(exe), "lib_dirs": [str(exe.parent)], "bind": bind, "agent_port": AGENT_PORT,
             "log_dir": str(node_json.parent), "tls_dir": str(d), "data_dir": str(node_json.parent / "shipped")})
-    elif rebind(cfg, local):
+    elif rebind(cfg, bind):
         write_json(node_json, cfg)
         print("stage_join: restart this PC's agent to listen there: it reads node.json only when it starts")
     print(f"stage_join: joined. Start this PC's agent with: python {Path(__file__).with_name('stage_node.py')} "

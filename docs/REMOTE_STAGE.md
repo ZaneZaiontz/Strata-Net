@@ -268,8 +268,10 @@ Afterwards the main PC has the worker's certificate in `peers/`; the worker has 
 `overseers/`, so only the main PC drives its agent, and a `node.json` if it had none. A `node.json` it had keeps
 everything but a `bind` or `agent_bind` that names another specific address: those become the address the join went
 out on, the one the main PC reaches. An empty one or `0.0.0.0` already listens there and is kept, and a join over
-loopback (a tunnel, a test) changes nothing. `join` prints each change; restart the agent afterwards, since it reads
-`node.json` only when it starts. Point the main PC's `STRATA_STAGE_TLS` at the same key folder. `--address` is what
+loopback (a tunnel, a test) changes nothing unless `join --address HOST` is given. Then `bind` becomes HOST when it is
+an address this PC can listen on, else `0.0.0.0`; a new `node.json` takes the same. `join` prints each change; restart
+the agent afterwards, since it reads `node.json` only when it starts. Point the main PC's `STRATA_STAGE_TLS` at the
+same key folder. `--address` is what
 the worker connects to: a LAN address, a forwarded port or a tailnet address (`HOST:PORT`, IPv4, port 7839 by
 default). The listener runs only while an invite waits, and the joining PC must reach it: open the main PC's invite
 port (`JOIN_PORT` in `stage_join.py`, 7839, or the port given in `--address`) in its firewall for the join.

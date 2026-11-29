@@ -229,10 +229,10 @@ class JoinCommandTest(ListenerCase):
         env.start()
         self.addCleanup(env.stop)
 
-    def join(self, fp: str | None = None, exe: Path | None = None) -> str:
+    def join(self, fp: str | None = None, exe: Path | None = None, address: str | None = None) -> str:
         with contextlib.redirect_stdout(io.StringIO()) as out:
             sj.join_command(sj.make_invite(f"127.0.0.1:{self.port}", fp or self.fp, self.inv.token), self.node_json,
-                            exe)
+                            exe, address)
         return out.getvalue()
 
     def test_joins_and_the_agent_takes_the_admin_without_a_restart(self):
@@ -321,6 +321,19 @@ class JoinCommandTest(ListenerCase):
         before = self.node_json.read_text()
         self.assertNotIn("restart", self.join())
         self.assertEqual(((self.keys / "cert.pem").read_bytes(), self.node_json.read_text()), (cert, before))
+
+    def test_a_join_over_loopback_with_an_address_never_binds_loopback(self):
+        """--address names a PC behind a tunnel, so node.json listens there or everywhere, never on 127.0.0.1."""
+        self.join(address="192.0.2.50")
+        self.assertEqual(json.loads(self.node_json.read_text())["bind"], "0.0.0.0")
+        self.node_json.write_text(json.dumps({"exe": "none", "tls_dir": str(self.keys), "bind": "192.0.2.11"}))
+        self.inv.done.clear()
+        shutil.rmtree(self.keys / "overseers")
+        with mock.patch.object(sj.socket.socket, "bind"):
+            self.assertIn("bind: 192.0.2.11 -> 192.0.2.50", self.join(address="192.0.2.50"))
+        self.assertEqual(json.loads(self.node_json.read_text())["bind"], "192.0.2.50")
+        self.assertEqual([sj.bind_address("127.0.0.1", None), sj.bind_address("192.0.2.9", "192.0.2.50"),
+                          sj.bind_address("127.0.0.1", "nat.example")], ["127.0.0.1", "192.0.2.9", "0.0.0.0"])
 
     def test_rebind_moves_only_a_specific_address(self):
         cfg = {"bind": "192.0.2.11", "agent_bind": "0.0.0.0", "agent_port": 17840}
