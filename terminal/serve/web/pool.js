@@ -621,11 +621,11 @@ function protectText(keys, pcs, links, relayed) {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-/** Returns a pool's protection line for its approved PCs and the data links between them on path. */
-function poolProtect(p, pool, path) {
+/** Returns a pool's protection line for its approved PCs (or `approved` PCs when given) and the data links between them on path. */
+function poolProtect(p, pool, path, approved) {
   const links = p.links || [], {ok, pairs} = poolLinks(pool, p.pcs, path);
   const relayed = pairs.some(([a, b]) => (linkBetween(links, a, b) || {}).kind === "relayed");
-  return protectText(p.protection || [], ok.length, pairs.length, relayed);
+  return protectText(p.protection || [], approved ?? ok.length, pairs.length, relayed);
 }
 
 /** Returns what sits under a pool's switch: the map with the ring's preview note and the protection line, then the figures beside the pool's links in full. */
@@ -2369,8 +2369,8 @@ function forgetInvite() {
 
 /**
  * Draws the Members page from GET pool: every PC with its place, whether it answers, and Rename and Remove for each but
- * this one; the protection line of what serves, or with nothing serving what holds without its links (every approved
- * PC counted, no encrypted links); each waiting PC with its id, when it joined, Approve, Refuse and Rename; and the
+ * this one; the protection line, every approved PC counted, of what serves (or with nothing serving, of what holds
+ * without links); each waiting PC with its id, when it joined, Approve, Refuse and Rename; and the
  * invite part. An invite the page holds is forgotten once GET pool no longer has it open. A focused button hands
  * its focus to its new copy, or to the Members page's tab when it is gone (an approved or removed PC's).
  */
@@ -2378,7 +2378,8 @@ function drawMembers() {
   const p = poolState, a = document.activeElement, page = $("pool-page-members");
   const focus = a && a.dataset && a.dataset.act && page.contains(a) ? memberSelector(a) : null;
   const pool = servingOf(p).pool, keys = (p.protection || []).filter((k) => k !== "tls");
-  const protect = pool ? poolProtect(p, pool, "chain") : protectText(keys, p.pcs.filter((pc) => pc.approved).length, 0, false);
+  const approved = p.pcs.filter((pc) => pc.approved).length;
+  const protect = pool ? poolProtect(p, pool, "chain", approved) : protectText(keys, approved, 0, false);
   const waiting = (p.waiting || []).map((w) => `<tr><td><span class="wk-name">${esc(w.name)}</span></td><td><code>${esc(w.id)}</code></td>
     <td>${esc(clock(w.at))}</td><td><div class="pool-acts">${memberButtonHtml("approve", w, "Approve", true)}${memberButtonHtml("refuse", w, "Refuse")}${memberButtonHtml("rename", w, "Rename")}</div></td></tr>`);
   $("pool-mem-body").innerHTML = p.pcs.map((pc) => memberRowHtml(p, pc)).join("");

@@ -1449,7 +1449,7 @@ class PoolTab(unittest.TestCase):
         self.assertIn(">No answer<", pc3)
         self.assertFalse(any(i in re.sub(r' data-id="[^"]*"', "", body) for i in (S1, S2, PC3)))
         self.assertEqual(els["pool-mem-protect"]["textContent"],
-                         "Protection now: 2 PCs approved · 1 encrypted link · members take orders only from this PC and themselves")
+                         "Protection now: 3 PCs approved · 1 encrypted link · members take orders only from this PC and themselves")
         self.assertIn(">PC 4<", wait)
         self.assertIn(f"<code>{W4}</code>", wait)
         self.assertIn(f">{joined}<", wait)
