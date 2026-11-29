@@ -75,6 +75,10 @@ the numbers move a few percent between runs: the report lists every run.
 """
 from __future__ import annotations
 
+import sys
+if sys.platform == "win32":
+    sys.modules["_wmi"] = None
+
 import collections
 import ipaddress
 import itertools
@@ -84,7 +88,6 @@ import re
 import socket
 import statistics
 import subprocess
-import sys
 import time
 import types
 import urllib.error

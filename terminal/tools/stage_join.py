@@ -43,6 +43,10 @@ time), the body only after; every refusal gets the same answer.
 """
 from __future__ import annotations
 
+import sys
+if sys.platform == "win32":
+    sys.modules["_wmi"] = None
+
 import argparse
 import base64
 import contextlib
@@ -57,7 +61,6 @@ import secrets
 import socket
 import ssl
 import subprocess
-import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler

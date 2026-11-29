@@ -27,6 +27,10 @@ runs it from there; --data-dir prints the paths for a node.json that should run 
 """
 from __future__ import annotations
 
+import sys
+if sys.platform == "win32":
+    sys.modules["_wmi"] = None
+
 import argparse
 import hashlib
 import http.client
@@ -35,7 +39,6 @@ import queue
 import re
 import ssl
 import stat
-import sys
 import threading
 import time
 import urllib.error

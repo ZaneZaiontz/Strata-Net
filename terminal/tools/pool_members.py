@@ -17,12 +17,15 @@ certificate's fingerprint.
 """
 from __future__ import annotations
 
+import sys
+if sys.platform == "win32":
+    sys.modules["_wmi"] = None
+
 import contextlib
 import json
 import os
 import re
 import ssl
-import sys
 import time
 from pathlib import Path
 
