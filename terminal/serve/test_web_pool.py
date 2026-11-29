@@ -1046,6 +1046,20 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(els["sent"]["innerHTML"], [[0, "Pool A: the cuts were filled in again because a PC's approval changed. "
                                                         "Nothing was saved: check the cuts and save again."], [[16, 32]]])
 
+    def test_focus_stays_in_its_box_across_a_redraw_an_approval_forced(self):
+        """The admin is in Pool A's first cut box, then in its name, then in a cut box the new cuts no longer have, when a
+        PC's approval changes the cuts: after each redraw focus is in the same box, or in the pool's name."""
+        p = pool_state()
+        p["pcs"][2]["approved"] = False
+        p["pools"][0]["pcs"] = [S1, S2, PC3]
+        els = self.layout("""const asked = [], have = ['[data-cut="0:0"]', '[data-name="0"]'];
+            Object.assign($('pool-lanes'), {contains: () => true, querySelector: (q) => { asked.push(q); return have.includes(q) ? {focus() { asked.push('focus'); }} : null; }});
+            for (const [i, at] of [[true, {cut: '0:0'}], [false, {name: '0'}], [true, {cut: '0:2'}]]) {
+              document.activeElement = {dataset: at}; poolState.pcs[2].approved = i; layoutAsk(poolLayout); asked.push('|'); }
+            els.asked = {innerHTML: asked};""", p)
+        self.assertEqual(els["asked"]["innerHTML"], ['[data-cut="0:0"]', "focus", "|", '[data-cut="0"]', '[data-name="0"]', "focus", "|",
+                                                     '[data-cut="0:2"]', '[data-name="0"]', "focus", "|"])
+
     def test_saving_a_draft(self):
         """The body is the file's shape with standby and the serving model; a name used twice is caught first; 409 and
         400 say why; a save says it is a draft and asks GET pool again."""

@@ -1140,15 +1140,18 @@ function layoutNote(html, ok = false) {
 /**
  * Draws the Layout: one lane per pool, the standby lane, then the selected pool's map and estimate. Cuts that no longer
  * fit their pool's approved PCs are filled in again first (layoutCuts), and a line says which pools changed, followed by
- * more when given, so the boxes always show what is asked for and saved.
+ * more when given, so the boxes always show what is asked for and saved. Focus in a pool's name or cut box then goes
+ * back to that box, or to the pool's name when the box is gone.
  */
 function drawLayout(more = "") {
-  const w = poolLayout, p = poolState, refit = w.pools.filter(cutsUnfit);
+  const w = poolLayout, p = poolState, refit = w.pools.filter(cutsUnfit), lanes = $("pool-lanes"), a = document.activeElement;
+  const box = refit.length && a && lanes.contains(a) ? a.dataset.name || a.dataset.cut : null;
   for (const pool of refit) pool.cuts = layoutCuts(pool);
-  $("pool-lanes").innerHTML = w.pools.map((pool, i) => laneHtml(p, pool, i, i === w.selected)).join("") + standbyLaneHtml(p);
+  lanes.innerHTML = w.pools.map((pool, i) => laneHtml(p, pool, i, i === w.selected)).join("") + standbyLaneHtml(p);
   $("pool-lay-new").disabled = w.pools.length >= LAY_MAX_POOLS;
   drawLayoutSide();
   if (refit.length) layoutNote(`${refit.map((x) => esc(x.name)).join(", ")}: the cuts were filled in again because a PC's approval changed.${more ? ` ${more}` : ""}`);
+  if (box) (lanes.querySelector(`[data-cut="${box}"]`) || lanes.querySelector(`[data-name="${box.split(":")[0]}"]`)).focus();
 }
 
 /** Returns one pool's lane: its name, the model as text, Remove pool, and its PCs in chain order with a mark for each link between neighbours. */
