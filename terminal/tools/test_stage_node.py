@@ -18,6 +18,7 @@ import shutil
 import socket
 import ssl
 import statistics
+import struct
 import subprocess
 import sys
 import tempfile
@@ -1433,6 +1434,107 @@ class GgufItemsTest(unittest.TestCase):
             Path(tmp, "m-00001-of-00002.gguf").write_bytes(b"GGUF" + (3).to_bytes(4, "little") + bytes(16))
             item, = ss.gguf_items(Path(tmp), 0, 48)
         self.assertEqual(item.ranges, [[0, 24]])
+
+
+def write_gguf(path: Path, names: tuple) -> None:
+    """A GGUF v3 of F32[8] tensors (32 bytes each, back to back) after a 32-byte-aligned data start."""
+    b = bytearray(struct.pack("<IIQQ", 0x46554747, 3, len(names), 0))
+    for i, n in enumerate(names):
+        b += struct.pack("<Q", len(n)) + n.encode() + struct.pack("<IQIQ", 1, 8, 0, 32 * i)
+    path.write_bytes(bytes(b) + bytes(-len(b) % 32) + os.urandom(32 * len(names)))
+
+
+class CoversTest(unittest.TestCase):
+    """stage_ship.covers against a real Store as the node's agent: this PC's model of four layers in one shard, a
+    pack of two files and a profile; the node runs layers 2-3 of it."""
+
+    MODEL = {"dir": "m", "native": "m-00001-of-00001.gguf", "pack": "pk", "profile": "prof.bin"}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.here, node = Path(self.tmp.name, "here"), Path(self.tmp.name, "node")
+        (self.here / "m").mkdir(parents=True)
+        (self.here / "pk").mkdir()
+        self.native = self.here / "m" / self.MODEL["native"]
+        write_gguf(self.native, ("token_embd.weight", "blk.0.a", "blk.1.a", "blk.2.a", "blk.3.a"))
+        (self.here / "pk" / "index.txt").write_text("x" * 50)
+        (self.here / "pk" / "dense.bin").write_bytes(os.urandom(300))
+        (self.here / "prof.bin").write_bytes(os.urandom(70))
+        self.store = sn.Store({"data_dir": str(node), "drop_cache": False})
+        self.node = node
+        self.ship(2, 4)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def ship(self, lo, hi):
+        """What stage_ship sends for layers [lo, hi), through Store.put."""
+        for it in ss.plan(self.here / "m", self.here / "pk", self.here / "prof.bin", None, lo, hi):
+            data = it.local.read_bytes()
+            for off, n in it.ranges:
+                self.store.put(it.rel, off, it.total, io.BytesIO(data[off:off + n]), n, None, it.fp)
+
+    def covers(self, model=None, ask=None, lo=2, hi=4):
+        return ss.covers(ask or self.store.ranges, self.native, self.here / "pk", self.here / "prof.bin",
+                         model or self.MODEL, lo, hi)
+
+    def test_a_covering_part_passes(self):
+        self.assertEqual(self.covers(), [])
+
+    def test_a_whole_file_passes(self):
+        shard = self.node / "models/m" / self.MODEL["native"]
+        shard.write_bytes(self.native.read_bytes())
+        Path(str(shard) + ".ranges.json").unlink()
+        self.assertEqual(self.covers(lo=0), [])
+
+    def test_layers_it_was_not_shipped_are_refused(self):
+        self.assertEqual(self.covers(lo=1), ["models/m/m-00001-of-00001.gguf lacks bytes these layers need"])
+
+    def test_one_needed_tensor_missing_is_refused(self):
+        g = ss.GGUFFile(self.native)
+        t = next(t for t in g.tensors if t.name == "blk.3.a")
+        side = Path(self.node, "models/m", self.MODEL["native"] + ".ranges.json")
+        d = json.loads(side.read_text())
+        side.write_text(json.dumps({**d, "ranges": ss.subtract(d["ranges"], [[g.data_start + t.offset, 32]])}))
+        self.assertEqual(self.covers(), ["models/m/m-00001-of-00001.gguf lacks bytes these layers need"])
+
+    def test_a_recorded_pack_file_with_no_range_is_refused(self):
+        Path(self.node, "packs/pk/dense.bin.ranges.json").write_text(json.dumps({"fp": None, "ranges": []}))
+        self.assertEqual(self.covers(), ["packs/pk/dense.bin lacks bytes these layers need"])
+
+    def test_another_size_source_or_name_is_refused(self):
+        Path(self.node, "data/prof.bin").write_bytes(b"short")
+        side = Path(self.node, "models/m", self.MODEL["native"] + ".ranges.json")
+        side.write_text(json.dumps({**json.loads(side.read_text()), "fp": "another"}))
+        Path(self.node, "packs/pk/index.txt").unlink()
+        self.assertEqual(self.covers(), ["models/m/m-00001-of-00001.gguf is part of another copy",
+                                         "packs/pk/index.txt is not there", "data/prof.bin has another size"])
+        self.assertEqual(self.covers({**self.MODEL, "dir": "other"})[0],
+                         "models/other/m-00001-of-00001.gguf is not there")
+        self.assertIn("is not this PC's", self.covers({**self.MODEL, "native": "m-00002-of-00002.gguf"})[0])
+        self.assertIn("is not this PC's", self.covers({"native": self.MODEL["native"]})[0])
+
+    def test_an_older_agent_or_no_answer_is_one_line(self):
+        old = lambda rel: {k: v for k, v in self.store.ranges(rel).items() if k != "recorded"}  # noqa: E731
+        self.assertEqual(self.covers(ask=old), ["its agent is too old to say which parts of its files it holds: "
+                                                "update it to this PC's release"])
+        self.assertIn("did not answer", self.covers(ask=lambda rel: {"ok": False, "error": "timed out"})[0])
+
+    def test_an_answer_that_cannot_be_read_is_one_line(self):
+        def not_json(rel):
+            return json.loads("<html>")
+
+        for ask in (not_json, lambda rel: ["ok"],
+                    lambda rel: {**self.store.ranges(rel), "recorded": True, "ranges": [["a", 1]]},
+                    lambda rel: {**self.store.ranges(rel), "recorded": True, "ranges": [5]}):
+            lines = self.covers(ask=ask)
+            self.assertEqual(len(lines), 1)
+            self.assertTrue(lines[0].startswith("its agent's answer for models/m/m-00001-of-00001.gguf cannot be "
+                                                "read: "), lines)
+
+    def test_own_files_that_cannot_be_read_are_one_line(self):
+        self.native.write_bytes(b"not a gguf")
+        self.assertIn("cannot read its own model files", self.covers()[0])
 
 
 class NodePathsTest(unittest.TestCase):

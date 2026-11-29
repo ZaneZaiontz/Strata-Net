@@ -123,6 +123,48 @@ def gguf_items(model_dir: Path, lo: int, hi: int) -> list[Item]:
     return items
 
 
+def covers(ask, native: Path, pack_dir: Path, profile: Path, model: dict, lo: int, hi: int) -> list[str]:
+    """What a node lacks to run layers [lo, hi) of this PC's model (the shards beside `native`, only their headers
+    read here, the pack `pack_dir`, the expert profile `profile`) from the files its /start's `model` names: one
+    line for each file it does not hold, [] when it holds them all.  `ask(rel)` is the node's /ranges answer for
+    data_dir/rel.  A file is held when its size is this PC's and, if the node "recorded" it as a shipped part, it is
+    from the same source (fp) and its ranges cover every byte those layers need (all of a pack or profile file)."""
+    if not isinstance(model, dict) or model.get("native") != native.name or \
+            not all(isinstance(model.get(k), str) for k in ("dir", "pack")):
+        return [f"its model {json.dumps(model)} is not this PC's {native.name} with a \"dir\" and a \"pack\""]
+    try:
+        items = gguf_items(native.parent, lo, hi)
+        if not items:
+            raise ValueError(f"no *.gguf beside {native}")
+        if not pack_dir.is_dir():
+            raise ValueError(f"no pack folder {pack_dir}")
+        wanted = [(f"models/{model['dir']}/{it.local.name}", it) for it in items]
+        wanted += [(f"packs/{model['pack']}/{it.local.relative_to(pack_dir).as_posix()}", it)
+                   for it in tree_items(pack_dir, "packs")]
+        wanted.append((f"data/{model.get('profile') or 'expert-profile.bin'}", Item(profile, "")))
+    except (SystemExit, OSError, ValueError) as e:
+        return [f"this PC cannot read its own model files: {e}"]
+    out = []
+    for rel, it in wanted:
+        try:
+            have = ask(rel)
+            if not have.get("ok"):
+                return [f"its agent did not answer for {rel}: {have.get('error')}"]
+            if "recorded" not in have:
+                return ["its agent is too old to say which parts of its files it holds: update it to this PC's release"]
+            if have.get("size") is None:
+                out.append(f"{rel} is not there")
+            elif have["size"] != it.total:
+                out.append(f"{rel} has another size")
+            elif have["recorded"] and have.get("fp") not in (None, it.fp):
+                out.append(f"{rel} is part of another copy")
+            elif have["recorded"] and subtract(it.ranges, merge(have.get("ranges") or [])):
+                out.append(f"{rel} lacks bytes these layers need")
+        except (ValueError, TypeError, AttributeError, http.client.HTTPException) as e:
+            return [f"its agent's answer for {rel} cannot be read: {e}"]
+    return out
+
+
 def tree_items(src: Path, prefix: str) -> list[Item]:
     if src.is_file():
         return [Item(src, f"{prefix}/{src.name}")]
