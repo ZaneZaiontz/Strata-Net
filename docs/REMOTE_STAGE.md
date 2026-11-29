@@ -1553,8 +1553,9 @@ the seconds spent in it; `done` and `steps` count the steps (on a way back `step
 that failed plus one for the way back, so a two-PC apply whose worker does not start reads "step 4 of 4" while the
 old layout is put back, and one whose Main PC does not start reads "step 5 of 5"); `result` is `applied`, `back`,
 `down` or `unchanged` (nothing was changed) with its fixed `line`, and `at` when it ended. It holds no agent's or
-engine's text. A `STRATA_REMOTE_ROWS` that `stage_tune.py start` wrote stays in the new run config, even when every
-member of the new layout is on the LAN.
+engine's text. A `down` result (the cut-off one below included) is no longer shown once the server's engine has been
+loaded again: `"apply"` then holds no result, since the old layout serves. A `STRATA_REMOTE_ROWS` that
+`stage_tune.py start` wrote stays in the new run config, even when every member of the new layout is on the LAN.
 
 **A server stopped in the middle.** A server's start never starts or stops a worker. When it finds `apply.json` beside
 its run config, it reads it against the files, and writes only files:
