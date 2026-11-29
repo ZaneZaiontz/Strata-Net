@@ -2443,16 +2443,26 @@ function memberButtons() {
 }
 
 /**
- * Handles a click on the Members page: Refuse and Cancel invite send at once; Approve, Remove and Rename open the dialog
- * first. A disabled button, or one for a PC no longer in the lists, does nothing.
+ * Handles a click on the Members page: Refuse and Cancel invite send at once, and Refuse then gives focus back as the
+ * dialog does (focusAfter); Approve, Remove and Rename open the dialog first. A disabled button, or one for a PC no
+ * longer in the lists, does nothing.
  */
 function membersClick(e) {
   const b = e.target.closest("[data-act]"), act = b && b.dataset.act;
   if (!act || act === "invite" || memberBlocked(act)) return;
   const pc = [...poolState.pcs, ...(poolState.waiting || [])].find((x) => x.id === b.dataset.id);
   if (act === "cancel") sendMembers({cancel: true});
-  else if (act === "refuse" && pc) sendMembers({refuse: pc.id});
+  else if (act === "refuse" && pc) sendMembers({refuse: pc.id}).then(() => focusAfter(b));
   else if (pc) openMemberDialog(b, ...memberDialog(act, pc));
+}
+
+/**
+ * Gives focus back to the Members page button b, or to its copy when a redraw replaced it, else to the Members page's
+ * tab, without scrolling the answer line away.
+ */
+function focusAfter(b) {
+  const same = b.isConnected ? b : $("pool-page-members").querySelector(memberSelector(b));
+  (same || $("pool-btn-members")).focus({preventScroll: true});
 }
 
 /**
@@ -2491,10 +2501,7 @@ function openMemberDialog(opener, title, html, go, body) {
   dialog.oncancel = (e) => {
     if (poolMemSending) e.preventDefault();
   };
-  dialog.onclose = () => {
-    const same = opener.isConnected ? opener : $("pool-page-members").querySelector(memberSelector(opener));
-    (same || $("pool-btn-members")).focus();
-  };
+  dialog.onclose = () => focusAfter(opener);
   dialog.onkeydown = (e) => {
     if (e.key === "Enter" && !e.repeat && !e.isComposing && e.target.id === "pool-mem-name") $("pool-mem-go").onclick();
   };
@@ -2521,7 +2528,8 @@ function askInvite(e) {
  * Sends one POST pool/members (none while one is out) and shows its answer on the page until the next action: the
  * server's message with a removal's still lines under it, else the server's line (membersError), or a plain line when no
  * answer came. A new invite is kept in the page's memory only, and Copy takes the focus from the hidden form. Every
- * button waits until a GET pool asked after the answer was drawn, so no button of the old lists can send again.
+ * button waits until a GET pool asked after the answer was drawn, so no button of the old lists can send again. The
+ * answer is then scrolled into view, since the button pressed may sit far below it.
  */
 async function sendMembers(body) {
   if (poolMemSending) return;
@@ -2548,6 +2556,7 @@ async function sendMembers(body) {
   drawInvite(poolState);
   if (poolInvite && body.invite) $("pool-inv-copy").focus();
   await pollAgain();
+  $("pool-mem-note").scrollIntoView({block: "nearest"});
   poolMemSending = false;
   memberButtons();
 }

@@ -191,7 +191,8 @@ class PoolTab(unittest.TestCase):
         app = (WEB / "app.js").read_text(encoding="utf-8")
         code = ("const els = {}; const $ = (id) => (els[id] ||= {id, textContent: '', innerHTML: '', hidden: false,\n"
                 "  setAttribute(k, v) { this[k] = v; }, showModal() { this.open = true; }, close() { this.open = false; },\n"
-                "  querySelectorAll() { return []; }, contains() { return false; }});\n"
+                "  querySelectorAll() { return []; }, querySelector() { return null; }, contains() { return false; },\n"
+                "  scrollIntoView() {}});\n"
                 "const fmt = (n, d = 0) => (n == null ? '–' : Number(n).toFixed(d));\n"
                 "globalThis.buttons = []; globalThis.document = {querySelectorAll: () => buttons, querySelector: () => null};\n"
                 "globalThis.CSS = {escape: (s) => s}; globalThis.handlers = {};\n"
@@ -1542,6 +1543,17 @@ class PoolTab(unittest.TestCase):
         self.assertEqual((seen["sent"], seen["gets"], seen["busy"]), ([{"refuse": W4}], 2, False))
         self.assertIn("No PC is waiting.", seen["wait"])
         self.assertEqual(seen["note"], "PC 4 refused: nothing of it is kept here.")
+
+    def test_after_refuse_focus_goes_to_the_members_tab(self):
+        """Refuse has no dialog: once its answer is drawn and its button is gone, focus goes to the Members page's tab,
+        as after a dialog."""
+        els = self.members(f"""globalThis.fetch = async (url) => {{ if (url === 'pool') return {{ok: true, text: async () => {json.dumps(json.dumps(members_state(waiting=[])))}}};
+              return {{ok: true, status: 200, json: async () => ({{ok: true, message: 'PC 4 refused: nothing of it is kept here.'}})}}; }};
+            $('pool-btn-members').focus = () => {{ els.focused = {{innerHTML: 'tab'}}; }};
+            $('pool-page-members').onclick({{target: {{closest: () => ({{dataset: {{act: 'refuse', id: '{W4}'}}, isConnected: false}})}}}});
+            await settle(300);""")
+        self.assertEqual((els.get("focused", {}).get("innerHTML"), els["pool-mem-note"]["innerHTML"]),
+                         ("tab", "PC 4 refused: nothing of it is kept here."))
 
     def test_the_invite_is_shown_once_and_only_in_the_page(self):
         """The 200's invite shows in its box, also when a GET pool asked before it answers with no invite; it stays
