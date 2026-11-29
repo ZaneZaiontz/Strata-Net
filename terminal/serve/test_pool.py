@@ -174,7 +174,7 @@ class PureTest(unittest.TestCase):
 
     def test_a_what_if_room_holds_a_keep_and_the_kv_copies(self):
         kv = {"kv_host_layer": 276825088}
-        self.assertEqual(pool.reserve({"ram_mib": 30623}, {}, kv), {**kv, "ram_room": (30623 - 4096) * 2**20})
+        self.assertEqual(pool.reserve({"ram_mib": 30623}, {}, kv), {**kv, "ram_room": (30623 - 6144) * 2**20})
         self.assertEqual(pool.reserve({"ram_mib": 30623}, {"ram_keep_mib": 2048}, {}),
                          {"ram_room": (30623 - 2048) * 2**20})
         self.assertEqual(pool.reserve({"ram_mib": 2048}, None, {}), {"ram_room": 1})
@@ -753,8 +753,8 @@ class MeasuredTest(unittest.TestCase):
         self.assertEqual((made["untested"], made["assumed"][-2:]),
                          (["new-1", f"{S1}-new-1"], ["same GPU", "typed link"]))
         self.assertEqual(made["prose_tok_s"][0], made["prose_tok_s"][1])
-        for word in ("lan=0", "up_mbit=300", "delay=10.00", f"ram_room={(62162 - 4096) * 2**20} ",
-                     f"ram_room={(32768 - 4096) * 2**20} ", "kv_host_layer=7"):
+        for word in ("lan=0", "up_mbit=300", "delay=10.00", f"ram_room={(62162 - 6144) * 2**20} ",
+                     f"ram_room={(32768 - 6144) * 2**20} ", "kv_host_layer=7"):
             self.assertIn(word, calls[0])
         self.assertEqual((unknown["ok"], unknown["why"], unknown["assumed"]), (False, "needs test", []))
         self.assertIn("new-2", unknown["untested"])
@@ -1004,9 +1004,9 @@ class WhatIfRun3Test(unittest.TestCase):
         self.assertEqual((made["assumed"][-2:], made["working"][2]["ms"]), (["same GPU", "typed link"], 13.09))
         self.assertEqual((relayed["prose_tok_s"], relayed["code_tok_s"]), ([37.71, 56.57], [48.82, 73.23]))
         self.assertEqual((one["ok"], one["why"]), (False, f"{S1}'s RAM cannot hold the experts and the K/V copies of "
-                                                          "layers 0-47 (56.2 + 3.1 GiB, 56.7 GiB free)"))
+                                                          "layers 0-47 (56.2 + 3.1 GiB, 54.7 GiB free)"))
         self.assertEqual((two["ok"], two["why"]), (False, f"{S2}'s RAM cannot hold the experts and the K/V copies of "
-                                                          "layers 0-47 (56.2 + 3.1 GiB, 25.9 GiB free)"))
+                                                          "layers 0-47 (56.2 + 3.1 GiB, 23.9 GiB free)"))
         self.assertEqual((unknown["ok"], unknown["why"]), (False, "needs test"))
         self.assertIn("new-2", unknown["untested"])
 
