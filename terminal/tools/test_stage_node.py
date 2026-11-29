@@ -1361,6 +1361,16 @@ class TrustListsTest(unittest.TestCase):
         (self.node / "overseers").mkdir(exist_ok=True)
         shutil.copyfile(who / "cert.pem", self.node / "overseers" / f"{who.name}.pem")
 
+    def post(self, who: Path, path: str, body) -> tuple[int, dict]:
+        """The status and JSON answer `who` gets for a POST of `body` (bytes as they are, anything else as JSON)."""
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        try:
+            with sn.https_opener(sn.tls_context(who, False)).open(self.url + path, data=data, timeout=30) as r:
+                return r.status, json.load(r)
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.load(e)
+
     def link(self, who: Path) -> None:
         (self.node / sn.LINK_DIR).mkdir(exist_ok=True)
         shutil.copyfile(who / "cert.pem", self.node / sn.LINK_DIR / f"{who.name}.pem")
@@ -1470,6 +1480,72 @@ class TrustListsTest(unittest.TestCase):
         e = st.pool_check.test_pair(*nodes, pings=3, sizes=(1,))
         self.assertNotIn("error", e)
         self.assertTrue(all(e["mbit"]["1"]), e)
+
+    def test_an_overseer_hands_out_link_test_certificates(self):
+        self.oversee(self.boss)
+        self.serve()
+        pem = (self.stranger / "cert.pem").read_text()
+        fp = min(sn.fingerprints(pem))
+        self.assertEqual(self.post(self.neighbour, "/trust", {"add": [pem]})[0], 403)
+        self.assertEqual(self.post(self.boss, "/trust", {"add": [pem]}), (200, {"ok": True, "added": 1, "dropped": 0}))
+        self.assertEqual(os.listdir(self.node / sn.LINK_DIR), [f"{fp}.pem"])
+        self.assertEqual(self.call(self.stranger, "/ping"), 200)
+        self.assertEqual(self.call(self.stranger, "/info"), 403)
+        trust(self.node, self.stranger)
+        self.assertEqual(self.post(self.boss, "/trust", {"drop": [fp]}), (200, {"ok": True, "added": 0, "dropped": 1}))
+        self.assertEqual(os.listdir(self.node / sn.LINK_DIR), [])
+        self.assertTrue((self.node / "peers" / "stranger.pem").exists())
+
+    def test_a_pem_with_carriage_returns_keeps_the_overseer(self):
+        self.oversee(self.boss)
+        self.serve()
+        pem = (self.stranger / "cert.pem").read_text()
+        fp = min(sn.fingerprints(pem))
+        for end in ("\r\n", "\r\r\n"):
+            self.assertEqual(self.post(self.boss, "/trust", {"add": [pem.replace("\n", end)]})[0], 200, repr(end))
+            self.assertEqual((self.node / sn.LINK_DIR / f"{fp}.pem").read_bytes(), pem.encode())
+            self.assertEqual(self.call(self.boss, "/info"), 200, repr(end))
+            self.assertEqual(self.call(self.stranger, "/ping"), 200, repr(end))
+            self.assertEqual(self.post(self.boss, "/trust", {"drop": [fp]})[0], 200, repr(end))
+
+    def test_trust_needs_an_overseers_folder(self):
+        self.serve()
+        pem = (self.stranger / "cert.pem").read_text()
+        for who in (self.boss, self.made):
+            code, body = self.post(who, "/trust", {"add": [pem]})
+            self.assertEqual((code, body["error"]), (403, "this PC has no overseers/ folder: give it certificates by "
+                                                            "hand"))
+        self.assertFalse((self.node / sn.LINK_DIR).exists())
+
+    def test_a_refused_trust_call_writes_nothing(self):
+        self.oversee(self.boss)
+        self.link(self.neighbour)
+        self.serve()
+        folder = self.node / sn.LINK_DIR
+        pem = {d.name: (d / "cert.pem").read_text() for d in (self.stranger, self.neighbour, self.boss, self.made)}
+        fp = {name: min(sn.fingerprints(text)) for name, text in pem.items()}
+        garbled = "-----BEGIN CERTIFICATE-----\nAAAA" + pem["stranger"].split("\n", 2)[2]
+        for body in ({"add": ["not a certificate"]}, {"add": [garbled]}, {"add": [pem["stranger"] + pem["neighbour"]]},
+                     {"add": [pem["stranger"], "junk"]}, {"add": [pem["node"]]}, {"add": [pem["boss"]]},
+                     {"drop": [fp["boss"]]}, {"drop": [fp["node"]]}, {"drop": [fp["neighbour"][:16]]},
+                     {"add": pem["stranger"]}, {"add": [pem["stranger"]] * 65},
+                     {"add": [pem["stranger"]], "pad": "x" * sn.MAX_TRUST_BYTES}):
+            before = sorted(os.listdir(folder))
+            self.assertEqual(self.post(self.boss, "/trust", body)[0], 400, str(body)[:80])
+            self.assertEqual(sorted(os.listdir(folder)), before)
+            self.assertEqual(self.call(self.boss, "/info"), 200)
+        for i in range(sn.MAX_LINK_CERTS - 1):
+            (folder / f"note-{i}.txt").write_text("not read")
+        before = sorted(os.listdir(folder))
+        code, body = self.post(self.boss, "/trust", {"add": [pem["stranger"]]})
+        self.assertEqual((code, body["error"]), (400, f"{sn.LINK_DIR}/ holds at most {sn.MAX_LINK_CERTS} files"))
+        self.assertEqual(sorted(os.listdir(folder)), before)
+        self.assertEqual(self.post(self.boss, "/trust", {"add": [pem["stranger"]], "drop": [fp["neighbour"]]})[0], 200)
+        self.assertEqual(self.call(self.boss, "/info"), 200)
+        for i in range(2):
+            (folder / f"by-hand-{i}.txt").write_text("over the cap")
+        self.assertEqual(self.post(self.boss, "/trust", {"drop": [fp["stranger"]]})[0], 200)
+        self.assertEqual(len(os.listdir(folder)), sn.MAX_LINK_CERTS + 1)
 
 
 class GgufItemsTest(unittest.TestCase):

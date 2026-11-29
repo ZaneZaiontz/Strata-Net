@@ -97,6 +97,9 @@ out, https://):
     POST /service              {"name": NAME, "action": "start"|"stop"|"status"} - runs node.json's services[NAME]
                                [action] (one /service at a time) and answers its exit code, seconds and output's tail;
                                404 without that service, 400 without that action
+    POST /trust                {"add": [PEM, ...], "drop": [FINGERPRINT, ...]} - an overseer or this PC (403
+                               without an overseers/ folder): writes or deletes certificates in tls_dir/link-test/ alone
+                               (trust_request)
 The shipped model files keep every offset of the originals, so a node that holds only its layers' bytes (and
 every shard's header) loads them as from the whole file - tools/stage_ship.py sends only those.
 """
@@ -152,6 +155,9 @@ RESTART_STABLE_S = 600.0   # ... back to RESTART_FIRST_S after a run at least th
 HANDSHAKE_TIMEOUT_S = 10  # a peer's TLS handshake, as a worker allows its main process
 LINK_TEST_PATHS = {"/ping", "/sink", "/source"}
 LINK_DIR = "link-test"
+MAX_LINK_CERTS = 64
+MAX_TRUST_BYTES = 256 << 10
+FINGERPRINT = re.compile(r"[0-9a-f]{64}")
 MAX_LINK_MIB = 64
 MAX_PINGS = 100
 MAX_BURSTS = 16
@@ -305,6 +311,56 @@ def agent_contexts(d: Path) -> tuple[ssl.SSLContext, ssl.SSLContext]:
     server = tls_context(d, True, ("peers", "overseers", LINK_DIR))
     server.link_only = server.pinned - fingerprints(accepted_certs(d, ("peers", "overseers")))
     return server, tls_context(d, False, ("peers", LINK_DIR))
+
+
+def trust_request(d: Path, req: dict) -> tuple[int, dict]:
+    """POST /trust, {"add": [PEM, ...], "drop": [FINGERPRINT, ...]}, on d's LINK_DIR/ alone (authorized() lets only
+    an overseer or this PC here).  Each PEM must hold exactly one certificate that loads; it is written as
+    FINGERPRINT.pem through a temporary file synced to disk, byte for byte the text that was loaded (without
+    carriage returns, which reading the file back would turn into lines of their own).  A drop deletes LINK_DIR/'s
+    files that hold that certificate.  This PC's own and an overseer's certificate are refused, as is an add that
+    would leave more than MAX_LINK_CERTS files there: a refused call writes nothing."""
+    add, drop = req.get("add", []), req.get("drop", [])
+    if not (isinstance(add, list) and isinstance(drop, list) and all(isinstance(x, str) for x in add + drop)) \
+            or len(add) > MAX_LINK_CERTS or len(drop) > MAX_LINK_CERTS:
+        return 400, {"ok": False, "error": f"add and drop: lists of at most {MAX_LINK_CERTS} strings each"}
+    if not all(FINGERPRINT.fullmatch(fp) for fp in drop):
+        return 400, {"ok": False, "error": "drop: whole SHA-256 fingerprints, 64 lower case hex characters"}
+    certs = {}
+    for pem in add:
+        m = PEM_CERT.search(pem)
+        try:
+            if pem.count("-----BEGIN") != 1 or not m:
+                raise ValueError("not exactly one certificate")
+            cert = m.group(0).replace("\r", "") + "\n"
+            ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=cert)
+            certs[hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert)).hexdigest()] = cert.encode("ascii")
+        except (ssl.SSLError, ValueError) as e:
+            return 400, {"ok": False, "error": f"add: a PEM that does not load: {e}"}
+    folder = d / LINK_DIR
+    with TLS_LOCK:
+        try:
+            if (certs.keys() | set(drop)) & fingerprints(accepted_certs(d, ("overseers",))):
+                return 400, {"ok": False, "error": "this PC's own certificate and an overseer's are not taken here"}
+            files = sorted(folder.iterdir()) if folder.is_dir() else []
+            gone = [p for p in files if p.suffix in (".pem", ".crt") and p.is_file() and
+                    fingerprints(p.read_text(encoding="ascii", errors="replace")) & set(drop)]
+            if certs and len({p.name for p in files} - {p.name for p in gone} | {f"{fp}.pem" for fp in certs}) \
+                    > MAX_LINK_CERTS:
+                return 400, {"ok": False, "error": f"{LINK_DIR}/ holds at most {MAX_LINK_CERTS} files"}
+            folder.mkdir(mode=0o700, exist_ok=True)
+            for p in gone:
+                p.unlink()
+            for fp, cert in certs.items():
+                tmp = folder / f".{fp}.tmp"
+                with open(tmp, "wb") as f:
+                    f.write(cert)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, folder / f"{fp}.pem")
+        except (OSError, ValueError) as e:
+            return 500, {"ok": False, "error": str(e)}
+    return 200, {"ok": True, "added": len(certs), "dropped": len(gone)}
 
 
 def tls_dir(given: str | None, who: str) -> Path:
@@ -1697,17 +1753,19 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
 
         def authorized(self, path: str) -> bool:
             """A peer the key folder accepts now (not only when it connected) that may drive this agent, or any
-            accepted one for a link test.  A peer only in LINK_DIR/ runs the link tests alone."""
+            accepted one for a link test.  A peer only in LINK_DIR/ runs the link tests alone, and /trust needs an
+            overseers/ folder (without one the overseer cannot be told apart)."""
             ctx = reload_tls(cfg)
             accepted = bool(self.peer) and self.peer_fp in ctx.pinned
             link_only = self.peer_fp in ctx.link_only
-            drives = not link_only and (ctx.drivers is None or self.peer_fp in ctx.drivers)
+            drives = not link_only and (self.peer_fp in ctx.drivers if ctx.drivers is not None else path != "/trust")
             if accepted and (drives or path in LINK_TEST_PATHS):
                 return True
             self.reply(403, {"ok": False, "error": "no TLS peer certificate" if not self.peer else
                              f"{self.peer} is not accepted here any more" if not accepted else
                              f"{self.peer} is only in this PC's {LINK_DIR}/: link tests only" if link_only else
-                             f"{self.peer} is not in this PC's overseers/: link tests only"})
+                             "this PC has no overseers/ folder: give it certificates by hand" if ctx.drivers is None
+                             else f"{self.peer} is not in this PC's overseers/: link tests only"})
             return False
 
         def body_json(self) -> dict:
@@ -1807,6 +1865,10 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
                 self.reply(200, {"ok": True, "bytes": n - left, "seconds": time.perf_counter() - t0},
                            keep=left == 0 and not self.headers.get("Transfer-Encoding"))
                 return
+            if path == "/trust" and int(self.headers.get("Content-Length", "0")) > MAX_TRUST_BYTES:
+                Body(self.rfile, int(self.headers["Content-Length"])).drain()
+                self.reply(400, {"ok": False, "error": f"a /trust body is at most {MAX_TRUST_BYTES >> 10} KiB"})
+                return
             try:
                 req = self.body_json()
                 if not isinstance(req, dict):
@@ -1850,6 +1912,8 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
             elif path == "/service":   # one of node.json's named commands (opt-in "services")
                 code, body = services.run(req.get("name"), req.get("action"))
                 self.reply(code, body)
+            elif path == "/trust":
+                self.reply(*trust_request(cfg["_tls"], req))
             else:
                 self.reply(404, {"ok": False, "error": "unknown path"})
 
