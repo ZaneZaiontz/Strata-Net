@@ -816,6 +816,36 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(els["pool-est-note"]["innerHTML"], "")
         self.assertIn("Server 1 layers 0–29, Server 2 layers 30–47", els["pool-est-out"]["innerHTML"])
 
+    def layout(self, after: str, p: dict | None = None) -> dict:
+        """The Layout page opened on `p` (pool_state() by default) with timers held and the handles focusable, then
+        `after`."""
+        return self.render_state(p or pool_state(), "globalThis.setTimeout = () => 0;\n"
+                                 "$('pool-lanes').querySelector = () => ({focus() {}}); $('pool-lay-new').focus = () => {};\n"
+                                 "showPoolPage('layout');\n" + after)
+
+    def test_the_layout_starts_from_get_pool(self):
+        """The saved pool's lane with its head and stage, the standby lane with PC 3, the map, and a saved PC that is no
+        longer in the PC list left out with a line."""
+        els = self.layout("")
+        lanes = els["pool-lanes"]["innerHTML"]
+        pool, standby = lanes.split('data-lane="standby"')
+        self.assertFalse(els["pool-page-layout"]["hidden"])
+        for text in ('value="Pool A"', "<b>Server 1</b> <span class=\"muted\">· Head</span>", "Layers 0 to <span data-end>29</span>",
+                     "<b>Server 2</b> <span class=\"muted\">· Stage</span>", 'data-cut="0:0" value="30"', "<span data-end>47</span>",
+                     "Model A · 88 GB · 48 layers", 'aria-label="Move Server 2"', '<span class="pool-hop m" title="0.4 ms · 949 / 952 Mbit/s · Direct, LAN"'):
+            self.assertIn(text, pool)
+        self.assertNotIn("PC 3", pool)
+        self.assertIn("<b>PC 3</b>", standby)
+        self.assertIn("Holds no layers", standby)
+        self.assertIn('Never tested <span class="pool-trust n">Needs test</span>', standby)
+        self.assertIn("Pool A map", els["pool-lay-map"]["innerHTML"])
+        p = pool_state()
+        p["pools"][0]["pcs"] = [S1, "ffffffffffffffff", S2]
+        p["pools"][0]["cuts"] = [16, 32]
+        els = self.layout("els.pools = {innerHTML: poolLayout.pools};", p)
+        self.assertEqual(els["pools"]["innerHTML"], [{"name": "Pool A", "pcs": [S1, S2], "cuts": [24], "path": "chain"}])
+        self.assertEqual(els["pool-lay-note"]["innerHTML"], "A PC of the saved layout is no longer in the PC list and was left out.")
+
     def test_a_failed_poll_keeps_the_last_pool_data(self):
         els = self.run_page(
             f"const body = {json.dumps(json.dumps(pool_state()))}; let answer = 'ok';\n"

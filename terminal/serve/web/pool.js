@@ -99,7 +99,7 @@ function stageName(i, n) {
 }
 
 const MIB = 1048576;
-const POOL_PAGES = ["overview", "pcs", "estimator"];
+const POOL_PAGES = ["overview", "pcs", "layout", "estimator"];
 const BADGES = {m: "Measured", e: "Estimated", n: "Needs test"};
 const DRIVE_KINDS = {nvme: "NVMe", sata: "SATA SSD", usb: "USB drive", hdd: "Hard disk"};
 const LINK_KINDS = {lan: "Direct, LAN", direct: "Direct, internet", relayed: "Relayed"};
@@ -137,7 +137,7 @@ const WHAT_NEEDS_TEST = "No estimate: something it needs has not been measured y
 const WHAT_PARTS = {gpu: "GPU work", network: "Network wait", drive: "Drive wait"};
 const poolPaths = new Map();
 let poolState = null, poolPage = "overview", poolAskedAt = 0, poolAsking = false, poolText, poolRunning = false, poolWatched = false;
-let poolWhat = null;
+let poolWhat = null, poolLayout = null, poolShown = "overview";
 
 /**
  * Asks for GET pool at most every 5 s while the Pools tab is open, and every second while a check runs (a check on a
@@ -175,7 +175,8 @@ async function loadPoolState() {
 
 /**
  * Shows one page of the Pools tab (the Overview while there is no pool data) and returns the tab's place for the address.
- * The Estimator starts over each time it is shown after another page.
+ * The Estimator starts over each time it is shown after another page. The Layout keeps its draft: shown after another
+ * page it is drawn again.
  */
 function showPoolPage(page = poolPage) {
   poolPage = POOL_PAGES.includes(page) ? page : "overview";
@@ -186,6 +187,14 @@ function showPoolPage(page = poolPage) {
   }
   if (shown !== "estimator") poolWhat = null;
   else if (!poolWhat) startWhatIf();
+  if (shown === "layout" && poolShown !== "layout") {
+    if (poolLayout) {
+      drawLayout();
+    } else {
+      startLayout();
+    }
+  }
+  poolShown = shown;
   return poolPage === "overview" ? "pool" : `pool/${poolPage}`;
 }
 
@@ -691,10 +700,11 @@ function pcSpecsText(pc) {
 
 /**
  * Opens the details panel of one PC: its hardware, its drive, how it would run each model alone, and its links. On
- * closing, focus goes back to that PC's Details button, the one on the page now if a redraw replaced the opener.
+ * closing, focus goes back to the button that opened it, or to that PC's Details button on the page now if a redraw
+ * replaced the opener.
  */
 function showPc(id) {
-  const p = poolState;
+  const p = poolState, from = document.activeElement;
   const pc = p && p.pcs.find((x) => x.id === id);
   if (!pc) return;
   const d = pc.drive;
@@ -720,7 +730,7 @@ function showPc(id) {
     if (test) startPoolCheck(JSON.parse(test.dataset.check), test);
   };
   panel.onclose = () => {
-    const opener = document.querySelector(`[data-pc="${CSS.escape(id)}"]`);
+    const opener = from && from.isConnected ? from : document.querySelector(`[data-pc="${CSS.escape(id)}"]`);
     if (opener) opener.focus();
   };
   panel.showModal();
@@ -1000,4 +1010,269 @@ function aloneHtml(ids, alone, pooled, names) {
   return `<div class="st-card wk-card"><span class="card-title">Alone and pooled</span>
       <div class="table-wrap"><table class="st-table pool-alone"><thead><tr><th></th><th class="num">Prose</th><th class="num">Code</th></tr></thead>
         <tbody>${lines.map(([label, est]) => `<tr><td>${label}</td>${speeds(est)}</tr>`).join("")}</tbody></table></div></div>`;
+}
+
+const LAY_MAX_POOLS = 8;
+const LAY_EMPTY = "Drag a PC onto this pool.";
+const LAY_NO_POOL = "Add a pool with New pool.";
+const LAY_FULL = `A pool holds at most ${WHAT_MAX_PCS} PCs.`;
+const LAY_GONE = "A PC of the saved layout is no longer in the PC list and was left out.";
+
+/**
+ * Starts the Layout over from GET pool: the saved pools (or the one that mirrors what serves), each without the PCs
+ * that are no longer in the PC list (that pool's cuts filled in again, and a line says so), the first pool selected,
+ * and the page's handlers.
+ */
+function startLayout() {
+  const known = new Set(poolState.pcs.map((pc) => pc.id));
+  let gone = false;
+  const pools = (poolState.pools || []).map((x) => {
+    const pool = {name: x.name == null ? "" : String(x.name), pcs: x.pcs.filter((id) => known.has(id)), cuts: [...(x.cuts || [])],
+                  path: x.path === "ring" ? "ring" : "chain"};
+    if (pool.pcs.length === x.pcs.length) return pool;
+    gone = true;
+    return {...pool, cuts: layoutCuts(pool)};
+  });
+  poolLayout = {pools, selected: 0, dragged: null};
+  layoutNote(gone ? LAY_GONE : "");
+  $("pool-lay-moved").textContent = "";
+  const lanes = $("pool-lanes");
+  lanes.onclick = layoutClick;
+  lanes.oninput = layoutInput;
+  lanes.ondragstart = layoutDragStart;
+  lanes.ondragover = layoutDragOver;
+  lanes.ondrop = layoutDrop;
+  lanes.ondragend = layoutDragEnd;
+  $("pool-lay-map").onclick = layoutPath;
+  $("pool-lay-new").onclick = newLayoutPool;
+  $("pool-lay-reset").onclick = startLayout;
+  drawLayout();
+}
+
+/** Returns the model the Layout's pools are for: the one that serves. */
+function layoutModel() {
+  return servingOf(poolState).model;
+}
+
+/** Returns a pool's cuts as whatIfCuts gives them for its approved PCs. */
+function layoutCuts(pool) {
+  return whatIfCuts(poolState, poolLinks(pool, poolState.pcs, "chain").ok.length);
+}
+
+/** Returns the ids of the PCs of GET pool that are in no pool of the Layout, in the answer's order. */
+function layoutStandby() {
+  const placed = new Set(poolLayout.pools.flatMap((x) => x.pcs));
+  return poolState.pcs.map((pc) => pc.id).filter((id) => !placed.has(id));
+}
+
+/** Shows a line under the Layout's buttons (HTML: any typed text in it is escaped), as a warning unless ok. */
+function layoutNote(html, ok = false) {
+  $("pool-lay-note").innerHTML = html;
+  $("pool-lay-note").className = ok ? "muted small" : "pool-est-note";
+}
+
+/** Draws the Layout: one lane per pool, the standby lane, then the selected pool's map. */
+function drawLayout() {
+  const w = poolLayout, p = poolState;
+  $("pool-lanes").innerHTML = w.pools.map((pool, i) => laneHtml(p, pool, i, i === w.selected)).join("") + standbyLaneHtml(p);
+  $("pool-lay-new").disabled = w.pools.length >= LAY_MAX_POOLS;
+  drawLayoutSide();
+}
+
+/** Returns one pool's lane: its name, the model as text, Remove pool, and its PCs in chain order with a mark for each link between neighbours. */
+function laneHtml(p, pool, i, on) {
+  const model = layoutModel(), ok = poolLinks(pool, p.pcs, "chain").ok;
+  const bounds = [0, ...pool.cuts, model.layers];
+  const cards = pool.pcs.map((id, k) => {
+    const j = ok.indexOf(id);
+    const card = j < 0 ? pcCardHtml(pcOf(p.pcs, id), null, null, null, "var(--st-ink-muted)")
+      : pcCardHtml(pcOf(p.pcs, id), j ? "Stage" : "Head", [bounds[j], bounds[j + 1] - 1], j ? `${i}:${j - 1}` : null, poolColor(j));
+    return (k ? hopHtml(p, pool.pcs[k - 1], id) : "") + card;
+  });
+  return `<div class="pool-lane${on ? " pool-lane-on" : ""}" data-lane="${i}">
+    <div class="req-head"><span class="pool-lay-head"><input class="st-input pool-lane-name" data-name="${i}" value="${esc(pool.name)}" maxlength="32" aria-label="Pool name">
+      <span class="muted small">${modelText(model.name, model)}</span></span>
+      <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-remove-pool="${i}" aria-label="Remove ${esc(pool.name)}">Remove pool</button></div>
+    <div class="pool-lane-row">${cards.join("") || `<div class="pool-drop">Drop a PC here</div>`}</div></div>`;
+}
+
+/** Returns the standby lane: every PC in no pool, and a place to drop one. */
+function standbyLaneHtml(p) {
+  const cards = layoutStandby().map((id) => pcCardHtml(pcOf(p.pcs, id), null, null, null, "var(--st-ink-muted)"));
+  return `<div class="pool-lane" data-lane="standby"><div class="req-head"><span class="card-title">Standby</span>
+      <span class="muted small">Drop a PC here to take it out of its pool</span></div>
+    <div class="pool-lane-row">${cards.join("")}<div class="pool-drop">Drop here</div></div></div>`;
+}
+
+/**
+ * Returns one PC's card on the Layout, in the colour color: its name and role, GPU, VRAM, RAM and CPU, a Needs test
+ * badge when its facts need a test, and its layers [first, last] in a pool (cut names a stage's start field, null for
+ * the head), or why it holds none; then its Details button. Its handle moves it with the mouse or the arrow keys.
+ */
+function pcCardHtml(pc, role, range, cut, color) {
+  const name = esc(pc.name), end = (v) => `<span data-end>${Number.isInteger(v) ? v : "–"}</span>`;
+  const layers = !range ? `<span class="small muted">${pc.approved ? "Holds no layers" : "Waiting for approval, holds no layers"}</span>`
+    : cut ? `<label class="pool-card-layers">Layers <input class="st-input" type="number" min="1" step="1" data-cut="${cut}" value="${esc(range[0])}" aria-label="First layer of ${name}"> to ${end(range[1])}</label>`
+      : `<span class="pool-card-layers">Layers 0 to ${end(range[1])}</span>`;
+  return `<div class="pool-card" draggable="true" data-card="${esc(pc.id)}" style="--c:${color}">
+    <div class="pool-card-head"><button class="pool-grip" type="button" data-grip="${esc(pc.id)}" aria-label="Move ${name}" aria-describedby="pool-lay-keys"></button>
+      <span><b>${name}</b>${role ? ` <span class="muted">· ${role}</span>` : ""}</span></div>
+    <dl class="pool-specs">${specsHtml(pc)}</dl>
+    ${pc.state === "n" ? `<span class="small">${lookup(PC_WHY, pc.why) || ""} ${badgeHtml("n")}</span>` : ""}
+    ${layers}
+    <button class="pool-card-more" type="button" data-pc="${esc(pc.id)}" aria-label="Details of ${name}">Details</button></div>`;
+}
+
+/** Returns the mark between two neighbours of a lane in the colour of their link's test state, with its speed and kind as its title. */
+function hopHtml(p, a, b) {
+  const l = linkBetween(p.links || [], a, b);
+  const known = Boolean(l && l.ping_ms != null);
+  const text = known ? [linkSpeedText(l), lookup(LINK_KINDS, l.kind)].filter(Boolean).join(" · ") : "Needs test";
+  return `<span class="pool-hop ${known && l.state === "m" ? "m" : "n"}" title="${esc(text)}" aria-hidden="true"></span>`;
+}
+
+/** Draws the selected pool's map card (its chain or ring, the switch for three or more PCs, its links). */
+function drawLayoutSide() {
+  const w = poolLayout, p = poolState, pool = w.pools[w.selected];
+  if (!pool) {
+    $("pool-lay-map").innerHTML = `<span class="card-title">Pool map</span><p class="muted small wk-note">${LAY_NO_POOL}</p>`;
+  } else {
+    const [map, links] = poolMapParts(p, {...pool, model: layoutModel().name}, pool.path);
+    const pick = poolLinks(pool, p.pcs, "chain").ok.length > 2 ? pathPickHtml(pool.path) : "";
+    $("pool-lay-map").innerHTML = `<div class="req-head"><span class="card-title">${esc(pool.name)} map</span>${pick}</div>
+      ${pool.pcs.length ? map + links : `<p class="muted small wk-note">${LAY_EMPTY}</p>`}`;
+  }
+}
+
+/**
+ * Moves a PC to place at (null: the end) of the lane of pool number lane, or to standby, and fills in the cuts of each
+ * pool it left or joined from whatIfCuts; at counts places without the PC itself. A pool already full takes no more
+ * (a line says so). Returns whether it moved.
+ */
+function moveLayoutPc(id, lane, at = null) {
+  const w = poolLayout, from = w.pools.find((x) => x.pcs.includes(id)), to = lane === "standby" ? null : w.pools[lane];
+  if (to && to !== from && to.pcs.length >= WHAT_MAX_PCS) {
+    layoutNote(LAY_FULL);
+    return false;
+  }
+  if (!from && !to) return false;
+  const was = from ? from.pcs.indexOf(id) : -1;
+  if (from) from.pcs.splice(was, 1);
+  if (to) to.pcs.splice(at == null ? to.pcs.length : Math.max(0, Math.min(at, to.pcs.length)), 0, id);
+  if (from === to && to.pcs.indexOf(id) === was) return false;
+  for (const pool of new Set([from, to])) if (pool) pool.cuts = layoutCuts(pool);
+  if (to && w.pools.indexOf(to) !== w.selected) {
+    w.selected = w.pools.indexOf(to);
+  }
+  layoutNote("");
+  return true;
+}
+
+/** Draws the Layout again after a change. */
+function layoutChanged() {
+  drawLayout();
+}
+
+/** Starts dragging a PC's card. */
+function layoutDragStart(e) {
+  const card = e.target.closest && e.target.closest("[data-card]");
+  if (!card) return;
+  poolLayout.dragged = card.dataset.card;
+  e.dataTransfer.setData("text/plain", card.dataset.card);
+  e.dataTransfer.effectAllowed = "move";
+}
+
+/** Lets a dragged card drop on a lane and marks that lane. */
+function layoutDragOver(e) {
+  const lane = e.target.closest && e.target.closest("[data-lane]");
+  if (!poolLayout.dragged || !lane) return;
+  e.preventDefault();
+  for (const other of $("pool-lanes").querySelectorAll("[data-lane]")) other.classList.toggle("pool-lane-over", other === lane);
+}
+
+/** Drops a dragged card on a lane: before or after the card it lands on, by the half it lands on, else at the lane's end. */
+function layoutDrop(e) {
+  const w = poolLayout, lane = e.target.closest && e.target.closest("[data-lane]"), id = w.dragged;
+  if (!id || !lane) return;
+  e.preventDefault();
+  layoutDragEnd();
+  const to = lane.dataset.lane === "standby" ? "standby" : Number(lane.dataset.lane);
+  const card = e.target.closest("[data-card]");
+  let at = null;
+  if (card && to !== "standby" && card.dataset.card !== id) {
+    const box = card.getBoundingClientRect();
+    at = w.pools[to].pcs.filter((x) => x !== id).indexOf(card.dataset.card) + (e.clientX > box.left + box.width / 2 ? 1 : 0);
+  }
+  if ((!card || card.dataset.card !== id) && moveLayoutPc(id, to, at)) layoutChanged();
+}
+
+/** Ends a drag: nothing is dragged and no lane is marked. */
+function layoutDragEnd() {
+  poolLayout.dragged = null;
+  for (const lane of $("pool-lanes").querySelectorAll("[data-lane]")) lane.classList.remove("pool-lane-over");
+}
+
+/** Handles a click on the lanes: Remove pool, a PC's Details, or a pool's lane, which selects that pool. */
+function layoutClick(e) {
+  const w = poolLayout, remove = e.target.closest("[data-remove-pool]"), more = e.target.closest("[data-pc]");
+  if (remove) {
+    const i = Number(remove.dataset.removePool);
+    w.pools.splice(i, 1);
+    w.selected = Math.min(i < w.selected ? w.selected - 1 : w.selected, w.pools.length - 1);
+    layoutChanged();
+    $("pool-lay-new").focus();
+    return;
+  }
+  if (more) {
+    showPc(more.dataset.pc);
+    return;
+  }
+  const lane = e.target.closest("[data-lane]");
+  if (!lane || lane.dataset.lane === "standby" || e.target.closest("input, button") || Number(lane.dataset.lane) === w.selected) return;
+  w.selected = Number(lane.dataset.lane);
+  layoutChanged();
+}
+
+/**
+ * Keeps what is typed in the lanes: a pool's name (the side is drawn again), or a stage's start (the last layers on the
+ * cards follow and the pool is selected). The lanes are not drawn again, so focus stays.
+ */
+function layoutInput(e) {
+  const w = poolLayout, t = e.target;
+  if (t.dataset.name) {
+    w.pools[Number(t.dataset.name)].name = t.value;
+    t.closest("[data-lane]").querySelector("[data-remove-pool]").setAttribute("aria-label", `Remove ${t.value}`);
+    drawLayoutSide();
+  } else if (t.dataset.cut) {
+    const [i, j] = t.dataset.cut.split(":").map(Number), pool = w.pools[i];
+    pool.cuts[j] = Number(t.value);
+    const bounds = [0, ...pool.cuts, layoutModel().layers];
+    t.closest("[data-lane]").querySelectorAll("[data-end]").forEach((el, k) => {
+      el.textContent = Number.isInteger(bounds[k + 1]) ? bounds[k + 1] - 1 : "–";
+    });
+    if (w.selected !== i) {
+      w.selected = i;
+      for (const lane of $("pool-lanes").querySelectorAll("[data-lane]")) lane.classList.toggle("pool-lane-on", lane.dataset.lane === String(i));
+    }
+    drawLayoutSide();
+  }
+}
+
+/** Switches the selected pool between chain and ring from its map card's switch, keeping focus on the switch. */
+function layoutPath(e) {
+  const button = e.target.closest("[data-path]"), pool = poolLayout.pools[poolLayout.selected];
+  if (!button || !pool) return;
+  pool.path = button.dataset.path;
+  drawLayoutSide();
+  $("pool-lay-map").querySelector(`[data-path="${pool.path}"]`).focus();
+}
+
+/** Adds an empty pool named "Pool A", "Pool B", ... (the first free letter), selects it and focuses its name. */
+function newLayoutPool() {
+  const w = poolLayout, taken = w.pools.map((x) => x.name);
+  if (w.pools.length >= LAY_MAX_POOLS) return;
+  w.pools.push({name: `Pool ${[..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].find((c) => !taken.includes(`Pool ${c}`))}`, pcs: [], cuts: [], path: "chain"});
+  w.selected = w.pools.length - 1;
+  layoutChanged();
+  $("pool-lanes").querySelector(`[data-name="${w.selected}"]`).focus();
 }
