@@ -22,6 +22,7 @@ from serve import pool, pool_apply
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import pool_check  # noqa: E402
+import pool_estimate  # noqa: E402
 import pool_members  # noqa: E402
 import stage_node as sn  # noqa: E402
 import stage_ship  # noqa: E402
@@ -179,6 +180,16 @@ class RefusalTest(Setup):
             self.engine.spawn = (*self.engine.spawn[:1], ARGS + ["--remote-stage", "192.0.2.99:7841"],
                                  *self.engine.spawn[2:])
 
+        def untested(entry):
+            def run():
+                links = [self.links[0]] + ([{**self.links[1], "error": "refused"}] if entry else [])
+                (self.tmp / "check.json").write_text(json.dumps({"v": 1, "pcs": self.facts, "links": links}))
+            return run
+
+        def no_ram():
+            del self.facts[S3]["info"]["ram_mib"]
+            (self.tmp / "check.json").write_text(json.dumps({"v": 1, "pcs": self.facts, "links": self.links}))
+
         def changed():
             (self.tmp / "main.json").write_text(json.dumps({**self.cfg, "reasoning_effort": "high"}))
 
@@ -206,6 +217,21 @@ class RefusalTest(Setup):
              "PC 3 already runs a worker on its port that this pool did not start."),
             ("Pool C", moved, pool_apply.OUTSIDE),
             ("Pool B", relinked, pool_apply.OUTSIDE),
+            ("Pool C", lambda: setattr(self, "why", "PC 3's RAM cannot hold the experts"),
+             "This layout does not fit: PC 3's RAM cannot hold the experts."),
+            ("Pool C", lambda: setattr(self.p, "facts", {}), pool_apply.NO_FACTS),
+            ("Pool C", no_ram, "PC 3's RAM is not known yet, so the fit cannot be checked: run a link test first."),
+            ("Pool C", lambda: setattr(self, "why", pool_estimate.FAILED), pool_apply.FIT_UNKNOWN),
+            ("Pool C", lambda: setattr(self, "why", pool_estimate.BAD_CUTS),
+             f"This layout does not fit: {pool_estimate.BAD_CUTS}."),
+            ("Pool C", untested(False), "The link between Main PC and PC 3 was never tested: run a link test first."),
+            ("Pool C", untested(True), "The link between Main PC and PC 3 was never tested: run a link test first."),
+            ("Pool C", lambda: setattr(self.svc, "before_load", "free-gpu.sh"), pool_apply.HOOKS),
+            ("Pool C", answer("/fetch", {"ok": True, "fetch": {"state": "running"}}),
+             "PC 3 is downloading a model: try again when it ends."),
+            ("Pool C", answer("/fetch", {"ok": False, "error": "https://pc3.example:7840: timed out",
+                                         "unanswered": True}),
+             "PC 3 does not answer: start its agent, then try again."),
             ("Pool C", older, pool_apply.OLD_CONFIG),
             ("Pool C", lambda: (self.tmp / "nodes.json").unlink(), pool_apply.OLD_CONFIG),
             ("Pool C", changed, pool_apply.CHANGED),
@@ -218,7 +244,7 @@ class RefusalTest(Setup):
                 before = self.files()
                 got = pool_apply.refusal(self.p, self.p.gather(), self.named(name))
                 self.assertEqual(got, (line, None))
-                self.assertEqual([c[1] for c in self.calls if c[1] not in ("/info", "/ranges")], [])
+                self.assertEqual([c[1] for c in self.calls if c[1] not in ("/info", "/ranges", "/fetch")], [])
                 self.assertEqual(self.files(), before)
                 self.doCleanups()
 
@@ -229,7 +255,7 @@ class RefusalTest(Setup):
             self.assertEqual([(r["name"], r["begin"]) for r in plan["reqs"]],
                              [("Server 2", 32)] if name == "Pool B" else [("PC 3", 30)])
             self.assertEqual(plan["cfg"]["pool_cuts"], [32] if name == "Pool B" else [30])
-        self.assertEqual({c[1] for c in self.calls}, {"/info", "/ranges"})
+        self.assertEqual({c[1] for c in self.calls}, {"/info", "/ranges", "/fetch"})
         self.assertEqual({t for _, t in self.agents.timeouts}, {pool_apply.ASK_S})
 
 

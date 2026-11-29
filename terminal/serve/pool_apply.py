@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 import pool_check
+import pool_estimate
 import stage_node
 import stage_tune
 from serve import pool as pools
@@ -36,6 +37,14 @@ NOT_HELD = "{pc} does not hold layers {layers} on its drive: download the model 
 FOREIGN = "{pc} already runs a worker on its port that this pool did not start."
 OUTSIDE = ("The pool was changed from outside since it was started: start it again by hand (stage_tune.py start), "
            "then apply.")
+NO_RAM = "{pc}'s RAM is not known yet, so the fit cannot be checked: run a link test first."
+NO_FIT = "This layout does not fit: {why}."
+FIT_UNKNOWN = "The fit could not be checked: the server's log says why."
+NO_FACTS = "The model's facts were never saved: start the pool once more with stage_tune.py start, then apply."
+UNTESTED = "The link between {a} and {b} was never tested: run a link test first."
+HOOKS = ("This server runs a before_load command or model_control, so another program could take the GPU while the "
+         "engines restart: apply by hand (stage_tune.py start).")
+FETCHING = "{pc} is downloading a model: try again when it ends."
 OLD_CONFIG = "This pool was started by an older stage_tune.py: start it once more from the command line."
 CHANGED = "The run config changed since this server started. Restart the server, then apply."
 
@@ -75,9 +84,12 @@ def refusal(p, g: dict, pool: dict) -> tuple[str | None, dict | None]:
     own node.json, or that does not hold every byte of its new layers (stage_tune.check_held); a member's new port
     running, supervised or waiting to restart a worker that the old nodes.json does not name; an old worker that no
     longer runs the layers of the old nodes.json, or a first worker that is not the one the engine links to (the pool
-    was changed from outside); no old nodes.json or a run config that is not a pool's; a run config whose file changed
-    since the server started.  Returns (that line, None), or (None, what the apply needs).  The agents are only asked,
-    each call for at most ASK_S seconds; nothing is written, started or stopped."""
+    was changed from outside); no saved facts; a PC of the layout without a RAM figure in check.json; a layout that
+    does not fit, or whose fit the planner could not tell (pool.probed with the RAM keep: one without a speed yet
+    passes); a neighbour link never tested; a before_load command or model_control on this server; a member with a
+    download running, or whose agent does not answer for it; no old nodes.json or a run config that is not a pool's;
+    a run config whose file changed since the server started.  Returns (that line, None), or (None, what the apply
+    needs).  The agents are only asked, each call for at most ASK_S seconds; nothing is written, started or stopped."""
     names = {pid: name for pid, name, _, _ in g["pcs"]}
     specs = {pid: spec for pid, _, spec, _ in g["pcs"]}
     members = pool["pcs"][1:]
@@ -157,6 +169,37 @@ def refusal(p, g: dict, pool: dict) -> tuple[str | None, dict | None]:
         if f"{first.get('host')}:{old[0]['port']}" != pools.flags(p.spawn()[1]).get("--remote-stage"):
             log(f"the engine does not link to {old[0]['name']}, the first worker of nodes.json")
             return OUTSIDE, None
+    if not p.facts:
+        return NO_FACTS, None
+    rooms = {pid: pools.reserve((g["results"]["pcs"].get(pid) or {}).get("info") or {},
+                                g.get("main") if specs[pid] is None else specs[pid], p.node_facts)
+             for pid in pool["pcs"]}
+    no_ram = next((pid for pid in pool["pcs"] if "ram_room" not in rooms[pid]), None)
+    if no_ram:
+        return NO_RAM.format(pc=names[no_ram]), None
+    layout = {"pcs": pool["pcs"], "cuts": pool["cuts"], "path": "chain"}
+    why = pools.probed(p.spawn()[0], p.facts, layout, g["results"], {"why": "needs test"}, rooms, int(time.time()),
+                       p.current(g))["why"]
+    if why == pool_estimate.FAILED:
+        log("the planner could not tell whether the layout fits")
+        return FIT_UNKNOWN, None
+    if why != "needs test":
+        return NO_FIT.format(why=why), None
+    latest = {frozenset((e["a"], e["b"])): e for e in p.links(g)}
+    for a, b in zip(pool["pcs"], pool["pcs"][1:]):
+        e = latest.get(frozenset((a, b)))
+        if e is None or "error" in e:
+            return UNTESTED.format(a=names[a], b=names[b]), None
+    if getattr(p.svc, "before_load", None) or getattr(p.svc, "model_control", None):
+        return HOOKS, None
+    for pid in members:
+        answer = node(specs[pid], names[pid]).call("/fetch", timeout=ASK_S)
+        if not answer.get("ok"):
+            log(f"{names[pid]} does not answer: {answer.get('error')}")
+            return SILENT.format(pc=names[pid]), None
+        job = answer.get("fetch")
+        if isinstance(job, dict) and job.get("state") == "running":
+            return FETCHING.format(pc=names[pid]), None
     if old is None or "pool_members" not in p.written:
         return OLD_CONFIG, None
     try:
