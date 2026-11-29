@@ -7781,6 +7781,12 @@ def make_handler(svc: Service):
                     else:
                         self._json(200, view)
                 return
+            if path in ("/pool/history", "/pool/share"):
+                if self._authorized():
+                    at = parse_qs(urlsplit(self.path).query).get("at", [None])[0]
+                    self._json(*(svc.pool.bench_history() if path == "/pool/history" else svc.pool.bench_share(at))
+                               if svc.pool else (404, {"error": {"message": "no pool data"}}))
+                return
             if path == "/v1/telemetry":
                 if self._authorized_telemetry():
                     from strata_cli.client import normalize_legacy

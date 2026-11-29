@@ -619,5 +619,110 @@ class CompareTest(Route):
                          ("", pool_bench.NO_BENCH, False, []))
 
 
+def bench_row(**changes) -> dict:
+    """A benchmark row of Pool A (Main PC and Server 2 at cut 30), as bench.jsonl keeps one."""
+    return {"v": 1, "at": 1764288000, "run": 1764287900, "pool": "Pool A",
+            "model": {"name": "UD-IQ4_XS-v31", "layers": 48, "bytes": 94489280512}, "engine": "0.1.59.1",
+            "settings": "0123456789ab", "layout": {"pcs": [HERE, S2], "cuts": [30]},
+            "links": [{"a": S2, "b": HERE, "kind": "lan", "ping_ms": 0.41, "mbit": [862.4, 932.7]}],
+            "estimate": EST, "own_lines": False, "measured": EXPECTED,
+            "diff": pool_bench.difference(EST, EXPECTED), "requests": [12, 12], "wall_s": 67.2, "result": "ok",
+            "line": None, **changes}
+
+
+FACTS_OF = {HERE: {"info": {"gpus": [{"name": "NVIDIA GeForce RTX 3080", "vram_mib": 10240},
+                                     {"name": "NVIDIA GeForce RTX 3070", "vram_mib": 8192}], "ram_mib": 64300,
+                            "cpu": {"model": "AMD Ryzen 7 3700X 8-Core Processor", "cores": 8},
+                            "drive": {"kind": "nvme", "pcie_gen": 4, "read": {"decode_mb_s": 2345.6, "direct": True}}}},
+            S2: {"info": {"gpus": [{"name": "NVIDIA GeForce RTX 5070", "vram_mib": 12227}], "ram_mib": 32000,
+                          "drive": {"kind": "usb"}}}}
+
+
+class ShareTest(Route):
+    """GET /pool/history and GET /pool/share."""
+
+    def test_the_history(self):
+        now = int(time.time())
+        (self.tmp / pool_bench.ROWS_FILE).write_text("".join(json.dumps(r) + "\n" for r in (
+            bench_row(at=now - 9 * 86400, engine=pool.stage_node.release()), "not a row",
+            bench_row(at=now - 60, engine=pool.stage_node.release()), bench_row(at=now - 30))))
+        line = {"v": 1, "at": now - 100, "key": self.p.key(HERE, "main"), "layers": 30,
+                "layout": {"pcs": [HERE, S2], "cuts": [30]},
+                "sums": {"windows": 300, "counts": {"prose": {"n": 400, "w": 300, "o": 200, "ms": 6000.0}},
+                         "prompts": {"first_token_s": [500.0]}}}
+        worker = {**line, "key": self.p.key(S2, "worker"), "layers": 18, "sums": {"windows": 300}}
+        (self.tmp / pool.RESULTS).write_text(json.dumps(line) + "\n" + json.dumps(worker) + "\n")
+        status, body = self.call("/pool/history")
+        got = [(r["type"], r["at"], r.get("old")) for r in body["rows"]]
+        self.assertEqual((status, body["v"]), (200, 1))
+        self.assertEqual(got, [("link", self.links[0]["at"], None), ("link", self.links[1]["at"], None),
+                               ("bench", now - 30, True), ("bench", now - 60, False), ("served", now - 100, None),
+                               ("bench", now - 9 * 86400, True)])
+        served = body["rows"][4]
+        self.assertEqual(served, {"type": "served", "at": now - 100, "model": "m", "layout": line["layout"],
+                                  "measured": {"prose_tok_s": 66.67, "code_tok_s": None, "first_token_s": 0.5,
+                                               "prompt_4k_s": None, "prompt_30k_s": None}})
+        self.assertEqual({k: body["rows"][0][k] for k in ("a", "b", "kind", "ping_ms", "mbit")},
+                         {"a": HERE, "b": S2, "kind": "lan", "ping_ms": 0.4, "mbit": [940.0, 940.0]})
+
+    def test_a_clean_row_gives_the_exact_file(self):
+        got = pool_bench.result_file(bench_row(), FACTS_OF, [], "")
+        self.assertEqual(got, {
+            "strata_net_result": 1, "bench": 1, "date": "2025-11-28", "engine": "0.1.59.1",
+            "model": {"name": "UD-IQ4_XS-v31", "layers": 48, "bytes": 94489280512},
+            "layout": [{"pc": 1, "role": "head", "layers": [0, 29],
+                        "gpus": [{"name": "RTX 3080", "vram_mib": 10240}, {"name": "RTX 3070", "vram_mib": 8192}],
+                        "ram_mib": 64512, "drive": {"kind": "nvme", "pcie_gen": 4, "read_mb_s": 2300.0}},
+                       {"pc": 2, "role": "worker", "layers": [30, 47], "gpus": [{"name": "RTX 5070", "vram_mib": 12227}],
+                        "ram_mib": 31744, "drive": {"kind": "usb", "pcie_gen": None, "read_mb_s": None}}],
+            "links": [{"between": [1, 2], "kind": "lan", "ping_ms": 0.4, "mbit": [930.0, 860.0]}],
+            "estimated": {f: EST[f] for f in pool_bench.FIGURES}, "measured": EXPECTED,
+            "difference_pct": {"prose_tok_s": 0.0, "code_tok_s": 4.2, "first_token_s": 0.0, "prompt_4k_s": 12.5,
+                               "prompt_30k_s": 0.0},
+            "left_out": []})
+
+    def test_nothing_personal_comes_out(self):
+        import strata_bench
+        key = "sk-secret-12345678"
+        facts = {HERE: {"info": {"gpus": [{"name": "RTX 3080 @ 192.168.1.20"}, {"name": "s2.example 3080"},
+                                          {"name": key}, {"name": "10.0.0.5"}, {"name": "Server 2 RTX"},
+                                          {"name": "C:\\\\Users\\\\pooluser\\\\gpu"}],
+                                 "ram_mib": 65536, "cpu": {"model": "Ryzen pooluser"}, "host": "192.0.2.12",
+                                 "drive": {"kind": "/dev/nvme0n1", "pcie_gen": 4}}},
+                 S2: {"info": {"gpus": [{"name": "pooluser 3080"}], "ram_mib": 32768}}}
+        row = bench_row(model={"name": "/home/pooluser/models/pooluser v31.gguf", "layers": 48, "bytes": 1},
+                        engine="0.1.59.1/x", prompt="Write a short story about a lighthouse keeper.",
+                        links=[{"a": HERE, "b": S2, "kind": "lan", "region": "Frankfurt", "ping_ms": 0.4,
+                                "mbit": [940.0, 940.0], "host": "s2.example"}], pool="Pool A of pooluser")
+        g = self.p.gather()
+        with mock.patch.object(strata_bench.getpass, "getuser", return_value="pooluser"):
+            got = pool_bench.result_file(row, facts, pool_bench.secrets(g), key)
+        text = json.dumps(got)
+        for private in ("pooluser", "192.168", "10.0.0.5", "s2.example", "192.0.2", key, "Frankfurt", "Server 2",
+                        "lighthouse", "Ryzen", "Pool A", HERE, S2, "/home", "Users", "nvme0n1", "@"):
+            self.assertNotIn(private, text)
+        self.assertEqual(got["left_out"], ["engine", "model.name", "layout.0.gpus.1.name", "layout.0.gpus.2.name",
+                                           "layout.0.gpus.3.name", "layout.0.gpus.4.name", "layout.1.gpus.0.name"])
+        self.assertEqual([c["name"] for c in got["layout"][0]["gpus"]], ["unknown", *[None] * 4, "unknown"])
+        self.assertEqual((got["engine"], got["model"]["name"], got["layout"][0]["drive"]["kind"]), (None, None, None))
+        self.assertEqual(pool_bench.result_file(bench_row(engine="0.1.59.1"), FACTS_OF, [], "")["engine"], "0.1.59.1")
+
+    def test_the_route(self):
+        (self.tmp / pool_bench.ROWS_FILE).write_text(json.dumps(bench_row()) + "\n")
+        status, body = self.call("/pool/share?at=1764288000")
+        self.assertEqual((status, body["date"], body["left_out"]), (200, "2025-11-28", []))
+        self.assertEqual(self.call("/pool/share?at=5"), (404, {"error": {"message": pool_bench.NO_ROW}}))
+        self.assertEqual(self.call("/pool/share?at=x"), (400, {"error": {"message": pool_bench.BAD_AT}}))
+        self.assertEqual(self.call("/pool/share"), (400, {"error": {"message": pool_bench.BAD_AT}}))
+        refused = bench_row(measured=dict.fromkeys(pool_bench.FIGURES), result="refused", line=pool_apply.HOOKS)
+        (self.tmp / pool_bench.ROWS_FILE).write_text(json.dumps(bench_row()) + "\n" + json.dumps(refused) + "\n")
+        self.assertEqual(self.call("/pool/share?at=1764288000")[1]["measured"], EXPECTED)
+        (self.tmp / pool_bench.ROWS_FILE).write_text(json.dumps(refused) + "\n")
+        self.assertEqual(self.call("/pool/share?at=1764288000")[1]["measured"], refused["measured"])
+        self.svc.pool = None
+        for path in ("/pool/share?at=1764288000", "/pool/history"):
+            self.assertEqual(self.call(path), (404, {"error": {"message": "no pool data"}}))
+
+
 if __name__ == "__main__":
     unittest.main()

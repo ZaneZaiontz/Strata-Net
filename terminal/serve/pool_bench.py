@@ -17,13 +17,20 @@ pool_apply.py) inside the benchmark's hold of the pool, and benchmarks each; the
 them and goes last, so its apply puts it back.  Every layout is put through Apply's refusals before anything runs.
 BENCH_FILE beside the cluster file says, while a comparison runs, which layout served before it: a server that finds
 it at its start says a comparison was cut off and touches nothing.
+
+GET /pool/history lists the benchmark rows, a row for each layout the server's own served requests measured, and the
+link tests.  GET /pool/share builds the result file of one benchmark row, for the user to save and post himself: every
+field from a fixed list, a PC by its place in the chain, and every string proved to hold nothing personal.
 """
 from __future__ import annotations
 
 import contextlib
+import datetime
 import json
+import re
 import threading
 import time
+from urllib.parse import urlsplit
 
 import pool_check
 import pool_estimate
@@ -51,6 +58,13 @@ REQUEST_CAP = "Request {n} of {total} took longer than {request_s:g} s, so the b
 RUN_CAP = "The benchmark took longer than {run_s:g} s, so it stopped at request {n} of {total}."
 CANCELLED = "The benchmark was cancelled at request {n} of {total}."
 THREE = "Measured on the whole chain only: no estimate can rest on it yet."
+BENCH = 1
+SAFE = re.compile(r"[A-Za-z0-9 ()._+-]{1,40}")
+RELEASE = re.compile(r"[0-9A-Za-z.+-]{1,32}")
+IPV4 = re.compile(r"\d{1,3}(\.\d{1,3}){3}")
+DRIVES = ("nvme", "sata", "hdd", "usb")
+BAD_AT = "send ?at=AT, the time of a benchmark row"
+NO_ROW = "no benchmark row has that time"
 NO_BENCH = {"running": False, "kind": None, "pool": None, "step": None, "request": 0, "requests": 0, "layout": 0,
             "layouts": 0, "result": None, "line": None, "at": None}
 SERVING_NOW = "Serving now"
@@ -575,3 +589,143 @@ def shown(p) -> dict:
     """GET /pool's "bench": the run's state, with the seconds since it started while it runs."""
     run, s = p.bench_run, p.bench_state
     return {**s, "seconds": int(time.time() - run.started) if run and s["running"] else None}
+
+
+def history(p) -> tuple[int, dict]:
+    """GET /pool/history: (status, body), {"v": 1, "rows": [...]} newest first.  Each row of ROWS_FILE as "type":
+    "bench", "old" when it is older than 7 days or of another release; for each layout and key of the main's lines in
+    the results file whose figures still count (pool.gathered), one "served" row {"at", "model", "layout", "measured"}
+    (as pools[].measured reads them, nothing new kept); each link test of check.json as "link" (GET /pool's link,
+    with its "at").  404 without pool data."""
+    g = p.gather()
+    if g is None:
+        return 404, {"error": {"message": "no pool data"}}
+    now, release, current, ids = int(time.time()), stage_node.release(), p.current(g), {x[0] for x in g["pcs"]}
+    out = [{**r, "type": "bench", "old": bool(pool_check.stale(r, now)) or r.get("engine") != release} for r in rows(p)]
+    lines, done = pools.read_lines(p.file.parent / pools.RESULTS), set()
+    for line in reversed(lines):
+        key, layout = line["key"], line.get("layout")
+        mark = json.dumps([key, layout], sort_keys=True)
+        if key.get("role") != "main" or mark in done:
+            continue
+        done.add(mark)
+        got, _ = pools.gathered(lines, key, now, current.get(key.get("pc")), layout)
+        if got:
+            out.append({"type": "served", "at": got["at"], "model": key.get("model"), "layout": layout,
+                        "measured": pools.seen(got["sums"])})
+    out += [{"type": "link", **pools.link_view(e, p.kind_now(e, g["here"]), now), "at": e.get("at")}
+            for e in g["results"]["links"] if e.get("a") in ids and e.get("b") in ids]
+    return 200, {"v": 1, "rows": sorted(out, key=lambda r: r["at"] if type(r.get("at")) is int else 0, reverse=True)}
+
+
+def share(p, at) -> tuple[int, dict]:
+    """GET /pool/share?at=AT: (status, body), the result file of the benchmark row whose "at" is AT (result_file),
+    the newest that holds figures when two have it, else the newest.  400 BAD_AT, 404 without pool data or such a
+    row."""
+    g = p.gather()
+    if g is None:
+        return 404, {"error": {"message": "no pool data"}}
+    if not isinstance(at, str) or not at.isdigit():
+        return 400, {"error": {"message": BAD_AT}}
+    same = [r for r in reversed(rows(p)) if r["at"] == int(at)]
+    row = next((r for r in same if any(pools.number(x) for x in (r.get("measured") or {}).values())),
+               same[0] if same else None)
+    if row is None:
+        return 404, {"error": {"message": NO_ROW}}
+    return 200, result_file(row, g["results"]["pcs"], secrets(g), p.svc.api_key)
+
+
+def secrets(g: dict) -> list[str]:
+    """What the result file must never hold beyond what the redactor knows: every PC's id, fingerprint, name, host and
+    agent address (and its host), and every saved pool's name."""
+    out = []
+    for pid, name, spec, _ in g["pcs"]:
+        spec = spec if isinstance(spec, dict) else g["main"] if isinstance(g.get("main"), dict) else {}
+        agent = str(spec.get("agent") or "")
+        out += [pid, name, str(spec.get("fingerprint") or ""), str(spec.get("host") or ""), agent,
+                urlsplit(agent).hostname or "" if "://" in agent else ""]
+    return [x for x in out + [str(x.get("name") or "") for x in g["pools"]] if x]
+
+
+def rate(x) -> float | None:
+    """A rate to two significant figures, so an exact figure does not link two posts of one PC; None for anything but
+    a number above 0."""
+    return float(f"{x:.2g}") if pools.number(x) and x > 0 else None
+
+
+def gpu(name) -> str:
+    """A GPU's name without the vendor's words (as pool.gpu_name drops them, the case kept), or "unknown" when what is
+    left is not 1 to 40 letters, digits, spaces and ()._+-."""
+    kept = " ".join(w for w in str(name or "").split() if w.lower() not in ("nvidia", "geforce"))
+    return kept if SAFE.fullmatch(kept) else "unknown"
+
+
+def result_file(row: dict, facts: dict, extra: list[str], key) -> dict:
+    """The result file of one benchmark row, every field from a fixed list: the UTC date, the release, the model's
+    name (its file name's last part without .gguf), layers and bytes, each PC by its place in the chain with its layers,
+    GPUs, RAM (to the GiB) and drive as check.json saved them (`facts`; no CPU, no name, no id), each neighbour link
+    (kind, ping, rates to two figures), the estimate taken before the run, the five measured figures and the
+    differences.  A name that is not plain text is left out (the model's) or reads "unknown" (a GPU's).  Then every
+    string is proved: strata_bench.redactor, given `extra` (secrets) and the API key `key`, must change nothing, and
+    no string but the release may hold a dotted IPv4 form, none "/", "\\", "@" or ":".  A field the proof refuses, or
+    a name left out, is null and named in "left_out"."""
+    import strata_bench
+    left, model = [], row.get("model") if isinstance(row.get("model"), dict) else {}
+    pcs, cuts = row["layout"]["pcs"], row["layout"]["cuts"]
+    layers = model.get("layers") if type(model.get("layers")) is int else None
+    name = re.split(r"[\\/]", str(model.get("name") or ""))[-1]
+    name = name[:-5] if name.lower().endswith(".gguf") else name
+    ends = [*cuts, layers]
+
+    def number(x):
+        return x if pools.number(x) else None
+
+    def drive(info: dict) -> dict:
+        d = pools.drive_view(info.get("drive")) or {}
+        return {"kind": d.get("kind") if d.get("kind") in DRIVES else None,
+                "pcie_gen": d.get("pcie_gen") if type(d.get("pcie_gen")) is int and 1 <= d["pcie_gen"] <= 6 else None,
+                "read_mb_s": rate(d.get("read_mb_s"))}
+
+    layout = []
+    for i, pid in enumerate(pcs):
+        info = (facts.get(pid) or {}).get("info") or {}
+        cards = info.get("gpus") if isinstance(info.get("gpus"), list) else []
+        layout.append({"pc": i + 1, "role": "head" if i == 0 else "worker",
+                       "layers": [([0, *cuts])[i], ends[i] - 1 if type(ends[i]) is int else None],
+                       "gpus": [{"name": gpu(c.get("name")), "vram_mib": int(c["vram_mib"]) if number(
+                           c.get("vram_mib")) else None} for c in cards if isinstance(c, dict)],
+                       "ram_mib": round(info["ram_mib"] / 1024) * 1024 if number(info.get("ram_mib")) else None,
+                       "drive": drive(info)})
+    links = []
+    for i, e in enumerate(row.get("links") or []):
+        mbit = e.get("mbit") if isinstance(e.get("mbit"), list) and len(e["mbit"]) == 2 else [None, None]
+        links.append({"between": [i + 1, i + 2], "kind": e.get("kind") if e.get("kind") in pools.KINDS else None,
+                      "ping_ms": round(e["ping_ms"], 1) if number(e.get("ping_ms")) else None,
+                      "mbit": [rate(x) for x in (mbit if e.get("a") == pcs[i] else mbit[::-1])]})
+    est = row.get("estimate") if isinstance(row.get("estimate"), dict) else {}
+    out = {"strata_net_result": 1, "bench": BENCH,
+           "date": datetime.datetime.fromtimestamp(row["at"], datetime.timezone.utc).date().isoformat(),
+           "engine": row.get("engine") if RELEASE.fullmatch(str(row.get("engine") or "")) else None,
+           "model": {"name": name if SAFE.fullmatch(name) else None, "layers": layers,
+                     "bytes": model.get("bytes") if type(model.get("bytes")) is int else None},
+           "layout": layout, "links": links,
+           "estimated": {f: [round(x, 2) for x in est[f]] if isinstance(est.get(f), list) and len(est[f]) == 2
+                         and all(pools.number(x) for x in est[f]) else None for f in FIGURES},
+           "measured": {f: number((row.get("measured") or {}).get(f)) for f in FIGURES},
+           "difference_pct": {f: number((row.get("diff") or {}).get(f)) for f in FIGURES}}
+    left += [k for k, v in (("engine", out["engine"] if row.get("engine") else ""),
+                            ("model.name", out["model"]["name"] if name else "")) if v is None]
+    red = strata_bench.redactor(extra, key)
+
+    def proved(x, path: str):
+        if isinstance(x, dict):
+            return {k: proved(v, f"{path}.{k}" if path else k) for k, v in x.items()}
+        if isinstance(x, list):
+            return [proved(v, f"{path}.{i}") for i, v in enumerate(x)]
+        if isinstance(x, str) and (red(x) != x or any(c in x for c in "/\\@:")
+                                   or path != "engine" and IPV4.search(x)):
+            left.append(path)
+            return None
+        return x
+
+    return {**proved(out, ""), "left_out": left}

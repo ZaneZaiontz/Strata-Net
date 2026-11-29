@@ -822,6 +822,16 @@ class Pool:
         from serve import pool_bench
         return pool_bench.cancel(self)
 
+    def bench_history(self) -> tuple[int, dict]:
+        """GET /pool/history (serve/pool_bench.py's history)."""
+        from serve import pool_bench
+        return pool_bench.history(self)
+
+    def bench_share(self, at) -> tuple[int, dict]:
+        """GET /pool/share?at=AT (serve/pool_bench.py's share)."""
+        from serve import pool_bench
+        return pool_bench.share(self, at)
+
     def manage_members(self, req) -> tuple[int, dict]:
         """POST /pool/members (serve/members.py's act)."""
         return members.act(self, req)
