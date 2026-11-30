@@ -1896,6 +1896,7 @@ class StartTest(unittest.TestCase):
             cfg = json.loads(Path(t, "out", "main.json").read_text())
             self.assertTrue(cfg["stage_agents"])
             self.assertNotIn("STRATA_REMOTE_ROWS", cfg["env"])
+            self.assertEqual(cfg["env"]["STRATA_REMOTE_TIMING"], "1")
             self.assertEqual((st.arg_value(cfg["args"], "--layer-split"), st.arg_value(cfg["args"], "--remote-stage"),
                               cfg["env"]["STRATA_STAGE_TLS"], cfg["exe"]), ("26", "192.0.2.12:7841", t, "/e/strata"))
             self.assertIn("--engine strata --config", say.call_args_list[-2].args[0])
@@ -1918,6 +1919,7 @@ class StartTest(unittest.TestCase):
                 self.assertEqual((sized.call_args.args[1]["args"], read.call_args.args[0]), (cfg["args"], cfg["args"]))
                 self.assertEqual(st.arg_value(cfg["args"], "--max-context"), "131072")
                 self.assertEqual((cfg["pool"], cfg["pool_cuts"]), (str(Path(t, "cluster.json").resolve()), [1]))
+                self.assertEqual(cfg["pool_args"], cfg["args"])
                 self.assertEqual(cfg["pool_facts"], {"layers": 2, "experts": 8, "session_base_bytes": "1",
                                                      "session_layer_bytes": "2,2", **st.row_facts(dict(os.environ))})
                 with mock.patch.object(st, "engine_facts") as sized:

@@ -886,12 +886,13 @@ def pool_facts(cfg: dict) -> dict:
 
 def start(cluster: dict, outdir: Path, split: str, config: str | None, cluster_file: Path | None = None) -> None:
     """A split given by hand, without tuning: the split checked (check_splits) and every node's agent asked for
-    /info, then OUTDIR/main.json (with "stage_agents", and bf16 rows when off_lan_rows says so) and OUTDIR/nodes.json
-    written as `tune` writes them, and the workers started by `apply` with the main's agreed_flags and a node entry's
+    /info, then OUTDIR/main.json (with "stage_agents", the engine's timing lines on for the Pools page's figures, and
+    bf16 rows when off_lan_rows says so) and OUTDIR/nodes.json written as `tune` writes them, and the workers started
+    by `apply` with the main's agreed_flags and a node entry's
     "model" (a model in its data folder, named as /start names one).  The main config is cluster.json's "main"
     block, or `config` (a run config of its own).  With `cluster_file` (the file `cluster` was read from), main.json
-    also names it as "pool" and holds every cut of the chain ("pool_cuts") and the model's "pool_facts" (pool_facts),
-    for the server's GET /pool."""
+    also names it as "pool" and holds every cut of the chain ("pool_cuts"), the model's "pool_facts" (pool_facts) and
+    the engine args they were read with ("pool_args"), for the server's GET /pool."""
     tls = stage_node.tls_dir(cluster.get("tls_dir"), "stage_tune")
     main = Main({"config": config} if config else cluster["main"], tls, outdir)
     if not (main.spec.get("exe") or main.base.get("exe")):
@@ -910,7 +911,7 @@ def start(cluster: dict, outdir: Path, split: str, config: str | None, cluster_f
     outdir.mkdir(parents=True, exist_ok=True)
     chunk = int(arg_value(main.base["args"], "--prefill") or 2048)
     max_context = int(arg_value(main.base["args"], "--max-context") or 131072)
-    cfg = {**main.config(splits, chunk, nodes[0], False, max_context), "stage_agents": True}
+    cfg = {**main.config(splits, chunk, nodes[0], True, max_context), "stage_agents": True}
     if off_lan_rows(cfg["env"], [n.host for n in nodes]):
         cfg["env"]["STRATA_REMOTE_ROWS"] = "bf16"
         say("a member is off the LAN: the rows cross as bf16 (half the bytes); \"STRATA_REMOTE_ROWS\": \"fp32\" in the "
@@ -919,6 +920,7 @@ def start(cluster: dict, outdir: Path, split: str, config: str | None, cluster_f
         cfg["pool"] = str(cluster_file.resolve())
         cfg["pool_cuts"] = splits
         cfg["pool_facts"] = pool_facts(cfg)
+        cfg["pool_args"] = list(cfg["args"])
     (outdir / "main.json").write_text(json.dumps(cfg, indent=1), encoding="utf-8")
     reqs = []
     for i, (n, spec, lo) in enumerate(zip(nodes, cluster["nodes"], splits)):

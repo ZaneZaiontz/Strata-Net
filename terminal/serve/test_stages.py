@@ -286,6 +286,28 @@ class MainLogTest(LogCase):
         s = ml.poll(self.log, None, start2)
         self.assertEqual((s["connects"], s["connect"]["rows"], s["connect"]["layers"]), (4, None, [26, 47]))
 
+    def test_timing_lines_of_a_real_run(self):
+        """The pool run of 2026-11-27 (fixtures/pool_run_2.json, its timing lines with the numbers only): the worker's
+        line through the 43 per-window samples of decode windows (--spec 4: T up to 4; the two short-prompt windows of
+        6 rows left out), 3.40 + 0.816 ms a row, and each PC's prompt chunk fit over 19 lines, the cold first chunk of
+        each left out.  An engine start clears them, and a take() hands each line over once."""
+        run = json.loads((Path(__file__).parent / "fixtures" / "pool_run_2.json").read_text(encoding="utf-8"))
+        self.append("\n".join(run["log"]) + "\n")
+        ml = stages.MainLog()
+        ml.max_t = 4
+        ml.poll(self.log, None, 0)
+        t = ml.take()
+        fits = [(t[k]["n"], *(round(v, 4) for v in ml.fit(t[k]))) for k in ("samples", "main_chunks", "worker_chunks")]
+        self.assertEqual(fits, [(43, 3.3986, 0.8159), (19, 477.3151, 0.2452), (19, 177.5206, 0.1053)])
+        self.assertEqual((t["samples"]["lo"], t["samples"]["hi"], t["main_chunks"]["lo"], t["main_chunks"]["hi"]),
+                         (1, 4, 92, 2944))
+        self.assertEqual((t["deepest"], t["short_chunks"], t["skipped"]), (29440, 0, False))
+        self.assertEqual(ml.take(), ml.no_timing())
+        cold = run["log"][1].replace("T=92", "T=60")
+        self.append(run["log"][2] + "\n" + STARTED + cold + "\n" + run["log"][2] + "\n")
+        ml.poll(self.log, None, 0)
+        self.assertEqual(ml.take(), {**ml.no_timing(), "short_chunks": 1})
+
     def test_waiting_relink_and_errors(self):
         ml = stages.MainLog()
         self.append(STARTED + "strata serve: remote stage: waiting for the worker at 10.10.10.2:7841 (remote stage: "

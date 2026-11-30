@@ -95,6 +95,33 @@ class PureTest(unittest.TestCase):
             svc = types.SimpleNamespace(engine=types.SimpleNamespace(spawn=(exe, [], "run", None, {})))
             self.assertEqual(pool.Pool(svc, "cluster.json").spawn()[0], want)
 
+    def test_a_prompt_at_the_edge_of_the_window_counts(self):
+        self.assertEqual(pool.prompt_kind({"finish": "stop", "prompt_read": 55, "prompt_ms": 1.0, "pictures": 0}),
+                         "first_token_s")
+
+    def test_the_key_takes_the_run_configs_env_only(self):
+        """An inherited STRATA_SHUTDOWN_TOKEN changes nothing; STRATA_HC_Q8 changed in the run config's "env" does."""
+        def key(token: str, q8: str) -> str:
+            env = {"STRATA_SHUTDOWN_TOKEN": token, "STRATA_HC_Q8": q8, "STRATA_ROUTE_TAIL_SKIP": "0"}
+            svc = types.SimpleNamespace(model="m", engine=types.SimpleNamespace(spawn=("strata", [], None, None, env)))
+            return pool.Pool(svc, "cluster.json", config={"env": {"STRATA_HC_Q8": q8}}).key("pc", "main")["engine"]
+
+        self.assertEqual(key("a", "1"), key("b", "1"))
+        self.assertNotEqual(key("a", "1"), key("a", "0"))
+
+    def test_the_settings_key(self):
+        """Any other setting is another key; the layout, the flags the server adds, the timing switch and a path's
+        folder are not."""
+        args, env = ["--kv", "q8", "--mtp", "/data/mtp/rt", "--layer-split", "30"], {"STRATA_HC_Q8": "1", "PATH": "/a"}
+        key = pool.settings(args, env)
+        self.assertRegex(key, "^[0-9a-f]{12}$")
+        for other_args, other_env in ((["--kv", "q4"] + args[2:], env), (args, {**env, "STRATA_ROUTE_TAIL_SKIP": "7"})):
+            self.assertNotEqual(pool.settings(other_args, other_env), key)
+        for same_args, same_env in ((args[:3] + ["/other/rt", "--layer-split", "24", "--remote-stage", "w:7841",
+                                                 "--draft-costs", "/c/x.costs"], env),
+                                    (args, {**env, "STRATA_REMOTE_TIMING": "1", "PATH": "/b"})):
+            self.assertEqual(pool.settings(same_args, same_env), key)
+
 
 @unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")
 class AnswerTest(unittest.TestCase):
@@ -359,15 +386,15 @@ class AnswerTest(unittest.TestCase):
         """GET /pool's answer with made-up measured GPU times, the planner faked to print `answer` (exit 2 with
         `stderr` when None), the clock held, `between()` called between the two refreshes: the answer, the planner's
         calls and the server's log."""
-        gpu = {"layer_ms": {"prose": 0.3, "code": 0.4}, "pf_layer_ms": 2.0, "pf_layer_chunk_ms": 1.0}
-        made_up = {"pcs": {self.here: gpu, self.id: gpu}}
+        gpu = {"layers": 30, "rows_ms": [9.0, 0.0], "pf_layer_ms": 2.0, "pf_layer_chunk_ms": 1.0}
+        made_up = {"pcs": {self.here: {**gpu, "role": "main"}, self.id: {**gpu, "role": "worker"}}}
         calls = []
 
         def planner(exe, path, timeout=None):
             calls.append(Path(path).read_text())
             return subprocess.CompletedProcess([exe], 2 if answer is None else 0, json.dumps(answer), stderr)
         p = self.pool(self.agent(), FACTS)
-        with mock.patch.object(pool, "measured", return_value=made_up), \
+        with mock.patch.object(pool.Pool, "measured", return_value=made_up), \
                 mock.patch.object(pool_estimate, "plan_split", planner), \
                 mock.patch.object(pool, "time", types.SimpleNamespace(time=lambda: float(self.now))), \
                 contextlib.redirect_stdout(io.StringIO()) as log:
@@ -410,6 +437,237 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual(got["pools"][0]["estimate"]["why"], pool_estimate.FAILED)
         self.assertIn(said, log)
         self.assertNotIn("line 3", json.dumps(got))
+
+
+
+S1, S2 = "9f2c41d07a3be118", "40c1e2aa90b7d355"
+RUN_2 = json.loads((Path(__file__).parent / "fixtures" / "pool_run_2.json").read_text(encoding="utf-8"))
+RUN_2_LINK = {"a": S1, "b": S2, "at": 0, "kind": "lan", "region": None,
+              "rtt_ms": {"median": 0.283, "p90": 0.366, "loss": 0.0, "n": 20},
+              "mbit": {"1": [772.3, 785.7], "8": [917.7, 888.1], "32": [931.5, 878.8]}}
+RUN_2_INFO = {S1: {**SAVED, "gpus": [{"name": "RTX 3070", "vram_mib": 8192}, {"name": "RTX 3080", "vram_mib": 10240}],
+                   "ram_mib": 62162},
+              S2: {**SAVED, "gpus": [{"name": "RTX 5070", "vram_mib": 12227}], "ram_mib": 30623}}
+MODEL = {"layers": 48, "slot_bytes": 1, "layer_arena_bytes": 1, "session_layer_bytes": 1, "drafter_row_bytes": 20480,
+         "prompt_chunk": 2944}
+ENGINE_ARGS = ["--prefill", "2944", "--spec", "4", "--spec-min-p", "0.5", "--mtp", "/data/mtp/rt", "--layer-split",
+               "30", "--remote-stage", "127.0.0.1:7841"]
+
+
+def fake_planner(exe, path, timeout=None):
+    """A stand-in planner: 10 ms a window per layer_ms unit on each PC and run 2's network, 0.28 + 0.9058 ms a row
+    (what the real planner gives on run 2's link with no fixed cost per crossing), a prompt of 1 ms a token."""
+    text = Path(path).read_text(encoding="utf-8").splitlines()
+    model = dict(x.split("=", 1) for x in text if not x.startswith(("node=", "calib ")))
+    nodes = [dict(w.split("=", 1) for w in x.split()) for x in text if x.startswith("node=")]
+    ms = [10.0 * float(n["layer_ms"]) for n in nodes]
+    rows = float(model.get("window_rows", 1)) * float(model.get("row_bytes", 51216)) / 51216
+    window, n = sum(ms) + 0.28 + 0.9058 * rows, float(model.get("window_tokens", 1))
+    answer = {"ok": True, "nodes": [{"name": x["node"], "ms": m} for x, m in zip(nodes, ms)], "window_ms": window,
+              "decode_tok_s": n * 1000 / window, "prompt_ms": float(model["prompt_tokens"]),
+              "inputs": {"window_tokens": n}}
+    return subprocess.CompletedProcess([exe], 0, json.dumps(answer), "")
+
+
+class MeasuredTest(unittest.TestCase):
+    """What a serving two-PC chain measured, from the pool run of 2026-11-27 (fixtures/pool_run_2.json: its timing
+    lines and request records, numbers only): Server 1 the main with layers 0-29, Server 2 the worker with 30-47."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.log = Path(self.tmp, "main-engine.log")
+        self.log.write_text("\n".join(RUN_2["log"]) + "\n", encoding="utf-8")
+        self.now = int(time.time())
+        for p in (mock.patch.object(sn, "gpu_info", return_value=GPUS), mock.patch.object(pool, "FIRST_WAIT_S", 10.0)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def server(self, exe: str = "strata", env: dict | None = None, args: list | None = None,
+               history: list | None = None, added: tuple = ()) -> pool.Pool:
+        """A Pool of a server whose engine ran run 2 (its history `history`, all of run 2 by default), check.json
+        holding run 2's link and both PCs' facts.  `args` are the run config's "args" (its "pool_args" are
+        ENGINE_ARGS), `added` what the server added to them at the engine's start."""
+        engine = types.SimpleNamespace(spawn=(exe, (args or ENGINE_ARGS) + list(added), None, str(self.log),
+                                              {"STRATA_REMOTE_TIMING": "1"} if env is None else env, False, None),
+                                       gen=1, log_path=str(self.log), first_log_start=0, log_start=0, stage_err=None)
+        svc = types.SimpleNamespace(engine=engine, model="m", api_key="", status_lock=threading.Lock(),
+                                    history=RUN_2["history"] if history is None else history,
+                                    stages=stages.StageMonitor())
+        results = {"v": 1, "pcs": {p: {"name": p, "at": self.now, "info": i} for p, i in RUN_2_INFO.items()},
+                   "links": [{**RUN_2_LINK, "at": self.now}]}
+        self.g = {"keys": "", "here": S1, "pcs": [(S1, "Server 1", None, True), (S2, "Server 2", {"agent": ""}, True)],
+                  "serving": {"pcs": [S1, S2], "cuts": [30], "path": "chain"},
+                  "pools": [{"name": "Pool A", "model": "m", "pcs": [S1, S2], "cuts": [30], "path": "chain"}],
+                  "standby": [], "approved": {S1, S2}, "results": results}
+        p = pool.Pool(svc, Path(self.tmp, "cluster.json"), MODEL, [30],
+                      {"args": args or ENGINE_ARGS, "pool_args": ENGINE_ARGS})
+        patcher = mock.patch.object(p, "gather", return_value=self.g)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return p
+
+    def answer(self, p: pool.Pool, planner=fake_planner) -> tuple[dict, str]:
+        """GET /pool's answer after a refresh that gathered and estimated: the answer and the server's log."""
+        with mock.patch.object(pool_estimate, "plan_split", planner) if planner else contextlib.nullcontext(), \
+                contextlib.redirect_stdout(io.StringIO()) as log:
+            p.view()
+            wait_idle(p)
+            got = p.view()
+        return got, log.getvalue()
+
+    def test_run_2_figures(self):
+        """The figures match run 2 worked out by hand: the main 7.831 ms a row, the worker 3.40 + 0.816 ms a row through
+        the samples of decode windows, the prompt fits of 19 chunk lines, the counts per kind, and what the pool itself
+        measured."""
+        p = self.server()
+        got, log = self.answer(p)
+        main = p.measured({"pcs": [S1, S2], "cuts": [30]}, int(time.time()), p.current(self.g), {})
+        figs = main["pcs"]
+        self.assertEqual(figs[S1], {"role": "main", "layers": 30, "rows_ms": [0.0, 7.8311], "rows": [2.59, 3.833],
+                                    "pf_layer_ms": 8.1725, "pf_layer_chunk_ms": 15.9105, "long_prompts": True,
+                                    "short_reads": True})
+        self.assertEqual(figs[S2], {"role": "worker", "layers": 18, "rows_ms": [3.3986, 0.8159], "rows": [1, 4],
+                                    "pf_layer_ms": 5.8526, "pf_layer_chunk_ms": 9.8623, "long_prompts": True})
+        self.assertEqual({k: [round(v, 4) for v in c.values()] for k, c in main["counts"].items()},
+                         {"prose": [2.0796, 2.8774], "code": [3.2328, 3.7866]})
+        self.assertEqual(got["pools"][0]["measured"], {"prose_tok_s": 66.72, "code_tok_s": 81.17,
+                                                       "first_token_s": 0.53, "prompt_4k_s": 3.59,
+                                                       "prompt_30k_s": 14.73})
+        est = got["pools"][0]["estimate"]
+        self.assertEqual((est["ok"], est["assumed"]), (True, []))
+        self.assertNotIn("has no measured figure", log)
+        lines = Path(self.tmp, pool.RESULTS).read_text(encoding="utf-8")
+        self.assertEqual(len(lines.splitlines()), 2)
+        for word in ("/data", "127.0.0.1", "Server 1", "Server 2", self.tmp, "story"):
+            self.assertNotIn(word, lines)
+        p.asked_at = 0.0
+        self.answer(p)
+        self.assertEqual(len(Path(self.tmp, pool.RESULTS).read_text(encoding="utf-8").splitlines()), 2)
+
+    def test_what_makes_no_figure_says_why_once(self):
+        few = [r for r in RUN_2["history"] if r["output_tokens"] < 300]
+        for history, env, args, said in (
+                ([], None, None, "as the main yet: nothing measured"),
+                (few, None, None, "as the main yet: 66 of 200 windows measured"),
+                (None, {}, None, "runs without STRATA_REMOTE_TIMING=1"),
+                (None, None, ENGINE_ARGS + ["--spec", "3"], "other --spec than"),
+                (None, None, ENGINE_ARGS + ["--kv", "q8"], "other --kv than")):
+            with self.subTest(said=said):
+                self.log.write_text("\n".join(RUN_2["log"]) + "\n" if history != [] else "", encoding="utf-8")
+                Path(self.tmp, pool.RESULTS).unlink(missing_ok=True)
+                p = self.server(env=env, args=args, history=history)
+                got, log = self.answer(p)
+                self.assertEqual(got["pools"][0]["estimate"]["why"], "needs test")
+                self.assertEqual(log.count(said), 1, log)
+
+    def test_what_the_server_adds_and_a_moved_split_do_not_block(self):
+        for args, added in ((None, ["--draft-costs", "/data/costs/m-1a2b.costs", "--vision", "/data/v.gguf"]),
+                            (ENGINE_ARGS + ["--layer-split", "24"], [])):
+            with self.subTest(args=args, added=added):
+                Path(self.tmp, pool.RESULTS).unlink(missing_ok=True)
+                got, log = self.answer(self.server(args=args, added=added))
+                self.assertEqual((got["pools"][0]["estimate"]["ok"], got["pools"][0]["estimate"]["assumed"]),
+                                 (True, []))
+                self.assertNotIn("pool_args", log)
+
+    def test_short_reads_are_summed_over_looks(self):
+        """A 60-token prompt read as a chunk, its chunk line in one look and its request in the next, reads false; a
+        50-token prompt read as windows stays true after an 80-token one that left a chunk line."""
+        long = [r for r in RUN_2["history"] if r["output_tokens"] >= 300 and not 50 <= r["prompt_read"] <= 64]
+
+        def prompt(n: int) -> dict:
+            return {"finish": "stop", "output_tokens": 10, "drafts_accepted": 0, "drafts_offered": 0,
+                    "decode_ms": 100.0, "prompt_ms": 300.0, "prompt_read": n, "prompt_total": n, "pictures": 0,
+                    "id": f"p{n}", "gen": 1}
+
+        def chunk(n: int) -> str:
+            return f"strata prefill: layers 0-29, chunk T={n} at 0: own 300 ms, waited 0 ms for the previous send\n"
+
+        for looks, want in (([[], [chunk(60)], [prompt(60)]], False), ([[prompt(50)], [prompt(80), chunk(80)]], True)):
+            with self.subTest(want=want):
+                Path(self.tmp, pool.RESULTS).unlink(missing_ok=True)
+                self.log.write_text("\n".join(RUN_2["log"]) + "\n", encoding="utf-8")
+                p = self.server(history=list(long))
+                for look in looks:
+                    p.svc.history.extend(x for x in look if isinstance(x, dict))
+                    with open(self.log, "a", encoding="utf-8") as f:
+                        f.writelines(x for x in look if isinstance(x, str))
+                    p.asked_at = 0.0
+                    self.answer(p)
+                got = p.measured({"pcs": [S1, S2], "cuts": [30]}, int(time.time()), p.current(self.g), {})
+                self.assertIs(got["pcs"][S1]["short_reads"], want)
+
+    def test_figures_that_no_longer_count(self):
+        p = self.server()
+        self.answer(p)
+        path = Path(self.tmp, pool.RESULTS)
+        lines = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
+        path.write_text("".join(json.dumps({**x, "at": x["at"] - 8 * 86400}) + "\n" for x in lines), encoding="utf-8")
+        self.log.write_text("", encoding="utf-8")
+        q = self.server(history=[])
+        got, log = self.answer(q)
+        self.assertEqual(got["pools"][0]["estimate"]["why"], "needs test")
+        self.assertIn("its figures no longer count (age)", log)
+        self.assertIsNone(got["pools"][0]["measured"])
+
+    def test_lines_it_does_not_understand_are_skipped(self):
+        p = self.server()
+        self.answer(p)
+        path = Path(self.tmp, pool.RESULTS)
+        good = path.read_text(encoding="utf-8").splitlines()
+        main = json.loads(good[0])
+        bad = ["not json", "[1]", json.dumps({**main, "v": 2}), json.dumps({**main, "layers": 0}),
+               json.dumps({**main, "sums": {**main["sums"], "windows": "many"}}),
+               json.dumps({**main, "sums": {**main["sums"], "main": 5}})]
+        path.write_text("\n".join(good + bad) + "\n", encoding="utf-8")
+        lines = pool.read_lines(path)
+        self.assertEqual(len(lines), 3)
+        line, _ = pool.gathered(lines, main["key"], int(time.time()), None)
+        self.assertEqual(line["sums"]["windows"], main["sums"]["windows"])
+
+    def test_the_trim_keeps_every_key(self):
+        """Past LINES_MAX lines a busy key keeps the lines that hold KEEP_WINDOWS, the other key keeps its own, a line
+        too old to count goes and one stamped a minute ahead stays."""
+        p = self.server()
+        self.answer(p)
+        path = Path(self.tmp, pool.RESULTS)
+        main, _ = pool.read_lines(path)
+        old = {**main, "key": {**main["key"], "engine": "0" * 12}, "at": main["at"] - 8 * 86400}
+        ahead = {**main, "key": {**main["key"], "engine": "f" * 12}, "at": main["at"] + 60}
+        pool.write_lines(path, [old, ahead] + [main] * 1000)
+        self.assertEqual([x["key"]["role"] for x in pool.read_lines(path)], ["worker", "main", "main", "main"])
+        self.assertIn(ahead, pool.read_lines(path))
+        self.assertEqual(list(Path(self.tmp).glob("*.tmp")), [])
+
+    def test_a_failing_estimate_keeps_the_others(self):
+        p = self.server()
+        self.g["pools"].append({"name": "Pool B", "model": "m", "pcs": [S2, S1], "cuts": [18], "path": "chain"})
+        real = pool_estimate.estimate
+
+        def estimate(exe, model, layout, *rest):
+            if layout["pcs"][0] == S1:
+                raise ValueError("a bad figure")
+            return real(exe, model, layout, *rest)
+        with mock.patch.object(pool_estimate, "estimate", estimate):
+            got, log = self.answer(p)
+        self.assertEqual([x["estimate"] and x["estimate"]["why"] for x in got["pools"]], [None, "needs test"])
+        self.assertIn("Pool A's estimate failed: ValueError('a bad figure')", log)
+
+    @unittest.skipUnless(os.environ.get("STRATA_PLAN_EXE"), "needs STRATA_PLAN_EXE: a strata that runs --plan-split")
+    def test_run_2_through_the_real_planner(self):
+        """The estimate of run 2's own layout from its own figures: decode within 0.1% of the measured 66.72 and 81.17
+        tok/s (circular: the main's figure comes from those requests; code reads 81.12, -0.06%), the 3,804- and
+        30,114-token prompts within 12% of the measured 3.587 and 14.733 s."""
+        got, _ = self.answer(self.server(os.environ["STRATA_PLAN_EXE"]), None)
+        est = got["pools"][0]["estimate"]
+        print(f"run 2 by the server's figures: prose {est['prose_tok_s']}, code {est['code_tok_s']}, first token "
+              f"{est['first_token_s']}, 4K {est['prompt_4k_s']}, 30K {est['prompt_30k_s']}, assumed {est['assumed']}")
+        self.assertEqual((est["ok"], est["assumed"]), (True, []))
+        self.assertLessEqual(abs(est["prose_tok_s"][0] / 66.72 - 1), 0.001)
+        self.assertEqual(est["code_tok_s"][0], 81.12)
+        self.assertLessEqual(abs(est["prompt_4k_s"][0] / 3.5874 - 1), 0.12)
+        self.assertLessEqual(abs(est["prompt_30k_s"][0] / 14.733 - 1), 0.12)
 
 
 if __name__ == "__main__":

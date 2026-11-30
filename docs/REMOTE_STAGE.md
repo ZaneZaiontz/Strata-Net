@@ -361,17 +361,19 @@ writes `pool/main.json` (the run config given with `--config`, else cluster.json
 member's worker through its agent as `apply` does, and prints the command that serves `pool/main.json`. It does not
 start the server.
 
-The main's settings that a worker must agree on go to it with each start: `--kv`, `--spec` and `--vision` from the
-run config, after the member's own `node.json` `args`, so the main's value wins; the prompt chunk and
-`--max-context` go too. `pool/main.json` also names the cluster file as `"pool"`, for the [Pools
-page](#the-pools-page-get-pool), with every cut of the chain as `"pool_cuts"` and the model's facts for its estimates
-as `"pool_facts"`. Those are read here, before the server starts, because `strata --plan-sizes` runs the engine's
-PCIe probe, which takes a CUDA context and 256 MiB of VRAM; when they cannot be read `start` says so and goes on
-without them. The member's worker runs the model its cluster.json entry names as `"model"` (a model in its
-data folder, written as a `/start` names one: the `"model"` of its `/fetch` job), else the one its `node.json`
-names (`pack`, `native`, `expert_profile`); with neither, its agent refuses and `start` stops with a line that says
-both ways. When any start is refused, the workers this run already started for other members are stopped again,
-and `start` names each one it stopped (or that still runs, when its agent did not stop it).
+The main's settings that a worker must agree on go to it with each start: `--kv`, `--spec` and `--vision` from the run
+config, after the member's own `node.json` `args`, so the main's value wins; the prompt chunk and `--max-context` go
+too. `pool/main.json` also names the cluster file as `"pool"`, for the [Pools page](#the-pools-page-get-pool), with
+every cut of the chain as `"pool_cuts"` and the model's facts for its estimates as `"pool_facts"`. Those are read here,
+before the server starts, because `strata --plan-sizes` runs the engine's PCIe probe, which takes a CUDA context and 256
+MiB of VRAM; when they cannot be read `start` says so and goes on without them. The engine args they were read with are
+saved beside them as `"pool_args"`; when the config's own `"args"` differ from them later by more than the layout flags
+(`--layer-split`, `--split-device`, `--remote-stage`), the server hands no measured figure to the estimates. The
+member's worker runs the model its cluster.json entry names as `"model"` (a model in its data folder, written as a
+`/start` names one: the `"model"` of its `/fetch` job), else the one its `node.json` names (`pack`, `native`,
+`expert_profile`); with neither, its agent refuses and `start` stops with a line that says both ways. When any start is
+refused, the workers this run already started for other members are stopped again, and `start` names each one it stopped
+(or that still runs, when its agent did not stop it).
 
 When a member's host, or the address its name resolves to, is not a loopback, private (RFC 1918) or link-local
 address, a tailnet address included, `start` writes `STRATA_REMOTE_ROWS=bf16` into `main.json`'s env and says so:
@@ -515,6 +517,11 @@ strata stage worker: windows: own layers 11.08 ms, next worker 8.59 ms each (64 
 "link and queue" of a chunk includes the time it waited behind earlier chunks (the chunks are pipelined). A worker's
 own window time splits into waiting for its GPU, the CPU expert pool and the plan, and host staging: a GPU wait far
 above another card's for the same layers points at clocks (Windows, above).
+
+`stage_tune.py start` turns these lines on in the main's run config, since the Pools page's measured figures are read
+from them (see "The Pools page"). In a run config written by hand, put `"STRATA_REMOTE_TIMING": "1"` in its `"env"`.
+At steady decode they add two lines to the main engine's log every 64 windows, about 3,600 lines (about 0.4 MB) an
+hour of answering, plus two lines per prompt chunk. Strata does not trim that log; a log rotated in place is followed.
 
 ## A PC drops in the middle of an answer
 
@@ -1093,11 +1100,52 @@ approved, and its pool's estimate then reads "cuts do not match the PCs" (with `
 them no pool has an estimate). Every PC and link says whether it needs a new test: never tested, older than 7 days, its
 hardware or release changed, or the link's kind changed (seen from here, for this PC's own links). A drive read that
 went through the file cache never shows as measured. Each pool of the serving model gets an estimate from
-`"pool_facts"`, made again only when what it rests on changes. Nothing measures each PC's GPU time per model yet, so
-every estimate reads "needs test" for now. The protection the page shows is only what this build does: TLS 1.3 with
-pinned certificates on every link, a relayed link that carries only encrypted data, and the API key when the server has
-one. The answer holds no address, URL, path or error text. A PC goes by the name the cluster file gives it, which for a
-PC that joined with `stage_join.py` is its host name until it is renamed there.
+`"pool_facts"` and from what the PCs measured while they served, made again only when what it rests on changes. The
+protection the page shows is only what this build does: TLS 1.3 with pinned certificates on every link, a relayed link
+that carries only encrypted data, and the API key when the server has one. The answer holds no address, URL, path or
+error text. A PC goes by the name the cluster file gives it, which for a PC that joined with `stage_join.py` is its host
+name until it is renamed there.
+
+While the page is open, the server gathers what a serving chain of two PCs measured: the requests it noted (it keeps the
+last 500) and the main engine's timing lines. That needs the timing lines on (`STRATA_REMOTE_TIMING=1`) and the run
+config's `"args"`, as its file holds them, to match its `"pool_args"` apart from the layout flags. Otherwise the log
+says once why, naming the flags that differ, and every estimate reads "needs test". Requests served while the page is
+closed are gathered the next time it is open, unless the engine restarted in between. When more than 1 MiB of log came
+since the last look, only its last MiB is read line by line.
+
+What it gathers goes into `results.jsonl` beside `check.json`, one line for the main and one for the worker per look. A
+line holds sums: the decode windows of the requests that count (finished, with 32 windows or more), the main's time per
+row (each request's window less the planner's network and the worker's share), the worker's per-window samples of decode
+windows (up to `--spec` rows), each PC's prompt chunks (the first after an engine start left out), the tokens and rows
+per window of prose and of code, the prompt times, and how many text prompts read 50 to 64 tokens against how many main
+chunk lines of that size there were (fewer chunk lines than prompts means the main reads such prompts as windows). No
+address, host or user name, path, PC name, prompt or answer goes into a line.
+
+A line's key is the PC, its role, the model, the size of the model's files and a short hash of the engine's settings:
+every flag with its value and every `STRATA_*` variable the run config's `"env"` sets or the server gives the engine a
+default for, with the value the engine gets, a path by its last part only. The layout flags (`--layer-split`,
+`--split-device`, `--remote-stage`), the three flags the server adds itself and `STRATA_REMOTE_TIMING` are left out. So
+a changed setting starts a new key, whose figures count again after 200 windows. A setting given only through the shell
+that starts the server is not seen, so put engine settings in the run config.
+
+A PC's figure adds the newest lines of its key until they hold 5,000 windows, and needs 200 of them. The worker also
+needs samples of two sizes, and each PC needs prompt chunks of two sizes, the larger at least twice the smaller. A line
+older than 7 days, or of a PC whose hardware or engine changed since, no longer counts. Past 1,000 lines each key keeps
+its newest lines up to 5,000 windows (at most 500 lines), so one busy model never pushes out another's, and a line the
+server does not understand is skipped. A PC without a figure is named in the log once, with the reason.
+
+An estimate's `"assumed"` lists what it rests on that was not measured for its layout: `prose counts` or `code counts`
+(the pool served fewer than 200 windows of that kind, so reference counts are used), `rows` (a kind's rows per window
+lie outside what a PC was measured over), `cut` (a PC holds another number of layers than it was measured with),
+`first token` (priced as a prompt chunk) and `long prompts` (no chunk 15,000 tokens or more into a prompt was measured;
+a 30K prompt then reads about 9% low). The first token of the 50-token reference request is priced as the windows a
+main reads a short prompt in, when it was seen doing so. That rule is checked against prompts of 44 to 56 tokens; a
+shorter prompt carries a fixed cost of about 120 ms that it does not price. Every figure is the engine's own time: a
+client sees its first token a little later.
+
+A pool's `"measured"` is what that very layout measured, each figure a number or null: `prose_tok_s` and `code_tok_s`
+pooled over its requests, `first_token_s`, `prompt_4k_s` and `prompt_30k_s` the median time to read prompts within 10%
+of 50 (without pictures), 3,804 and 30,137 tokens. It is null while the layout has no line that counts.
 
 The page's test buttons send `POST /pool/check` (JSON from the server's own page, with the API key when there is one).
 `{}` tests every pair of approved PCs whose link, or either PC's own entry, was never tested or needs a new test,

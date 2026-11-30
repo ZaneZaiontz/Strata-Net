@@ -413,9 +413,13 @@ class ImageMarkers(unittest.TestCase):
                           vision=Keyed(d))
             msgs = [{"role": "user", "content": [{"type": "image", "source": "b.png"}, {"type": "text", "text": "and"},
                                                  {"type": "image", "source": "a.png"}]}]
-            svc.prepare(msgs, None, {})
+            ids, _, _ = svc.prepare(msgs, None, {})
             self.assertEqual(svc.embeddings.keys, ["fedcba9876543210", "0123456789abcdef"])
-            svc.embeddings.path.unlink(missing_ok=True)
+            path = svc.embeddings.path
+            list(svc.run(ids, False, None, 4, {}, threading.Event()))
+            list(svc.run(tok.encode("hi"), False, None, 4, {}, threading.Event()))
+            self.assertEqual([r["pictures"] for r in svc.history], [2, 0])
+            path.unlink(missing_ok=True)
         keys = StrataEngine.sampling_keys({"strata_img_keys": ["fedcba9876543210", "0123456789abcdef"]})
         self.assertEqual(keys, " img_keys=fedcba9876543210,0123456789abcdef")
         for bad in ([], ["XYZ"], ["ab cd"], "abc", [3]):   # never sent malformed: the engine falls back to the embeddings

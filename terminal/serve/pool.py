@@ -9,14 +9,26 @@ FIRST_WAIT_S for the first answers.  The estimates (tools/pool_estimate.py) are 
 again when what they rest on changed.  Nothing in the answer names an address, a host, a path or an error's text: a
 PC is its id and its name.
 
+What the serving two-PC chain measured is gathered on that thread too: the requests the server noted and the main
+engine's timing lines (serve/stages.py, MainLog.take) are summed into two lines of RESULTS beside check.json, one per
+PC and role, and each PC's figure for the estimates is read back from those lines (Pool.collect, gathered, figure).
+A request counts with REQUEST_WINDOWS decode windows or more; a row model and a kind's counts need MODEL_WINDOWS; a
+reader adds a key's newest lines until they hold KEEP_WINDOWS.  first_token_s, prompt_4k_s and prompt_30k_s are read
+from prompts within NEAR of their size (first_token_s without pictures), and a chunk at DEEP or later sets
+"long_prompts".
+
 POST /pool/check runs tools/pool_check.py's check of the pairs it asks for on a thread of its own, one check at a time,
 and GET /pool's "check" shows its rounds.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import os
+import re
 import ssl
+import statistics
 import threading
 import time
 import types
@@ -26,6 +38,7 @@ import pool_check
 import pool_estimate
 import stage_node
 from serve import oomd_pacer, stages
+from strata_control import speed_switches
 
 FIRST_WAIT_S = 2.0
 PROTECTION = ["tls", "relay"]
@@ -35,12 +48,216 @@ RUNNING = "A check is already running."
 SERVING = "A request is being served. Try again in a moment."
 NO_KEYS = "this PC's key folder cannot be read"
 STOPPED = "the check stopped"
+RESULTS = "results.jsonl"
+REQUEST_WINDOWS = 32
+MODEL_WINDOWS = 200
+KEEP_WINDOWS = 5000
+LINES_MAX, LINES_KEPT = 1000, 500
+CODE = sum(c["window_tokens"] for c in pool_estimate.REFERENCE_COUNTS.values()) / 2
+NEAR = 0.10
+DEEP = 15000
+SERVER_ADDED = ("--draft-costs", "--draft-costs-key", "--conversation-cache-min-tokens")
+LAYOUT = ("--layer-split", "--split-device", "--remote-stage")
 
 
-def measured(svc) -> dict:
-    """The GPU times and counts this server's own requests measured, as pool_estimate.estimate takes them.  Nothing
-    is kept per PC and model yet, so every estimate rests on a test still to run."""
-    return {}
+def flags(args) -> dict:
+    """The engine's flags as {flag: value}, True for one without a value; a flag given twice keeps its last value, as
+    the engine does."""
+    args = [str(a) for a in args or []]
+    return {a: args[i + 1] if i + 1 < len(args) and not args[i + 1].startswith("--") else True
+            for i, a in enumerate(args) if a.startswith("--")}
+
+
+def settings(args, env: dict) -> str:
+    """The engine settings a measured figure holds for, part of its key: a short hash over every engine flag with its
+    value and every STRATA_* variable of `env` (Pool.key says which), a path by its last part, so any setting that may
+    change the counts or the GPU time a row starts a new key.  Left out: the layout flags (LAYOUT: the cut and the
+    worker's address are the layout's, which a line keeps apart), the flags the server adds that change no size
+    (SERVER_ADDED) and STRATA_REMOTE_TIMING (it only prints the timing lines)."""
+    keep = {f: v for f, v in flags(args).items() if f not in LAYOUT + SERVER_ADDED}
+    keep.update((k, v) for k, v in env.items() if k.startswith("STRATA_") and k != "STRATA_REMOTE_TIMING")
+    text = json.dumps({k: re.split(r"[\\/]", v)[-1] if isinstance(v, str) else v for k, v in keep.items()},
+                      sort_keys=True)
+    return hashlib.sha256(text.encode()).hexdigest()[:12]
+
+
+def windows(r: dict) -> int:
+    """A request's decode windows, 0 when it does not count: unfinished, draft counters unknown, or fewer than
+    REQUEST_WINDOWS."""
+    n, kept, offered = r.get("output_tokens"), r.get("drafts_accepted"), r.get("drafts_offered")
+    if r.get("finish") not in ("stop", "length") or not all(type(x) is int for x in (n, kept, offered)) \
+            or type(r.get("decode_ms")) not in (int, float):
+        return 0
+    return n - kept if n - kept >= REQUEST_WINDOWS else 0
+
+
+def prompt_kind(r: dict) -> str | None:
+    """Which of pools[].measured's prompt figures a finished request's prompt time counts in, if any: a prompt that
+    read within NEAR of a reference request's tokens, the 50-token one without pictures only."""
+    read = r.get("prompt_read")
+    if r.get("finish") not in ("stop", "length") or type(read) is not int \
+            or type(r.get("prompt_ms")) not in (int, float):
+        return None
+    if abs(read - pool_estimate.REQUESTS["chat"]) <= NEAR * pool_estimate.REQUESTS["chat"] and r.get("pictures") == 0:
+        return "first_token_s"
+    return next((f for f, size in (("prompt_4k_s", pool_estimate.REQUESTS["4k"]),
+                                   ("prompt_30k_s", pool_estimate.REQUESTS["30k"]))
+                 if abs(read - size) <= NEAR * size), None)
+
+
+def merged(a, b, key: str = ""):
+    """Two lines' sums as one, `a` the newer: numbers added, "lo" the lower, "hi" and "deepest" the higher, lists
+    joined.  TypeError for sums of two shapes."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return {k: merged(a[k], b[k], k) if k in a and k in b else a.get(k, b.get(k)) for k in {**b, **a}}
+    if key == "lo":
+        return min(a, b)
+    return max(a, b) if key in ("hi", "deepest") else a + b
+
+
+def numbers(x) -> bool:
+    """Whether every value of a line's sums is a finite number or a list of them."""
+    if isinstance(x, dict):
+        return all(numbers(v) for v in x.values())
+    if isinstance(x, list):
+        return all(type(v) in (int, float) and math.isfinite(v) for v in x)
+    return type(x) in (int, float) and math.isfinite(x)
+
+
+def understood(raw: str) -> dict | None:
+    """One line of RESULTS when it is understood: version 1, a whole-number "at", a "key", a whole number of "layers"
+    above 0, "info" an object when there, and "sums" of numbers only.  None for any other line."""
+    try:
+        line = json.loads(raw)
+    except ValueError:
+        return None
+    if isinstance(line, dict) and line.get("v") == 1 and type(line.get("at")) is int \
+            and isinstance(line.get("key"), dict) and type(line.get("layers")) is int and line["layers"] > 0 \
+            and isinstance(line.get("info", {}), dict) and isinstance(line.get("sums"), dict) \
+            and numbers(line["sums"]):
+        return line
+    return None
+
+
+def read_lines(path: Path) -> list[dict]:
+    """RESULTS's lines that are understood (see understood), oldest first; any other line is skipped."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    return [x for x in map(understood, text.splitlines()) if x]
+
+
+def trimmed(lines: list[str], now: int) -> list[str]:
+    """RESULTS's lines cut per key: each key keeps its newest lines until they hold KEEP_WINDOWS windows, as a reader
+    adds them, and at most LINES_KEPT of them, so one busy key never pushes another key's lines out.  A line that is
+    not understood, or older than pool_check.MAX_AGE_S (so a key no setting has any more goes too), is dropped; one
+    stamped in the future stays, as the reader uses it again once the clock catches up."""
+    held, out = {}, []
+    for raw in reversed(lines):
+        line = understood(raw)
+        if line is None or now - line["at"] > pool_check.MAX_AGE_S:
+            continue
+        key = json.dumps(line["key"], sort_keys=True)
+        w, n = held.get(key, (0, 0))
+        if w < KEEP_WINDOWS and n < LINES_KEPT:
+            out.append(raw)
+        held[key] = w + line["sums"].get("windows", 0), n + 1
+    return out[::-1]
+
+
+def write_lines(path: Path, new: list[dict]) -> None:
+    """`new` added to RESULTS, the file written whole through a temporary file beside it, so it is never left half
+    written; past LINES_MAX lines it is trimmed (see trimmed)."""
+    try:
+        old = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        old = []
+    lines = old + [json.dumps(x, sort_keys=True) for x in new]
+    lines = trimmed(lines, int(time.time())) if len(lines) > LINES_MAX else lines
+    tmp = path.with_name(f"{path.name}.{os.urandom(4).hex()}.tmp")
+    try:
+        tmp.write_text("".join(x + "\n" for x in lines), encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def gathered(lines: list[dict], key: dict, now: int, current: dict | None,
+             layout: dict | None = None) -> tuple[dict | None, str]:
+    """The newest of `lines` with `key` (and `layout` when given) that still count (pool_check.stale on the facts the
+    PC had then: older than 7 days, or its hardware or engine changed), their sums added newest first until they hold
+    KEEP_WINDOWS windows, all of the newest one's layers: (that line with the sums, "") or (None, why there is none)."""
+    got, why = None, "nothing measured with this model and these engine settings"
+    for line in reversed(lines):
+        if line["key"] != key or (layout is not None and line.get("layout") != layout):
+            continue
+        old = pool_check.stale(line, now, current)
+        if old or (got is not None and line["layers"] != got["layers"]):
+            why = f"its figures no longer count ({old})" if old and got is None else why
+            continue
+        try:
+            got = line if got is None else {**got, "sums": merged(got["sums"], line["sums"])}
+        except TypeError:
+            continue
+        if got["sums"].get("windows", 0) >= KEEP_WINDOWS:
+            break
+    return got, "" if got else why
+
+
+def figure(line: dict, role: str) -> tuple[dict | None, str]:
+    """A PC's figure for pool_estimate.estimate from its gathered line in `role`, or (None, why): the main's c ms a
+    row from its requests (Pool.collect), the worker's a + b ms a row through its per-window samples (two sizes at
+    least), each from MODEL_WINDOWS windows or more, and the prompt chunk fit (two chunk sizes, the larger at least
+    twice the smaller, B > 0 and A >= 0)."""
+    s, layers = line["sums"], line["layers"]
+    try:
+        fig = {"role": role, "layers": layers}
+        if role == "main":
+            m = s.get("main") or {"w": 0}
+            if m["w"] < MODEL_WINDOWS:
+                return None, f"{m['w']} of {MODEL_WINDOWS} windows measured"
+            fig.update(rows_ms=[0.0, round(m["ms"] / m["rows"], 4)], rows=[round(m["lo"], 3), round(m["hi"], 3)])
+        else:
+            w = s.get("samples")
+            if s.get("windows", 0) < MODEL_WINDOWS or not w or w["lo"] == w["hi"]:
+                return None, f"{s.get('windows', 0)} of {MODEL_WINDOWS} windows measured, or samples of one size"
+            fig.update(rows_ms=[round(v, 4) for v in stages.MainLog.fit(w)], rows=[w["lo"], w["hi"]])
+        c = s.get("chunks")
+        a, b = stages.MainLog.fit(c) if c and 0 < 2 * c["lo"] <= c["hi"] else (-1, 0)
+        if b <= 0 or a < 0:
+            return None, "no prompt chunks of two sizes that fit a line"
+        fig.update(pf_layer_ms=round(1000 * b / layers, 4), pf_layer_chunk_ms=round(a / layers, 4),
+                   long_prompts=s.get("deepest", 0) >= DEEP)
+        if role == "main" and s.get("short_prompts"):
+            fig["short_reads"] = s.get("short_chunks", 0) < s["short_prompts"]
+        return fig, ""
+    except (KeyError, TypeError, ArithmeticError):
+        return None, "its saved figures cannot be read"
+
+
+def counts(s: dict) -> dict:
+    """The pool's own tokens and rows per window of each kind with MODEL_WINDOWS windows or more."""
+    try:
+        return {k: {"window_tokens": v["n"] / v["w"], "window_rows": 1 + v["o"] / v["w"]}
+                for k, v in (s.get("counts") or {}).items()
+                if k in pool_estimate.REFERENCE_COUNTS and v["w"] >= MODEL_WINDOWS}
+    except (KeyError, TypeError, ArithmeticError):
+        return {}
+
+
+def seen(s: dict) -> dict:
+    """pools[].measured from a main's gathered sums, each figure a number or None: decode tok/s per kind pooled over
+    its requests, and the median prompt time of each prompt figure, all in the engine's time."""
+    k, p = s.get("counts") or {}, s.get("prompts") or {}
+
+    def tok(kind: str) -> float | None:
+        v = k.get(kind)
+        return round(v["n"] * 1000 / v["ms"], 2) if isinstance(v, dict) and v.get("ms") and "n" in v else None
+
+    return {"prose_tok_s": tok("prose"), "code_tok_s": tok("code"),
+            **{f: round(statistics.median(p[f]) / 1000, 2) if p.get(f) else None
+               for f in ("first_token_s", "prompt_4k_s", "prompt_30k_s")}}
 
 
 def size(path: Path) -> int:
@@ -124,10 +341,20 @@ def layout_of(pool: dict, approved: set[str]) -> dict:
 class Pool:
     """GET /pool for the server `svc`, whose run config names `cluster_file`.  `facts` are the model's planner facts
     that stage_tune.py start saved in the run config ("pool_facts"); without them no pool gets an estimate.  `cuts`
-    are the cuts of the chain that serves ("pool_cuts"), see serving_layout."""
+    are the cuts of the chain that serves ("pool_cuts"), see serving_layout.  `config` is the run config as the server
+    starts the engine with it, `written` as its file holds it (`config` when not given): when the file's "args" differ
+    from its "pool_args" (the engine arguments the facts were read with) by more than the layout flags (LAYOUT), no
+    measured figure is handed over."""
 
-    def __init__(self, svc, cluster_file, facts: dict | None = None, cuts: list | None = None):
+    def __init__(self, svc, cluster_file, facts: dict | None = None, cuts: list | None = None,
+                 config: dict | None = None, written: dict | None = None):
         self.svc, self.file, self.facts, self.cuts = svc, Path(cluster_file), dict(facts or {}), cuts
+        self.config = config or {}
+        self.written = self.config if written is None else written
+        self.lines: list[dict] = []
+        self.counted: set = set()
+        self.blocked: str | None = None
+        self.seen: dict[str, dict | None] = {}
         self.lock = threading.Lock()
         self.live: dict[str, dict | None] = {}
         self.kinds: dict[str, dict | None] = {}
@@ -225,8 +452,8 @@ class Pool:
                 "models": [{"name": self.svc.model, "layers": self.facts.get("layers"),
                             "bytes": self.bytes or None}],
                 "pools": [{**p, "applied": self.applied(p, g),
-                           "estimate": self.estimates.get(json.dumps(p), (None, None))[1], "measured": None}
-                          for p in g["pools"]],
+                           "estimate": self.estimates.get(json.dumps(p), (None, None))[1],
+                           "measured": self.seen.get(json.dumps(p))} for p in g["pools"]],
                 "standby": g["standby"],
                 "protection": PROTECTION + (["api_key"] if self.svc.api_key else [])}
 
@@ -241,8 +468,8 @@ class Pool:
         threading.Thread(target=self.refresh, args=(g,), daemon=True, name="pool-agents").start()
 
     def refresh(self, g: dict) -> None:
-        """Sums the model's files (the --native file and the other parts of its split), asks every PC at once, then
-        makes the estimates."""
+        """Sums the model's files (the --native file and the other parts of its split), asks every PC at once, gathers
+        what the serving chain measured, then makes the estimates."""
         try:
             model = self.model_file()
             self.bytes = sum(size(p) for p in oomd_pacer._gguf_split_siblings(model)) if model else 0
@@ -252,6 +479,10 @@ class Pool:
                 t.start()
             for t in threads:
                 t.join()
+            try:
+                self.collect(g)
+            except Exception as e:
+                self.say(f"what the pool measured could not be gathered: {e!r}")
             self.make_estimates(g)
         finally:
             with self.lock:
@@ -273,28 +504,196 @@ class Pool:
         except Exception:
             self.live[pid] = None
 
-    def make_estimates(self, g: dict) -> None:
-        """The estimate of every pool of the serving model whose inputs changed.  For the pool that serves, the
-        planner's reason why it does not fit is logged here and reads "needs test" on the page, since it does run."""
-        if not self.facts:
-            return
-        exe, _, _, _ = self.spawn()
-        now = int(time.time())
+    def current(self, g: dict) -> dict:
+        """What pool_check.stale compares with now: each PC's facts read now, and the kind of this PC's links."""
         current = {pid: {k: info.get(k) for k in pool_check.HARDWARE} for pid, info in self.live.items() if info}
         for e in self.links(g):
             kind = self.kind_now(e, g["here"])
             if kind:
                 current[f"{e['a']}-{e['b']}"] = {"kind": kind}
-        got = measured(self.svc)
+        return current
+
+    def key(self, pc: str, role: str) -> dict:
+        """The key of a PC's lines in RESULTS: the PC, its role, the model, the size of its files and the engine's
+        settings (see settings).  Of the engine's environment only the variables the run config's "env" sets (a saved
+        tuning's included) or the server gives a default for (speed_switches.ENGINE_START_DEFAULTS) go in, with the
+        values the engine got: what it only inherits from the server's own environment (a launcher's tokens and ports)
+        would change the key at every launch."""
+        _, args, env, _ = self.spawn()
+        given = self.config.get("env") if isinstance(self.config.get("env"), dict) else {}
+        names = {*given, *speed_switches.ENGINE_START_DEFAULTS}
+        return {"pc": pc, "role": role, "model": self.svc.model, "model_bytes": self.bytes,
+                "engine": settings(args, {k: env[k] for k in names if k in env})}
+
+    def network(self, exe: str, main: str, worker: str, cut: int, results: dict) -> tuple[float, float] | None:
+        """The planner's network time of a decode window from `main` to `worker` and back, alpha + beta ms a row, on
+        their latest measured link with no fixed cost per crossing, as estimate() prices it (two calls: one row and
+        two); None without a measured link or an answer."""
+        entry = next((e for e in reversed(results["links"]) if {e["a"], e["b"]} == {main, worker} and "error" not in e),
+                     None)
+        hop = pool_estimate.link_hop(entry, main, worker)[0] if entry else None
+        if hop is None:
+            return None
+        model = {**{k: v for k, v in self.facts.items() if k not in ("profile", "calib")}, "miss_ms": 0,
+                 "hop_overhead_ms": 0, "at": cut, "prompt_tokens": pool_estimate.REQUESTS["chat"],
+                 "answer_tokens": pool_estimate.ANSWER_TOKENS}
+        nodes = [{"name": p, "vram_room": 0, "ram_room": 0, "layer_ms": 1} for p in (main, worker)]
+        net = []
+        for rows in (1, 2):
+            text = pool_estimate.facts_text(model, nodes, pool_estimate.link_facts([hop]),
+                                            {"window_tokens": 1, "window_rows": rows})
+            try:
+                a = pool_estimate.run_planner(exe, text)
+            except ValueError:
+                return None
+            if not a.get("ok"):
+                return None
+            net.append(a["window_ms"] - sum(x["ms"] for x in a["nodes"]))
+        return 2 * net[0] - net[1], net[1] - net[0]
+
+    def collect(self, g: dict) -> None:
+        """What the serving chain measured since the last look, added to RESULTS as one line for the main and one for
+        its worker, and RESULTS read again (self.lines).  Only a chain of two PCs is gathered, and only with the
+        engine's timing lines on (STRATA_REMOTE_TIMING=1: said once per engine run when off) and the arguments the
+        model's facts were read with (said once, with the flags that differ, when not): otherwise self.blocked says
+        why and no figure is handed over.  The requests are the server's history of this engine run not counted yet,
+        the lines MainLog.take's.
+
+        A line's sums: "windows", the decode windows of the requests that count (see windows); for the main "main"
+        (ms: the sum over those requests of their window time less the planner's network and the worker's line at
+        their rows, times their windows; rows: the sum of rows times windows; w; the lowest and highest rows),
+        "counts" per kind (a request is "code" at CODE tokens a window or more: n, w, o the drafts offered, ms),
+        "prompts" (each prompt figure's times in ms, see prompt_kind), "short_prompts" (the prompts without pictures
+        that read MainLog.SHORT_CHUNK tokens) and "short_chunks" (the main's chunk lines of that size: figure says
+        such prompts were read as windows when there were fewer of them than prompts; neither is counted from a look
+        that scanned lines past); for the worker "samples"; for both "chunks" and "deepest".  The main's part needs
+        the worker's line (its newest lines of the layers it holds now, and these samples) and the planner's network:
+        without them the requests count for everything else.  No address, path, name, prompt or answer goes into a
+        line."""
+        exe, _, env, _ = self.spawn()
+        engine = self.svc.engine
+        path, now = self.file.parent / RESULTS, int(time.time())
+        self.lines = read_lines(path)
+        mine, saved = flags(self.written.get("args")), flags(self.written.get("pool_args"))
+        differ = sorted(f for f in mine.keys() | saved.keys()
+                        if f not in LAYOUT and mine.get(f) != saved.get(f)) if "pool_args" in self.written else []
+        self.blocked = None
+        if not str(env.get("STRATA_REMOTE_TIMING", "")).startswith("1"):
+            self.blocked = (f"the engine (start {getattr(engine, 'gen', None)}) runs without STRATA_REMOTE_TIMING=1, so "
+                            "nothing it serves is measured for the estimates: stage_tune.py start sets it; in a run "
+                            "config written by hand put it in \"env\"")
+        elif differ:
+            self.blocked = (f"the run config's \"args\" give other {', '.join(differ)} than its \"pool_args\", the "
+                            "ones the model's facts were read with, so no measured figure is handed to the estimates")
+        if self.blocked:
+            self.say(self.blocked)
+            return
+        serving = g["serving"]
+        if len(serving["pcs"]) != 2 or len(serving["cuts"]) != 1 or not self.facts.get("layers"):
+            return
+        with self.svc.status_lock:
+            history = [r for r in self.svc.history if isinstance(r, dict)]
+        self.svc.stages.poll(engine)
+        t = self.svc.stages.main_log.take()
+        new = [r for r in history if r.get("gen") == getattr(engine, "gen", None) and r.get("id") not in self.counted]
+        self.counted = {r.get("id") for r in history if r.get("id") in self.counted} | {r.get("id") for r in new}
+        if not new and not any(t[k] for k in ("samples", "main_chunks", "worker_chunks", "short_chunks")):
+            return
+        (main, worker), cut, current = serving["pcs"], serving["cuts"][0], self.current(g)
+        use = [(r, windows(r)) for r in new if windows(r)]
+        part = {"windows": sum(w for _, w in use)}
+        own: dict = {"counts": {}, "prompts": {}}
+        for r, w in use:
+            c = own["counts"].setdefault("code" if r["output_tokens"] / w >= CODE else "prose",
+                                         {"n": 0, "w": 0, "o": 0, "ms": 0.0})
+            c.update(n=c["n"] + r["output_tokens"], w=c["w"] + w, o=c["o"] + r["drafts_offered"],
+                     ms=c["ms"] + r["decode_ms"])
+        for r in new:
+            if prompt_kind(r):
+                own["prompts"].setdefault(prompt_kind(r), []).append(r["prompt_ms"])
+        lo, hi = stages.MainLog.SHORT_CHUNK
+        if not t["skipped"]:
+            own["short_prompts"] = sum(r.get("pictures") == 0 and type(r.get("prompt_read")) is int
+                                       and lo <= r["prompt_read"] <= hi for r in new)
+            own["short_chunks"] = t["short_chunks"]
+        held = self.facts["layers"] - cut
+        line, _ = gathered([x for x in self.lines if x["layers"] == held], self.key(worker, "worker"), now,
+                           current.get(worker))
+        older = (line or {"sums": {}})["sums"].get("samples")
+        samples = merged(t["samples"], older) if t["samples"] and older else t["samples"] or older
+        net = self.network(exe, main, worker, cut, g["results"]) if use and samples and samples["lo"] < samples["hi"] \
+            else None
+        if net:
+            (alpha, beta), (a, b) = net, stages.MainLog.fit(samples)
+            rows = [(w + r["drafts_offered"]) / w for r, w in use]
+            own["main"] = {"ms": sum(r["decode_ms"] - (alpha + a) * w - (beta + b) * (w + r["drafts_offered"])
+                                     for r, w in use),
+                           "rows": sum(w + r["drafts_offered"] for r, w in use), "w": part["windows"],
+                           "lo": min(rows), "hi": max(rows)}
+        elif use:
+            self.say("the main's time a row cannot be worked out yet: it needs the worker's per-window samples at two "
+                     "sizes and a measured link between the two PCs")
+        layout = {"pcs": [main, worker], "cuts": [cut]}
+
+        def entry(pc: str, role: str, layers: int, sums: dict) -> dict:
+            info = self.live.get(pc) or (g["results"]["pcs"].get(pc) or {}).get("info")
+            facts = {"info": {k: info.get(k) for k in pool_check.HARDWARE}} if info else {}
+            sums = {k: v for k, v in {**part, **sums}.items() if v not in (None, {}, [])}
+            return {"v": 1, "at": now, "key": self.key(pc, role), "layers": layers, "layout": layout, **facts,
+                    "sums": sums}
+
+        write_lines(path, [entry(main, "main", cut, {**own, "chunks": t["main_chunks"], "deepest": t["deepest"]}),
+                           entry(worker, "worker", held,
+                                 {"samples": t["samples"], "chunks": t["worker_chunks"], "deepest": t["deepest"]})])
+        self.lines = read_lines(path)
+
+    def measured(self, layout: dict, now: int, current: dict, names: dict) -> dict:
+        """What pool_estimate.estimate takes for `layout`: each PC's figure in the role it holds there (the first is
+        the main) from the lines of RESULTS that still count, and the main's counts of each kind with MODEL_WINDOWS
+        windows or more.  Nothing while self.blocked says why.  A PC without a figure is said once, with why."""
+        if self.blocked:
+            return {}
+        out: dict = {"pcs": {}}
+        for i, pc in enumerate(layout["pcs"]):
+            role = "worker" if i else "main"
+            line, why = gathered(self.lines, self.key(pc, role), now, current.get(pc))
+            fig, why = figure(line, role) if line else (None, why)
+            if fig:
+                out["pcs"][pc] = fig
+            else:
+                self.say(f"{names.get(pc, pc)} has no measured figure as the {role} yet: {why}")
+            if line and not i and counts(line["sums"]):
+                out["counts"] = counts(line["sums"])
+        return out
+
+    def make_estimates(self, g: dict) -> None:
+        """The estimate of every pool of the serving model whose inputs changed, and what the pool itself measured
+        (pools[].measured: the main's lines of that very layout, see seen).  For the pool that serves, the planner's
+        reason why it does not fit is logged here and reads "needs test" on the page, since it does run.  An estimate
+        that fails is logged and left out, and the other pools still get theirs."""
+        if not self.facts:
+            return
+        exe, _, _, _ = self.spawn()
+        now, current, names = int(time.time()), self.current(g), {p[0]: p[1] for p in g["pcs"]}
         for pool in g["pools"]:
             if pool["model"] != self.svc.model:
                 continue
             layout = layout_of(pool, g["approved"])
-            inputs = json.dumps([layout, self.facts, g["results"], got, current, now // 3600], sort_keys=True)
+            got = self.measured(layout, now, current, names)
             key = json.dumps(pool)
+            main = layout["pcs"][0] if layout["pcs"] else ""
+            line, _ = gathered(self.lines, self.key(main, "main"), now, current.get(main),
+                               {"pcs": layout["pcs"], "cuts": layout["cuts"]})
+            self.seen[key] = seen(line["sums"]) if line else None
+            inputs = json.dumps([layout, self.facts, g["results"], got, current, now // 3600], sort_keys=True)
             if self.estimates.get(key, (None,))[0] == inputs:
                 continue
-            est = pool_estimate.estimate(exe, self.facts, layout, g["results"], got, now, current)
+            try:
+                est = pool_estimate.estimate(exe, self.facts, layout, g["results"], got, now, current)
+            except Exception as e:
+                self.say(f"{pool['name']}'s estimate failed: {e!r}")
+                self.estimates[key] = (inputs, None)
+                continue
             if self.applied(pool, g) and pool_estimate.unfit({"estimate": est}):
                 print(f"[strata] pool: {pool['name']} serves, yet the planner says it does not fit: {est['why']}",
                       flush=True)

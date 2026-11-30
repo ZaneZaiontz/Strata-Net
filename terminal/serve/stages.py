@@ -79,7 +79,8 @@ class MainLog:
     to scan (the counts are provisional until then).  The current run's first lines are read whole (its link), from
     where it began even when the line before never ended (an engine that died mid-line).  A log found shorter than
     what was read, or with other first bytes (rotated in place, then grown past it before a look), was rotated: the
-    current run began in the old log, unless its start line is at its place in the new one (started after it)."""
+    current run began in the old log, unless its start line is at its place in the new one (started after it).  The
+    timing lines (STRATA_REMOTE_TIMING=1) are also summed for the Pools page's measured figures: see take."""
     STARTED = " engine started: "
     # (", rows FMT" since the row formats; "; " and the worker's certificate and TLS version after it since TLS)
     CONNECT = re.compile(r"strata serve: remote stage (\S+): layers (\d+)-(\d+) there \(prompt chunk (\d+), "
@@ -89,6 +90,10 @@ class MainLog:
     WINDOWS = re.compile(r"strata remote: (\d+) windows: mean ([\d.]+) ms a round trip = worker ([\d.]+) \+ "
                          r"link ([\d.]+)")
     GAP = re.compile(r"strata remote: main process between windows ([\d.]+) ms each")
+    LAST = re.compile(r"\(last: T=(\d+) at \d+, [\d.]+ = ([\d.]+) \+ [\d.]+\)")
+    PROMPT_CHUNK = re.compile(r"strata prefill: layers \d+-\d+, chunk T=(\d+) at (\d+): own ([\d.]+) ms")
+    WORKER_CHUNK = re.compile(r"strata remote: chunk T=(\d+): [\d.]+ ms from its send to its rows = worker ([\d.]+)")
+    SHORT_CHUNK = (50, 64)
     # A failed link as the start prints it: "strata serve: " + the link's error.  Each of engine/src/net/stage_link.cpp's
     # errors by its start, and the worker's own ("remote stage (worker): ..."); every other "strata serve: remote
     # stage: ..." line says how it goes (a checkpoint saved or restored, a session continued or dropped after
@@ -132,6 +137,40 @@ class MainLog:
         self.state = {"connect": None, "connects": 0, "relinks": 0, "waiting": None, "error": None, "link": None,
                       "windows": None, "gap_ms": None, "runs": 0, "run_pos": None, "run_connected": False,
                       "stage_err": None, "behind": 0, "size": 0, "rotated": None}
+        self.timing = self.no_timing()
+        self.cold = {"main": True, "worker": True}
+        self.max_t: int | None = None
+
+    @staticmethod
+    def no_timing() -> dict:
+        """The timing lines' sums before any line (see take)."""
+        return {"samples": None, "main_chunks": None, "worker_chunks": None, "deepest": None, "short_chunks": 0,
+                "skipped": False}
+
+    def take(self) -> dict:
+        """The sums of the timing lines read since the last take, cleared: "samples" the worker's ms against T of the
+        per-window samples (of T up to max_t when it is set), "main_chunks" and "worker_chunks" each PC's ms against
+        T of the prompt chunks (the first of each after an engine start left out: it is cold), each as add_point keeps
+        them; "deepest" the furthest position of a main chunk kept, "short_chunks" the main chunks of SHORT_CHUNK
+        tokens (from the estimate's 50-token prompt to the engine's default --short-read of 64; cold ones too), and
+        "skipped" whether lines were scanned past (more than READ_MAX at once), so the counts may be short.  An engine
+        start clears them: they are of one engine run."""
+        with self.lock:
+            out, self.timing = self.timing, self.no_timing()
+            return out
+
+    @staticmethod
+    def add_point(sums: dict | None, x: float, y: float) -> dict:
+        """`sums` with the point (x, y) added: n, the sums of x, x², y and x·y, and the lowest and highest x."""
+        s = sums or {"n": 0, "x": 0.0, "xx": 0.0, "y": 0.0, "xy": 0.0, "lo": x, "hi": x}
+        return {"n": s["n"] + 1, "x": s["x"] + x, "xx": s["xx"] + x * x, "y": s["y"] + y, "xy": s["xy"] + x * y,
+                "lo": min(s["lo"], x), "hi": max(s["hi"], x)}
+
+    @staticmethod
+    def fit(s: dict) -> tuple[float, float]:
+        """The least-squares line y = a + b·x through the points add_point summed (two different x at least)."""
+        b = (s["n"] * s["xy"] - s["x"] * s["y"]) / (s["n"] * s["xx"] - s["x"] ** 2)
+        return (s["y"] - b * s["x"]) / s["n"], b
 
     def poll(self, path, first, start, err=None) -> dict:
         """The state after the log's new lines.  `first`: where the engine's first run in this server began (read
@@ -267,6 +306,7 @@ class MainLog:
         now = time.time()
         for at, line in sorted(last.values()):         # in the log's order
             self.event(line, at, now, count=False)
+        self.timing["skipped"] = True
         return pos - a
 
     def feed(self, data: bytes, base: int) -> None:
@@ -277,6 +317,18 @@ class MainLog:
             at, pos = pos, pos + len(raw) + 1
             self.event(raw.decode("utf-8", "replace").rstrip("\r"), at, now)
 
+    def chunk(self, pc: str, tokens: int, ms: float, pos: int | None = None) -> None:
+        """A prompt chunk's line of the main (`pc` "main", at position `pos`) or of its worker, added to take's sums."""
+        t = self.timing
+        if pc == "main" and self.SHORT_CHUNK[0] <= tokens <= self.SHORT_CHUNK[1]:
+            t["short_chunks"] += 1
+        if self.cold[pc]:
+            self.cold[pc] = False
+            return
+        t[pc + "_chunks"] = self.add_point(t[pc + "_chunks"], tokens, ms)
+        if pos is not None:
+            t["deepest"] = max(t["deepest"] or 0, pos)
+
     def event(self, line: str, at: int, now: float, count: bool = True) -> None:
         """One line at byte `at` (`count`: a start, connect or relink is counted here, not by a scan)."""
         st = self.state
@@ -284,8 +336,17 @@ class MainLog:
             st["runs"] += count
             st.update(run_pos=at, run_connected=False, waiting=None, link=None)
             st["windows"] = st["gap_ms"] = None             # the timing of this run's link only
+            self.timing, self.cold = self.no_timing(), {"main": True, "worker": True}
+            return
+        m = self.PROMPT_CHUNK.match(line)
+        if m:
+            self.chunk("main", int(m[1]), float(m[3]), int(m[2]))
             return
         if "remote" not in line:
+            return
+        m = self.WORKER_CHUNK.search(line)
+        if m:
+            self.chunk("worker", int(m[1]), float(m[2]))
             return
         m = self.CONNECT.search(line)
         if m:
@@ -312,6 +373,9 @@ class MainLog:
         if m:
             st["windows"] = {"n": int(m[1]), "round_trip_ms": float(m[2]), "worker_ms": float(m[3]),
                              "link_ms": float(m[4]), "at": now}
+            last = self.LAST.search(line)
+            if last and (self.max_t is None or int(last[1]) <= self.max_t):
+                self.timing["samples"] = self.add_point(self.timing["samples"], int(last[1]), float(last[2]))
             return
         m = self.GAP.search(line)
         if m:
@@ -580,6 +644,17 @@ class StageMonitor:
                     self.busy = False
         threading.Thread(target=run, daemon=True, name="stage-agents").start()
 
+    def poll(self, engine) -> dict:
+        """The main log's state after its new lines, read from the engine's log as its starts place them.  Only the
+        per-window samples of decode windows are summed: T up to the engine's --spec, its window in rows (1 without
+        it or below 1), so a short prompt's 6-row windows stay out of the worker's line."""
+        spawn = getattr(engine, "spawn", None)
+        args = [str(a) for a in (spawn[1] if isinstance(spawn, tuple) and len(spawn) > 1 else None) or []]
+        spec = [v for f, v in zip(args, args[1:]) if f == "--spec"]
+        self.main_log.max_t = max(1, int(spec[-1])) if spec and spec[-1].isdigit() else 1
+        return self.main_log.poll(getattr(engine, "log_path", None), getattr(engine, "first_log_start", None),
+                                  getattr(engine, "log_start", None), getattr(engine, "stage_err", None))
+
     def view(self, engine, ask: bool = False) -> dict | None:
         spawn = getattr(engine, "spawn", None)
         args = spawn[1] if isinstance(spawn, tuple) and len(spawn) > 1 else []
@@ -588,8 +663,7 @@ class StageMonitor:
             return None
         env = spawn[4] if len(spawn) > 4 and isinstance(spawn[4], dict) else None
         keys = (env or os.environ).get("STRATA_STAGE_TLS", "")   # the engine's key folder: this PC's
-        log = self.main_log.poll(getattr(engine, "log_path", None), getattr(engine, "first_log_start", None),
-                                 getattr(engine, "log_start", None), getattr(engine, "stage_err", None))
+        log = self.poll(engine)
         # the chain: the main process's worker, then each relay's next worker as its log names it
         chain = [first]
         while len(chain) < CHAIN_MAX:
