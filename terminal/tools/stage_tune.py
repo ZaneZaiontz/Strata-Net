@@ -5,6 +5,13 @@ prompt chunk, and writes the configs that run them.
     python3 tools/stage_tune.py tune  cluster.json OUTDIR     measure, search, write OUTDIR/{main.json,nodes.json,report.md}
     python3 tools/stage_tune.py apply cluster.json OUTDIR     start the nodes' workers as OUTDIR/nodes.json says
                                                               (then serve OUTDIR/main.json as any config)
+    python3 tools/stage_tune.py start cluster.json OUTDIR --layer-split K[,K2...] [--config RUN_CONFIG]
+                                                              no tuning: start the nodes' workers for that split and
+                                                              write OUTDIR/main.json for it (the main config is
+                                                              RUN_CONFIG, else cluster.json's "main"; a node's
+                                                              "model" names one in its data folder); prints the
+                                                              command that serves it
+    python3 tools/stage_tune.py stop  cluster.json OUTDIR     stop the workers `start` started (OUTDIR/nodes.json)
     python3 tools/stage_tune.py plan  cluster.json FACTS [--facts-only]
                                                               gather the facts for strata --plan-split from the
                                                               agents and run it (needs each PC's "ram_keep_mib" and
@@ -63,10 +70,12 @@ the numbers move a few percent between runs: the report lists every run.
 from __future__ import annotations
 
 import collections
+import ipaddress
 import itertools
 import json
 import os
 import re
+import socket
 import ssl
 import statistics
 import subprocess
@@ -89,6 +98,12 @@ SHORT_PROMPTS = ("Write a Python function that merges two sorted lists into one 
                  "Explain in two paragraphs how a refrigerator moves heat from inside to outside.",
                  "List twelve European capitals with one sentence about each.")
 SHORT_ANSWER = 256
+MODEL_HINT = ("; either name a model in its data folder as its cluster.json entry's \"model\" (the /fetch job's "
+              "\"model\" after `stage_fetch.py ... --pack PACK --profile PROFILE`, a separate change), or enter the "
+              "three in its node.json by hand")
+PROBE_MIB = 1
+LINK_TEST_S = 5.0
+LINK_TIMEOUT_S = 60
 
 
 def say(msg: str) -> None:
@@ -175,7 +190,7 @@ class Node:
         return self.call(f"/log?port={self.port}&lines={lines}").get("log", [])
 
     def fetch(self, path: str, base: str) -> bytes:
-        with self.opener.open(base + path, timeout=300) as r:
+        with self.opener.open(base + path, timeout=LINK_TIMEOUT_S) as r:
             return r.read()
 
 
@@ -194,26 +209,55 @@ def p90(xs: list[float]) -> float:
     return sorted(xs)[max(0, -(-len(xs) * 9 // 10) - 1)]
 
 
-def measure_links(nodes: list[Node], mib: int = 64, pings: int = 20) -> list[dict]:
-    """main -> node 1 -> node 2 ...: each hop's throughput both ways (`mib` MiB through the agents' /sink, /source
-    and /send) and `pings` round trips, on the stage link's address when the agent answers there (node.json
-    agent_bind), else on the agent's own.  Per hop "up_mb_s" from the earlier PC, "down_mb_s" back to it and "rtt_ms";
-    None for what an agent older than this tool cannot measure."""
+def link_mib(mb_s: float) -> int:
+    """The MiB a link test sends to take about LINK_TEST_S at `mb_s`, from 1 to 64."""
+    return max(1, min(64, int(mb_s * LINK_TEST_S * 1e6) >> 20))
+
+
+def sized(test, mib: int | None) -> float | None:
+    """test(MiB) -> MB/s, run with `mib`, else with PROBE_MIB and then with the size that takes about LINK_TEST_S at
+    the probe's speed, once more sized from that when it took under half of LINK_TEST_S (a probe reads low on a link
+    with a long round trip).  A run that fails (a timeout after a burst) leaves the last good measurement."""
+    if mib:
+        return test(mib)
+    last = test(PROBE_MIB)
+    m = link_mib(last or 0)
+    for _ in range(2):
+        got = test(m)
+        if not got:
+            return last
+        last, took, m_next = got, (m << 20) / got / 1e6, link_mib(got)
+        if took >= LINK_TEST_S / 2 or m_next == m:
+            return last
+        m = m_next
+    return last
+
+
+def measure_links(nodes: list[Node], mib: int | None = None, pings: int = 20) -> list[dict]:
+    """main -> node 1 -> node 2 ...: each hop's throughput both ways (through the agents' /sink, /source and /send:
+    `mib` MiB, else sized to the link) and `pings` round trips, on the stage link's address when the agent answers
+    there (node.json agent_bind), else on the agent's own.  Per hop "up_mb_s" from the earlier PC, "down_mb_s" back
+    to it and "rtt_ms"; None for what an agent older than this tool cannot measure."""
     say("links:")
     hops, prev, prev_base = [], None, None
+
+    def send(frm: Node, url: str, m: int) -> float | None:
+        return frm.call("/send", {"url": url, "mib": m}, timeout=LINK_TIMEOUT_S).get("mb_s")
+
     for n in nodes:
         on_stage = n.stage_agent == n.agent or n.call("/ping", timeout=5, base=n.stage_agent).get("ok")
         base = n.stage_agent if on_stage else n.agent
         if prev is None:
-            data = bytes(mib << 20)
-            up = timed_mb_s(mib, lambda: n.call("/sink", data=data, timeout=300, base=base).get("ok"))
-            down = timed_mb_s(mib, lambda: len(n.fetch(f"/source?mib={mib}", base)) == mib << 20)
+            up = sized(lambda m: timed_mb_s(m, lambda: n.call("/sink", data=bytes(m << 20), timeout=LINK_TIMEOUT_S,
+                                                              base=base).get("ok")), mib)
+            down = sized(lambda m: timed_mb_s(m, lambda: len(n.fetch(f"/source?mib={m}", base)) == m << 20), mib)
             rtt = stage_node.ping_ms(base, n.ctx, pings)
             frm = "main"
         else:
-            r = prev.call("/send", {"url": base, "mib": mib, "pings": pings}, timeout=300)
-            up, rtt = r.get("mb_s"), r.get("ping_ms")
-            down = n.call("/send", {"url": prev_base, "mib": mib}, timeout=300).get("mb_s")
+            up = sized(lambda m: send(prev, base, m), mib)
+            rtt = prev.call("/send", {"url": base, "mib": PROBE_MIB, "pings": pings},
+                            timeout=LINK_TIMEOUT_S).get("ping_ms")
+            down = sized(lambda m: send(n, prev_base, m), mib)
             frm = prev.name
         where = "the stage link" if on_stage else (
             f"the agent's address - the stage link to {n.host} is not measured (node.json agent_bind)")
@@ -252,7 +296,8 @@ class Main:
         env["STRATA_STAGE_TLS"] = str(self.tls)
         if timing:
             env["STRATA_REMOTE_TIMING"] = "1"
-        cfg.update(exe=self.spec["exe"], cwd=self.spec["cwd"], args=args, env=env,
+        cfg.update(exe=self.spec.get("exe", cfg.get("exe")), cwd=self.spec.get("cwd", cfg.get("cwd")), args=args,
+                   env=env,
                    log=str(self.log_path), model_name=self.base.get("model_name", "strata") + "-stages")
         return cfg
 
@@ -914,20 +959,146 @@ def plan(cluster: dict, out: Path, facts_only: bool) -> None:
 def apply(cluster: dict, outdir: Path) -> None:
     ctx = stage_node.client_context(stage_node.tls_dir(cluster.get("tls_dir"), "stage_tune"), "stage_tune")
     nodes = json.loads((outdir / "nodes.json").read_text(encoding="utf-8"))
+    started = []
     for spec in reversed(nodes):   # the last first: a relay connects to the next when it starts
         n = Node({"name": spec["name"], "agent": spec["agent"], "host": "-", "port": spec["port"]}, ctx)
         req = {k: spec[k] for k in ("begin", "end", "next", "port", "prefill", "cache", "extra", "model") if k in spec}
         r = n.call("/start", req)
         if not r.get("ok"):
-            sys.exit(f"{n.name}: " + (r.get("error") or "") + "\n" + "\n".join(r.get("log", [])[-15:]))
+            hint = MODEL_HINT if "node.json names no" in str(r.get("error")) else ""
+            sys.exit(f"{n.name}: " + (r.get("error") or "") + hint + "\n" + "\n".join(r.get("log", [])[-15:])
+                     + "".join("\n" + line for line in stop_workers(started)))
+        started.append((n, spec["port"]))
         say(f"{n.name}: layers {spec['begin']}-{spec.get('end', 'last')} up in {r.get('seconds')} s"
             + (f"; clocks: {r['clocks']}" if r.get("clocks") else ""))
     say(f"the workers run; serve {outdir / 'main.json'} (serve/server.py --engine strata --config ...)")
 
 
+def stop_workers(workers: list) -> list[str]:
+    """Stops each (node, port) worker through its agent; a line for each saying it stopped or still runs."""
+    out = []
+    for n, port in workers:
+        r = n.call("/stop", {"port": port})
+        out.append(f"{n.name}: the worker on port {port} " + ("stopped" if r.get("ok") else
+                                                             f"still runs ({r.get('error')})"))
+    return out
+
+
+def check_splits(text: str, members: int, n_layers: int | None) -> list[int]:
+    """--layer-split K[,K2...] as numbers; one plain line (SystemExit) when they are not whole numbers, not strictly
+    ascending, not inside the model's layers (1 to n_layers - 1, when the model's layers are known) or not one for
+    each member."""
+    try:
+        splits = [int(k) for k in text.split(",")]
+    except ValueError:
+        sys.exit(f"stage_tune: --layer-split {text}: whole numbers expected, as 26 or 20,34")
+    if any(a >= b for a, b in zip(splits, splits[1:])):
+        sys.exit(f"stage_tune: --layer-split {text}: each split must be above the one before")
+    if splits[0] < 1 or (n_layers is not None and splits[-1] >= n_layers):
+        sys.exit(f"stage_tune: --layer-split {text}: a split is from 1" + (f" to {n_layers - 1}" if n_layers else "")
+                 + ", so each side holds a layer")
+    if len(splits) != members:
+        sys.exit(f"stage_tune: --layer-split {text}: {len(splits)} split(s) for {members} member(s), one each")
+    return splits
+
+
+def agreed_flags(args: list) -> list:
+    """The main's flags its workers must agree on, sent in each /start's "extra" after node.json's "args", so the
+    main's value wins (the engine keeps a flag's last value).  From docs/REMOTE_STAGE.md, "What must agree", and the
+    hello checks in engine/src/net/stage_link.cpp: --kv must match (hello_matches refuses another K/V type), --spec
+    must be at least the main's, and a main with --vision refuses a worker without it.  The prompt chunk and
+    --max-context, also in that list, go as the /start's "prefill" and its --max-context; the model pack and K are
+    the files and the split themselves."""
+    out = [x for f in ("--kv", "--spec") if arg_value(args, f) is not None for x in (f, arg_value(args, f))]
+    return out + (["--vision"] if "--vision" in args else [])
+
+
+def off_lan_rows(env: dict, hosts: list[str]) -> bool:
+    """Whether the main's rows should cross as bf16: a host, or the address a host name resolves to, is not loopback,
+    private or link-local (a name that does not resolve changes nothing), and the run config's `env` has no
+    STRATA_REMOTE_ROWS or per-stream variant, not even an empty one (the person's own choice wins; only the files
+    decide, not the environment this runs in).  Python's ipaddress does not call 100.64.0.0/10 private, and that is
+    wanted: a tailnet address counts as off the LAN."""
+    if any(k.startswith("STRATA_REMOTE_ROWS") for k in env):
+        return False
+
+    def on_lan(host: str) -> bool:
+        try:
+            a = ipaddress.ip_address(host)
+        except ValueError:
+            try:
+                a = ipaddress.ip_address(socket.getaddrinfo(host, None)[0][4][0].split("%", 1)[0])
+            except (OSError, ValueError, IndexError):
+                return True
+        return a.is_loopback or a.is_private or a.is_link_local
+
+    return not all(on_lan(h) for h in hosts)
+
+
+def start(cluster: dict, outdir: Path, split: str, config: str | None) -> None:
+    """A split given by hand, without tuning: the split checked (check_splits) and every node's agent asked for
+    /info, then OUTDIR/main.json (with "stage_agents", and bf16 rows when off_lan_rows says so) and OUTDIR/nodes.json
+    written as `tune` writes them, and the workers started by `apply` with the main's agreed_flags and a node entry's
+    "model" (a model in its data folder, named as /start names one).  The main config is cluster.json's "main"
+    block, or `config` (a run config of its own)."""
+    tls = stage_node.tls_dir(cluster.get("tls_dir"), "stage_tune")
+    main = Main({"config": config} if config else cluster["main"], tls, outdir)
+    if not (main.spec.get("exe") or main.base.get("exe")):
+        sys.exit("stage_tune: no engine: the run config (or cluster.json's \"main\" block) gives no \"exe\"")
+    native = arg_value(main.base["args"], "--native")
+    splits = check_splits(split, len(cluster["nodes"]),
+                          model_layers(native)[0] if native and Path(native).exists() else None)
+    ctx = stage_node.client_context(tls, "stage_tune")
+    nodes = [Node(n, ctx) for n in cluster["nodes"]]
+    for n in nodes:
+        info = n.call("/info", timeout=30)
+        if not info.get("ok"):
+            sys.exit(f"stage_tune: {n.name} ({n.agent}) does not answer: {info.get('error')}")
+        gpus = ", ".join(str(g.get("name")) for g in info.get("gpus", []))
+        say(f"{n.name}: {info.get('host')}, {gpus or 'no GPU'}")
+    outdir.mkdir(parents=True, exist_ok=True)
+    chunk = int(arg_value(main.base["args"], "--prefill") or 2048)
+    max_context = int(arg_value(main.base["args"], "--max-context") or 131072)
+    cfg = {**main.config(splits, chunk, nodes[0], False, max_context), "stage_agents": True}
+    if off_lan_rows(cfg["env"], [n.host for n in nodes]):
+        cfg["env"]["STRATA_REMOTE_ROWS"] = "bf16"
+        say("a member is off the LAN: the rows cross as bf16 (half the bytes); \"STRATA_REMOTE_ROWS\": \"fp32\" in the "
+            "run config's env turns that off")
+    (outdir / "main.json").write_text(json.dumps(cfg, indent=1), encoding="utf-8")
+    reqs = []
+    for i, (n, spec, lo) in enumerate(zip(nodes, cluster["nodes"], splits)):
+        req = {"name": n.name, "agent": n.agent, "begin": lo, "port": n.port, "prefill": chunk, "cache": n.cache,
+               "extra": n.extra + ["--max-context", str(max_context)] + agreed_flags(main.base["args"])}
+        if spec.get("model"):
+            req["model"] = spec["model"]
+        reqs.append({**req, "end": splits[i + 1], "next": nodes[i + 1].stage_addr} if i + 1 < len(nodes) else req)
+    (outdir / "nodes.json").write_text(json.dumps(reqs, indent=1), encoding="utf-8")
+    apply(cluster, outdir)
+    say(f"start the server: python {Path(__file__).resolve().parents[1] / 'serve' / 'server.py'} --engine strata "
+        f"--config {(outdir / 'main.json').resolve()}")
+
+
+def stop(cluster: dict, outdir: Path) -> None:
+    """The workers OUTDIR/nodes.json names stopped through their agents, each on its own port, so a worker that
+    another main process or `tune` started on the same PC keeps running."""
+    ctx = stage_node.client_context(stage_node.tls_dir(cluster.get("tls_dir"), "stage_tune"), "stage_tune")
+    nodes = json.loads((outdir / "nodes.json").read_text(encoding="utf-8"))
+    for line in stop_workers([(Node({"name": s["name"], "agent": s["agent"], "host": "-"}, ctx), s["port"])
+                              for s in nodes]):
+        say(line)
+
+
 def main() -> None:
     if sys.argv[1:2] == ["plan"] and len(sys.argv) in (4, 5) and sys.argv[4:] in ([], ["--facts-only"]):
         plan(json.loads(Path(sys.argv[2]).read_text(encoding="utf-8")), Path(sys.argv[3]), len(sys.argv) == 5)
+        return
+    if sys.argv[1:2] == ["stop"] and len(sys.argv) == 4:
+        stop(json.loads(Path(sys.argv[2]).read_text(encoding="utf-8")), Path(sys.argv[3]))
+        return
+    if sys.argv[1:2] == ["start"] and len(sys.argv) in (6, 8) and sys.argv[4] == "--layer-split" \
+            and sys.argv[6:7] in ([], ["--config"]):
+        start(json.loads(Path(sys.argv[2]).read_text(encoding="utf-8")), Path(sys.argv[3]), sys.argv[5],
+              sys.argv[7] if len(sys.argv) == 8 else None)
         return
     if len(sys.argv) != 4 or sys.argv[1] not in ("tune", "apply"):
         sys.exit(__doc__)

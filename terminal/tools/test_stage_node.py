@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import http.client
 import io
+import ipaddress
 import json
 import os
 import shutil
@@ -1516,11 +1517,122 @@ class LinkTestTest(unittest.TestCase):
             self.assertGreater(h["down_mb_s"], 0)
             self.assertEqual(len(h["rtt_ms"]), 3)
 
+    def test_sized_to_the_link_after_a_probe(self):
+        asked = []
+        self.assertEqual(st.sized(lambda m: asked.append(m) or 2.5, None), 2.5)
+        self.assertEqual(asked, [1, 11])
+        self.assertEqual((st.link_mib(0), st.link_mib(117.6)), (1, 64))
+        with mock.patch.object(st, "say"):
+            hops = st.measure_links(self.nodes(), pings=1)
+        self.assertTrue(all(h["up_mb_s"] and h["down_mb_s"] for h in hops))
+
     def test_older_agent_has_no_way_back(self):
         with mock.patch.object(st, "say"):
             hops = st.measure_links(self.nodes(old=True), mib=1, pings=1)
         self.assertIsNone(hops[0]["down_mb_s"])
         self.assertGreater(hops[1]["down_mb_s"], 0)
+
+
+class StartTest(unittest.TestCase):
+    """stage_tune start: a split given by hand, with the agents faked."""
+
+    def test_starts_the_worker_and_writes_the_main_config(self):
+        with tempfile.TemporaryDirectory() as t:
+            base = Path(t, "run.json")
+            base.write_text(json.dumps({"exe": "/e/strata", "args": ["--native", "m.gguf", "--max-context", "65536",
+                                                                     "--kv", "int8", "--spec", "4", "--vision"]}))
+            model = {"dir": "owner--name", "native": "m-00001-of-00002.gguf", "pack": "p", "profile": "e.bin"}
+            cluster = {"tls_dir": t, "nodes": [{"name": "w", "agent": "https://192.0.2.12:7840", "host": "192.0.2.12",
+                                                "port": 7841, "model": model}]}
+            calls, answer = [], {"ok": True, "seconds": 1}
+
+            def call(node, path, body=None, timeout=900, **kw):
+                calls.append((path, body))
+                return {"ok": True, "host": "w", "gpus": [{"name": "GPU"}]} if path == "/info" else answer
+
+            with mock.patch.object(st.Node, "call", call), mock.patch.object(st.stage_node, "client_context"), \
+                    mock.patch.object(st.stage_node, "tls_dir", return_value=Path(t)), \
+                    mock.patch.object(st, "say") as say:
+                st.start(cluster, Path(t, "out"), "26", str(base))
+                answer = {"ok": False, "error": "node.json names no pack, native, expert_profile"}
+                with self.assertRaisesRegex(SystemExit, "by hand"):
+                    st.start(cluster, Path(t, "out"), "26", str(base))
+            self.assertEqual([p for p, _ in calls[:2]], ["/info", "/start"])
+            self.assertEqual(calls[1][1], {"begin": 26, "port": 7841, "prefill": 2048, "cache": "auto", "model": model,
+                                           "extra": ["--max-context", "65536", "--kv", "int8", "--spec", "4",
+                                                     "--vision"]})
+            cfg = json.loads(Path(t, "out", "main.json").read_text())
+            self.assertTrue(cfg["stage_agents"])
+            self.assertNotIn("STRATA_REMOTE_ROWS", cfg["env"])
+            self.assertEqual((st.arg_value(cfg["args"], "--layer-split"), st.arg_value(cfg["args"], "--remote-stage"),
+                              cfg["env"]["STRATA_STAGE_TLS"], cfg["exe"]), ("26", "192.0.2.12:7841", t, "/e/strata"))
+            self.assertIn("--engine strata --config", say.call_args_list[-2].args[0])
+
+    def two_members(self, t: str, refuse: str | None = None) -> tuple[list, str | None]:
+        """start, then stop, with two faked members (w1 relays to w2), /start refused by `refuse`: the calls (None
+        between start's and stop's) and start's error."""
+        base = Path(t, "run.json")
+        base.write_text(json.dumps({"exe": "/e/strata", "args": ["--native", "m.gguf"]}))
+        cluster = {"tls_dir": t, "nodes": [{"name": w, "agent": f"https://{w}.example:7840", "host": "192.0.2.12",
+                                            "port": 7841} for w in ("w1", "w2")]}
+        calls, err = [], None
+
+        def call(node, path, body=None, timeout=900, **kw):
+            calls.append((node.name, path, body))
+            return {"ok": False, "error": "no model"} if path == "/start" and node.name == refuse else \
+                {"ok": True, "gpus": []}
+
+        with mock.patch.object(st.Node, "call", call), mock.patch.object(st.stage_node, "client_context"), \
+                mock.patch.object(st.stage_node, "tls_dir", return_value=Path(t)), mock.patch.object(st, "say"):
+            try:
+                st.start(cluster, Path(t, "out"), "20,40", str(base))
+            except SystemExit as e:
+                err = str(e)
+            calls.append(None)
+            st.stop(cluster, Path(t, "out"))
+        return calls, err
+
+    def test_a_refused_start_stops_the_workers_it_started(self):
+        with tempfile.TemporaryDirectory() as t:
+            calls, err = self.two_members(t, refuse="w1")
+        self.assertIn("w2: the worker on port 7841 stopped", err)
+        self.assertEqual([c for c in calls[:calls.index(None)] if c[1] == "/stop"], [("w2", "/stop", {"port": 7841})])
+
+    def test_stop_stops_only_the_ports_start_used(self):
+        with tempfile.TemporaryDirectory() as t:
+            calls, err = self.two_members(t)
+        self.assertIsNone(err)
+        self.assertEqual(next(c for c in calls if c[1:2] == ("/start",) and c[0] == "w1")[2]["next"],
+                         "192.0.2.12:7841")
+        self.assertEqual(calls[calls.index(None) + 1:], [("w1", "/stop", {"port": 7841}),
+                                                         ("w2", "/stop", {"port": 7841})])
+
+    def test_a_bad_split_is_refused(self):
+        self.assertEqual(st.check_splits("20,40", 2, 48), [20, 40])
+        for text, n in (("2x", None), ("40,20", None), ("0", None), ("48", 48), ("20", None)):
+            with self.assertRaises(SystemExit, msg=text):
+                st.check_splits(text, 2 if text == "20" else len(text.split(",")), n)
+
+    def test_bf16_rows_off_the_lan_unless_set(self):
+        names = {"lan.example": "192.0.2.12", "far.example": "192.0.2.13"}
+
+        def getaddrinfo(host, port, *args, **kwargs):
+            if host not in names:
+                raise socket.gaierror(socket.EAI_NONAME, host)
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (names[host], 0))]
+
+        public = mock.Mock(is_loopback=False, is_private=False, is_link_local=False)
+        real = ipaddress.ip_address
+
+        def far_is_public(host):
+            return public if host == "192.0.2.13" else real(host)
+
+        with mock.patch.object(st.socket, "getaddrinfo", getaddrinfo):
+            self.assertFalse(st.off_lan_rows({}, ["127.0.0.1", "192.0.2.12", "lan.example", "nowhere.example"]))
+            with mock.patch.object(st.ipaddress, "ip_address", far_is_public):
+                self.assertTrue(st.off_lan_rows({}, ["lan.example", "far.example"]))
+                self.assertFalse(st.off_lan_rows({"STRATA_REMOTE_ROWS": ""}, ["far.example"]))
+                self.assertFalse(st.off_lan_rows({"STRATA_REMOTE_ROWS_WINDOW": "fp32"}, ["far.example"]))
 
 
 class PlanFactsTest(unittest.TestCase):

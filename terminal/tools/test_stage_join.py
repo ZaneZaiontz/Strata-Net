@@ -51,6 +51,14 @@ class InviteStringTest(unittest.TestCase):
                 sj.invite_command("[::1]:7839", Path(t) / "node" / "node.json")
             self.assertFalse((Path(t) / "node").exists())
 
+    def test_a_badly_shaped_cluster_file_is_refused(self):
+        with tempfile.TemporaryDirectory() as t:
+            for text in ("[]", '{"nodes": {}}', '{"nodes": [1]}', "not json"):
+                Path(t, "c.json").write_text(text)
+                with self.assertRaisesRegex(ValueError, "c.json"):
+                    sj.invite_command("127.0.0.1:7839", Path(t) / "node" / "node.json", cluster=Path(t, "c.json"))
+            self.assertFalse((Path(t) / "node").exists())
+
     def test_addresses(self):
         self.assertEqual(sj.split_address("pc.lan"), ("pc.lan", sj.JOIN_PORT))
         self.assertEqual(sj.split_address("[::1]:8"), ("::1", 8))
@@ -118,6 +126,48 @@ class ListenerTest(ListenerCase):
         self.assertTrue(self.inv.done.is_set())
         self.assertEqual(self.post(self.inv.token), (403, {"ok": False, "error": "refused"}))
 
+    def listen_with(self, cluster: Path) -> None:
+        """A second listener for the same invite, recording its join in `cluster`."""
+        srv = sj.JoinServer(("127.0.0.1", 0), sj.make_join_handler(self.admin, self.inv, cluster),
+                            sj.server_context(self.admin))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        self.port = srv.server_address[1]
+
+    def test_a_join_is_recorded_in_the_cluster_file(self):
+        fp, admin_pem = sj.fingerprint(self.member_pem), (self.admin / "cert.pem").read_text()
+        cluster = Path(self.tmp.name) / "cluster.json"
+        cluster.write_text(json.dumps({"main": {}, "nodes": [{"name": "member", "fingerprint": fp,
+                                                              "host": "192.0.2.11", "cache": 8}]}))
+        self.listen_with(cluster)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.post(self.inv.token)[0], 200)
+        self.assertEqual(json.loads(cluster.read_text())["nodes"], [
+            {"name": "member", "fingerprint": fp, "host": "127.0.0.1", "cache": 8, "agent": "https://127.0.0.1:7840"}])
+        self.assertIn("stage_fetch.py start --agent https://127.0.0.1:7840", out.getvalue())
+        new = Path(self.tmp.name) / "new" / "cluster.json"
+        self.assertEqual(sj.record_node(new, self.admin, "member", self.member_pem, "192.0.2.12:7840"),
+                         ("member", None))
+        self.assertEqual(sj.record_node(new, self.admin, "member", admin_pem, "192.0.2.13:7840")[0],
+                         f"member-{sj.fingerprint(admin_pem)[:8]}")
+        cl = json.loads(new.read_text())
+        self.assertEqual((cl["tls_dir"], [n["host"] for n in cl["nodes"]]),
+                         (str(self.admin), ["192.0.2.12", "192.0.2.13"]))
+        self.assertEqual(cl["nodes"][0], {"name": "member", "fingerprint": fp, "agent": "https://192.0.2.12:7840",
+                                          "host": "192.0.2.12", "port": 7841})
+
+    def test_a_join_that_cannot_be_saved_keeps_nothing(self):
+        cluster = Path(self.tmp.name) / "cluster.json"
+        cluster.write_text('{"nodes": []}')
+        self.listen_with(cluster)
+        for target in ("write_json", "write_cert"):
+            with mock.patch.object(sj, target, side_effect=OSError("disk full")):
+                self.assertEqual(self.post(self.inv.token)[0], 500)
+            self.assertEqual(cluster.read_text(), '{"nodes": []}')
+            self.assertFalse((self.admin / "peers").exists() and self.peers())
+        self.assertFalse(self.inv.done.is_set())
+
     def test_wrong_or_expired_refused_alike(self):
         answers = [self.post("x" * 43), self.post("x" * 43, b"x" * (sj.MAX_BODY + 1))]
         self.inv.deadline = time.time() - 1
@@ -179,9 +229,10 @@ class JoinCommandTest(ListenerCase):
         env.start()
         self.addCleanup(env.stop)
 
-    def join(self, fp: str | None = None) -> str:
+    def join(self, fp: str | None = None, exe: Path | None = None) -> str:
         with contextlib.redirect_stdout(io.StringIO()) as out:
-            sj.join_command(sj.make_invite(f"127.0.0.1:{self.port}", fp or self.fp, self.inv.token), self.node_json)
+            sj.join_command(sj.make_invite(f"127.0.0.1:{self.port}", fp or self.fp, self.inv.token), self.node_json,
+                            exe)
         return out.getvalue()
 
     def test_joins_and_the_agent_takes_the_admin_without_a_restart(self):
@@ -211,6 +262,24 @@ class JoinCommandTest(ListenerCase):
         with sn.https_opener(sn.tls_context(self.admin, False)).open(url, timeout=10) as r:
             self.assertEqual(r.status, 200)
 
+    def test_exe_makes_the_key_and_goes_in_a_new_node_json(self):
+        exe = Path(self.tmp.name, "bin", "strata")
+        exe.parent.mkdir()
+        exe.touch()
+        for f in ("cert.pem", "key.pem"):
+            (self.keys / f).unlink()
+
+        def keygen(argv, **kw):
+            for f in ("cert.pem", "key.pem"):
+                shutil.copyfile(self.member / f, Path(argv[2]) / f)
+            return mock.Mock(returncode=0)
+
+        with mock.patch.object(sj.subprocess, "run", side_effect=keygen) as run:
+            self.join(exe=exe)
+        self.assertEqual(run.call_args.args[0][:2], [str(exe.resolve()), "--stage-keygen"])
+        self.assertEqual(json.loads(self.node_json.read_text())["exe"], str(exe.resolve()))
+        self.assertEqual(sj.default_exe().parent, Path(sj.__file__).resolve().parent.parent / "engine")
+
     def test_a_wrong_fingerprint_changes_nothing(self):
         with self.assertRaisesRegex(SystemExit, "not the PC this invite is from"):
             self.join(fp="0" * 64)
@@ -226,6 +295,13 @@ class JoinCommandTest(ListenerCase):
         self.assertEqual(self.peers(self.keys / "peers"), [])
         self.assertFalse(self.inv.done.is_set())
 
+    def test_peers_that_lose_the_agent_are_named(self):
+        shutil.copyfile(self.member / "cert.pem", self.keys / "peers" / "old-main.pem")
+        shutil.copyfile(self.admin_keys / "cert.pem", self.keys / "peers" / "admin.pem")
+        line = next(x for x in self.join().splitlines() if "will not" in x)
+        self.assertIn("old-main.pem", line)
+        self.assertNotIn("admin.pem", line)
+
     def test_a_lost_answer_says_so(self):
         with mock.patch.object(http.client.HTTPSConnection, "getresponse", side_effect=ConnectionResetError("reset")), \
                 self.assertRaisesRegex(SystemExit, "answer was lost"):
@@ -239,12 +315,20 @@ class JoinCommandTest(ListenerCase):
         self.assertEqual(self.peers(self.keys / "peers"), [])
         self.assertFalse(self.node_json.exists())
 
-    def test_an_existing_key_and_node_json_are_kept(self):
+    def test_an_existing_key_and_node_json_are_kept_over_loopback(self):
         cert = (self.keys / "cert.pem").read_bytes()
-        self.node_json.write_text(json.dumps({"exe": "none", "tls_dir": str(self.keys), "agent_port": 17840}))
+        self.node_json.write_text(json.dumps({"exe": "none", "tls_dir": str(self.keys), "bind": "192.0.2.11"}))
         before = self.node_json.read_text()
-        self.join()
+        self.assertNotIn("restart", self.join())
         self.assertEqual(((self.keys / "cert.pem").read_bytes(), self.node_json.read_text()), (cert, before))
+
+    def test_rebind_moves_only_a_specific_address(self):
+        cfg = {"bind": "192.0.2.11", "agent_bind": "0.0.0.0", "agent_port": 17840}
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertTrue(sj.rebind(cfg, "192.0.2.20"))
+            self.assertFalse(sj.rebind({"bind": "0.0.0.0", "agent_bind": ""}, "192.0.2.20"))
+        self.assertEqual(cfg, {"bind": "192.0.2.20", "agent_bind": "0.0.0.0", "agent_port": 17840})
+        self.assertIn("bind: 192.0.2.11 -> 192.0.2.20", out.getvalue())
 
 
 @unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")

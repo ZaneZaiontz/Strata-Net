@@ -261,17 +261,43 @@ python tools/stage_node.py ~/strata-node/node.json
 ```
 
 Both sides use `~/strata-node/node.json` unless given another (its `tls_dir`, else `stage-tls/` next to it) and make
-the key with this install's engine when there is none. Afterwards the main PC has the worker's certificate in
-`peers/`; the worker has the main PC's in `peers/` and in `overseers/`, so only the main PC drives its agent, and a
-`node.json` if it had none. Point the main PC's `STRATA_STAGE_TLS` at the same key folder. `--address` is what the
-worker connects to: a LAN address, a forwarded port or a tailnet address (`HOST:PORT`, IPv4, port 7839 by default).
-The listener runs only while an invite waits.
+the key with this install's engine when there is none: node.json's `exe`, else `terminal/engine/`. For an engine
+somewhere else, give it to either command as `--exe ENGINE`; `join` writes it into a new `node.json`.
+
+Afterwards the main PC has the worker's certificate in `peers/`; the worker has the main PC's in `peers/` and in
+`overseers/`, so only the main PC drives its agent, and a `node.json` if it had none. A `node.json` it had keeps
+everything but a `bind` or `agent_bind` that names another specific address: those become the address the join went
+out on, the one the main PC reaches. An empty one or `0.0.0.0` already listens there and is kept, and a join over
+loopback (a tunnel, a test) changes nothing. `join` prints each change; restart the agent afterwards, since it reads
+`node.json` only when it starts. Point the main PC's `STRATA_STAGE_TLS` at the same key folder. `--address` is what
+the worker connects to: a LAN address, a forwarded port or a tailnet address (`HOST:PORT`, IPv4, port 7839 by
+default). The listener runs only while an invite waits.
+
+The member tells the main PC where its agent is: the address its join went out on, unless it gives `join --address
+HOST`. A member behind NAT, reached through a forwarded port, passes its public name or address that way; its
+`bind` stays the local address it listens on.
+
+`invite --cluster cluster.json` also writes the PC that joins into that file's `nodes` (the file of `stage_tune.py`,
+see "Gathering the facts"): its name, its certificate's `fingerprint`, `"agent": "https://ADDRESS:7840"`, `"host":
+"ADDRESS"` and `"port": 7841`. A PC that joins again with the same certificate updates its entry and keeps the keys
+you added there; another PC with a name already taken gets the name plus a piece of its fingerprint. A missing file
+is made with the key folder as its `tls_dir`, and `invite` refuses a file that is not shaped as the tuner reads it.
+The certificate and the entry are saved together or not at all: when one cannot be written, the member is told so
+and can join again with the same invite. No `"ship": true` is written: over the internet a member downloads the
+model itself with `stage_fetch.py` (below) instead of receiving it from the main PC. The invite prints that command
+for the PC that joined. The tuner and the planner still need the file's `main` block and each PC's `ram_keep_mib`.
+
+**Over Tailscale.** Give the main PC's tailnet address to `invite --address`. The member's join then goes out over
+the tailnet, so its `bind`, and the address in `cluster.json`, is its own tailnet address; its stage worker listens
+there. A link that Tailscale relays instead of connecting directly works, but it is slow.
 
 The invite is a secret until it is used: whoever has it can join first. The worker checks the main PC's certificate
 against the fingerprint in the invite, so nobody in between can stand in for it, but a worker that joins someone
 else's invite is driven by them: joining decides who drives this PC, so `join` stops on a PC whose `overseers/`
-already holds a certificate. The firewall rules for the ports and starting the agent with the PC are still
-manual.
+already holds a certificate. On a PC that has `peers/` but no `overseers/` yet, every PC in `peers/` drives its agent
+until the join; afterwards only the inviting PC does. `join` names the certificates in `peers/` that lose that before
+it sends the request (they still link with the PC's workers). The firewall rules for the ports and starting the
+agent with the PC are still manual.
 
 ## Download the model on each PC
 
@@ -306,6 +332,41 @@ If the agent stops, its download stops too. On Windows a killed agent takes its 
 download ends at its next progress line, about every 2 s while a large file downloads; in the worst case a download
 that is checking a file's SHA-256, or fetching a file under 256 MB in one stream, runs on until that file is done.
 Until it ends, a new `/fetch` into the same folder fails with "still running".
+
+## From a join to a serving pool
+
+Four commands, run from `terminal/` (the member also starts its agent after the join, as above):
+
+```
+python tools/stage_join.py invite --address main.example --cluster pool/cluster.json     # main; then on the member:
+python tools/stage_join.py join strata-net:...                                            # member
+python tools/stage_fetch.py start --agent https://worker.example:7840 REPO 'UD-IQ4_XS/*.gguf'   # main
+python tools/stage_tune.py start pool/cluster.json pool --layer-split 26 --config strata-MODEL.json   # main
+```
+
+`stage_tune.py start` takes the split you give it instead of tuning one. It checks the split first (whole numbers,
+each above the one before, inside the model's layers, one for each member) and that the run config names an engine.
+Then it asks each member's agent for `/info`,
+writes `pool/main.json` (the run config given with `--config`, else cluster.json's `main` block, with
+`--layer-split`, `--remote-stage`, `STRATA_STAGE_TLS` and `"stage_agents": true`) and `pool/nodes.json`, starts each
+member's worker through its agent as `apply` does, and prints the command that serves `pool/main.json`. It does not
+start the server.
+
+The main's settings that a worker must agree on go to it with each start: `--kv`, `--spec` and `--vision` from the
+run config, after the member's own `node.json` `args`, so the main's value wins; the prompt chunk and
+`--max-context` go too. The member's worker runs the model its cluster.json entry names as `"model"` (a model in its
+data folder, written as a `/start` names one: the `"model"` of its `/fetch` job), else the one its `node.json`
+names (`pack`, `native`, `expert_profile`); with neither, its agent refuses and `start` stops with a line that says
+both ways. When any start is refused, the workers this run already started for other members are stopped again,
+and `start` names each one it stopped (or that still runs, when its agent did not stop it).
+
+When a member's host, or the address its name resolves to, is not a loopback, private (RFC 1918) or link-local
+address, a tailnet address included, `start` writes `STRATA_REMOTE_ROWS=bf16` into `main.json`'s env and says so:
+the rows cross at half the bytes, and answers differ only in rounding. Only the run config decides: any
+`STRATA_REMOTE_ROWS` key in its env, even an empty one, is left as it is, so for fp32 over the internet put
+`"STRATA_REMOTE_ROWS": "fp32"` there. `--layer-split K1,K2` with two members makes the first a relay.
+`python tools/stage_tune.py stop pool/cluster.json pool` stops the workers that `start` started, each on its own
+port (from `pool/nodes.json`); other workers on those PCs keep running.
 
 ## More than two PCs (relay workers)
 
@@ -718,8 +779,10 @@ node's come from its agent's `/info` as they were the last time no worker of tha
   nvidia-smi allows it, by the formula of the engine's own layer split. The engine's split takes CUDA's lower boost
   clock instead; on the test pair that priced a layer about 23% higher and put the estimate further from the
   measured speed.
-- **Measured on each pair of neighbours**, through their agents: 64 MiB each way (`up_mbit` and `down_mbit`, a PC's
-  best toward a neighbour) and 20 round trips with the handshakes left out, half their 90th percentile as `delay`.
+- **Measured on each pair of neighbours**, through their agents: a 1 MiB probe each way, then as much as takes about
+  5 s at the probe's speed, 1 to 64 MiB, each send given 60 s, and once more sized from that when it took under
+  half the time (a probe reads low on a long round trip); a send that times out leaves the last good measurement
+  (`up_mbit` and `down_mbit`, a PC's best toward a neighbour) and 20 round trips with the handshakes left out, half their 90th percentile as `delay`.
   On the test pair over 1 GbE that gave 937 and 887 Mbit/s and 0.36 ms; through `wan_proxy.py` set to 15 ms and
   20 Mbit/s each way, 20 and 20 Mbit/s and 17.6 ms (the proxy itself adds 1 to 2 ms each way once its delay is on).
 - **Given in cluster.json**, since they need a real run:

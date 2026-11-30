@@ -1,21 +1,28 @@
 """Join a PC to a pool with one invite, without copying keys by hand (docs/REMOTE_STAGE.md, "Join with an invite").
 
-    python tools/stage_join.py invite [--address HOST[:PORT]] [NODE_JSON]    the admin's PC: prints an invite, waits
-    python tools/stage_join.py join INVITE [NODE_JSON]                       a new PC: joins with it
+    python tools/stage_join.py invite [--address HOST[:PORT]] [--cluster FILE] [--exe ENGINE] [NODE_JSON]
+                                                    the admin's PC: prints an invite, waits
+    python tools/stage_join.py join INVITE [--address HOST] [--exe ENGINE] [NODE_JSON]
+                                                    a new PC: joins with it
 
 NODE_JSON (default ~/strata-node/node.json) names the key folder ("tls_dir"; STRATA_STAGE_TLS wins) and the engine
 ("exe") that makes the key when there is none; without the file, the folder is stage-tls/ next to it and the engine
-this install's engine/.
+this install's terminal/engine/.  --exe names the engine instead of both.
 
 `invite` makes this PC's key if it has none, and overseers/ if it has none (from then on only this PC drives its
 agent), then prints an invite and serves one join on PORT (default 7839, every IPv4 interface, at most
 MAX_CONNECTIONS at once) until a PC joins, the invite expires (INVITE_HOURS) or Ctrl+C.  HOST:PORT (default: this
 PC's address on the default route) is what goes in the invite: the address the joining PC reaches, a forwarded port
-or a tailnet address too.
+or a tailnet address too.  With --cluster, the joined PC goes into FILE's "nodes" (tools/stage_tune.py's cluster.json):
+its name, its certificate's fingerprint, its agent, that address as "host" and port 7841, over the entry with that
+fingerprint.  The entry and the certificate in peers/ are kept together or not at all.
 
-`join` makes this PC's key if it has none and joins.  Only once the inviting PC said yes, its certificate goes into
-peers/ (its engine may link with this PC's) and overseers/ (it drives this PC's agent), and NODE_JSON is written if
-there is none: the engine, the address the join went out on as "bind", port AGENT_PORT and a data_dir.
+`join` makes this PC's key if it has none and joins, giving its agent as the address the join went out on, or
+--address HOST (what the other PCs reach it at, behind NAT).  Only once the inviting PC said yes, its certificate
+goes into peers/ (its engine may link with this PC's) and overseers/ (it drives this PC's agent), and NODE_JSON is
+written if there is none: the engine, the address the join went out on as "bind", port AGENT_PORT and a data_dir.
+An existing NODE_JSON gets that address as its "bind" and "agent_bind" where they named another one (not an empty
+one or 0.0.0.0, and nothing over loopback), the rest kept.
 
 The join is HTTPS, TLS 1.3, with this PC's key.  The joining PC checks this PC's certificate against the invite's
 fingerprint and trusts nothing else; this PC asks for no client certificate.  A request shows the invite's token as
@@ -30,6 +37,7 @@ import base64
 import hashlib
 import hmac
 import http.client
+import ipaddress
 import json
 import os
 import re
@@ -89,15 +97,15 @@ def parse_invite(text: str) -> dict:
 
 
 def default_exe() -> Path:
-    """This install's engine (engine/ next to terminal/, as setup.py lays it out)."""
-    return Path(__file__).resolve().parents[2] / "engine" / ("strata.exe" if os.name == "nt" else "strata")
+    """This install's engine (terminal/engine/, as setup.py lays it out)."""
+    return Path(__file__).resolve().parents[1] / "engine" / ("strata.exe" if os.name == "nt" else "strata")
 
 
-def node_paths(node_json: Path) -> tuple[dict | None, Path, Path]:
-    """NODE_JSON's contents (None without the file), its key folder and its engine."""
+def node_paths(node_json: Path, exe: Path | None = None) -> tuple[dict | None, Path, Path]:
+    """NODE_JSON's contents (None without the file), its key folder and its engine (`exe` when given)."""
     cfg = json.loads(node_json.read_text(encoding="utf-8")) if node_json.exists() else None
     d = os.environ.get("STRATA_STAGE_TLS") or (cfg or {}).get("tls_dir") or node_json.parent / "stage-tls"
-    return cfg, Path(d).resolve(), Path((cfg or {}).get("exe") or default_exe())
+    return cfg, Path(d).resolve(), Path(exe).resolve() if exe else Path((cfg or {}).get("exe") or default_exe())
 
 
 def ensure_key(d: Path, exe: Path, cfg: dict | None) -> None:
@@ -117,6 +125,13 @@ def ensure_key(d: Path, exe: Path, cfg: dict | None) -> None:
 
 def fingerprint(pem: str) -> str:
     return hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+
+
+def write_json(path: Path, obj) -> None:
+    """`obj` as path's JSON, through a temporary file that replaces it whole."""
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(obj, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def tls_base(server: bool) -> ssl.SSLContext:
@@ -161,10 +176,14 @@ class Invite:
         return hmac.compare_digest(given, self.digest) and not self.done.is_set() and time.time() < self.deadline
 
 
+def plain_name(name: str) -> str:
+    """NAME's plain characters, at most 32 ("pc" when none is left)."""
+    return re.sub(r"[^A-Za-z0-9_-]", "", name)[:32] or "pc"
+
+
 def write_cert(folder: Path, pem: str, name: str) -> Path:
-    """A certificate in `folder`, named as NAME's plain characters (at most 32) and its fingerprint."""
-    safe = re.sub(r"[^A-Za-z0-9_-]", "", name)[:32] or "pc"
-    p = folder / f"{safe}-{fingerprint(pem)[:16]}.pem"
+    """A certificate in `folder`, named as plain_name(NAME) and its fingerprint."""
+    p = folder / f"{plain_name(name)}-{fingerprint(pem)[:16]}.pem"
     p.parent.mkdir(exist_ok=True)
     tmp = p.with_suffix(".tmp")
     tmp.write_text(pem, encoding="ascii")
@@ -192,7 +211,35 @@ class JoinServer(stage_node.TlsServer):
         self.slots.release()
 
 
-def make_join_handler(d: Path, invite: Invite):
+def cluster_nodes(cl) -> list:
+    """cluster.json's "nodes"; ValueError when the file is not shaped as tools/stage_tune.py reads it."""
+    nodes = cl.setdefault("nodes", []) if isinstance(cl, dict) else None
+    if not isinstance(nodes, list) or not all(isinstance(n, dict) for n in nodes):
+        raise ValueError('a cluster file is a JSON object whose "nodes" is a list of objects')
+    return nodes
+
+
+def record_node(cluster: Path, d: Path, name: str, pem: str, agent: str) -> tuple[str, bytes | None]:
+    """Puts a joined PC in cluster.json's "nodes" (tools/stage_tune.py's) as its certificate's fingerprint, its agent
+    and that address's host: over the entry with that fingerprint (its other keys kept), else as a new entry named
+    `name`, with a piece of the fingerprint added when another PC has that name.  A new file also names d as
+    "tls_dir".  Returns the entry's name and the file's bytes before (None when it was new), to put back."""
+    old = cluster.read_bytes() if cluster.exists() else None
+    cl = json.loads(old) if old is not None else {"tls_dir": str(d)}
+    nodes, fp = cluster_nodes(cl), fingerprint(pem)
+    entry = next((n for n in nodes if n.get("fingerprint") == fp), None)
+    if entry is None:
+        taken = any(n.get("name") == name for n in nodes)
+        entry = {"name": f"{name}-{fp[:8]}" if taken else name, "fingerprint": fp, "agent": "", "host": "",
+                 "port": 7841}
+        nodes.append(entry)
+    entry.update(agent=f"https://{agent}", host=split_address(agent)[0])
+    cluster.parent.mkdir(parents=True, exist_ok=True)
+    write_json(cluster, cl)
+    return entry["name"], old
+
+
+def make_join_handler(d: Path, invite: Invite, cluster: Path | None = None):
     refused: set[str] = set()
 
     class Handler(BaseHTTPRequestHandler):
@@ -260,11 +307,34 @@ def make_join_handler(d: Path, invite: Invite):
                 split_address(agent)
             except (ValueError, KeyError, TypeError, OSError) as e:
                 return f"a bad request ({e})"
-            p = write_cert(d / "peers", pem, name)
+            entry = old = None
+            left = "nothing of it was kept"
+            try:
+                if cluster is not None:
+                    entry, old = record_node(cluster, d, plain_name(name), pem, agent)
+                try:
+                    p = write_cert(d / "peers", pem, name)
+                except OSError:
+                    left = f"its entry in {cluster} could not be taken out again: remove it by hand"
+                    if cluster is not None and old is not None:
+                        cluster.write_bytes(old)
+                    elif cluster is not None:
+                        cluster.unlink()
+                    left = "nothing of it was kept"
+                    raise
+            except (OSError, ValueError) as e:
+                sys.stderr.write(f"stage_join: {plain_name(name)} was not let in and {left}: {e}\n")
+                self.answer(500, {"ok": False, "error": "the inviting PC could not save the join"})
+                return None
             invite.done.set()
             self.answer(200, {"ok": True})
             print(f"stage_join: {p.stem} joined (SHA256:{fingerprint(pem)[:16]}, its certificate is in peers/); "
                   f"its agent: https://{agent}", flush=True)
+            if entry is not None:
+                print(f"stage_join: {entry} is in {cluster}'s nodes. Its model, downloaded on that PC: "
+                      f"python {Path(__file__).with_name('stage_fetch.py')} start --agent https://{agent} --tls-dir "
+                      f"{d} REPO 'FILES'; for tools/stage_tune.py the file needs a \"main\" block and each PC's "
+                      "\"ram_keep_mib\" (docs/REMOTE_STAGE.md, \"Gathering the facts\")", flush=True)
             return None
 
     return Handler
@@ -287,16 +357,54 @@ def make_overseers(d: Path, who: str) -> None:
         print(f"stage_join: made overseers/: this PC's agent now takes orders from {who} only")
 
 
-def invite_command(address: str | None, node_json: Path) -> None:
+def warn_drivers(d: Path, admin: str) -> None:
+    """Says which certificates in d/peers/ drive this PC's agent now (there is no overseers/ yet) and will not once the
+    join makes the inviting PC its only overseer; they still link with its workers."""
+    if (d / "overseers").is_dir() or not (d / "peers").is_dir():
+        return
+    lose = []
+    for p in sorted((d / "peers").iterdir()):
+        if p.suffix in (".pem", ".crt") and p.is_file():
+            fps = stage_node.fingerprints(p.read_text(encoding="ascii", errors="replace"))
+            others = sorted(fps - {fingerprint(admin)})
+            lose += [p.name] if len(fps) == 1 and others else [f"{p.name} (SHA256:{f[:16]})" for f in others]
+    if lose:
+        print(f"stage_join: after this join only the inviting PC drives this PC's agent; these PCs in peers/ drive it "
+              f"now and will not: {', '.join(lose)} (they still link with its workers)", flush=True)
+
+
+def rebind(cfg: dict, addr: str) -> bool:
+    """Points node.json's "bind" and "agent_bind", each where it names another address, at `addr` (the address the
+    join went out on, the one the inviting PC reaches) and says each change; False when nothing changed.  An empty
+    one or 0.0.0.0 listens there already, and a join over loopback (a tunnel, a test) says nothing about the right
+    address, so neither is changed."""
+    if ipaddress.ip_address(addr).is_loopback:
+        return False
+    changed = [k for k in ("bind", "agent_bind") if cfg.get(k) not in (None, "", "0.0.0.0", "::", addr)]
+    for k in changed:
+        print(f"stage_join: node.json {k}: {cfg.get(k)} -> {addr}")
+        cfg[k] = addr
+    return bool(changed)
+
+
+def invite_command(address: str | None, node_json: Path, exe: Path | None = None,
+                   cluster: Path | None = None) -> None:
     host, port = split_address(address or default_address())
     if ":" in host:
         raise ValueError(f"{address}: the join listener is IPv4 only, give an IPv4 address or a host name")
-    cfg, d, exe = node_paths(node_json)
+    if cluster is not None:
+        cluster = cluster.resolve()
+        try:
+            if cluster.exists():
+                cluster_nodes(json.loads(cluster.read_text(encoding="utf-8")))
+        except ValueError as e:
+            raise ValueError(f"{cluster}: {e}") from None
+    cfg, d, exe = node_paths(node_json, exe)
     ensure_key(d, exe, cfg)
     make_overseers(d, "this PC")
     addr = f"{host}:{port}"
     inv = Invite()
-    srv = JoinServer(("", port), make_join_handler(d, inv), server_context(d))
+    srv = JoinServer(("", port), make_join_handler(d, inv, cluster), server_context(d))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     print(make_invite(addr, fingerprint((d / "cert.pem").read_text(encoding="ascii")), inv.token))
     print(f"stage_join: waiting on port {port} for one PC to join, until "
@@ -313,9 +421,10 @@ def invite_command(address: str | None, node_json: Path) -> None:
         srv.server_close()
 
 
-def join_command(text: str, node_json: Path) -> None:
+def join_command(text: str, node_json: Path, exe: Path | None = None, address: str | None = None) -> None:
     inv, node_json = parse_invite(text), node_json.resolve()
-    cfg, d, exe = node_paths(node_json)
+    reach = split_address(address)[0] if address else None
+    cfg, d, exe = node_paths(node_json, exe)
     held = [p for p in (d / "overseers").glob("*.*") if p.suffix in (".pem", ".crt")]
     if held:
         sys.exit(f"stage_join: this PC already takes orders from {len(held)} PC(s), the certificates in "
@@ -326,8 +435,9 @@ def join_command(text: str, node_json: Path) -> None:
     try:
         c.connect()
         local, admin = c.sock.getsockname()[0], ssl.DER_cert_to_PEM_cert(c.sock.getpeercert(binary_form=True))
+        warn_drivers(d, admin)
         body = {"cert": (d / "cert.pem").read_text(encoding="ascii"), "name": socket.gethostname(),
-                "agent": f"{local}:{(cfg or {}).get('agent_port', AGENT_PORT)}"}
+                "agent": f"{reach or local}:{(cfg or {}).get('agent_port', AGENT_PORT)}"}
         c.request("POST", "/join", json.dumps(body), {"Authorization": f"Bearer {inv['token']}"})
         sent = True
         status = c.getresponse().status
@@ -338,6 +448,9 @@ def join_command(text: str, node_json: Path) -> None:
                  if isinstance(e, ssl.SSLError) else f"stage_join: cannot reach {inv['addr']}: {e}")
     finally:
         c.close()
+    if status == 500:
+        sys.exit("stage_join: the inviting PC could not save the join, so this PC was not let in: ask its owner to "
+                 "look at what it printed, then join again")
     if status != 200:
         sys.exit("stage_join: the invite was refused (used, expired or cancelled): ask for a new one")
     make_overseers(d, "the PC that sent the invite")
@@ -345,10 +458,12 @@ def join_command(text: str, node_json: Path) -> None:
         write_cert(d / folder, admin, "overseer")
     if cfg is None:
         node_json.parent.mkdir(parents=True, exist_ok=True)
-        node_json.write_text(json.dumps({
+        write_json(node_json, {
             "exe": str(exe), "lib_dirs": [str(exe.parent)], "bind": local, "agent_port": AGENT_PORT,
-            "log_dir": str(node_json.parent), "tls_dir": str(d), "data_dir": str(node_json.parent / "shipped")},
-            indent=2) + "\n", encoding="utf-8")
+            "log_dir": str(node_json.parent), "tls_dir": str(d), "data_dir": str(node_json.parent / "shipped")})
+    elif rebind(cfg, local):
+        write_json(node_json, cfg)
+        print("stage_join: restart this PC's agent to listen there: it reads node.json only when it starts")
     print(f"stage_join: joined. Start this PC's agent with: python {Path(__file__).with_name('stage_node.py')} "
           f"{node_json}")
 
@@ -358,13 +473,21 @@ def main() -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     inv = sub.add_parser("invite", help="print an invite and wait for one PC to join")
     inv.add_argument("--address", help="HOST[:PORT] the joining PC reaches (default: this PC's LAN address)")
+    inv.add_argument("--cluster", type=Path, help="cluster.json to add the joined PC to (made when missing)")
     join = sub.add_parser("join", help="join the pool an invite is from")
     join.add_argument("invite")
+    join.add_argument("--address", help="HOST the other PCs reach this one at (default: the address the join goes "
+                                        "out on; a PC behind NAT gives its public name)")
     for p in (inv, join):
+        p.add_argument("--exe", type=Path, help="the engine that makes this PC's key (default: node.json's, else "
+                                                "this install's terminal/engine/)")
         p.add_argument("node_json", nargs="?", type=Path, default=Path.home() / "strata-node" / "node.json")
     a = ap.parse_args()
     try:
-        invite_command(a.address, a.node_json) if a.cmd == "invite" else join_command(a.invite, a.node_json)
+        if a.cmd == "invite":
+            invite_command(a.address, a.node_json, a.exe, a.cluster)
+        else:
+            join_command(a.invite, a.node_json, a.exe, a.address)
     except ValueError as e:
         sys.exit(f"stage_join: {e}")
 
