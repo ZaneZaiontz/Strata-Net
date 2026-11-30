@@ -75,10 +75,10 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", (e) => {
 let tab = "chat";
 const bootHash = location.hash;                       // the tab asked for in the address, kept for a tab that shows later (Experts)
 function showTab(name) {
-  tab = ["chat", "images", "monitor", "experts", "about"].includes(name) ? name : "chat";
+  tab = ["chat", "images", "monitor", "pool", "experts", "about"].includes(name) ? name : "chat";
   if (tab === "experts" && $("tab-btn-experts").hidden) tab = "chat";          // only when the model saves its expert profile (#5723)
   for (const b of document.querySelectorAll(".st-tab")) b.setAttribute("aria-selected", String(b.dataset.tab === tab));
-  for (const v of ["chat", "images", "monitor", "experts", "about"]) $(`view-${v}`).hidden = v !== tab;
+  for (const v of ["chat", "images", "monitor", "pool", "experts", "about"]) $(`view-${v}`).hidden = v !== tab;
   if (tab === "experts") StrataExperts.start($("view-experts")); else StrataExperts.stop();
   if (tab === "images") $("img-prompt").focus();
   if (location.hash.slice(1) !== tab) history.replaceState(null, "", tab === "chat" ? location.pathname : `#${tab}`);
@@ -219,7 +219,7 @@ async function poll() {
   try {
     // workers=1: the Monitor is open, so the server reads the engine's log for a remote stage's link and may ask its
     // node agents (now and then)
-    const q = [reqShowAll ? "requests=all" : "", tab === "monitor" ? "workers=1" : ""].filter(Boolean).join("&");
+    const q = [reqShowAll ? "requests=all" : "", (tab === "monitor" || tab === "pool") ? "workers=1" : ""].filter(Boolean).join("&");
     const r = await fetch(q ? `metrics?${q}` : "metrics", {headers: headers()});
     if (r.status === 401) {
       setPill("error", tr("pill.keyNeeded", "API key needed"));
@@ -503,6 +503,7 @@ function render(m) {
   if (tab === "monitor") renderMonitor(live, hw, st, eng, h, last, m.requests || [], m.totals, m.requests_kept);
   if (tab === "monitor") renderConvCache(m.conversation_cache);
   if (tab === "monitor") renderWorkers(m.stages);
+  if (tab === "pool") renderPool(m);
   if (tab === "about") renderAbout(eng, hw, st);
 }
 
@@ -549,10 +550,18 @@ function renderWorkers(s) {
   }).join("") || `<tr><td colspan="9" class="muted">No worker yet</td></tr>`;
   const here = s.local_layers ? `This PC runs layers ${span(s.local_layers)} and the head${s.gap_ms != null ? ` (${fmt(s.gap_ms, 1)} ms a window)` : ""}` : "";
   $("wk-sum").textContent = [here, s.rows ? `hand-off rows ${s.rows}` : ""].filter(Boolean).join(" · ");
+  const [hint, note] = stageNotes(s, "GPU, VRAM, cache, engine and own-layer columns");
+  $("wk-note").textContent = note;
+  $("wk-hint").textContent = hint;
+}
+
+// What the Workers card and the Pool tab say once about a remote stage: [the settings it lacks, the node agents' note].
+// `facts` names what the view shows from the node agents.
+function stageNotes(s, facts) {
+  const ws = s.workers || [];
   const notes = s.agents ? ws.filter((w) => w.agent && w.agent.ok === false).map((w) =>
-    `No node agent answered at ${w.agent.url} (${w.agent.error}): the GPU, VRAM, cache, engine and own-layer columns come from it ("stage_agents" in the run config can name another address; the server reads it when it starts).`)
-    : ["The GPU, VRAM, cache, engine and own-layer columns come from each worker PC's node agent (tools/stage_node.py): add \"stage_agents\": true to the run config and start the server again to ask them."];
-  $("wk-note").textContent = notes.join(" ");
+    `No node agent answered at ${w.agent.url} (${w.agent.error}): the ${facts} come from it ("stage_agents" in the run config can name another address; the server reads it when it starts).`)
+    : [`The ${facts} come from each worker PC's node agent (tools/stage_node.py): add \"stage_agents\": true to the run config and start the server again to ask them.`];
   // what the main engine's settings leave out, once for the card
   const up = ws.some((w) => w.state === "connected");
   const hints = [];
@@ -562,7 +571,83 @@ function renderWorkers(s) {
     hints.push(!s.timing ? "Round trips need STRATA_REMOTE_TIMING=1 in the main engine's environment (the run config's \"env\"; the server reads it when it starts)."
       : up ? "Round trips show after 64 decode windows." : "");
   if (up && !s.rows) hints.push("This engine's log does not name the hand-off rows' format (an earlier build).");
-  $("wk-hint").textContent = hints.filter(Boolean).join(" ");
+  return [hints.filter(Boolean).join(" "), notes.join(" ")];
+}
+
+// The Pool tab (read-only): the pool's PCs in layer order, this PC (the overseer and the head) and then each remote
+// stage's worker, from the same "stages" of GET /metrics?workers=1 as the Workers card. No "stages" is a one-PC pool.
+const POOL_COLORS = ["var(--st-accent)", "var(--st-info)", "var(--st-warn)", "var(--st-danger)"];
+const HERE_STATE = {generating: ["st-badge--generating", "Generating"], reading: ["st-badge--reading", "Reading prompt"],
+                    idle: ["", "Idle"], unloaded: ["", "Unloaded"]};
+const poolColor = (i) => POOL_COLORS[i] || "var(--st-ink-muted)";
+const POOL_MAX_LAYERS = 256;
+
+// Each PC of the pool as a row: name, role, GPU and its memory in bytes, layers, state badge, and its link to the next PC.
+function poolPCs(m) {
+  const s = m.stages, ws = (s && s.workers) || [], hw = m.hardware || {}, st = m.hardware_static || {};
+  const [cls, text] = HERE_STATE[(m.live || {}).state] || HERE_STATE.idle;
+  const here = {name: "This PC", sub: "", role: s ? "overseer + head" : "overseer + every layer", gpu: st.gpu_name,
+                used: hw.gpu_mem_used, total: hw.gpu_mem_total, layers: s ? s.local_layers : null, cls, text};
+  const stages = ws.map((w) => {
+    const g = w.gpu || {};
+    const [c, t, tip] = WK_STATE[w.state] || WK_STATE.unknown;
+    return {name: w.host || w.address, sub: [w.host ? w.address : "", w.version ? `v${w.version}` : ""].filter(Boolean).join(" · "),
+            role: "stage", gpu: g.name, used: g.used_mib == null ? null : g.used_mib * 1048576,
+            total: g.vram_mib ? g.vram_mib * 1048576 : null, layers: w.layers, cls: c, text: t, tip, error: w.error};
+  });
+  return [here, ...stages].map((pc, i) => ({...pc, link: ws[i] && ws[i].state === "connected" ? ws[i].round_trip_ms : null,
+                                         kind: ws[i] ? ws[i].link_kind : null}));
+}
+
+// A tailnet link's kind from this PC's Tailscale: direct, or relayed through a DERP server (slow).
+function linkKind(k) {
+  if (k.kind === "direct") return `<span class="muted small wk-sub">Tailscale: direct</span>`;
+  return `<span class="small wk-sub" title="Tailscale relays this link through its DERP servers, which are slow">Tailscale: relayed${k.region ? ` via ${esc(k.region)}` : ""}</span>`;
+}
+
+// Fills the Pool tab: the summary and speeds, the layer map, the average decode window's split, and the PCs table.
+// The layer total is the last worker's last layer + 1, read from another PC's log, so it is used only up to
+// POOL_MAX_LAYERS: the remote stage runs a 48-layer model (docs/REMOTE_STAGE.md, layers 26-47 on the worker), and
+// 256 leaves room for a larger one while keeping the map a few hundred cells. Past it the map and shares stay empty.
+function renderPool(m) {
+  const s = m.stages, ws = (s && s.workers) || [], pcs = poolPCs(m), t = m.totals || {};
+  const tail = ws.length ? ws[ws.length - 1].layers : null;
+  const total = tail && Number.isInteger(tail[1]) && tail[1] >= 0 && tail[1] < POOL_MAX_LAYERS ? tail[1] + 1 : null;
+  const span = (l) => (l ? `${l[0]}–${l[1]}` : "–");
+  const share = (pc) => (!s ? 100 : total && pc.layers ? (100 * (pc.layers[1] - pc.layers[0] + 1)) / total : null);
+  const tenth = (v) => Math.round(v * 10) / 10;
+  const pct = (v) => (v == null ? "–" : `${fmt(tenth(v), Number.isInteger(tenth(v)) ? 0 : 1)}%`);
+  $("pool-sum").textContent = s ? `${pcs.length} PCs${total ? ` · ${total} layers` : ""}` : "This PC runs every layer";
+  const read = (t.prompt_tokens || 0) - (t.reused || 0);
+  const speeds = [t.decode_ms > 0 && t.output_tokens > 0 ? `decode ${fmt(t.output_tokens / (t.decode_ms / 1000), 1)} tok/s` : "",
+                  t.prompt_ms > 0 && read > 0 ? `prompt ${fmt(read / (t.prompt_ms / 1000))} tok/s` : ""].filter(Boolean);
+  $("pool-speed").textContent = speeds.length ? `Average since ${clock(t.since)}: ${speeds.join(" · ")}` : "No requests yet: the speeds show after the first answer.";
+  $("pool-map").hidden = !total;
+  $("pool-map").innerHTML = total ? Array.from({length: total}, (_, l) => {
+    const i = pcs.findIndex((pc) => pc.layers && l >= pc.layers[0] && l <= pc.layers[1]);
+    return `<span data-node="${i < 0 ? "" : i}" title="layer ${l}${i < 0 ? "" : ` · ${esc(pcs[i].name)}`}"></span>`;
+  }).join("") : "";
+  $("pool-legend").innerHTML = pcs.map((pc, i) =>
+    `<span><i style="background:${poolColor(i)}"></i>${esc(pc.name)} · ${s ? `layers ${span(pc.layers)}` : "every layer"} · ${pct(share(pc))}</span>`).join("");
+  const w0 = ws[0];
+  const split = w0 && w0.state === "connected" && s.gap_ms != null && w0.worker_ms != null && w0.link_ms != null
+    ? [["This PC", s.gap_ms, poolColor(0)], [ws.length > 1 ? "The other PCs" : "The other PC", w0.worker_ms, poolColor(1)],
+       ["Network", w0.link_ms, "var(--st-ink-muted)"]] : null;
+  $("pool-split-card").hidden = !split;
+  if (split) {
+    $("pool-split-sum").textContent = `${fmt(split.reduce((a, p) => a + p[1], 0), 1)} ms a window`;
+    $("pool-split").innerHTML = split.map(([, v, c]) => `<span style="flex-grow:${v};background:${c}"></span>`).join("");
+    $("pool-split-legend").innerHTML = split.map(([n, v, c]) => `<span><i style="background:${c}"></i>${n} ${fmt(v, 1)} ms</span>`).join("");
+  }
+  $("pool-body").innerHTML = pcs.map((pc) => `<tr>
+      <td><span class="wk-name">${esc(pc.name)}</span>${pc.sub ? `<span class="muted small wk-sub">${esc(pc.sub)}</span>` : ""}</td>
+      <td>${pc.role}</td>
+      <td>${esc(pc.gpu || "–")}${pc.total ? `<span class="muted small wk-sub">${gb(pc.used)} / ${gb(pc.total, 0)} GB</span>` : ""}</td>
+      <td>${s ? span(pc.layers) : "all"}</td>
+      <td class="num">${pct(share(pc))}</td>
+      <td><span class="st-badge ${pc.cls}"${pc.tip ? ` title="${esc(pc.tip)}"` : ""}>${pc.text}</span>${pc.error ? `<span class="muted small wk-sub">${esc(pc.error.text || "")}</span>` : ""}</td>
+      <td>${pc.link == null ? "–" : `${fmt(pc.link, 1)} ms round trip`}${pc.kind ? linkKind(pc.kind) : ""}</td></tr>`).join("");
+  $("pool-note").textContent = s ? stageNotes(s, "workers' GPU and VRAM figures").filter(Boolean).join(" ") : "";
 }
 
 // #596: the conversation cache - the prompt's state the engine keeps between requests (always), and the whole

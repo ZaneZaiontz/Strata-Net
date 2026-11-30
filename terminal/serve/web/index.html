@@ -27,6 +27,8 @@
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-image"/></svg><span data-i18n="tab.images">Images</span></button>
     <button class="st-tab" role="tab" id="tab-btn-monitor" aria-controls="view-monitor" aria-selected="false" data-tab="monitor">
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-activity"/></svg><span data-i18n="tab.monitor">Monitor</span></button>
+    <button class="st-tab" role="tab" id="tab-btn-pool" aria-controls="view-pool" aria-selected="false" data-tab="pool">
+      <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-layers"/></svg><span data-i18n="tab.pool">Pool</span></button>
     <button class="st-tab" role="tab" id="tab-btn-experts" aria-controls="view-experts" aria-selected="false" data-tab="experts" hidden>
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-experts"/></svg><span>Experts</span></button>
     <button class="st-tab" role="tab" id="tab-btn-about" aria-controls="view-about" aria-selected="false" data-tab="about">
@@ -231,6 +233,36 @@
         <div class="mcp-list" id="mcp-list"></div>
         <p class="muted small mcp-note">Their tools run on this PC with your rights, when the model decides to call them
           (in this page's chat only; switch it off in Sampling).</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="view view--pool" id="view-pool" role="tabpanel" aria-labelledby="tab-btn-pool" hidden>
+    <div class="monitor">
+      <div class="st-card wk-card">
+        <div class="req-head"><span class="card-title">Pool</span><span class="muted small" id="pool-sum"></span></div>
+        <p class="muted small wk-note" id="pool-speed"></p>
+        <div class="layer-map" id="pool-map" aria-hidden="true" hidden></div>
+        <div class="layer-legend" id="pool-legend"></div>
+      </div>
+
+      <div class="st-card wk-card" id="pool-split-card" hidden>
+        <div class="req-head"><span class="card-title">Average decode window</span>
+          <span class="muted small"><span id="pool-split-sum"></span>, mean of the last 64 windows</span></div>
+        <div class="pool-split" id="pool-split" aria-hidden="true"></div>
+        <div class="layer-legend" id="pool-split-legend"></div>
+      </div>
+
+      <div class="st-card wk-card">
+        <div class="req-head"><span class="card-title">PCs</span><span class="muted small">Read-only: the pool as this server sees it</span></div>
+        <div class="table-wrap" id="pool-wrap">
+          <table class="st-table">
+            <thead><tr><th>PC</th><th>Role</th><th>GPU · VRAM</th><th>Layers</th><th class="num">Share</th><th>State</th>
+              <th title="Mean round trip per decode window from this PC to the next one in the chain (its layers + the link)">Link to next</th></tr></thead>
+            <tbody id="pool-body"></tbody>
+          </table>
+        </div>
+        <p class="muted small wk-note" id="pool-note"></p>
       </div>
     </div>
   </section>
