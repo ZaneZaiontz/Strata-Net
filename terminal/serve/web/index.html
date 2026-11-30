@@ -243,6 +243,7 @@
       <nav class="st-tabs pool-pages" id="pool-pages" role="tablist" aria-label="Pool pages" hidden>
         <button class="st-tab" role="tab" id="pool-btn-overview" aria-controls="pool-page-overview" aria-selected="true" data-tab="pool/overview">Overview</button>
         <button class="st-tab" role="tab" id="pool-btn-pcs" aria-controls="pool-page-pcs" aria-selected="false" data-tab="pool/pcs">PCs and links</button>
+        <button class="st-tab" role="tab" id="pool-btn-estimator" aria-controls="pool-page-estimator" aria-selected="false" data-tab="pool/estimator">Estimator</button>
       </nav>
       <p class="muted small" id="pool-none" hidden>No pool data yet.</p>
       <div class="pool-page" id="pool-page-overview" role="tabpanel" aria-labelledby="pool-btn-overview">
@@ -305,6 +306,14 @@
             <p class="muted small">Takes seconds, loads no model and stops nothing. It checks each PC's GPU, memory and drive, and
               each link's ping, speed and loss.</p>
           </div>
+        </div>
+      </div>
+
+      <div class="pool-page" id="pool-page-estimator" role="tabpanel" aria-labelledby="pool-btn-estimator" hidden>
+        <p class="pool-banner">What if: nothing here changes the pool. Every number on this page is an estimate.</p>
+        <div class="pool-est">
+          <form class="pool-stack" id="pool-est-form" aria-label="What if"></form>
+          <div class="pool-stack"><p class="pool-est-note" id="pool-est-note" role="status"></p><div class="pool-stack" id="pool-est-out"></div></div>
         </div>
       </div>
     </div>
