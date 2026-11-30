@@ -27,11 +27,12 @@ static double delay_between(const NodeCap& a, const NodeCap& b) {
     return std::max(delay(a, b), delay(b, a));
 }
 
-/// How long `a` is busy sending `bytes` to `b`: the fixed overhead plus the bytes over the slower of a's upload and
-/// b's download.  An unknown speed is 1 GbE's payload rate (940 Mbit/s, about 117 MB/s); 1 Mbit/s moves 125 bytes
-/// per ms.
-static double send_ms(const SplitModel& m, const NodeCap& a, const NodeCap& b, double bytes) {
-    const double mbit = std::min(a.up_mbit > 0 ? a.up_mbit : kLanMbit, b.down_mbit > 0 ? b.down_mbit : kLanMbit);
+/// How long `a` is busy sending `bytes` to `b`: the fixed overhead plus the bytes over the slower of a's upload (the
+/// `up_share` of it) and b's download.  An unknown speed is 1 GbE's payload rate (940 Mbit/s, about 117 MB/s);
+/// 1 Mbit/s moves 125 bytes per ms.
+static double send_ms(const SplitModel& m, const NodeCap& a, const NodeCap& b, double bytes, double up_share = 1.0) {
+    const double mbit = std::min((a.up_mbit > 0 ? a.up_mbit : kLanMbit) * up_share,
+                                 b.down_mbit > 0 ? b.down_mbit : kLanMbit);
     return m.hop_overhead_ms + bytes / (mbit * 125.0);
 }
 
@@ -57,37 +58,91 @@ static double window_net_ms(const SplitModel& m, const std::vector<NodeCap>& nod
     return ms;
 }
 
+/// A part's busy time: (from, to) intervals in order, none touching another.
+using Busy = std::vector<std::pair<double, double>>;
+
+/// The first of `b`'s intervals that ends after `t`.
+static Busy::iterator ends_after(Busy& b, double t) {
+    return std::upper_bound(b.begin(), b.end(), t,
+                            [](double r, const std::pair<double, double>& iv) { return r < iv.second; });
+}
+
+/// Puts `busy` ms of work on all of `parts` at once from `ready` on.  Work placed before keeps its place and this work
+/// fills the gaps around it, taking the earliest time all its parts are free.  Returns when the work ends.
+static double place(std::vector<Busy>& busy_at, const std::vector<size_t>& parts, double ready, double busy) {
+    std::vector<size_t> at;
+    for (const size_t p : parts) at.push_back((size_t) (ends_after(busy_at[p], ready) - busy_at[p].begin()));
+    Busy mine;
+    double t = ready;
+    while (busy > 0) {
+        const std::pair<double, double>* next = nullptr;
+        for (size_t k = 0; k < parts.size(); ++k) {
+            const Busy& b = busy_at[parts[k]];
+            while (at[k] < b.size() && b[at[k]].second <= t) ++at[k];
+            if (at[k] < b.size() && (next == nullptr || b[at[k]].first < next->first)) next = &b[at[k]];
+        }
+        const double take = next == nullptr ? busy : std::min(busy, next->first - t);
+        if (take > 0) {
+            mine.push_back({t, t + take});
+            busy -= take;
+            t += take;
+        }
+        if (busy > 0) t = std::max(t, next->second);
+    }
+    for (const size_t p : parts)
+        for (const auto& iv : mine) {
+            Busy& b = busy_at[p];
+            auto it = std::lower_bound(b.begin(), b.end(), iv);
+            if (it != b.begin() && std::prev(it)->second >= iv.first) (--it)->second = iv.second;
+            else it = b.insert(it, iv);
+            if (std::next(it) != b.end() && std::next(it)->first <= it->second) {
+                it->second = std::next(it)->second;
+                b.erase(std::next(it));
+            }
+        }
+    return t;
+}
+
 /// The time to read the workload's prompt.  Chunks of `prompt_chunk` tokens go through every node's layers and the
 /// crossings between them, then the rows the drafter reads go back to the coordinator.  Each part (a node's GPU, a
 /// link's sending side) takes the next chunk as soon as it is done with this one, so the slowest part sets the pace
 /// and the others add their time for one chunk; a delay holds a chunk up without keeping its link busy.  Crossings are
 /// priced per link with or without link facts (unknown speeds as a LAN, no delay), the rows coming back at
-/// `drafter_row_bytes` when it is set.
+/// `drafter_row_bytes` when it is set.  With link facts a node's sends share its upload and its receives its download,
+/// each one queue (or, with `split_uplink`, a node that sends two ways gives each half its upload).  All later work is
+/// ready no sooner than the coordinator's GPU finishes a chunk, so the other parts forget what ended before then.
 static double prompt_time(const SplitModel& m, const std::vector<NodeCap>& nodes, const std::vector<int64_t>& layers) {
     const int ns = (int) nodes.size();
     const auto hops = crossings(ns, m.ring);
     const int64_t chunk = std::max<int64_t>(m.prompt_chunk, 1), from_row = m.prompt_tokens - m.drafter_rows;
     const int64_t back_row = m.drafter_row_bytes > 0 ? m.drafter_row_bytes : m.prompt_row_bytes;
-    std::vector<double> free_at((size_t) ns + hops.size(), 0.0);
+    const bool facts = has_link_facts(nodes), queues = facts && !m.split_uplink;
+    std::vector<int> sends((size_t) ns, 0);
+    for (const auto& h : hops) ++sends[(size_t) h.first];
+    const size_t up = (size_t) ns + hops.size(), down = up + (size_t) ns;
+    std::vector<Busy> busy_at(down + (size_t) ns);
     double t = 0;
     for (int64_t start = 0; start < m.prompt_tokens; start += chunk) {
         const int64_t c = std::min(chunk, m.prompt_tokens - start);
         const int64_t back = std::max<int64_t>(0, start + c - std::max(start, from_row));
-        size_t part = 0;
         t = 0;
-        auto run = [&](double busy, double delay) {
-            t = std::max(t, free_at[part]) + busy;
-            free_at[part++] = t;
-            t += delay;
-        };
         auto cross = [&](size_t h, int64_t rows, int64_t row_bytes) {
-            const NodeCap &from = nodes[(size_t) hops[h].first], &to = nodes[(size_t) hops[h].second];
-            run(send_ms(m, from, to, (double) (rows * row_bytes)), delay_between(from, to));
+            const auto [a, b] = hops[h];
+            const NodeCap &from = nodes[(size_t) a], &to = nodes[(size_t) b];
+            const double share = facts && m.split_uplink && sends[(size_t) a] > 1 ? 0.5 : 1.0;
+            const std::vector<size_t> parts = queues ? std::vector<size_t>{up + (size_t) a, down + (size_t) b}
+                                                     : std::vector<size_t>{(size_t) ns + h};
+            t = place(busy_at, parts, t, send_ms(m, from, to, (double) (rows * row_bytes), share)) +
+                delay_between(from, to);
         };
         for (int i = 0; i < ns; ++i) {
             const NodeCap& n = nodes[(size_t) i];
-            run((double) c / 1000.0 * (double) layers[(size_t) i] * n.pf_layer_ms +
-                    (double) layers[(size_t) i] * n.pf_layer_chunk_ms, 0);
+            t = place(busy_at, {(size_t) i}, t,
+                      (double) c / 1000.0 * (double) layers[(size_t) i] * n.pf_layer_ms +
+                          (double) layers[(size_t) i] * n.pf_layer_chunk_ms);
+            if (i == 0)
+                for (size_t p = 1; p < busy_at.size(); ++p)
+                    busy_at[p].erase(busy_at[p].begin(), ends_after(busy_at[p], t));
             if (i + 1 < ns) cross((size_t) i, c, m.prompt_row_bytes);
         }
         for (size_t h = (size_t) ns - 1; h < hops.size(); ++h) cross(h, back, back_row);

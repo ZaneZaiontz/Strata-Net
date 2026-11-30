@@ -96,7 +96,7 @@ static void test_fixed_split() {
 }
 
 /// A node's prompt facts: each chunk costs every layer of it pf_layer_chunk_ms plus pf_layer_ms per 1,000 tokens.
-/// The rows coming back cross at drafter_row_bytes, or at prompt_row_bytes without it.
+/// The rows coming back cross at drafter_row_bytes, or at prompt_row_bytes without it.  split_uplink reaches the model.
 static void test_prompt_facts() {
     SplitFacts f;
     const SplitPlan p = plan_of(kModel + "prompt_tokens=1000 prompt_chunk=500\n"
@@ -107,10 +107,12 @@ static void test_prompt_facts() {
     CHECK(split_plan_json(f, p).find("\"drafter_row_bytes\":40960") != std::string::npos);
     SplitFacts g;
     const SplitPlan q = plan_of(kModel + "prompt_tokens=1000 prompt_chunk=1000 drafter_row_bytes=20480\nat=4\n"
+                                         "split_uplink=1\n"
                                          "node=a vram_room=1 ram_room=0 layer_ms=0.5\n"
                                          "node=b vram_room=1 ram_room=0 layer_ms=0.5\n", g);
     CHECK(q.ok && std::fabs(q.prompt_ms - (2 * 1.2 + 1000 * (40960 + 20480) / 117500.0)) < 1e-9);
     CHECK(split_plan_json(g, q).find("\"drafter_row_bytes\":20480") != std::string::npos);
+    CHECK(g.model.split_uplink && split_plan_json(g, q).find("\"split_uplink\":1") != std::string::npos);
 }
 
 /// Measured timings in SplitCalib's text: the window is the coordinator's fixed time, the network's and each node's
@@ -149,6 +151,7 @@ static void test_bad_facts() {
         {kModel + "node=a vram_room=1 ram_room=0 layer_ms=0.5 delay=b:3\n", "delay"},
         {"layers=8 slot_bytes=1 layer_arena_bytes=1 session_layer_bytes=1 profile=p.bin\n" + node, "experts"},
         {kModel + "ring=2\n" + node, "ring"},
+        {kModel + "split_uplink=2\n" + node, "split_uplink"},
         {kModel + "at=4\n" + node, "one split point per node"},
         {kModel + "at=x\n" + node, "at is"},
         {kModel + node + "calib windows=100 fixed_ms=1 net_ms=1 scale=1 seen=4\n", "calib needs"},

@@ -381,6 +381,123 @@ static void test_request_objective() {
     CHECK(prompt.ok && prompt.order.size() == 1 && std::fabs(prompt.prompt_ms - 30000 * 48 * 10 / 1000.0) < 1e-6);
 }
 
+/// A three-PC chain over 20 Mbit/s, 15 ms links (layers 30, 9 and 9, bf16 rows, chunks of 736): the middle PC sends
+/// rows on to the last and back to the main at once.  Its two sends share one upload and its two receives one
+/// download, so the prompt is far slower than with a full upload each way (51.7 s for 4K tokens); half its upload
+/// each way is the high end.  Two PCs, decode and a chain without link facts stay as they were.
+static void test_prompt_shares_a_middle_upload() {
+    SplitModel m;
+    m.prompt_row_bytes = m.drafter_row_bytes = 20480;
+    m.prompt_chunk = 736;
+    NodeCap main_pc{"main", 0, 0, 0.5}, b{"b", 0, 0, 0.5}, c{"c", 0, 0, 0.5};
+    main_pc.pf_layer_ms = 300.0 / 30;
+    main_pc.pf_layer_chunk_ms = 415.0 / 30;
+    b.pf_layer_ms = c.pf_layer_ms = 11.73;
+    const std::vector<NodeCap> lan = {main_pc, b, c};
+    main_pc.delay_ms["b"] = b.delay_ms["c"] = 15;
+    for (NodeCap* n : {&main_pc, &b, &c}) n->up_mbit = n->down_mbit = 20;
+    auto plan = [&](const std::vector<NodeCap>& nodes, int64_t tokens, bool half) {
+        m.prompt_tokens = tokens;
+        m.split_uplink = half;
+        return evaluate_split(m, nodes, nodes.size() == 3 ? std::vector<int64_t>{30, 39} : std::vector<int64_t>{30});
+    };
+    const double low_4k = plan({main_pc, b, c}, 4000, false).prompt_ms / 1000.0;
+    const double low_30k = plan({main_pc, b, c}, 30000, false).prompt_ms / 1000.0;
+    const double high_4k = plan({main_pc, b, c}, 4000, true).prompt_ms / 1000.0;
+    const double high_30k = plan({main_pc, b, c}, 30000, true).prompt_ms / 1000.0;
+    std::printf("three PCs, 20 Mbit/s: 4K prompt %.2f to %.2f s, 30K prompt %.2f to %.2f s\n", low_4k, high_4k, low_30k,
+                high_30k);
+    CHECK(low_4k >= 72 && low_4k <= 78 && low_30k >= 498 && low_30k <= 517);
+    CHECK(std::fabs(high_4k / 90.5 - 1.0) <= 0.02 && std::fabs(high_30k / 516.5 - 1.0) <= 0.02);
+    CHECK(std::fabs(plan({main_pc, b}, 4000, false).prompt_ms - plan({main_pc, b}, 4000, true).prompt_ms) < 0.1);
+    const double decode = 1000.0 / (24.0 + 4.0 * (15 + 1.2 + 51216.0 / 2500.0));
+    CHECK(std::fabs(plan({main_pc, b, c}, 4000, false).decode_tok_s - decode) < 0.01 &&
+          std::fabs(plan({main_pc, b, c}, 4000, true).decode_tok_s - decode) < 0.01);
+    CHECK(std::fabs(plan(lan, 4000, false).prompt_ms - 3985.47) < 0.1 &&
+          std::fabs(plan(lan, 4000, true).prompt_ms - 3985.47) < 0.1);
+}
+
+/// The relay night: the same two PCs (layers 0-29 and 30-47) over the LAN, a simulated link (22 ms each way,
+/// 22 Mbit/s) and a relay (22 Mbit/s each way, 10.5 ms one way: half the 21 ms ping measured during the
+/// runs), with three settings: a (fp32 rows, chunks of 2944), b (bf16 rows, 2944) and c (bf16 rows, 736).  Decode
+/// uses each run's own counted tokens and rows per window; fractional rows go in as window_rows = 1 with row_bytes
+/// scaled to them.  The GPU time comes from the LAN run with the same settings and workload (its window less its two
+/// LAN crossings), so the LAN decode rows match by construction and only check the crossing arithmetic; the
+/// simulated link and the relay rows test the planner.  Prompt costs are the LAN fit test_prompt_measurement uses.
+/// The relay runs faster than the planner says, so those rows only pin a band: never widen one to get a pass.
+static void test_relay_night() {
+    struct Run { int set, work; double tok_s, n, rows; };
+    const double row[3] = {51216, 25608, 25608};
+    const int64_t prompt_row[3] = {40960, 20480, 20480};
+    const int64_t chunk[3] = {2944, 2944, 736};
+    const char* work[3] = {"story", "code", "explain"};
+    const Run lan[] = {{0, 0, 65.9, 1.980, 2.853}, {0, 1, 80.2, 3.175, 4.008}, {0, 2, 71.2, 2.480, 3.519},
+                       {1, 0, 69.8, 1.967, 2.735}, {1, 1, 83.4, 3.158, 3.903}, {1, 2, 74.7, 2.490, 3.405},
+                       {2, 0, 71.7, 1.846, 2.319}, {2, 1, 82.6, 3.750, 4.779}, {2, 2, 75.6, 2.511, 3.265}};
+    const Run simulated[] = {{0, 0, 10.9, 1.911, 2.845}, {0, 1, 14.3, 3.226, 4.046}, {0, 2, 12.2, 2.459, 3.445},
+                             {1, 0, 15.2, 1.863, 2.769}, {1, 1, 20.5, 3.158, 3.919}, {1, 2, 18.0, 2.609, 3.500},
+                             {2, 0, 16.5, 1.818, 2.229}, {2, 1, 21.7, 3.846, 4.810}, {2, 2, 18.6, 2.542, 3.238}};
+    const Run relay[] = {{0, 0, 15.50, 1.9355, 2.7717}, {0, 1, 18.20, 3.1579, 4.0445}, {0, 2, 16.50, 2.5641, 3.5028},
+                         {1, 0, 25.35, 1.9298, 2.8043}, {1, 1, 31.95, 3.1947, 3.8711}, {1, 2, 29.25, 2.4809, 3.4516},
+                         {2, 0, 29.40, 1.7751, 2.3243}, {2, 1, 34.00, 3.7975, 4.8002}, {2, 2, 31.10, 2.4000, 3.2355},
+                         {2, 0, 28.40, 1.7751, 2.2793}, {2, 1, 32.00, 3.4483, 4.5434}, {2, 2, 31.40, 2.5000, 3.2116}};
+    auto pair = [](double delay, double mbit, double layer_ms) {
+        NodeCap main_pc{"main", 0, 0, layer_ms}, worker{"worker", 0, 0, layer_ms};
+        main_pc.delay_ms["worker"] = delay;
+        main_pc.up_mbit = main_pc.down_mbit = worker.up_mbit = worker.down_mbit = mbit;
+        main_pc.pf_layer_ms = 300.0 / 30;
+        main_pc.pf_layer_chunk_ms = 415.0 / 30;
+        worker.pf_layer_ms = 11.73;
+        return std::vector<NodeCap>{main_pc, worker};
+    };
+    auto decode = [&](const char* name, const Run& r, double delay, double mbit) {
+        const Run& l = lan[r.set * 3 + r.work];
+        const double gpu = l.n * 1000.0 / l.tok_s - 2.0 * (1.2 + l.rows * row[l.set] / 117500.0);
+        SplitModel m;
+        m.window_tokens = r.n;
+        m.row_bytes = std::llround(r.rows * row[r.set]);
+        const double planned = evaluate_split(m, pair(delay, mbit, gpu / 48.0), {30}).decode_tok_s;
+        std::printf("%-9s set %c, %-7s decode %6.2f tok/s (measured %5.2f)\n", name, "abc"[r.set], work[r.work],
+                    planned, r.tok_s);
+        return planned;
+    };
+    auto within = [](double planned, double measured, double band) {
+        return std::fabs(planned / measured - 1.0) <= band;
+    };
+    for (const Run& r : lan) CHECK(within(decode("LAN", r, 0, 940), r.tok_s, 0.001));
+    for (const Run& r : simulated) CHECK(within(decode("simulated", r, 22, 22), r.tok_s, 0.05));
+    for (const Run& r : relay) {
+        const double planned = decode("relay", r, 10.5, 22);
+        CHECK(r.tok_s >= planned && r.tok_s <= planned * 1.50);
+    }
+    struct Prompt { int set; int64_t tokens; double measured_s; };
+    auto prompt = [&](const char* name, const Prompt& p, double delay, double mbit) {
+        SplitModel m;
+        m.prompt_tokens = p.tokens;
+        m.prompt_chunk = chunk[p.set];
+        m.prompt_row_bytes = prompt_row[p.set];
+        m.drafter_row_bytes = 20480;
+        const double planned = evaluate_split(m, pair(delay, mbit, 0.5), {30}).prompt_ms / 1000.0;
+        std::printf("%-9s set %c, %5lld-token prompt %7.2f s (measured %6.2f)\n", name, "abc"[p.set],
+                    (long long) p.tokens, planned, p.measured_s);
+        return planned;
+    };
+    const Prompt lan_prompts[] = {{0, 3804, 3.58}, {0, 30137, 14.70}, {0, 1884, 2.50}, {1, 3804, 3.07},
+                                  {1, 30137, 14.21}, {1, 1884, 2.17}, {2, 3804, 3.92}, {2, 30137, 30.01},
+                                  {2, 1884, 2.24}};
+    const Prompt simulated_prompts[] = {{0, 3804, 74.45}, {0, 30137, 468.8}, {0, 1884, 43.95}, {1, 3804, 52.40},
+                                        {1, 30137, 248.87}, {1, 1884, 29.84}, {2, 3804, 35.11}, {2, 30137, 231.60},
+                                        {2, 1884, 20.78}};
+    const Prompt relay_prompts[] = {{0, 3804, 82.71}, {0, 1884, 42.41}, {1, 3804, 56.20},
+                                    {1, 1884, 28.71}, {2, 3804, 45.16}, {2, 1884, 23.64}};
+    for (const Prompt& p : lan_prompts) CHECK(within(prompt("LAN", p, 0, 940), p.measured_s, 0.12));
+    for (const Prompt& p : simulated_prompts) CHECK(within(prompt("simulated", p, 22, 22), p.measured_s, 0.05));
+    for (const Prompt& p : relay_prompts) {
+        const double planned = prompt("relay", p, 10.5, 22);
+        CHECK(p.measured_s >= planned * 0.95 && p.measured_s <= planned * 1.35);
+    }
+}
+
 int main() {
     test_parse_split();
     test_split();
@@ -393,6 +510,8 @@ int main() {
     test_slow_link_measurement();
     test_prompt_measurement();
     test_request_objective();
+    test_prompt_shares_a_middle_upload();
+    test_relay_night();
     if (failures) { std::fprintf(stderr, "%d check(s) failed\n", failures); return 1; }
     std::printf("stage_split_test: all checks passed\n");
     return 0;
