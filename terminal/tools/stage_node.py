@@ -22,6 +22,7 @@ node.json (paths are this PC's):
       "drop_cache": true,                          default: drop the model files from the page cache
       "allow_put_bin": false,                      let /put write executables (bin/, mode): the engine shipped
       "allow_fetch": true,                         default: /fetch downloads models into data_dir
+      "python": "/srv/stage/venv/bin/python",      optional: the Python /fetch runs (numpy, for the pack)
       "extra_allow": [],                           engine flags a /start may add beyond the default list
       "gpu_clocks": {"graphics": [1500, 1905], "memory": [7001, 7001]}
                                                    optional: lock the GPU's clocks (MHz) while a worker runs - for a
@@ -84,7 +85,8 @@ out, https://):
                                connection open for the next (every other answer closes it)
     GET  /ranges?path=P        the byte ranges of data_dir/P written so far ([[offset, length], ...]) and its size
     GET  /sha256?path=P        the sha256 of data_dir/P (a whole file shipped again only when it changed)
-    POST /fetch                {"repo": "owner/name", "revision": COMMIT, "files": [PATH, ...]} - tools/stage_fetch.py
+    POST /fetch                {"repo": "owner/name", "revision": COMMIT, "files": [PATH, ...], "pack"?: P,
+                                "pack_args"?: ["--compat-bf16"], "profile"?: R} - tools/stage_fetch.py
                                get into data_dir, in the background, one at a time (the same request answers the
                                running one, another 409); {"cancel": true} ends it.  It and GET /fetch answer the
                                job: its state (running, done, failed, cancelled), each file's state and bytes
@@ -148,6 +150,8 @@ NO_ACQUIRE = "STRATA_NO_ACQUIRE"
 REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 MAX_FILES = 64
+PACK_FLAGS = ("--compat-bf16",)
+DATA = Path(__file__).resolve().parents[1] / "data"
 
 
 # ---------------------------------------------------------------- TLS (the stage link's keys, stage_tls.hpp)
@@ -438,6 +442,12 @@ def end_tree(p: subprocess.Popen, job: WindowsJob | None) -> None:
     p.wait()
 
 
+def plain_name(v) -> bool:
+    """A name this agent takes for a file or folder under data_dir: plain characters, not dots alone, no device."""
+    return isinstance(v, str) and bool(PLAIN_NAME.fullmatch(v)) and bool(v.strip(".")) and \
+        not DEVICE_NAME.fullmatch(v)
+
+
 def check_request(repo, revision, files) -> list[str]:
     """The base names of `files` when the repository, the commit and every file are names /fetch takes: .gguf
     paths whose every part is a plain name (/start's rule), no two with the same base name.
@@ -451,13 +461,39 @@ def check_request(repo, revision, files) -> list[str]:
     names = []
     for f in files:
         parts = f.split("/") if isinstance(f, str) and f.endswith(".gguf") else [""]
-        if not all(PLAIN_NAME.fullmatch(p) and p.strip(".") and not DEVICE_NAME.fullmatch(p)
-                   for p in parts):
+        if not all(map(plain_name, parts)):
             raise ValueError(f"file: a .gguf path of plain names expected, not {f!r}")
         names.append(parts[-1])
     if len(set(names)) != len(names):
         raise ValueError("files: two of them have the same name")
     return names
+
+
+def first_shard(names: list[str]) -> str:
+    """The file a pack is built from: shard 1 of a split model, else the only file."""
+    hit = [n for n in names if re.search(r"-00001-of-\d{5}\.gguf$", n)]
+    if len(hit) == 1 or len(names) == 1:
+        return (hit or names)[0]
+    raise ValueError("pack: the files must be one model, one file or one with -00001-of- in its name")
+
+
+def check_pack(names: list[str], pack=None, pack_args=(), profile=None) -> None:
+    """ValueError unless the pack and profile options are ones /fetch takes: plain names, flags from PACK_FLAGS only,
+    one model's files for a pack (every shard of a split one: iq_pack.py reads them all), a profile this install has."""
+    if pack is not None and not plain_name(pack) or profile is not None and not plain_name(profile):
+        raise ValueError(f"pack and profile: plain names expected, not {pack!r} and {profile!r}")
+    if not isinstance(pack_args, (list, tuple)) or not all(isinstance(a, str) and a in PACK_FLAGS for a in pack_args) \
+            or pack_args and not pack:
+        raise ValueError(f"pack_args: only {', '.join(PACK_FLAGS)}, and only with a pack")
+    if pack is not None:
+        first = first_shard(names)
+        m = re.search(r"-00001-of-(\d{5})\.gguf$", first)
+        shards = {first[:m.start()] + f"-{i:05d}-of-{m.group(1)}.gguf" for i in range(1, int(m.group(1)) + 1)} if m \
+            else set()
+        if not shards <= set(names):
+            raise ValueError(f"pack: every shard of {first} must be among the files")
+    if profile is not None and not (DATA / profile).is_file():
+        raise ValueError(f"profile: this install has no data/{profile}")
 
 
 class Services:
@@ -507,9 +543,10 @@ class Services:
 class Fetcher:
     """POST /fetch: downloads into data_dir from Hugging Face by tools/stage_fetch.py get, a child process (and its
     whole tree) of its own, one at a time.  The job, each file's state and bytes come from the child's JSON events.
-    The request is checked first, with check_request (`get` runs it too); the child gets only the checked names on
-    its command line and only FETCH_ENV of this process's environment (a proxy, a mirror).  The job lives in this
-    process only: a stopped agent ends the child, and a restarted one knows no job until the next /fetch."""
+    The request is checked first, with check_request and check_pack (`get` runs them too); the child gets only the
+    checked names on its command line and only FETCH_ENV of this process's environment (a proxy, a mirror).  The job
+    lives in this process only: a stopped agent ends the child, and a restarted one knows no job until the next
+    /fetch."""
 
     tool = Path(__file__).resolve().parent / "stage_fetch.py"
 
@@ -525,7 +562,8 @@ class Fetcher:
             return {"ok": True, "fetch": copy.deepcopy(self.job)}
 
     def request(self, req: dict) -> tuple[int, dict]:
-        """{"cancel": true}, or {"repo", "revision", "files"}: start that download, or answer the running one."""
+        """{"cancel": true}, or {"repo", "revision", "files", "pack", "pack_args", "profile"}: start that download, or
+        answer the running one."""
         if not self.cfg.get("data_dir"):
             return 400, {"ok": False, "error": "this node has no data_dir"}
         if not self.cfg.get("allow_fetch", True):
@@ -537,17 +575,22 @@ class Fetcher:
             return 200, self.status()
         try:
             names = check_request(req.get("repo"), req.get("revision"), req.get("files"))
+            check_pack(names, req.get("pack"), req.get("pack_args", []), req.get("profile"))
         except ValueError as e:
             return 400, {"ok": False, "error": str(e)}
-        want = {k: req[k] for k in ("repo", "revision", "files")}
+        want = {k: req.get(k, d) for k, d in (("repo", None), ("revision", None), ("files", None), ("pack", None),
+                                              ("pack_args", []), ("profile", None))}
         with self.lock:
             if self.job is not None and self.job["state"] == "running":
                 if all(self.job[k] == v for k, v in want.items()):
                     return 200, {"ok": True, "fetch": copy.deepcopy(self.job)}
                 return 409, {"ok": False, "error": f"another download is running: {self.job['repo']} at "
                                                    f"{self.job['revision']}", "fetch": copy.deepcopy(self.job)}
-            cmd = [sys.executable, str(self.tool), "get", "--data-dir", str(self.cfg["data_dir"]), "--jsonl", "--",
-                   f"{want['repo']}@{want['revision']}", *want["files"]]
+            options = [*([f"--pack={want['pack']}"] if want["pack"] else []), *want["pack_args"],
+                       *([f"--profile={want['profile']}"] if want["profile"] else [])]
+            cmd = [self.cfg.get("python") or sys.executable, str(self.tool), "get", "--data-dir",
+                   str(self.cfg["data_dir"]), "--jsonl", *options, "--", f"{want['repo']}@{want['revision']}",
+                   *want["files"]]
             env = {k: v for k, v in os.environ.items() if k.upper() in FETCH_ENV}
             logs = Path(self.cfg.get("log_dir") or self.cfg["data_dir"])
             try:
@@ -559,6 +602,7 @@ class Fetcher:
             except OSError as e:
                 return 500, {"ok": False, "error": f"could not start the download: {e}"}
             self.job = {**want, "state": "running", "started_at": time.time(), "error": None, "exit_code": None,
+                        "pack_state": None, "model": None,
                         "files": {n: {"size": None, "done_bytes": 0, "state": "waiting"} for n in names}}
             threading.Thread(target=self._follow, args=(self.proc, self.tree, self.job), daemon=True).start()
             return 200, {"ok": True, "fetch": copy.deepcopy(self.job)}
@@ -574,6 +618,10 @@ class Fetcher:
             with self.lock:
                 if e.get("event") == "error":
                     job["error"] = e.get("message")
+                elif e.get("event") == "pack":
+                    job["pack_state"] = e.get("state")
+                elif e.get("event") == "done":
+                    job["model"] = e.get("model")
                 elif f is not None and e.get("event") == "file":
                     f.update(size=e.get("size"), state=e.get("state"))
                     if f["state"] == "ok":
