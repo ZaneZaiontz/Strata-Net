@@ -314,7 +314,7 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     when every link is, "relayed" when any link is, else "direct" (a link of unknown kind included, and listed in
     `untested`), and "solo" for one PC.  `now` and `current` ({ID or "A-B": what pool_check.stale compares with})
     decide what is listed in `untested`; nothing here reads a clock.  A layout of three or more PCs adds UNTESTED_LAYOUT
-    to it: no run of that many PCs was measured.
+    to it: no run of that many PCs was measured.  An empty `exe` reads FAILED where the planner would be asked.
 
     Every pair of the layout's PCs with a measured link gets a link line with its own rates and delay (lan=1 only for
     a link of kind "lan"), neighbours or not, so a slow hop between two LAN pairs is priced at its own speed; the
@@ -333,7 +333,8 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     missing = [p for i, p in enumerate(pcs) if not {"rows_ms", "layers"} <= set(gpu_time.get(p, {}))
                or gpu_time[p].get("role") != ("worker" if i else "main") or "pf_layer_ms" not in gpu_time[p]
                or ("ram_room" not in gpu_time.get(p, {}) and not infos[p].get("ram_mib"))]
-    untested = [p for p in pcs if p in missing or pool_check.stale(results["pcs"].get(p), now, current.get(p))]
+    untested = list(dict.fromkeys(p for p in pcs if p in missing
+                                  or pool_check.stale(results["pcs"].get(p), now, current.get(p))))
     hops, kinds, links_untested = [], [], []
     pairs = list(zip(pcs, pcs[1:])) + ([(pcs[-1], pcs[0])] if layout.get("path") == "ring" and len(pcs) > 2 else [])
 
@@ -344,7 +345,8 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     for frm, to in pairs:
         entry, hop, one_way = entry_hop(frm, to)
         key = f"{entry['a']}-{entry['b']}" if entry else f"{frm}-{to}"
-        if hop is None or one_way or entry.get("kind") is None or pool_check.stale(entry, now, current.get(key)):
+        if frm != to and (hop is None or one_way or entry.get("kind") is None
+                          or pool_check.stale(entry, now, current.get(key))):
             links_untested.append(key)
         hops.append(hop)
         kinds.append((entry or {}).get("kind"))
@@ -358,6 +360,8 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
         return needs_test(untested, band, TWICE)
     if missing or None in hops:
         return needs_test(untested, band)
+    if not exe:
+        return needs_test(untested, band, FAILED)
     links = link_facts(hops)
     measured_pairs = [{**hop, "lan": entry.get("kind") == "lan"} for entry, hop, _ in
                       (entry_hop(a, b) for a, b in itertools.combinations(pcs, 2)) if hop]

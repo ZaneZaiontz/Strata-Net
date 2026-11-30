@@ -868,20 +868,22 @@ def off_lan_rows(env: dict, hosts: list[str]) -> bool:
     return not all(on_lan(h) for h in hosts)
 
 
-def pool_facts(cfg: dict) -> dict:
+def pool_facts(cfg: dict) -> tuple[dict, dict]:
     """The model's planner facts for the server's Pools page (serve/pool.py), from the run config `cfg` the main
-    engine is started with (its final args: the prompt chunk, --max-context and the split included); {} with a line
-    saying why when they cannot be read.  They are read here, before the server starts: `strata --plan-sizes` runs
-    the engine's PCIe probe first, which takes a CUDA context and 256 MiB of VRAM, and that must not happen beside a
-    serving engine.  The model's own files are read first, so a config they refuse never pays for that run."""
+    engine is started with (its final args: the prompt chunk, --max-context and the split included), and the node
+    facts every PC of that model shares (kv_host_layer, a fact of a node line, never of the model); ({}, {}) with a
+    line saying why when they cannot be read.  They are read here, before the server starts: `strata --plan-sizes`
+    runs the engine's PCIe probe first, which takes a CUDA context and 256 MiB of VRAM, and that must not happen
+    beside a serving engine.  The model's own files are read first, so a config they refuse never pays for that run."""
     try:
         model = model_facts(cfg["args"])
         sizes = engine_facts(cfg["exe"], cfg, set())
-        return {**model, **row_facts({**os.environ, **cfg.get("env", {})}),
-                **{k: sizes[k] for k in ("session_base_bytes", "session_layer_bytes")}}
+        return ({**model, **row_facts({**os.environ, **cfg.get("env", {})}),
+                 **{k: sizes[k] for k in ("session_base_bytes", "session_layer_bytes")}},
+                {"kv_host_layer": sizes["kv_host_layer"]})
     except (SystemExit, OSError, ValueError, AttributeError, IndexError) as e:
         say(f"no model facts for the Pools page's estimates: {e}")
-        return {}
+        return {}, {}
 
 
 def start(cluster: dict, outdir: Path, split: str, config: str | None, cluster_file: Path | None = None) -> None:
@@ -891,8 +893,8 @@ def start(cluster: dict, outdir: Path, split: str, config: str | None, cluster_f
     by `apply` with the main's agreed_flags and a node entry's
     "model" (a model in its data folder, named as /start names one).  The main config is cluster.json's "main"
     block, or `config` (a run config of its own).  With `cluster_file` (the file `cluster` was read from), main.json
-    also names it as "pool" and holds every cut of the chain ("pool_cuts"), the model's "pool_facts" (pool_facts) and
-    the engine args they were read with ("pool_args"), for the server's GET /pool."""
+    also names it as "pool" and holds every cut of the chain ("pool_cuts"), the model's "pool_facts" and its
+    "pool_node_facts" (pool_facts) and the engine args they were read with ("pool_args"), for the server's GET /pool."""
     tls = stage_node.tls_dir(cluster.get("tls_dir"), "stage_tune")
     main = Main({"config": config} if config else cluster["main"], tls, outdir)
     if not (main.spec.get("exe") or main.base.get("exe")):
@@ -919,7 +921,7 @@ def start(cluster: dict, outdir: Path, split: str, config: str | None, cluster_f
     if cluster_file is not None:
         cfg["pool"] = str(cluster_file.resolve())
         cfg["pool_cuts"] = splits
-        cfg["pool_facts"] = pool_facts(cfg)
+        cfg["pool_facts"], cfg["pool_node_facts"] = pool_facts(cfg)
         cfg["pool_args"] = list(cfg["args"])
     (outdir / "main.json").write_text(json.dumps(cfg, indent=1), encoding="utf-8")
     reqs = []

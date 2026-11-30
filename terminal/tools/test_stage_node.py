@@ -1922,11 +1922,12 @@ class StartTest(unittest.TestCase):
                 self.assertEqual(cfg["pool_args"], cfg["args"])
                 self.assertEqual(cfg["pool_facts"], {"layers": 2, "experts": 8, "session_base_bytes": "1",
                                                      "session_layer_bytes": "2,2", **st.row_facts(dict(os.environ))})
+                self.assertEqual(cfg["pool_node_facts"], {"kv_host_layer": "3"})
                 with mock.patch.object(st, "engine_facts") as sized:
                     st.start(cluster, Path(t, "out"), "1", str(Path(t, "out", "main.json")), Path(t, "cluster.json"))
                 sized.assert_not_called()
                 cfg = json.loads(Path(t, "out", "main.json").read_text())
-            self.assertEqual(cfg["pool_facts"], {})
+            self.assertEqual((cfg["pool_facts"], cfg["pool_node_facts"]), ({}, {}))
             self.assertTrue(any("no model facts" in c.args[0] for c in say.call_args_list))
 
     def two_members(self, t: str, refuse: str | None = None) -> tuple[list, str | None]:
