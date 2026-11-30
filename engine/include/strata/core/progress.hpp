@@ -27,6 +27,7 @@ struct Progress {
     std::atomic<int64_t> allow_until_ms{0};
     std::atomic<int> link_calls{0};          ///< remote stage: link reads and writes under way (LinkCall)
     std::atomic<int64_t> link_call_ms{0};    ///< when the latest of them began (steady ms)
+    std::atomic<int64_t> link_moved_ms{0};   ///< when the latest of them ended (steady ms): the link's last activity
 };
 
 inline int64_t progress_now_ms() {
@@ -82,12 +83,16 @@ inline void progress_allow(int64_t seconds) {
 /// link still moves a prompt chunk's rows, and one that moves nothing ends the call by the socket's own time-out
 /// (STRATA_REMOTE_TIMEOUT_S), which ends the request as a lost link.  A remote stage's main prints
 /// `INFO remote_stage_wait=S` every 10 s of such a wait, so the server does not take it for a frozen engine either.
+/// Each call's end stamps `link_moved_ms`, which the watchdog counts as the link moving.
 struct LinkCall {
     LinkCall() {
         progress().link_call_ms.store(progress_now_ms(), std::memory_order_relaxed);
         progress().link_calls.fetch_add(1, std::memory_order_relaxed);
     }
-    ~LinkCall() { progress().link_calls.fetch_sub(1, std::memory_order_relaxed); }
+    ~LinkCall() {
+        progress().link_moved_ms.store(progress_now_ms(), std::memory_order_relaxed);
+        progress().link_calls.fetch_sub(1, std::memory_order_relaxed);
+    }
     LinkCall(const LinkCall&) = delete;
     LinkCall& operator=(const LinkCall&) = delete;
 };

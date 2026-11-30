@@ -16798,10 +16798,14 @@ int main(int argc, char** argv) {
                     bool io_noted = false;
                     bool link_noted = false;
                     auto said_at = since;
+                    int64_t link_at = p.link_moved_ms.load();
+                    auto moved = since;
                     for (;;) {
                         std::this_thread::sleep_for(std::chrono::seconds(1));
                         const auto now = std::chrono::steady_clock::now();
                         const uint64_t b = p.beats.load();
+                        const int64_t lc = p.link_moved_ms.load();
+                        if (lc != link_at) { link_at = lc; moved = now; }
                         if (!p.busy.load() || b != last) { last = b; ticks_at = p.ticks.load(); since = now; io_since = now; io_active_at = now; io_noted = false; link_noted = false; io_last = file_tier_activity(); continue; }
                         {   // sampled every second, also during the first `limit` seconds, so a busy file tier is seen
                             const uint64_t a = file_tier_activity();
@@ -16817,7 +16821,7 @@ int main(int argc, char** argv) {
                                         (long long) std::chrono::duration_cast<std::chrono::seconds>(now - since).count());
                             std::fflush(stdout);
                         }
-                        if (now - since < std::chrono::seconds(limit)) continue;
+                        if (now - std::max(since, moved) < std::chrono::seconds(limit)) continue;
                         if (io_limit > limit && now - io_since < std::chrono::seconds(io_limit)) {
                             // a thrashing host has seconds with almost no reads (one thread waiting on one page while
                             // swap is written): busy within the last 10 s still counts as slow, not stuck (P2003, 46 GB)
