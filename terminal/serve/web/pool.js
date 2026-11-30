@@ -7,17 +7,18 @@ const poolColor = (i) => POOL_COLORS[i] || "var(--st-ink-muted)";
 const POOL_MAX_LAYERS = 256;
 
 // Each PC of the pool as a row: name, role, GPU and its memory in bytes, layers, state badge, and its link to the next PC.
+// A worker goes by its PC's name from GET /pool, never by its host name or address.
 function poolPCs(m) {
   const s = m.stages, ws = (s && s.workers) || [], hw = m.hardware || {}, st = m.hardware_static || {};
   const [cls, text] = HERE_STATE[(m.live || {}).state] || HERE_STATE.idle;
   const here = {name: "Main PC", sub: "", role: s ? "overseer + head" : "overseer + every layer", gpu: st.gpu_name,
                 used: hw.gpu_mem_used, total: hw.gpu_mem_total, layers: s ? s.local_layers : null, cls, text};
-  const stages = ws.map((w) => {
+  const stages = ws.map((w, i) => {
     const g = w.gpu || {};
     const [c, t, tip] = WK_STATE[w.state] || WK_STATE.unknown;
-    return {name: w.host || w.address, sub: [w.host ? w.address : "", w.version ? `v${w.version}` : ""].filter(Boolean).join(" · "),
+    return {name: stageName(i + 1, ws.length), sub: w.version ? `v${w.version}` : "",
             role: "stage", gpu: g.name, used: g.used_mib == null ? null : g.used_mib * 1048576,
-            total: g.vram_mib ? g.vram_mib * 1048576 : null, layers: w.layers, cls: c, text: t, tip, error: w.error};
+            total: g.vram_mib ? g.vram_mib * 1048576 : null, layers: w.layers, cls: c, text: t, tip};
   });
   return [here, ...stages].map((pc, i) => ({...pc, link: ws[i] && ws[i].state === "connected" ? ws[i].round_trip_ms : null,
                                          work: ws[i] ? ws[i].worker_ms : null, net: ws[i] ? ws[i].link_ms : null,
@@ -78,9 +79,23 @@ function renderPool(m) {
       <td>${esc(pc.gpu || "–")}${pc.total ? `<span class="muted small wk-sub">${gb(pc.used)} / ${gb(pc.total, 0)} GB</span>` : ""}</td>
       <td>${s ? span(pc.layers) : "all"}</td>
       <td class="num">${pct(share(pc))}</td>
-      <td><span class="st-badge ${pc.cls}"${pc.tip ? ` title="${esc(pc.tip)}"` : ""}>${pc.text}</span>${pc.error ? `<span class="muted small wk-sub">${esc(pc.error.text || "")}</span>` : ""}</td>
+      <td><span class="st-badge ${pc.cls}"${pc.tip ? ` title="${esc(pc.tip)}"` : ""}>${pc.text}</span></td>
       <td>${linkToNext(pc)}${pc.kind ? linkKind(pc.kind) : ""}</td></tr>`).join("");
-  $("pool-note").textContent = s ? stageNotes(s, "workers' GPU and VRAM figures").filter(Boolean).join(" ") : "";
+  const [hint, note] = s ? stageNotes(s, "workers' GPU and VRAM figures") : ["", ""];
+  const silent = ws.map((w, i) => (s.agents && w.agent && w.agent.ok === false
+    ? `No node agent answered on ${pcs[i + 1].name}. The Monitor tab's Workers card says why.` : ""));
+  $("pool-note").textContent = [hint, s && !s.agents ? note : "", ...silent].filter(Boolean).join(" ");
+}
+
+/**
+ * Returns the GET pool name of the PC that runs stage i (0 is this PC) of the serving pool, out of n workers.
+ * Stages get names only when the pool's approved PCs match them one to one, else each reads "The other PC".
+ */
+function stageName(i, n) {
+  const pool = poolState && (poolState.pools || []).find((x) => x.applied);
+  const ok = pool ? poolLinks(pool, poolState.pcs, "chain").ok : [];
+  const id = ok.length === n + 1 && ok[i];
+  return id ? pcOf(poolState.pcs, id).name : "The other PC";
 }
 
 const MIB = 1048576;
@@ -90,6 +105,18 @@ const DRIVE_KINDS = {nvme: "NVMe", sata: "SATA SSD", usb: "USB drive", hdd: "Har
 const LINK_KINDS = {lan: "Direct, LAN", direct: "Direct, internet", relayed: "Relayed"};
 const KIND_WORDS = {lan: "LAN", direct: "direct", relayed: "relayed"};
 const PC_WHY = {never: "Never tested", age: "Older than 7 days", hardware: "Hardware, driver or engine changed since the test"};
+const POOL_FIGURES = [["prose_tok_s", "Prose", "tok/s", 1], ["code_tok_s", "Code", "tok/s", 1],
+                      ["first_token_s", "First token", "s", 2], ["prompt_4k_s", "4K prompt", "s", 1],
+                      ["prompt_30k_s", "30K prompt", "s", 1]];
+const ASSUMED = {"prose counts":
+                   "Prose uses reference token counts: the pool has served fewer than 200 windows of prose.",
+                 "code counts": "Code uses reference token counts: the pool has served fewer than 200 windows of code.",
+                 rows: "The rows per window lie outside what the PCs were measured over.",
+                 cut: "A PC holds a different number of layers than it was measured with.",
+                 "first token": "The first token is priced as a prompt chunk, not measured.",
+                 "long prompts": "No long prompt was measured, so the 30K prompt may read about 9% low."};
+const POOL_NO_ESTIMATE = "No estimate yet. Keep this page open while the pool serves requests: it measures them.";
+const POOL_TEST_FIRST = "No estimate yet. Test this pool's links first, on PCs and links.";
 const POOL_MAP_MAX = 8;
 const POOL_BUSY = {check_running: "A check is already running.", request_running: "A request is being served. Try again in a moment."};
 const POOL_CANT = "Could not start the test.";
@@ -522,7 +549,38 @@ function poolDrawHtml(p, pool, path) {
   return `<div class="pool-stack${ok.length > 5 ? " pool-wide" : ""}">${svg ?`<div class="pool-drawing">${svg}</div>` : ""}
       ${path === "ring" && ok.length > 2 ? `<p class="muted small wk-note">Ring preview: the engine has only the chain, so the pool still runs as a chain.</p>` : ""}
       <p class="muted small wk-note">${protect}</p></div>
-    <div class="table-wrap"><table class="st-table"><tbody>${rows.join("")}</tbody></table></div>`;
+    <div class="pool-stack">${poolFiguresHtml(pool, poolLinks(pool, p.pcs, "chain").pairs.some(([a, b]) => (linkBetween(links, a, b) || {}).ping_ms == null))}
+      <div class="table-wrap"><table class="st-table"><tbody>${rows.join("")}</tbody></table></div></div>`;
+}
+
+/**
+ * Returns a pool's five figures as rows, the estimate (a range when it has one) beside what the pool measured, each
+ * with its badge, then why there is no estimate and what the estimate assumed. While a link is untested, the line asks
+ * for a link test first. With no estimate and nothing measured only that line is left, and a pool with neither object
+ * gets nothing.
+ */
+function poolFiguresHtml(pool, untested) {
+  const est = pool.estimate, seen = pool.measured;
+  if (!est && !seen) return "";
+  const known = Boolean(est && est.ok);
+  const why = known ? "" : !est || !est.why || est.why === "needs test" ? (untested ? POOL_TEST_FIRST : POOL_NO_ESTIMATE)
+    : `No estimate: ${esc(est.why)}`;
+  const note = why ? `<p class="muted small wk-note">${why}</p>` : "";
+  if (!known && !POOL_FIGURES.some(([key]) => seen && seen[key] != null)) return note;
+  const range = ([lo, hi], d) => (fmt(lo, d) === fmt(hi, d) ? fmt(lo, d) : `${fmt(lo, d)} to ${fmt(hi, d)}`);
+  const rows = POOL_FIGURES.map(([key, name, unit, d]) => {
+    const e = known && Array.isArray(est[key]) ? `${range(est[key], d)} ${unit} ${badgeHtml("e")}`
+      : `<span class="muted">No estimate</span>`;
+    const m = seen && seen[key] != null ? `${fmt(seen[key], d)} ${unit} ${badgeHtml("m")}`
+      : `Not measured yet ${badgeHtml("n")}`;
+    return `<tr><td>${name}</td><td class="num">${e}</td><td class="num">${m}</td></tr>`;
+  });
+  const assumed = ((est && est.assumed) || []).map((w) => `<li>${lookup(ASSUMED, w) || esc(w)}</li>`).join("");
+  return `<div class="table-wrap"><table class="st-table pool-figures">
+      <thead><tr><th></th><th class="num">Estimated</th><th class="num">Measured</th></tr></thead>
+      <tbody>${rows.join("")}</tbody></table></div>
+    ${note}
+    ${assumed ? `<ul class="pool-list">${assumed}</ul>` : ""}`;
 }
 
 /** Returns the Overview's card of one pool: its name and model, the chain / ring switch for three or more PCs, and its map. */
