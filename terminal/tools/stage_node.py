@@ -888,7 +888,7 @@ def read_starts(ranges: list[list[int]], size: int) -> list[tuple[int, int]]:
 
 def open_unbuffered(path: str) -> tuple[io.FileIO, bool]:
     """The file opened past the page cache (O_DIRECT; FILE_FLAG_NO_BUFFERING on Windows) and True, or opened plainly
-    and False where the file system refuses that."""
+    and False where the system has no O_DIRECT (macOS) or the file system refuses it."""
     if os.name == "nt":
         import msvcrt
         from ctypes import wintypes
@@ -898,7 +898,7 @@ def open_unbuffered(path: str) -> tuple[io.FileIO, bool]:
                             OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, None)
         if h not in (None, ctypes.c_void_p(-1).value):
             return io.FileIO(msvcrt.open_osfhandle(h, os.O_RDONLY | os.O_BINARY), "rb"), True
-    else:
+    elif hasattr(os, "O_DIRECT"):
         try:
             return io.FileIO(os.open(path, os.O_RDONLY | os.O_DIRECT), "rb"), True
         except OSError as e:
