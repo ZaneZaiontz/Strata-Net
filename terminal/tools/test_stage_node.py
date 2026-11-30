@@ -7,6 +7,7 @@ HTTPS and who it takes), the shipper's node paths (tools/stage_ship.py) and the 
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import http.client
 import io
@@ -1471,6 +1472,196 @@ class GpuInfoTest(unittest.TestCase):
         with mock.patch.object(w, "running", return_value=[7841]):
             idle = w.note_idle([{"free_mib": 500}], {"available_mib": 2000})
         self.assertEqual((idle["free_mib"], idle["available_mib"]), ([9000], 30000))
+
+
+class PcFactsTest(unittest.TestCase):
+    """/info's CPU (its model and physical cores) and the drive under data_dir (its kind and room)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        for cached in (sn.cpu_info, sn.can_write, sn.disk_kind):
+            cached.cache_clear()
+            self.addCleanup(cached.cache_clear)
+
+    @unittest.skipIf(os.name == "nt", "Windows reads the registry, not /proc/cpuinfo")
+    def test_cpu_info_reads_the_model_and_the_physical_cores(self):
+        cpu = "processor\t: {}\nmodel name\t: Test CPU 3000\nphysical id\t: 0\ncore id\t\t: {}\n"
+        text = "\n".join(cpu.format(i, i % 2) for i in range(4))
+        with mock.patch.object(sn.Path, "read_text", return_value=text):
+            self.assertEqual(sn.cpu_info(), {"model": "Test CPU 3000", "cores": 2})
+
+    @unittest.skipIf(os.name == "nt", "Windows reads the registry, not /proc/cpuinfo")
+    def test_cpu_info_is_empty_when_the_system_gives_nothing(self):
+        with mock.patch.object(sn.Path, "read_text", side_effect=OSError):
+            self.assertEqual(sn.cpu_info(), {"model": None, "cores": None})
+
+    def test_drive_info_reports_room_and_whether_the_folder_can_be_written(self):
+        d = sn.drive_info(self.tmp)
+        self.assertTrue(d["writable"])
+        self.assertGreater(d["total_mib"], 0)
+        self.assertLessEqual(d["free_mib"], d["total_mib"])
+
+    def test_drive_info_says_not_writable_when_no_file_can_be_made(self):
+        with mock.patch.object(sn.tempfile, "TemporaryFile", side_effect=PermissionError):
+            self.assertFalse(sn.drive_info(self.tmp)["writable"])
+
+    def test_drive_info_is_none_for_a_missing_folder(self):
+        self.assertIsNone(sn.drive_info(os.path.join(self.tmp, "gone")))
+
+    @unittest.skipIf(os.name == "nt" or os.geteuid() == 0, "needs a folder this user cannot write")
+    def test_drive_info_says_a_folder_it_cannot_write_is_not_writable(self):
+        folder = os.path.join(self.tmp, "locked")
+        os.mkdir(folder, 0o500)
+        self.addCleanup(os.chmod, folder, 0o700)
+        self.assertFalse(sn.drive_info(folder)["writable"])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "sysfs is Linux's")
+    def test_disk_kind_from_sysfs(self):
+        """An NVMe partition on a PCIe 4 link, LVM on a USB disk that calls itself rotational, a SATA hard disk."""
+        root = Path(self.tmp)
+
+        def put(rel: str, text: str) -> Path:
+            p = root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text)
+            return p.parent
+
+        nvme = "devices/pci0000:00/0000:01:00.0"
+        put(f"{nvme}/current_link_speed", "16.0 GT/s PCIe\n")
+        put(f"{nvme}/nvme/nvme0/nvme0n1/queue/rotational", "0\n")
+        p5 = put(f"{nvme}/nvme/nvme0/nvme0n1/nvme0n1p5/partition", "5\n")
+        usb = "devices/pci0000:00/0000:0d:00.3/usb4/4-1/host10/target10:0:0/10:0:0:0/block/sda"
+        put(f"{usb}/queue/rotational", "1\n")
+        sda3 = put(f"{usb}/sda3/partition", "3\n")
+        hdd = put("devices/pci0000:00/0000:00:17.0/ata1/host0/target0:0:0/0:0:0:0/block/sdb/queue/rotational",
+                  "1\n").parent
+        dm = root / "devices/virtual/block/dm-1"
+        (dm / "slaves").mkdir(parents=True)
+        os.symlink(sda3, dm / "slaves" / "sda3")
+        (root / "dev/block").mkdir(parents=True)
+        for dev, target in (("259:5", p5), ("252:1", dm), ("8:16", hdd)):
+            os.symlink(target, root / "dev/block" / dev)
+        self.assertEqual(sn.disk_kind(os.makedev(259, 5), str(root)), ("nvme", 4))
+        self.assertEqual(sn.disk_kind(os.makedev(252, 1), str(root)), ("usb", None))
+        self.assertEqual(sn.disk_kind(os.makedev(8, 16), str(root)), ("hdd", None))
+
+    def agent(self) -> tuple[str, ssl.SSLContext]:
+        """An agent in this process with data_dir set (its stderr quiet), and a client context that may drive it."""
+        keys = make_keys(Path(self.tmp, "keys"), "pc")
+        cfg = {"_tls": keys, "bind": "127.0.0.1", "data_dir": self.tmp, "drop_cache": False}
+        srv = sn.TlsServer(("127.0.0.1", 0), sn.make_handler(cfg, sn.Workers(cfg), sn.Store(cfg)),
+                           sn.tls_context(keys, True))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        quiet = mock.patch.object(sys, "stderr", io.StringIO())
+        quiet.start()
+        self.addCleanup(quiet.stop)
+        return f"https://127.0.0.1:{srv.server_address[1]}", sn.tls_context(keys, False)
+
+    def get_info(self, url: str, ctx: ssl.SSLContext) -> dict:
+        with sn.https_opener(ctx).open(url + "/info", timeout=30) as r:
+            return json.load(r)
+
+    def model_file(self, name: str = "m.gguf", mib: int = 96) -> None:
+        """A file of random bytes: zeros could be stored as holes where the file system compresses."""
+        block = os.urandom(1 << 20)
+        with open(os.path.join(self.tmp, name), "wb") as f:
+            for _ in range(mib):
+                f.write(block)
+
+    @unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")
+    def test_info_carries_the_cpu_and_the_drive(self):
+        info = self.get_info(*self.agent())
+        self.assertIn("model", info["cpu"])
+        self.assertIn("writable", info["drive"])
+
+    def test_the_drive_probe_reads_a_file_in_both_patterns(self):
+        self.model_file()
+        r = sn.drive_probe(self.tmp, seconds=0.05)
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["file_mib"], 96)
+        self.assertGreater(r["decode_mb_s"], 0)
+        self.assertGreater(r["prompt_mb_s"], 0)
+
+    def test_the_drive_probe_says_when_there_is_no_model_file(self):
+        self.assertEqual(sn.drive_probe(self.tmp)["ok"], False)
+
+    def test_the_drive_probe_reads_only_the_stored_ranges_of_a_shipped_file(self):
+        p = os.path.join(self.tmp, "m.gguf")
+        ranges = [[16 << 20, 40 << 20], [(128 << 20) + 123, 30 << 20]]
+        with open(p, "wb") as f:
+            f.truncate(256 << 20)
+            for off, n in ranges:
+                f.seek(off)
+                f.write(os.urandom(1 << 20) * (n >> 20))
+        Path(p + ".ranges.json").write_text(json.dumps({"fp": None, "ranges": ranges}))
+        reads, real = [], sn.timed_reads
+
+        def note(path, threads, size, seconds, offset, together):
+            reads.extend((offset(i, n), size) for i in range(threads) for n in range(50))
+            return real(path, threads, size, seconds, offset, together)
+
+        with mock.patch.object(sn, "timed_reads", side_effect=note):
+            r = sn.drive_probe(self.tmp, seconds=0.05)
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["file_mib"], 70)
+        for off, size in reads:
+            self.assertEqual(off % 4096, 0)
+            self.assertTrue(any(a <= off and off + size <= a + n for a, n in ranges), (off, size))
+
+    @unittest.skipIf(os.name == "nt", "Windows gives no allocated size")
+    def test_the_drive_probe_refuses_a_mostly_empty_file(self):
+        with open(os.path.join(self.tmp, "m.gguf"), "wb") as f:
+            f.truncate(96 << 20)
+        self.assertEqual(sn.drive_probe(self.tmp), {"ok": False, "error": "the model file is mostly empty"})
+
+    def test_the_drive_probe_skips_unfinished_downloads_and_bad_records(self):
+        self.model_file(mib=70)
+        for name in ("big.gguf.part", "odd.gguf"):
+            with open(os.path.join(self.tmp, name), "wb") as f:
+                f.truncate(256 << 20)
+        Path(self.tmp, "odd.gguf.ranges.json").write_text('{"fp": null}')
+        self.assertEqual(sn.drive_probe(self.tmp, seconds=0.05)["file_mib"], 70)
+
+    @unittest.skipIf(os.name == "nt", "Windows opens the file with CreateFileW, not os.open")
+    def test_buffered_reads_are_marked(self):
+        """Marked buffered where the file system refuses O_DIRECT, and on a system without it (macOS)."""
+        self.model_file()
+        real = os.open
+
+        def refuse_direct(path, flags, *args, **kwargs):
+            if flags & getattr(os, "O_DIRECT", 0):
+                raise OSError(errno.EINVAL, "Invalid argument")
+            return real(path, flags, *args, **kwargs)
+
+        with mock.patch.object(sn.os, "open", side_effect=refuse_direct):
+            self.assertIs(sn.drive_probe(self.tmp, seconds=0.05)["direct"], False)
+
+    @unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")
+    def test_a_second_probe_at_the_same_time_is_refused(self):
+        self.model_file()
+        url, ctx = self.agent()
+        answers = []
+
+        def probe():
+            req = urllib.request.Request(url + "/drive", data=b'{"seconds": 0.5}', method="POST")
+            try:
+                with sn.https_opener(ctx).open(req, timeout=60) as r:
+                    answers.append((r.status, json.load(r)["ok"]))
+            except urllib.error.HTTPError as e:
+                with e:
+                    answers.append((e.code, json.load(e)["error"]))
+
+        both = [threading.Thread(target=probe) for _ in range(2)]
+        for t in both:
+            t.start()
+        for t in both:
+            t.join()
+        self.assertEqual(sorted(answers), [(200, True), (409, "busy")])
+        self.assertGreater(self.get_info(url, ctx)["drive"]["read"]["decode_mb_s"], 0)
 
 
 @unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")

@@ -326,8 +326,6 @@ def make_join_handler(d: Path, invite: Invite, cluster: Path | None = None):
                 sys.stderr.write(f"stage_join: {plain_name(name)} was not let in and {left}: {e}\n")
                 self.answer(500, {"ok": False, "error": "the inviting PC could not save the join"})
                 return None
-            invite.done.set()
-            self.answer(200, {"ok": True})
             print(f"stage_join: {p.stem} joined (SHA256:{fingerprint(pem)[:16]}, its certificate is in peers/); "
                   f"its agent: https://{agent}", flush=True)
             if entry is not None:
@@ -335,6 +333,8 @@ def make_join_handler(d: Path, invite: Invite, cluster: Path | None = None):
                       f"python {Path(__file__).with_name('stage_fetch.py')} start --agent https://{agent} --tls-dir "
                       f"{d} REPO 'FILES'; for tools/stage_tune.py the file needs a \"main\" block and each PC's "
                       "\"ram_keep_mib\" (docs/REMOTE_STAGE.md, \"Gathering the facts\")", flush=True)
+            invite.done.set()
+            self.answer(200, {"ok": True})
             return None
 
     return Handler
