@@ -17,6 +17,7 @@ import os
 import shutil
 import socket
 import ssl
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -24,6 +25,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from unittest import mock
@@ -1677,17 +1679,31 @@ class LinkTestTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.keydir.cleanup()
 
-    def nodes(self, old=False) -> list:
+    def nodes(self, old=False, drop=0) -> list:
+        """Two nodes on one agent in this process, which counts the connections it accepts in `self.accepted` and
+        leaves its `drop`th /ping unanswered; an `old` one has no /source and closes after each /ping."""
         cfg = {"_tls": self.keys, "bind": "127.0.0.1", "_client_ctx": sn.tls_context(self.keys, False)}
         base = sn.make_handler(cfg, sn.Workers(cfg), sn.Store(cfg))
+        accepted, pings = [], []
+        self.accepted = accepted
 
         class H(base):
             def log_message(self, fmt, *args):
                 pass
 
+            def handle(self):
+                accepted.append(self.client_address)
+                super().handle()
+
             def do_GET(self):
+                if self.path == "/ping":
+                    pings.append(self.path)
                 if old and self.path.startswith("/source"):
                     self.reply(404, {"ok": False, "error": "unknown path"})
+                elif self.path == "/ping" and len(pings) == drop:
+                    self.close_connection = True
+                elif old and self.path == "/ping":
+                    self.reply(200, {"ok": True})
                 else:
                     super().do_GET()
 
@@ -1722,6 +1738,106 @@ class LinkTestTest(unittest.TestCase):
             hops = st.measure_links(self.nodes(old=True), mib=1, pings=1)
         self.assertIsNone(hops[0]["down_mb_s"])
         self.assertGreater(hops[1]["down_mb_s"], 0)
+
+    def test_pings_share_one_connection(self):
+        node = self.nodes()[0]
+        self.assertEqual(len(sn.ping_ms(node.agent, node.ctx, 5)), 5)
+        self.assertEqual(len(self.accepted), 1)
+
+    def test_a_lost_ping_is_left_out(self):
+        node = self.nodes(drop=3)[0]
+        self.assertEqual(len(sn.ping_ms(node.agent, node.ctx, 5)), 4)
+
+    def test_an_agent_that_closes_after_each_ping(self):
+        node = self.nodes(old=True)[0]
+        self.assertEqual(len(sn.ping_ms(node.agent, node.ctx, 3)), 3)
+        self.assertEqual(len(self.accepted), 3)
+
+    def test_warm_pings_wait_for_no_ack(self):
+        node = self.nodes()[0]
+        self.assertLess(statistics.median(sn.ping_ms(node.agent, node.ctx, 20)), 20)
+
+    def test_bursts_share_one_connection_each_way(self):
+        node = self.nodes()[0]
+        for up in (True, False):
+            ms = sn.burst_ms(node.agent, node.ctx, [1000, 50000], up)
+            self.assertEqual(len(ms), 2)
+            self.assertTrue(all(x > 0 for x in ms))
+        self.assertEqual(len(self.accepted), 2)
+
+    def test_a_burst_size_out_of_range_is_refused(self):
+        node = self.nodes()[0]
+        for n in (0, -1, sn.MAX_BURST_BYTES + 1, "x"):
+            self.assertRegex(node.call(f"/source?mib=0&bytes={n}")["error"], "^HTTP 400", n)
+            self.assertRegex(node.call("/send", {"url": node.agent, "mib": 0, "bursts": [n]})["error"], "^HTTP 400", n)
+        self.assertEqual(len(node.call("/send", {"url": node.agent, "mib": 0, "bursts": [1000]})["bursts_ms"]), 1)
+
+    def test_a_link_test_out_of_bounds_is_refused(self):
+        node = self.nodes()[0]
+        for mib in (-1, sn.MAX_LINK_MIB + 1):
+            self.assertRegex(node.call(f"/source?mib={mib}")["error"], "^HTTP 400", mib)
+        for body in ({"mib": sn.MAX_LINK_MIB + 1}, {"mib": -1}, {"mib": 0, "pings": sn.MAX_PINGS + 1},
+                     {"mib": 0, "bursts": [1000] * (sn.MAX_BURSTS + 1)}, {"mib": 0, "bursts": [True]},
+                     {"mib": 0, "bursts": 1000}):
+            self.assertRegex(node.call("/send", {"url": node.agent, **body})["error"], "^HTTP 400", body)
+
+    def test_an_agent_without_byte_sizes_is_asked_for_nothing(self):
+        node = self.nodes()[0]
+        asked = []
+
+        def without_bytes(query: str) -> dict:
+            q = urllib.parse.parse_qs(query)
+            asked.append(q.pop("bytes", None) and q.get("mib"))
+            return q
+
+        with mock.patch.object(sn, "parse_qs", without_bytes), self.assertRaises(http.client.HTTPException):
+            sn.burst_ms(node.agent, node.ctx, [1000], False)
+        self.assertEqual(asked, [["0"]])
+
+    def test_check_writes_the_results_file(self):
+        url = self.nodes()[0].agent
+        cluster = {"nodes": [{"fingerprint": n * 64, "agent": url, "host": "127.0.0.1"} for n in "ab"]}
+        here = min(sn.fingerprints((self.keys / "cert.pem").read_text()))[:16]
+        with tempfile.TemporaryDirectory() as out, mock.patch.dict(os.environ, {"STRATA_STAGE_TLS": str(self.keys)}), \
+                mock.patch.object(st, "say"), mock.patch.object(sn, "gpu_info", return_value=[]):
+            st.check(cluster, Path(out))
+            text = Path(out, "check.json").read_text()
+        got = json.loads(text)
+        self.assertEqual(sorted(got["pcs"]), sorted([here, "a" * 16, "b" * 16]))
+        self.assertEqual(sorted(p["name"] for p in got["pcs"].values()), ["PC 1", "PC 2", "this PC"])
+        self.assertNotIn("127.0.0.1", text)
+        self.assertEqual(len(got["links"]), 3)
+        self.assertTrue(all("mbit" in e and e["kind"] == "lan" for e in got["links"]))
+
+    def test_check_with_pcs_that_answer_nonsense(self):
+        spec = {"agent": "https://127.0.0.1:1", "host": "127.0.0.1"}
+        cluster = {"nodes": [{**spec, "fingerprint": n * 64} for n in "ab"]}
+        with tempfile.TemporaryDirectory() as out, mock.patch.dict(os.environ, {"STRATA_STAGE_TLS": str(self.keys)}), \
+                mock.patch.object(st, "say"), mock.patch.object(sn, "gpu_info", return_value=[{"vram_mib": 8192}]), \
+                mock.patch.object(st.Node, "call", side_effect=http.client.BadStatusLine("x")):
+            with self.assertRaises(SystemExit) as stop:
+                st.check(cluster, Path(out))
+            got = json.loads(Path(out, "check.json").read_text())
+        self.assertNotIn(stop.exception.code, (0, None))
+        self.assertEqual([p.get("error") for p in got["pcs"].values()], [None, "bad answer", "bad answer"])
+        self.assertEqual([e["error"] for e in got["links"]], ["bad answer"] * 3)
+
+
+class LinkKindTest(unittest.TestCase):
+    def test_link_kind_tells_lan_direct_and_relayed(self):
+        status = json.dumps({"Peer": {
+            "a": {"TailscaleIPs": ["100.100.0.2", "fd7a:115c:a1e0::2"], "CurAddr": "", "Relay": "fra"},
+            "b": {"TailscaleIPs": ["100.100.0.3"], "CurAddr": "198.51.100.7:41641", "Relay": "fra"},
+            "c": {"TailscaleIPs": ["100.100.0.4"]}}})
+        hosts = ("100.100.0.2", "fd7a:115c:a1e0::2", "100.100.0.3", "100.100.0.4", "100.100.0.9", "192.168.1.5",
+                 "8.8.8.8", "worker-a")
+        with mock.patch.object(sn, "read_tailnet", return_value=status) as ask, \
+                mock.patch.dict(sn.TAILNET_SEEN, at=float("-inf")):
+            kinds = [sn.link_kind(h) for h in hosts]
+        self.assertEqual(kinds, [{"kind": "relayed", "region": "fra"}, {"kind": "relayed", "region": "fra"},
+                                 {"kind": "direct"}, {"kind": "relayed", "region": None}, None, {"kind": "lan"},
+                                 {"kind": "direct"}, None])
+        ask.assert_called_once()
 
 
 class StartTest(unittest.TestCase):
@@ -1875,10 +1991,14 @@ class PlanFactsTest(unittest.TestCase):
                 {"from": "a", "to": "b", "up_mb_s": 2.5, "down_mb_s": 2.4, "rtt_ms": [30.0, 31.0, 40.0]}]
         f = st.link_facts(hops)
         self.assertEqual(f["main"], {"up_mbit": 941, "down_mbit": 900, "delay": "a:0.25"})
-        self.assertEqual(f["a"], {"down_mbit": 941, "up_mbit": 900, "delay": "b:20.00"})
+        self.assertEqual(f["a"], {"down_mbit": 941, "up_mbit": 900, "delay": "b:15.50"})
         self.assertEqual(f["b"], {"down_mbit": 20, "up_mbit": 19})
         with self.assertRaisesRegex(SystemExit, "main -> a: no down_mb_s measured"):
             st.link_facts([dict(hops[0], down_mb_s=None)])
+
+    def test_the_plan_delay_is_half_the_median_round_trip(self):
+        hops = [{"from": "main", "to": "a", "up_mb_s": 1.0, "down_mb_s": 1.0, "rtt_ms": [10.0] * 4 + [50.0]}]
+        self.assertEqual(st.link_facts(hops)["main"]["delay"], "a:5.00")
 
     def test_sizes_from_the_engine(self):
         cfg = {"args": ["--pack", "/p"], "env": {"STRATA_HC_Q8": "1"}, "cwd": "/srv"}

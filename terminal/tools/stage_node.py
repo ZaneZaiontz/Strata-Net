@@ -72,10 +72,14 @@ out, https://):
     POST /stop                 {"port": 7841} (no port: every worker) - and no start again
     GET  /log?port=P&lines=N   a worker's log tail (&prev=1: the last run that listened before this one,
                                stage-worker-P.prev.log)
-    POST /sink                 reads the body; answers its bytes and the seconds it took (a link test toward here)
-    GET  /source?mib=N         answers N MiB (a link test from here)
-    POST /send                 {"url": "https://other:7840", "mib": 64, "pings": N?} - sends to another node's
-                               /sink; with "pings", also N round trips to its /ping ("ping_ms")
+    POST /sink                 reads the body; answers its bytes and the seconds it took (a link test toward here),
+                               and keeps the connection open when it read the body whole
+    GET  /source?mib=N         answers N MiB, 0 to 64 (a link test from here); with &bytes=B (1 to 1 MiB) it answers
+                               B bytes instead and keeps the connection open
+    POST /send                 {"url": "https://other:7840", "mib": 64, "pings": N?, "bursts": [B, ...]?} - sends
+                               0 to 64 MiB to another node's /sink; with "pings", also N (up to 100) round trips to
+                               its /ping ("ping_ms"); with "bursts" (up to 16), for each size the median ms of five
+                               requests of B bytes to its /sink on a warm connection ("bursts_ms")
     POST /put?path=P&offset=N&total=T[&mode=755][&sha256=H]
                                writes the body at byte N of data_dir/P (a file of T bytes, sparse where nothing
                                was written) and answers the body's sha256; P.ranges.json records what is written
@@ -109,6 +113,7 @@ import functools
 import hashlib
 import http.client
 import io
+import ipaddress
 import json
 import mmap
 import os
@@ -118,6 +123,7 @@ import re
 import shutil
 import signal
 import ssl
+import statistics
 import subprocess
 import tempfile
 import threading
@@ -144,6 +150,11 @@ RESTART_STABLE_S = 600.0   # ... back to RESTART_FIRST_S after a run at least th
 
 HANDSHAKE_TIMEOUT_S = 10  # a peer's TLS handshake, as a worker allows its main process
 LINK_TEST_PATHS = {"/ping", "/sink", "/source"}
+MAX_LINK_MIB = 64
+MAX_PINGS = 100
+MAX_BURSTS = 16
+MAX_BURST_BYTES = 1 << 20
+BURST_RUNS = 5
 FETCH_ENV = {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "LANG", "LC_ALL",
              "HF_ENDPOINT", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR"}
 NO_ACQUIRE = "STRATA_NO_ACQUIRE"
@@ -1643,9 +1654,11 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
 
     class Handler(BaseHTTPRequestHandler):
         # HTTP/1.1, but only a /put answered ok (its body read whole) keeps the connection (the shipper's next piece
-        # follows on it); every other answer closes it, as HTTP/1.0 did - no handler is left with an unread body before
-        # a next request.  An idle kept connection is closed after `timeout` s (its thread freed).
+        # follows on it), and a /ping, a /sink read whole and a /source of bytes (a link test's next ping or burst
+        # does); every other answer closes it, as HTTP/1.0 did - no handler is left with an unread body before a next
+        # request.  An idle kept connection is closed after `timeout` s (its thread freed).
         protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
         timeout = 600
         peer = ""   # the handshaken peer's certificate (peer_name)
         peer_fp = ""
@@ -1700,7 +1713,7 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
                 return
             q = parse_qs(u.query)
             if u.path == "/ping":   # a round trip with no work behind it (/info runs nvidia-smi)
-                self.reply(200, {"ok": True})
+                self.reply(200, {"ok": True}, keep=True)
             elif u.path == "/info":
                 workers.reap()
                 gpus, ram = gpu_info(), ram_info()
@@ -1715,15 +1728,21 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
                         info["drive"]["read"] = cfg["_drive_read"]
                 self.reply(200, info)
             elif u.path == "/source":
-                n = int(q.get("mib", ["64"])[0])
+                try:
+                    size = burst_size(q["bytes"][0]) if "bytes" in q else mib_size(q.get("mib", ["64"])[0]) << 20
+                except ValueError as e:
+                    self.reply(400, {"ok": False, "error": str(e)})
+                    return
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
-                self.send_header("Content-Length", str(n << 20))
-                self.send_header("Connection", "close")
+                self.send_header("Content-Length", str(size))
+                if "bytes" not in q:
+                    self.send_header("Connection", "close")
                 self.end_headers()
                 mib = bytes(1 << 20)
-                for _ in range(n):
+                for _ in range(size >> 20):
                     self.wfile.write(mib)
+                self.wfile.write(bytes(size % (1 << 20)))
             elif u.path == "/sha256":
                 try:
                     p = store.path(q["path"][0])
@@ -1782,7 +1801,8 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
                     if not chunk:
                         break
                     left -= len(chunk)
-                self.reply(200, {"ok": True, "bytes": n - left, "seconds": time.perf_counter() - t0})
+                self.reply(200, {"ok": True, "bytes": n - left, "seconds": time.perf_counter() - t0},
+                           keep=left == 0 and not self.headers.get("Transfer-Encoding"))
                 return
             try:
                 req = self.body_json()
@@ -1799,10 +1819,27 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
             elif path == "/stop":
                 self.reply(200, {"ok": True, "stopped": workers.stop(req.get("port"))})
             elif path == "/send":
-                r = send_test(req["url"], int(req.get("mib", 64)), cfg["_client_ctx"])
-                if req.get("pings"):
-                    r["ping_ms"] = ping_ms(req["url"], cfg["_client_ctx"], int(req["pings"]))
-                self.reply(200, r)
+                try:
+                    mib, pings = mib_size(req.get("mib", 64)), int(req.get("pings") or 0)
+                    sizes = req.get("bursts") or []
+                    if not 0 <= pings <= MAX_PINGS:
+                        raise ValueError(f"pings: 0 to {MAX_PINGS}")
+                    if not isinstance(sizes, list) or len(sizes) > MAX_BURSTS or any(type(n) is not int for n in sizes):
+                        raise ValueError(f"bursts: a list of at most {MAX_BURSTS} whole numbers")
+                    sizes = [burst_size(n) for n in sizes]
+                except (TypeError, ValueError) as e:
+                    self.reply(400, {"ok": False, "error": str(e)})
+                    return
+                try:
+                    r = send_test(req["url"], mib, cfg["_client_ctx"])
+                    if pings:
+                        r["ping_ms"] = ping_ms(req["url"], cfg["_client_ctx"], pings)
+                    if sizes:
+                        r["bursts_ms"] = burst_ms(req["url"], cfg["_client_ctx"], sizes)
+                except (OSError, http.client.HTTPException) as e:
+                    r = {"ok": False, "error": str(e)}
+                kind = link_kind(urlparse(agent_url(req["url"])).hostname or "") or {}
+                self.reply(200, {**r, "kind": kind.get("kind"), "region": kind.get("region")})
             elif path == "/fetch":
                 self.reply(*fetcher.request(req))
             elif path == "/drive":
@@ -1830,21 +1867,132 @@ def send_test(url: str, mib: int, ctx: ssl.SSLContext) -> dict:
 
 
 def ping_ms(url: str, ctx: ssl.SSLContext, n: int) -> list[float]:
-    """`n` round trips to another node's /ping, each on a new connection timed from the request to the answer, so
-    the TCP and TLS handshakes before it are left out (an agent closes the connection after a /ping)."""
+    """`n` round trips to another node's /ping on one kept connection, each timed from the request to the answer, so
+    the TCP and TLS handshakes are left out.  A ping that fails is left out of the list and the next one connects
+    again, as it does after every ping to an older agent that closes after each answer; a failed connect raises."""
     u = urlparse(agent_url(url))
+    c = http.client.HTTPSConnection(u.netloc, timeout=30, context=ctx)
     times = []
-    for _ in range(n):
-        c = http.client.HTTPSConnection(u.netloc, timeout=30, context=ctx)
-        try:
-            c.connect()
-            t0 = time.perf_counter()
-            c.request("GET", u.path + "/ping")
-            c.getresponse().read()
-            times.append((time.perf_counter() - t0) * 1000)
-        finally:
-            c.close()
+    try:
+        for _ in range(n):
+            if c.sock is None:
+                c.connect()
+            try:
+                t0 = time.perf_counter()
+                c.request("GET", u.path + "/ping")
+                c.getresponse().read()
+                times.append((time.perf_counter() - t0) * 1000)
+            except (OSError, http.client.HTTPException):
+                c.close()
+    finally:
+        c.close()
     return times
+
+
+def mib_size(n) -> int:
+    """`n` as a link test's size in MiB, 0 to MAX_LINK_MIB; ValueError otherwise."""
+    n = int(n)
+    if not 0 <= n <= MAX_LINK_MIB:
+        raise ValueError(f"a link test is 0 to {MAX_LINK_MIB} MiB, not {n}")
+    return n
+
+
+def burst_size(n) -> int:
+    """`n` as a burst's size in bytes, 1 to MAX_BURST_BYTES; ValueError otherwise."""
+    n = int(n)
+    if not 0 < n <= MAX_BURST_BYTES:
+        raise ValueError(f"a burst is 1 to {MAX_BURST_BYTES} bytes, not {n}")
+    return n
+
+
+def burst_ms(url: str, ctx: ssl.SSLContext, sizes: list[int], up: bool = True) -> list[float]:
+    """For each of `sizes`, the median wall time in ms of BURST_RUNS requests of that many bytes to another node's
+    /sink (`up`) or from its /source, on one connection that has answered a request before them.  Raises
+    http.client.HTTPException when the node refuses, sends another number of bytes or closes the connection after an
+    answer (an agent from before bursts: its /source is asked for 0 MiB beside the bytes, so it never sends more)."""
+    u = urlparse(agent_url(url))
+    c = http.client.HTTPSConnection(u.netloc, timeout=30, context=ctx)
+
+    def one(n: int) -> float:
+        t0 = time.perf_counter()
+        if up:
+            c.request("POST", u.path + "/sink", body=bytes(n), headers={"Content-Type": "application/octet-stream"})
+        else:
+            c.request("GET", f"{u.path}/source?mib=0&bytes={n}")
+        r = c.getresponse()
+        got = len(r.read())
+        if r.status != 200 or r.will_close or not up and got != n:
+            raise http.client.HTTPException(f"no bursts (HTTP {r.status})")
+        return (time.perf_counter() - t0) * 1000
+
+    try:
+        one(sizes[0])
+        return [round(statistics.median([one(n) for _ in range(BURST_RUNS)]), 3) for n in sizes]
+    finally:
+        c.close()
+
+
+def p90(xs: list[float]) -> float:
+    """The 90th percentile (nearest rank)."""
+    return sorted(xs)[max(0, -(-len(xs) * 9 // 10) - 1)]
+
+
+TAILSCALE_TIMEOUT_S = 3.0
+TAILNET = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
+TAILNET_KEEP_S = 15.0
+TAILNET_SEEN = {"at": float("-inf"), "text": None}
+
+
+def on_tailnet(host: str) -> bool:
+    """True for an address in Tailscale's ranges, 100.64.0.0/10 and fd7a:115c:a1e0::/48."""
+    try:
+        return any(ipaddress.ip_address(host) in net for net in TAILNET)
+    except ValueError:
+        return False
+
+
+def read_tailnet() -> str | None:
+    """This PC's `tailscale status --json` (UTF-8, anything else replaced), or None when Tailscale is not installed or
+    does not answer in time.  No console window on Windows, as serve/server.py's popen."""
+    exe = shutil.which("tailscale")
+    if not exe:
+        return None
+    try:
+        out = subprocess.run([exe, "status", "--json"], capture_output=True, stdin=subprocess.DEVNULL,
+                             timeout=TAILSCALE_TIMEOUT_S, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+        return out.decode("utf-8", "replace")
+    except (OSError, subprocess.SubprocessError, AttributeError):
+        return None
+
+
+def tailnet_links(text: str | None) -> dict:
+    """Each tailnet peer's address -> {"kind": "direct"} or {"kind": "relayed", "region": its DERP region or None},
+    from `tailscale status --json`; {} when there is no answer or it cannot be read."""
+    try:
+        out = {}
+        for peer in (json.loads(text or "{}").get("Peer") or {}).values():
+            kind = {"kind": "direct"} if peer.get("CurAddr") else {"kind": "relayed", "region": peer.get("Relay") or None}
+            for ip in peer.get("TailscaleIPs") or []:
+                out[ip] = kind
+        return out
+    except (ValueError, AttributeError, TypeError, RecursionError):
+        return {}
+
+
+def link_kind(host: str) -> dict | None:
+    """How this PC reaches `host`: {"kind": "lan"} for a private address off the tailnet, {"kind": "direct"} or
+    {"kind": "relayed", "region": ...} for a tailnet peer (this PC's Tailscale asked at most every TAILNET_KEEP_S),
+    {"kind": "direct"} for a public address, None when it cannot tell (a host name, a tailnet peer Tailscale does
+    not list)."""
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    if on_tailnet(host):
+        if time.monotonic() - TAILNET_SEEN["at"] > TAILNET_KEEP_S:
+            TAILNET_SEEN.update(at=time.monotonic(), text=read_tailnet())
+        return tailnet_links(TAILNET_SEEN["text"]).get(str(ip))
+    return {"kind": "lan"} if ip.is_private else {"kind": "direct"} if ip.is_global else None
 
 
 class TlsServer(ThreadingHTTPServer):

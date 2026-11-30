@@ -18,13 +18,10 @@ from __future__ import annotations
 
 import http.client
 import importlib.util
-import ipaddress
 import json
 import os
 import re
-import shutil
 import ssl
-import subprocess
 import threading
 import time
 import urllib.error
@@ -41,8 +38,6 @@ CHAIN_MAX = 8              # relays followed at most (a loop in a broken config 
 READ_MAX = 1 << 20         # at most the last MiB of the main log's new lines per read ...
 HEAD_MAX = 256 << 10       # ... and the first 256 KiB of the engine's current run (its link's start-up lines)
 SCAN_MAX = 256 << 20       # the lines before those: at most this much scanned per look (the rest at the next)
-TAILSCALE_TIMEOUT_S = 3.0  # `tailscale status --json`, asked with the agents and only for a worker on the tailnet
-TAILNET = ipaddress.ip_network("100.64.0.0/10")
 WAIT_STALE_S = 25.0        # a request's wait for its worker says so every 10 s (INFO remote_stage_wait=)
 
 
@@ -65,42 +60,6 @@ def host_of(addr: str) -> str:
     """"10.0.0.2:7841" -> "10.0.0.2"; "[fe80::1]:7841" -> "fe80::1"."""
     h = addr.rsplit(":", 1)[0] if ":" in addr else addr
     return h[1:-1] if h.startswith("[") and h.endswith("]") else h
-
-
-def on_tailnet(host: str) -> bool:
-    """True for an address in Tailscale's range, 100.64.0.0/10."""
-    try:
-        return ipaddress.ip_address(host) in TAILNET
-    except ValueError:
-        return False
-
-
-def read_tailnet() -> str | None:
-    """This PC's `tailscale status --json` (UTF-8, anything else replaced), or None when Tailscale is not installed or
-    does not answer in time.  No console window on Windows, as serve/server.py's popen."""
-    exe = shutil.which("tailscale")
-    if not exe:
-        return None
-    try:
-        out = subprocess.run([exe, "status", "--json"], capture_output=True, stdin=subprocess.DEVNULL,
-                             timeout=TAILSCALE_TIMEOUT_S, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
-        return out.decode("utf-8", "replace")
-    except (OSError, subprocess.SubprocessError, AttributeError):
-        return None
-
-
-def tailnet_links(text: str | None) -> dict:
-    """Each tailnet peer's address -> {"kind": "direct"} or {"kind": "relayed", "region": its DERP region or None},
-    from `tailscale status --json`; {} when there is no answer or it cannot be read."""
-    try:
-        out = {}
-        for peer in (json.loads(text or "{}").get("Peer") or {}).values():
-            kind = {"kind": "direct"} if peer.get("CurAddr") else {"kind": "relayed", "region": peer.get("Relay") or None}
-            for ip in peer.get("TailscaleIPs") or []:
-                out[ip] = kind
-        return out
-    except (ValueError, AttributeError, TypeError, RecursionError):
-        return {}
 
 
 def port_of(addr: str) -> int | None:
@@ -613,8 +572,9 @@ class StageMonitor:
             try:
                 for a in [a for a in (self.agent_for(x) for x in chain) if a is not None]:
                     a.refresh(keys)
-                if on_tailnet(host_of(chain[0])):
-                    self.tailnet = tailnet_links(read_tailnet())
+                sn = stage_node()
+                if sn.on_tailnet(host_of(chain[0])):
+                    self.tailnet = sn.tailnet_links(sn.read_tailnet())
             finally:
                 with self.lock:
                     self.busy = False
@@ -639,7 +599,7 @@ class StageMonitor:
                 break
             chain.append(nxt)
         on = self.agents_on()
-        if ask and (on or on_tailnet(host_of(first))):
+        if ask and (on or stage_node().on_tailnet(host_of(first))):
             self.ask_agents(chain, keys)
         workers = [self.worker_view(i, addr, chain, engine, log, on) for i, addr in enumerate(chain)]
         c = log["connect"]
