@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import statistics
 import subprocess
 import sys
@@ -142,7 +143,8 @@ class EstimateTest(unittest.TestCase):
         self.assertEqual(len(self.facts), 4)
         for want in ("at=30\n", "miss_ms=76\n", "hop_overhead_ms=0\n", "prompt_tokens=50\n", "prompt_tokens=3804\n",
                      "prompt_tokens=30137\n", "answer_tokens=300\n", f"window_tokens={n}\n", f"delay={S2}:0.20",
-                     "up_mbit=940", "ram_room=66571993088", "pf_layer_ms=10.0", "layer_ms=0.4"):
+                     "up_mbit=940", "ram_room=66571993088", "pf_layer_ms=10.0", "layer_ms=0.4",
+                     f"\nlink={S1}:{S2} up_mbit=940 down_mbit=940 delay=0.20 lan=1\n"):
             self.assertTrue(any(want in f for f in self.facts), want)
         self.assertFalse(any("profile" in f or "both" in f or "burst" in f or "split_uplink" in f for f in self.facts))
 
@@ -270,6 +272,13 @@ class EstimateTest(unittest.TestCase):
                 got = self.estimate(link(S1, S2))
             self.assertEqual((got["ok"], got["why"]), (False, "the planner failed"))
 
+    def test_a_rate_under_half_a_mbit_is_not_written_as_zero(self):
+        self.assertTrue(self.estimate(link(S1, S2, "direct", 30.0, (0.3, 0.3)))["ok"])
+        self.assertIn(f"\nlink={S1}:{S2} up_mbit=0.3 down_mbit=0.3 ", self.facts[0])
+        self.assertIn(f"node={S2} vram_room=10737418240 ram_room=66571993088 pf_layer_ms=10.0 layer_ms=0.4 "
+                      "down_mbit=0.3 up_mbit=0.3\n", self.facts[0])
+        self.assertIsNone(re.search(r"_mbit=0\b(?!\.)", "".join(self.facts)))
+
     def test_a_reversed_entry_keeps_each_direction(self):
         e = self.estimate(link(S2, S1, mbit=(30.0, 900.0)))
         self.assertTrue(e["ok"])
@@ -291,6 +300,7 @@ class EstimateTest(unittest.TestCase):
         e = self.estimate(link(S1, S2, None))
         self.assertEqual((e["ok"], e["band"], e["untested"]), (True, "direct", [f"{S1}-{S2}"]))
         self.assertEqual(e["prose_tok_s"][0], e["prose_tok_s"][1])
+        self.assertIn(" lan=0\n", self.facts[0])
 
     def test_cuts_must_match_the_pcs(self):
         for pcs, cuts in (((S1, S2), ()), ((S1, S2), (16, 32)), ((S1,), (30,))):
@@ -307,17 +317,16 @@ class EstimateTest(unittest.TestCase):
         self.assertEqual((e["ok"], e["why"]), (False, "a PC is in the layout twice"))
         self.assertEqual(self.facts, [])
 
-    def test_a_slow_link_between_two_fast_ones_is_refused(self):
-        e = pp.estimate("strata", MODEL, {"pcs": [S1, S2, P3], "cuts": [16, 32], "path": "ring"},
-                        results(link(S1, S2), link(S2, P3, "direct", 30.0, (22.0, 22.0)), link(P3, S1)), MEASURED, NOW)
-        self.assertEqual((e["ok"], e["why"]), (False, "the planner cannot price a slow link between two fast ones yet"))
-        slow = link(S2, P3, "direct", 30.0, (22.0, 22.0))
-        e = self.estimate(link(S1, S2), slow, link(P3, P4), pcs=(S1, S2, P3, P4), cuts=(12, 24, 36))
-        self.assertEqual((e["ok"], e["why"]), (False, "the planner cannot price a slow link between two fast ones yet"))
-        self.assertEqual(self.facts, [])
-        e = self.estimate(link(S1, S2, "direct", 30.0, (22.0, 22.0)), link(S2, P3, "direct", 30.0, (300.0, 300.0)),
-                          link(P3, P4, "direct", 30.0, (22.0, 22.0)), pcs=(S1, S2, P3, P4), cuts=(12, 24, 36))
-        self.assertEqual((e["ok"], len(self.facts)), (True, 8))
+    def test_every_measured_pair_gets_a_link_line(self):
+        e = self.estimate(link(S1, S2), link(S2, P3, "direct", 21.0, (22.0, 22.0)), link(P3, P4),
+                          link(P4, S1, "relayed", 30.0, (30.0, 40.0)), {"a": S1, "b": P3, "at": NOW, "error": "refused"},
+                          pcs=(S1, S2, P3, P4), cuts=(12, 24, 36))
+        self.assertEqual((e["ok"], e["untested"], len(self.facts)), (True, ["three or more PCs"], 8))
+        self.assertEqual([x for x in self.facts[0].splitlines() if x.startswith("link=")],
+                         [f"link={S1}:{S2} up_mbit=940 down_mbit=940 delay=0.20 lan=1",
+                          f"link={S1}:{P4} up_mbit=40 down_mbit=30 delay=15.00 lan=0",
+                          f"link={S2}:{P3} up_mbit=22 down_mbit=22 delay=10.50 lan=0",
+                          f"link={P3}:{P4} up_mbit=940 down_mbit=940 delay=0.20 lan=1"])
 
 
 def est(prose: float, code: float, first: float, p4: float, p30: float, band: str = "lan", ok: bool = True,
@@ -546,6 +555,45 @@ class PoolRunsTest(unittest.TestCase):
               f"(measured 81.17), assumed {e['assumed']}")
         self.assertLessEqual(abs(e["prose_tok_s"][0] / 66.72 - 1), 0.001)
         self.assertLessEqual(abs(e["code_tok_s"][0] / 81.17 - 1), 0.001)
+
+
+@unittest.skipUnless(os.environ.get("STRATA_PLAN_EXE"), "needs STRATA_PLAN_EXE: a strata that knows link= lines")
+class SlowLinkTest(unittest.TestCase):
+    """A slow link between LAN links, through estimate() and the real planner: every FACTS text it sends gives the
+    planner's answer for the same case written as engine/src/net/stage_split_test.cpp writes it (no speeds or delays
+    on the node lines, one link line per hop: lan=1 on the LAN pairs, the slow hop's speed and delay), with either
+    split_uplink.  A measured pair that is not a hop of the layout changes nothing."""
+
+    MODEL = {"layers": 48, "slot_bytes": 1, "layer_arena_bytes": 1, "session_layer_bytes": 1}
+
+    def check(self, layout: dict, hand: list[str], *links: dict) -> None:
+        exe = os.environ["STRATA_PLAN_EXE"]
+        with mock.patch.object(pp, "run_planner", wraps=pp.run_planner) as sent:
+            e = pp.estimate(exe, self.MODEL, layout, results(*links), MEASURED, NOW)
+        self.assertEqual((e["ok"], e["why"], len(sent.call_args_list)), (True, None, 8))
+        figures = ("at", "window_ms", "decode_tok_s", "prompt_ms")
+        for call in sent.call_args_list:
+            text = call.args[1]
+            nodes = [re.sub(r" (up_mbit|down_mbit|delay)=\S+", "", x) for x in text.splitlines()
+                     if not x.startswith("link=")]
+            got, want = pp.run_planner(exe, text), pp.run_planner(exe, "\n".join(nodes + hand) + "\n")
+            self.assertEqual([got[k] for k in figures], [want[k] for k in figures], text)
+        print(f"{len(layout['pcs'])} PCs, {layout['path']}: prose {e['prose_tok_s']} tok/s, 4K prompt "
+              f"{e['prompt_4k_s']} s, untested {e['untested']}")
+
+    def test_four_pcs_slow_middle_link(self):
+        self.check({"pcs": [S1, S2, P3, P4], "cuts": [29, 30, 47], "path": "chain"},
+                   [f"link={S1}:{S2} up_mbit=900 down_mbit=900 lan=1", f"link={S2}:{P3} up_mbit=22 down_mbit=22 "
+                    "delay=10.5", f"link={P3}:{P4} up_mbit=900 down_mbit=900 lan=1"],
+                   link(S1, S2, "lan", 0.0, (900.0, 900.0)), link(S2, P3, "relayed", 21.0, (22.0, 22.0)),
+                   link(P3, P4, "lan", 0.0, (900.0, 900.0)), link(S1, P4, "direct", 30.0, (5.0, 5.0)))
+
+    def test_ring_one_slow_link(self):
+        self.check({"pcs": [S1, S2, P3], "cuts": [16, 32], "path": "ring"},
+                   [f"link={S1}:{S2} up_mbit=900 down_mbit=900 lan=1", f"link={S2}:{P3} up_mbit=900 down_mbit=900 "
+                    "lan=1", f"link={P3}:{S1} up_mbit=22 down_mbit=22 delay=10.5"],
+                   link(S1, S2, "lan", 0.0, (900.0, 900.0)), link(S2, P3, "lan", 0.0, (900.0, 900.0)),
+                   link(P3, S1, "direct", 21.0, (22.0, 22.0)))
 
 
 if __name__ == "__main__":
