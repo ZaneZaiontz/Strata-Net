@@ -14,7 +14,8 @@ static constexpr double kLanMbit = 940.0;
 /// True when any node gives a link speed or a delay: the crossings are then priced per link.
 static bool has_link_facts(const std::vector<NodeCap>& nodes) {
     for (const NodeCap& n : nodes)
-        if (n.up_mbit > 0 || n.down_mbit > 0 || !n.delay_ms.empty()) return true;
+        if (n.up_mbit > 0 || n.down_mbit > 0 || !n.delay_ms.empty() || !n.link_mbit.empty() || !n.lan.empty())
+            return true;
     return false;
 }
 
@@ -31,8 +32,10 @@ static double delay_between(const NodeCap& a, const NodeCap& b) {
 /// `up_share` of it) and b's download.  An unknown speed is 1 GbE's payload rate (940 Mbit/s, about 117 MB/s);
 /// 1 Mbit/s moves 125 bytes per ms.
 static double send_ms(const SplitModel& m, const NodeCap& a, const NodeCap& b, double bytes, double up_share = 1.0) {
-    const double mbit = std::min((a.up_mbit > 0 ? a.up_mbit : kLanMbit) * up_share,
-                                 b.down_mbit > 0 ? b.down_mbit : kLanMbit);
+    const auto link = a.link_mbit.find(b.name);
+    const double mbit = link != a.link_mbit.end() ? link->second * up_share
+                                                  : std::min((a.up_mbit > 0 ? a.up_mbit : kLanMbit) * up_share,
+                                                             b.down_mbit > 0 ? b.down_mbit : kLanMbit);
     return m.hop_overhead_ms + bytes / (mbit * 125.0);
 }
 
@@ -117,8 +120,9 @@ static double prompt_time(const SplitModel& m, const std::vector<NodeCap>& nodes
     const int64_t chunk = std::max<int64_t>(m.prompt_chunk, 1), from_row = m.prompt_tokens - m.drafter_rows;
     const int64_t back_row = m.drafter_row_bytes > 0 ? m.drafter_row_bytes : m.prompt_row_bytes;
     const bool facts = has_link_facts(nodes), queues = facts && !m.split_uplink;
+    const auto lan = [&](int a, int b) { return nodes[(size_t) a].lan.count(nodes[(size_t) b].name) > 0; };
     std::vector<int> sends((size_t) ns, 0);
-    for (const auto& h : hops) ++sends[(size_t) h.first];
+    for (const auto& h : hops) sends[(size_t) h.first] += lan(h.first, h.second) ? 0 : 1;
     const size_t up = (size_t) ns + hops.size(), down = up + (size_t) ns;
     std::vector<Busy> busy_at(down + (size_t) ns);
     double t = 0;
@@ -129,9 +133,11 @@ static double prompt_time(const SplitModel& m, const std::vector<NodeCap>& nodes
         auto cross = [&](size_t h, int64_t rows, int64_t row_bytes) {
             const auto [a, b] = hops[h];
             const NodeCap &from = nodes[(size_t) a], &to = nodes[(size_t) b];
-            const double share = facts && m.split_uplink && sends[(size_t) a] > 1 ? 0.5 : 1.0;
-            const std::vector<size_t> parts = queues ? std::vector<size_t>{up + (size_t) a, down + (size_t) b}
-                                                     : std::vector<size_t>{(size_t) ns + h};
+            const bool own_path = lan(a, b);
+            const double share = facts && m.split_uplink && !own_path && sends[(size_t) a] > 1 ? 0.5 : 1.0;
+            const std::vector<size_t> parts = queues && !own_path
+                                                  ? std::vector<size_t>{up + (size_t) a, down + (size_t) b}
+                                                  : std::vector<size_t>{(size_t) ns + h};
             t = place(busy_at, parts, t, send_ms(m, from, to, (double) (rows * row_bytes), share)) +
                 delay_between(from, to);
         };

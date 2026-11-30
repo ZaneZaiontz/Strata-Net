@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -33,6 +34,12 @@ struct NodeCap {
     double down_mbit = 0;   ///< download speed in Mbit/s (<= 0: unknown, priced as a LAN)
     /// one-way delay in ms to other nodes, by their name (from either node's list; missing: 0)
     std::map<std::string, double> delay_ms = {};
+    /// speed in Mbit/s from this node to other nodes, by their name, in place of its up_mbit and their down_mbit
+    /// (missing: those).  The crossing still queues on its upload and their download and takes its split_uplink share.
+    std::map<std::string, double> link_mbit = {};
+    /// the nodes it reaches over a path of its own (a LAN): its crossings to them take no part of its upload or their
+    /// download, so they share with nothing (their speed: link_mbit, or else up_mbit and down_mbit)
+    std::set<std::string> lan = {};
     double pf_layer_ms = 0;   ///< prompt time per layer per 1,000 tokens (its GPU, plus the head's work on node 0)
     double pf_layer_chunk_ms = 0;   ///< prompt time per layer per chunk, whatever its size, on top of pf_layer_ms
 };

@@ -82,6 +82,8 @@ bool parse_split_facts(const std::string& text, SplitFacts& f, std::string& err)
     const std::set<std::string> layer_keys = {"slot_bytes", "layer_arena_bytes", "session_layer_bytes", "layer_kv"};
     std::map<std::string, std::string> layer_facts, delays;
     std::set<std::string> seen;
+    struct Link { int no; std::string a, b; double up, down, delay; int64_t lan; };
+    std::vector<Link> links;
     std::istringstream in(text);
     std::string line;
     for (int no = 1; std::getline(in, line); ++no) {
@@ -99,7 +101,8 @@ bool parse_split_facts(const std::string& text, SplitFacts& f, std::string& err)
         std::istringstream words(line);
         std::string word;
         NodeCap* node = nullptr;
-        std::set<std::string> node_seen;
+        Link* link = nullptr;
+        std::set<std::string> node_seen, link_seen;
         for (bool first = true; words >> word; first = false) {
             const size_t eq = word.find('=');
             if (eq == std::string::npos) return fail("\"" + word + "\" is not key=value");
@@ -112,6 +115,31 @@ bool parse_split_facts(const std::string& text, SplitFacts& f, std::string& err)
                 f.nodes.emplace_back();
                 node = &f.nodes.back();
                 node->name = v;
+                continue;
+            }
+            if (first && k == "link") {
+                const size_t colon = v.find(':');
+                const std::string a = v.substr(0, colon), b = colon == std::string::npos ? "" : v.substr(colon + 1);
+                if (!good_name(a) || !good_name(b)) return fail("a link is link=A:B with A and B node names");
+                if (a == b) return fail("node " + a + " is linked to itself");
+                for (const Link& l : links)
+                    if ((l.a == a && l.b == b) || (l.a == b && l.b == a)) return fail("link " + v + " is given twice");
+                links.push_back({no, a, b, 0, 0, -1, 0});
+                link = &links.back();
+                continue;
+            }
+            if (link != nullptr) {
+                const std::map<std::string, double*> reals = {
+                    {"up_mbit", &link->up}, {"down_mbit", &link->down}, {"delay", &link->delay}};
+                if (!link_seen.insert(k).second) return fail(k + " is given twice for link " + link->a + ":" + link->b);
+                const auto r = reals.find(k);
+                if (r != reals.end()) {
+                    if (!to_real(v, *r->second)) return fail(k + " must be a number of at least 0");
+                } else if (k == "lan") {
+                    if (!to_int(v, link->lan) || link->lan > 1) return fail("lan must be 0 or 1");
+                } else {
+                    return fail("unknown link fact \"" + k + "\"");
+                }
                 continue;
             }
             if (node != nullptr) {
@@ -159,6 +187,8 @@ bool parse_split_facts(const std::string& text, SplitFacts& f, std::string& err)
             for (const char* need : {"vram_room", "ram_room", "layer_ms"})
                 if (!node_seen.count(need)) return fail("node " + node->name + " needs " + need);
         if (node != nullptr && !(node->layer_ms > 0)) return fail("layer_ms must be more than 0");
+        if (link != nullptr && link_seen.empty())
+            return fail("link " + link->a + ":" + link->b + " needs up_mbit, down_mbit, delay or lan");
     }
     if (m.n_layers < 1 || m.n_layers > kMaxLayers) {
         err = "layers must be 1 to " + std::to_string(kMaxLayers);
@@ -230,6 +260,24 @@ bool parse_split_facts(const std::string& text, SplitFacts& f, std::string& err)
                 return false;
             }
             n.delay_ms[to] = ms;
+        }
+    }
+    for (const Link& l : links) {
+        NodeCap *a = nullptr, *b = nullptr;
+        for (NodeCap& n : f.nodes) {
+            if (n.name == l.a) a = &n;
+            if (n.name == l.b) b = &n;
+        }
+        if (a == nullptr || b == nullptr) {
+            err = "line " + std::to_string(l.no) + ": link " + l.a + ":" + l.b + " names no node " + (a ? l.b : l.a);
+            return false;
+        }
+        if (l.up > 0) a->link_mbit[l.b] = l.up;
+        if (l.down > 0) b->link_mbit[l.a] = l.down;
+        if (l.delay >= 0) a->delay_ms[l.b] = b->delay_ms[l.a] = l.delay;
+        if (l.lan) {
+            a->lan.insert(l.b);
+            b->lan.insert(l.a);
         }
     }
     return true;
@@ -332,6 +380,16 @@ std::string split_plan_json(const SplitFacts& f, const SplitPlan& p) {
         o += "\"delay_ms\":{";
         for (const auto& [to, ms] : n.delay_ms) real(to, ms);
         end_with('}');
+        if (!n.link_mbit.empty()) {
+            o += ",\"link_mbit\":{";
+            for (const auto& [to, mbit] : n.link_mbit) real(to, mbit);
+            end_with('}');
+        }
+        if (!n.lan.empty()) {
+            o += ",\"lan\":[";
+            for (const std::string& to : n.lan) o += "\"" + to + "\",";
+            end_with(']');
+        }
         end_with('}');
         o += ",";
     }
