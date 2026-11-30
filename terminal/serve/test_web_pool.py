@@ -105,6 +105,9 @@ class PoolTab(unittest.TestCase):
         code = ("const els = {}; const $ = (id) => (els[id] ||= {id, textContent: '', innerHTML: '', hidden: false,\n"
                 "  setAttribute(k, v) { this[k] = v; }, showModal() { this.open = true; }, close() { this.open = false; }});\n"
                 "const fmt = (n, d = 0) => (n == null ? '–' : Number(n).toFixed(d));\n"
+                "globalThis.buttons = []; globalThis.document = {querySelectorAll: () => buttons, querySelector: () => null};\n"
+                "globalThis.CSS = {escape: (s) => s};\n"
+                "globalThis.headers = (json) => (json ? {'Content-Type': 'application/json'} : {});\n"
                 + block(app, "const esc = ", "\n") + "\n"
                 + block(app, "const gb = ", "\n") + "\n"
                 + block(app, "const WK_STATE", "// #596")
@@ -127,12 +130,12 @@ class PoolTab(unittest.TestCase):
         cells = els["pool-map"]["innerHTML"]
         self.assertFalse(els["pool-map"]["hidden"])
         self.assertEqual((cells.count("<span"), cells.count('data-node="0"'), cells.count('data-node="1"')), (48, 26, 22))
-        self.assertIn("This PC · layers 0–25 · 54.2%", els["pool-legend"]["innerHTML"])
+        self.assertIn("Main PC · layers 0–25 · 54.2%", els["pool-legend"]["innerHTML"])
         self.assertIn("worker-a · layers 26–47 · 45.8%", els["pool-legend"]["innerHTML"])
         self.assertEqual(els["pool-sum"]["textContent"], "2 PCs · 48 layers")
         body = els["pool-body"]["innerHTML"]
         for text in ("overseer + head", "stage", "192.0.2.10:7841 · v0.2.20", "18.0 / 24 GB", "9.0 / 10 GB",
-                     "23.0 ms round trip", "Connected", ">54.2%<", ">45.8%<"):
+                     "21.9 ms on the next PC + 1.2 ms network", "Connected", ">54.2%<", ">45.8%<"):
             self.assertIn(text, body)
         self.assertFalse(els["pool-split-card"]["hidden"])
         self.assertEqual(els["pool-split-sum"]["textContent"], "34.1 ms a window")
@@ -144,13 +147,13 @@ class PoolTab(unittest.TestCase):
         s["workers"].append(worker(address="192.0.2.11:7841", host="worker-c", layers=[40, 63]))
         els = self.render(metrics(s))
         self.assertIn("worker-c · layers 40–63 · 37.5%", els["pool-legend"]["innerHTML"])
-        self.assertIn("This PC · layers 0–19 · 31.3%", els["pool-legend"]["innerHTML"])
+        self.assertIn("Main PC · layers 0–19 · 31.3%", els["pool-legend"]["innerHTML"])
         self.assertEqual(els["pool-map"]["innerHTML"].count("<span"), 64)
         self.assertIn("The other PCs", els["pool-split-legend"]["innerHTML"])
 
     def test_a_link_that_is_down_shows_no_times(self):
         els = self.render(metrics(two_pc(state="down", error={"text": "connection refused", "at": 1})))
-        self.assertNotIn("round trip", els["pool-body"]["innerHTML"])
+        self.assertNotIn("ms on the next PC", els["pool-body"]["innerHTML"])
         self.assertIn("connection refused", els["pool-body"]["innerHTML"])
         self.assertTrue(els["pool-split-card"]["hidden"])
 
@@ -174,7 +177,7 @@ class PoolTab(unittest.TestCase):
 
     def test_one_pc(self):
         els = self.render(metrics())
-        self.assertEqual(els["pool-sum"]["textContent"], "This PC runs every layer")
+        self.assertEqual(els["pool-sum"]["textContent"], "The main PC runs every layer")
         self.assertTrue(els["pool-map"]["hidden"])
         self.assertTrue(els["pool-split-card"]["hidden"])
         self.assertIn("overseer + every layer", els["pool-body"]["innerHTML"])
@@ -214,6 +217,11 @@ class PoolTab(unittest.TestCase):
         self.assertIn("Needs test", s2[3])
         self.assertIn("Was relayed, now direct", s2[3])
         self.assertIn("290 / 85 Mbit/s", s2[3])
+        p = pool_state()
+        p["links"].append({"a": S1, "b": PC3, "state": "n", "why": "never", "tested_at": None, "error": "<b>refused"})
+        s1 = self.render_state(p)["pool-links"]["innerHTML"].split("<tr><th>")[2].split("<td")
+        self.assertIn("Test failed: &lt;b&gt;refused", s1[3])
+        self.assertNotIn("Never tested", s1[3])
 
     def test_the_details_panel_lists_hardware_drive_and_links(self):
         els = self.render_state(pool_state(), f"showPc({json.dumps(S1)});")
@@ -279,12 +287,109 @@ class PoolTab(unittest.TestCase):
         self.assertIn("Server 9", els["pool-pcs"]["innerHTML"])
         self.assertEqual(els["asked"]["innerHTML"], 3)
 
+    def test_a_running_check_changes_only_its_line(self):
+        running = pool_state()
+        running["check"] = {"running": True, "round": 1, "rounds": 3, "error": None}
+        els = self.run_page(
+            f"let body = {json.dumps(json.dumps(pool_state()))};\n"
+            "globalThis.fetch = async () => ({ok: true, text: async () => body});\n"
+            "await loadPoolState(); els['pool-pcs'].innerHTML = 'kept'; els['pool-links'].innerHTML = 'kept';\n"
+            f"body = {json.dumps(json.dumps(running))}; poolAskedAt = 0; await loadPoolState();\n"
+            "els.state = {innerHTML: poolState.check.round};")
+        self.assertEqual((els["pool-pcs"]["innerHTML"], els["pool-links"]["innerHTML"]), ("kept", "kept"))
+        self.assertEqual(els["pool-check"]["textContent"], "Testing links: round 2 of 3")
+        self.assertEqual(els["state"]["innerHTML"], 1)
+
+    def test_a_running_check_is_asked_about_every_second(self):
+        running = pool_state()
+        running["check"] = {"running": True, "round": 0, "rounds": 2, "error": None, "failed": 0, "pairs": 1}
+        els = self.run_page(
+            f"let body = {json.dumps(json.dumps(running))}; let asked = 0;\n"
+            "globalThis.fetch = async () => { asked++; return {ok: true, text: async () => body}; };\n"
+            "const after = async (ms) => { poolAskedAt = Date.now() - ms; await loadPoolState(); return asked; };\n"
+            "const counts = [await after(9999), await after(1500)];\n"
+            f"body = {json.dumps(json.dumps(pool_state()))};\n"
+            "counts.push(await after(1500), await after(1500), await after(5500)); els.asked = {innerHTML: counts};")
+        self.assertEqual(els["asked"]["innerHTML"], [1, 2, 3, 3, 4])
+
+    def test_closing_the_panel_gives_focus_to_the_pcs_button_on_the_page(self):
+        els = self.render_state(pool_state(), f"""const asked = []; const button = {{focus() {{ els.focused = {{innerHTML: true}}; }}}};
+            document.querySelector = (q) => {{ asked.push(q); return button; }};
+            showPc({json.dumps(S2)}); $('pc-panel').onclose(); els.asked = {{innerHTML: asked}};""")
+        self.assertEqual(els["asked"]["innerHTML"], [f'[data-pc="{S2}"]'])
+        self.assertTrue(els["focused"]["innerHTML"])
+
+    def test_a_focused_test_button_keeps_focus_across_a_redraw(self):
+        els = self.render_state(pool_state(), """const copy = {focus() { els.focused = {innerHTML: true}; }};
+            Object.assign($('pool-page-pcs'), {contains: () => true, querySelector: (q) => { els.asked = {innerHTML: q}; return copy; }});
+            document.activeElement = {dataset: {check: '{"pair":["a","b"]}'}}; renderPoolState(poolState);""")
+        self.assertEqual(els["asked"]["innerHTML"], '[data-check="{"pair":["a","b"]}"]')
+        self.assertTrue(els["focused"]["innerHTML"])
+
     def test_an_unknown_page_falls_back_to_the_overview(self):
         els = self.render_state(pool_state(), "els.place = {innerHTML: showPoolPage('nope')};")
         self.assertEqual(els["place"]["innerHTML"], "pool")
         self.assertFalse(els["pool-page-overview"]["hidden"])
         self.assertTrue(els["pool-page-pcs"]["hidden"])
         self.assertEqual(els["pool-btn-overview"]["aria-selected"], "true")
+
+    def test_the_test_buttons_sit_where_they_test(self):
+        p = pool_state()
+        els = self.render_state(p, f"showPc({json.dumps(S1)});")
+        rows = {r.split("</th>")[0]: r for r in els["pool-links"]["innerHTML"].split("<tr><th>")[2:]}
+        cell = rows["Server 1"].split("<td")[2]
+        self.assertIn(f'data-check="{{&quot;pair&quot;:[&quot;{S1}&quot;,&quot;{S2}&quot;]}}"', cell)
+        self.assertIn('aria-label="Test the link from Server 1 to Server 2">Test link</button>', cell)
+        self.assertEqual(els["pool-links"]["innerHTML"].count(">Test link<"), 3)
+        self.assertIn(f'data-check="{{&quot;pcs&quot;:[&quot;{S1}&quot;]}}"', els["pc-panel"]["innerHTML"])
+        self.assertIn(">Test system<", els["pc-panel"]["innerHTML"])
+        p["pcs"][2]["approved"] = False
+        els = self.render_state(p, f"showPc({json.dumps(PC3)});")
+        self.assertEqual(els["pool-links"]["innerHTML"].count(">Test link<"), 1)
+        self.assertNotIn("Test system", els["pc-panel"]["innerHTML"])
+        html = (WEB / "index.html").read_text(encoding="utf-8")
+        self.assertIn('data-check="{}">Test everything that needs a test</button>', html)
+        self.assertIn('id="pool-check" role="status"', html)
+        self.assertNotIn("drive", els["pool-links"]["innerHTML"] + els["pc-panel"]["innerHTML"].split("Storage")[0])
+
+    def test_a_running_check_shows_its_round_and_disables_the_buttons(self):
+        els = self.run_page(
+            "const line = (c) => { showPoolCheck(c); return $('pool-check').textContent; };\n"
+            "const seen = [line({running: false, error: 'the check stopped', pairs: 3}), line({running: false, failed: 1, pairs: 3})];\n"
+            "buttons = [0, 1].map(() => ({setAttribute(k, v) { this[k] = v; }})); const note = {textContent: 'old'};\n"
+            "document.querySelectorAll = (q) => (q === '.pool-check-note' ? [note] : buttons); seen.push(note.textContent);\n"
+            "showPoolCheck({running: true, round: 1, rounds: 3, error: null});\n"
+            "els.running = {innerHTML: $('pool-check').textContent, disabled: buttons.map((b) => b['aria-disabled']), note: note.textContent};\n"
+            "showPoolCheck({running: true, round: 0, rounds: 0, error: null}); els.first = {innerHTML: $('pool-check').textContent};\n"
+            "showPoolCheck({running: false, round: 1, rounds: 1, error: 'the check stopped', pairs: 1});\n"
+            "els.stopped = {innerHTML: $('pool-check').textContent, disabled: buttons.map((b) => b['aria-disabled'])};\n"
+            "els.ended = {innerHTML: [...seen, line({running: false, failed: 0, pairs: 3}), line({running: false, failed: 1, pairs: 3}),\n"
+            "  line({running: false, round: 0, rounds: 0, error: null, failed: 0, pairs: 0})]};")
+        self.assertEqual(els["running"], {"innerHTML": "Testing links: round 2 of 3", "disabled": ["true", "true"], "note": ""})
+        self.assertEqual(els["first"]["innerHTML"], "Testing links: reading the PCs")
+        self.assertEqual(els["stopped"], {"innerHTML": "The test stopped.", "disabled": ["false", "false"]})
+        self.assertEqual(els["ended"]["innerHTML"], ["", "", "old", "Test finished.", "Test finished. 1 of 3 links could not be tested.", ""])
+
+    def test_a_test_that_cannot_start_says_why_next_to_its_button(self):
+        answers = [[409, {"error": {"type": "check_running"}}], [409, {"error": {"type": "request_running"}}],
+                   [400, {"error": {"message": "x"}}], "down", [200, {"ok": True, "pairs": 0}], [200, {"ok": True, "pairs": 2}]]
+        els = self.run_page(
+            f"const answers = {json.dumps(answers)}; const sent = []; const notes = [];\n"
+            "const running = JSON.stringify({pcs: [], check: {running: true, round: 0, rounds: 0}});\n"
+            "globalThis.fetch = async (url, opts) => { if (url === 'pool') return {ok: true, text: async () => running};\n"
+            "  sent.push([url, opts.method, opts.headers['Content-Type'], opts.body]); const a = answers.shift();\n"
+            "  if (a === 'down') throw new TypeError('network');\n"
+            "  return {ok: a[0] === 200, status: a[0], json: async () => a[1]}; };\n"
+            "for (let i = 0; i < 6; i++) { const button = {nextElementSibling: {textContent: 'old'}};\n"
+            "  document.querySelectorAll = (q) => (q === '.pool-check-note' ? [button.nextElementSibling] : []);\n"
+            "  await startPoolCheck({pair: ['a', 'b']}, button); notes.push(button.nextElementSibling.textContent); }\n"
+            "await startPoolCheck({}, {nextElementSibling: {}});\n"
+            "els.notes = {innerHTML: notes}; els.sent = {innerHTML: sent[0], count: sent.length};")
+        self.assertEqual(els["notes"]["innerHTML"], ["A check is already running.", "A request is being served. Try again in a moment.",
+                                                     "Could not start the test.", "Could not start the test.", "Nothing to test.", ""])
+        self.assertEqual(els["sent"]["innerHTML"], ["pool/check", "POST", "application/json", '{"pair":["a","b"]}'])
+        self.assertEqual(els["sent"]["count"], 6)
+        self.assertEqual(els["pool-check"]["textContent"], "Testing links: reading the PCs")
 
     def map_svg(self, p: dict, path: str = "chain") -> str:
         call = f"const p = {json.dumps(p)}; els.svg = {{innerHTML: poolMapSvg(p.pools[0], p.pcs, p.links, {json.dumps(path)}, p.models, p.protection)}};"
@@ -398,15 +503,17 @@ class PoolTab(unittest.TestCase):
             "return answer === 'ok' ? {ok: true, status: 200, text: async () => body} : {ok: false, status: answer}; };\n"
             "await loadPoolState(); answer = 'bad'; poolAskedAt = 0; await loadPoolState();\n"
             "els.bad = {innerHTML: poolText, pcs: els['pool-pcs'].innerHTML, maps: els['pool-maps'].innerHTML, state: poolState};\n"
-            "answer = 'down'; poolAskedAt = 0; await loadPoolState();\n"
-            "answer = 500; poolAskedAt = 0; await loadPoolState(); els.kept = {hidden: els['pool-pages'].hidden};\n"
+            "poolRunning = true; answer = 'down'; poolAskedAt = 0; await loadPoolState(); const down = poolRunning;\n"
+            "poolRunning = true; answer = 500; poolAskedAt = 0; await loadPoolState();\n"
+            "els.kept = {hidden: els['pool-pages'].hidden, running: [down, poolRunning]};\n"
             "answer = 404; poolAskedAt = 0; await loadPoolState();")
         bad = els["bad"]
-        self.assertEqual(bad["innerHTML"], '{"pcs": 5}')
+        self.assertEqual(bad["innerHTML"], '{"pcs":5,"check":null}')
         self.assertIn("Server 1", bad["pcs"])
         self.assertIn("Pool A", bad["maps"])
         self.assertEqual(bad["state"], pool_state())
         self.assertFalse(els["kept"]["hidden"])
+        self.assertEqual(els["kept"]["running"], [False, False])
         self.assertTrue(els["pool-pages"]["hidden"])
         self.assertEqual(els["pool-maps"]["innerHTML"], "")
 

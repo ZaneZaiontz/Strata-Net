@@ -84,6 +84,14 @@ class BundleImports(unittest.TestCase):
             missing = sorted((imports_of(self.root / "tools" / f"{module}.py") & in_source) - in_bundle)
             self.assertEqual(missing, [], f"tools/{module}.py imports tools/ modules the bundle does not carry")
 
+    def test_the_server_imports_no_tools_module_the_bundle_lacks(self):
+        in_bundle = {p.stem for p in (self.root / "tools").glob("*.py")}
+        in_source = {p.stem for p in (ROOT / "tools").glob("*.py")}
+        for path in sorted((self.root / "serve").glob("*.py")):
+            if not path.name.startswith("test_"):
+                missing = sorted((imports_of(path) & in_source) - in_bundle)
+                self.assertEqual(missing, [], f"serve/{path.name} imports tools/ modules the bundle does not carry")
+
     def test_setup_py_and_each_of_its_tools_import_with_tools_limited_to_the_bundle(self):
         modules = sorted(set(pt.setup_tool_imports(self.root)) | set(pt.INSTALLER_TOOLS))
         probe = subprocess.run([sys.executable, "-I", "-c", f"import sys; sys.path.insert(0, {str(self.root / 'tools')!r}); import _paths; _paths.gguf_py()"],

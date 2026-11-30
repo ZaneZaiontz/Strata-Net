@@ -12,10 +12,15 @@ check.json:
                 "rtt_ms": {"median", "p90", "loss", "n"}, "mbit": {"1": [A_TO_B, B_TO_A], "8": [...], "32": [...]},
                 "bursts": [[BYTES, MS_A_TO_B, MS_B_TO_A], ...], "both_mbit": [A_TO_B, B_TO_A]}]}
 
-A pair that could not be tested has "error" and none of the measured keys.  A size an older agent cannot send is
+A pair that could not be tested has "error" and none of the measured keys, and is saved only where nothing measured is
+(merge); the same for a PC.  A size an older agent cannot send is
 null, and "bursts" and "both_mbit" are left out when an agent is too old for them.
 """
 from __future__ import annotations
+
+import sys
+if sys.platform == "win32":
+    sys.modules["_wmi"] = None
 
 import concurrent.futures
 import functools
@@ -23,9 +28,11 @@ import http.client
 import json
 import os
 import re
+import ssl
 import statistics
 import time
 import urllib.error
+import urllib.request
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -36,10 +43,89 @@ BURST_BYTES = (25000, 50000, 100000, 200000, 400000)
 BOTH_MIB = 8
 MAX_AGE_S = 7 * 86400
 TIMEOUT_S = 120
+LINK_TIMEOUT_S = 60
 HARDWARE = ("system", "engine", "cpu", "gpus", "ram_mib")
 REASONS = (("refused", "refused"), ("timed out", "timed out"), ("certificate", "certificate not trusted"),
            ("closed", "connection closed"), ("reset", "connection reset"), ("too old", "agent too old"))
 REPLACE_TRIES = 10
+MAIN = "Main PC"
+
+
+def pc_name(node: dict, place: int) -> str:
+    """A cluster file node's name: its "name", else "PC n" by its place n in the file (from 1)."""
+    return node.get("name") or f"PC {place}"
+
+
+class Node:
+    """A PC of the cluster file as its agent: `spec` is its entry there, `ctx` this PC's TLS context."""
+
+    def __init__(self, spec: dict, ctx: ssl.SSLContext | None):
+        self.name = spec.get("name", spec["host"])
+        self.id = spec.get("fingerprint", "")[:16]
+        self.agent = stage_node.agent_url(spec["agent"])
+        self.host = spec["host"]
+        self.port = int(spec.get("port", 7841))
+        self.cache = spec.get("cache", "auto")
+        self.extra = list(spec.get("extra", []))
+        self.ship = bool(spec.get("ship", False))
+        self.max_layers = int(spec["max_layers"]) if spec.get("max_layers") else None
+        self.ctx = ctx
+        self.opener = stage_node.https_opener(ctx) if ctx is not None else None
+        self.info: dict = {}
+
+    @property
+    def stage_addr(self) -> str:
+        return f"{self.host}:{self.port}"
+
+    @property
+    def stage_agent(self) -> str:
+        """The agent at the stage link's address (the same port): reachable there when node.json's agent_bind is."""
+        u = urlparse(self.agent)
+        return f"{u.scheme}://{self.host}:{u.port or 7840}"
+
+    def call(self, path: str, body: dict | None = None, timeout: float = 900, data: bytes | None = None,
+             base: str | None = None) -> dict:
+        headers = {}
+        if data is None and body is not None:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+        url = (base or self.agent) + path
+        req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data is not None else "GET")
+        try:
+            with self.opener.open(req, timeout=timeout) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            return {"ok": False, "error": f"HTTP {e.code}: {e.read().decode(errors='replace')[:300]}"}
+        except (urllib.error.URLError, OSError) as e:
+            return {"ok": False, "error": f"{base or self.agent}: {e}"}
+
+    def log(self, lines: int = 4000) -> list[str]:
+        return self.call(f"/log?port={self.port}&lines={lines}").get("log", [])
+
+    def fetch(self, path: str, base: str) -> bytes:
+        with self.opener.open(base + path, timeout=LINK_TIMEOUT_S) as r:
+            return r.read()
+
+
+def pc_reading(n, now: int) -> tuple[dict, dict]:
+    """Node n's /info (this PC's own facts, pc_info, when n.agent is None) and its `pcs` entry with its name: the facts,
+    or "error" with a short reason when the agent did not answer or its answer is not JSON."""
+    try:
+        info = {"ok": True, **stage_node.pc_info()} if n.agent is None else n.call("/info", timeout=30)
+        e = pc_entry(info, now) if info.get("ok") else {"at": now, "error": reason(info.get("error") or "no answer")}
+    except (http.client.HTTPException, ValueError, AttributeError, TypeError) as x:
+        info, e = {"error": x}, {"at": now, "error": "bad answer"}
+    return info, {"name": n.name, **e}
+
+
+def unreachable(nodes: list, pcs: dict, now: int, wanted: set | None = None) -> tuple[set, list[dict]]:
+    """The ids of the nodes whose /info got no answer or one that is not JSON (an HTTP error still counts as an
+    answer), and a `links` entry with that error for every pair of `nodes` with one of them (of `wanted`, frozensets of
+    two ids, when given)."""
+    gone = {i for i, p in pcs.items() if "error" in p and not p["error"].startswith("HTTP")}
+    return gone, [{"a": x.id, "b": y.id, "at": now, "error": pcs[x.id if x.id in gone else y.id]["error"]}
+                  for k, x in enumerate(nodes) for y in nodes[k + 1:]
+                  if {x.id, y.id} & gone and (wanted is None or frozenset((x.id, y.id)) in wanted)]
 
 
 def rounds(ids: list[str]) -> list[list[tuple[str, str]]]:
@@ -56,6 +142,12 @@ def rounds(ids: list[str]) -> list[list[tuple[str, str]]]:
             out.append(pairs)
         xs = [xs[0], xs[-1]] + xs[1:-1]
     return out
+
+
+def plan(ids: list[str], wanted: set | None = None) -> list[list[tuple[str, str]]]:
+    """rounds(ids), with only the pairs in `wanted` (frozensets of two ids) when given and no round left empty."""
+    kept = [[p for p in r if wanted is None or frozenset(p) in wanted] for r in rounds(ids)]
+    return [r for r in kept if r]
 
 
 def reason(failure) -> str:
@@ -160,14 +252,15 @@ def test_pair(a, b, pings: int = 20, sizes=SIZES_MIB) -> dict:
     return entry
 
 
-def check_links(nodes: list, on_round=None) -> list[dict]:
-    """Every pair of `nodes` tested (test_pair), round after round (rounds), the tests of one round at the same time;
-    `on_round(done, total, links)` after each round, with the entries so far.  A node whose id came before is left
-    out, and a pair whose test raises gets "error" (reason).  The entries in the order they were tested."""
+def check_links(nodes: list, on_round=None, wanted: set | None = None) -> list[dict]:
+    """Every pair of `nodes` tested (test_pair), or only those in `wanted` (frozensets of two ids), round after round
+    (plan), the tests of one round at the same time; `on_round(done, total, links)` after each round, with the entries
+    so far.  A node whose id came before is left out, and a pair whose test raises gets "error" (reason).  The entries
+    in the order they were tested."""
     by_id = {}
     for n in nodes:
         by_id.setdefault(n.id, n)
-    plan = rounds(list(by_id))
+    todo = plan(list(by_id), wanted)
     out = []
 
     def one(pair: tuple[str, str]) -> dict:
@@ -176,11 +269,11 @@ def check_links(nodes: list, on_round=None) -> list[dict]:
         except Exception as e:
             return {"a": pair[0], "b": pair[1], "at": int(time.time()), "error": reason(e)}
 
-    for done, pairs in enumerate(plan, 1):
+    for done, pairs in enumerate(todo, 1):
         with concurrent.futures.ThreadPoolExecutor(len(pairs)) as pool:
             out += pool.map(one, pairs)
         if on_round:
-            on_round(done, len(plan), out)
+            on_round(done, len(todo), out)
     return out
 
 
@@ -192,15 +285,48 @@ def pc_entry(info: dict, now: int) -> dict:
                                 "ram_mib": (info.get("ram") or {}).get("total_mib"), "drive": info.get("drive")}}
 
 
+def entry_ok(e) -> bool:
+    """Whether a check.json entry is an object whose "at", when there, is a whole number."""
+    return isinstance(e, dict) and type(e.get("at", 0)) is int
+
+
+def rates_ok(rates) -> bool:
+    """Whether a link's "mbit" maps sizes in MiB (whole numbers) to pairs."""
+    return isinstance(rates, dict) and all(k.isdecimal() and isinstance(v, list) and len(v) == 2
+                                           for k, v in rates.items())
+
+
 def read_results(path) -> dict:
-    """check.json, or an empty one when it is missing, unreadable or of another version."""
+    """check.json, or an empty one when it is missing, unreadable or of another version.  An entry that is not an
+    object, or whose "at" is not a whole number, is left out, and so are a PC entry whose "info" is not an object
+    and a link without text ids "a" and "b", with an "rtt_ms" that is not an object, or with an "mbit" that is not
+    sizes in MiB to pairs."""
     try:
         r = json.loads(Path(path).read_text(encoding="utf-8"))
         if r.get("v") == 1 and isinstance(r.get("pcs"), dict) and isinstance(r.get("links"), list):
+            r["pcs"] = {k: v for k, v in r["pcs"].items() if entry_ok(v) and isinstance(v.get("info", {}), dict)}
+            r["links"] = [e for e in r["links"] if entry_ok(e) and all(type(e.get(k)) is str for k in "ab")
+                          and isinstance(e.get("rtt_ms", {}), dict) and rates_ok(e.get("mbit", {}))]
             return r
     except (OSError, ValueError, AttributeError):
         pass
     return {"v": 1, "pcs": {}, "links": []}
+
+
+def merge(results: dict, pcs: dict, links: list) -> dict:
+    """`results` (as read_results gives them) with the new `pcs` entries (by id) and `links` entries put in.  A new
+    entry replaces the saved one of its PC or pair only when it has no "error" or nothing measured is saved there, so a
+    failed test never wipes a measured result."""
+    def put(saved: dict, key, entry: dict) -> None:
+        if "error" not in entry or "error" in saved.get(key, {"error": None}):
+            saved[key] = entry
+
+    by_pc, by_pair = dict(results["pcs"]), {frozenset((e["a"], e["b"])): e for e in results["links"]}
+    for pid, entry in pcs.items():
+        put(by_pc, pid, entry)
+    for entry in links:
+        put(by_pair, frozenset((entry["a"], entry["b"])), entry)
+    return {**results, "pcs": by_pc, "links": list(by_pair.values())}
 
 
 def write_results(path, results: dict) -> None:

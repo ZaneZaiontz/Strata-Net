@@ -10,7 +10,7 @@ const POOL_MAX_LAYERS = 256;
 function poolPCs(m) {
   const s = m.stages, ws = (s && s.workers) || [], hw = m.hardware || {}, st = m.hardware_static || {};
   const [cls, text] = HERE_STATE[(m.live || {}).state] || HERE_STATE.idle;
-  const here = {name: "This PC", sub: "", role: s ? "overseer + head" : "overseer + every layer", gpu: st.gpu_name,
+  const here = {name: "Main PC", sub: "", role: s ? "overseer + head" : "overseer + every layer", gpu: st.gpu_name,
                 used: hw.gpu_mem_used, total: hw.gpu_mem_total, layers: s ? s.local_layers : null, cls, text};
   const stages = ws.map((w) => {
     const g = w.gpu || {};
@@ -20,7 +20,16 @@ function poolPCs(m) {
             total: g.vram_mib ? g.vram_mib * 1048576 : null, layers: w.layers, cls: c, text: t, tip, error: w.error};
   });
   return [here, ...stages].map((pc, i) => ({...pc, link: ws[i] && ws[i].state === "connected" ? ws[i].round_trip_ms : null,
+                                         work: ws[i] ? ws[i].worker_ms : null, net: ws[i] ? ws[i].link_ms : null,
                                          kind: ws[i] ? ws[i].link_kind : null}));
+}
+
+// A PC's link to the next one: the engine's round trip per window holds the next PC's work, so it is split as the
+// Workers card splits it (work on the next PC, network), or said to include that work when the split is not known.
+function linkToNext(pc) {
+  if (pc.link == null) return "–";
+  return pc.work != null && pc.net != null ? `${fmt(pc.work, 1)} ms on the next PC + ${fmt(pc.net, 1)} ms network`
+    : `${fmt(pc.link, 1)} ms a window, the next PC's work included`;
 }
 
 // A tailnet link's kind from this PC's Tailscale: direct, or relayed through a DERP server (slow).
@@ -41,7 +50,7 @@ function renderPool(m) {
   const share = (pc) => (!s ? 100 : total && pc.layers ? (100 * (pc.layers[1] - pc.layers[0] + 1)) / total : null);
   const tenth = (v) => Math.round(v * 10) / 10;
   const pct = (v) => (v == null ? "–" : `${fmt(tenth(v), Number.isInteger(tenth(v)) ? 0 : 1)}%`);
-  $("pool-sum").textContent = s ? `${pcs.length} PCs${total ? ` · ${total} layers` : ""}` : "This PC runs every layer";
+  $("pool-sum").textContent = s ? `${pcs.length} PCs${total ? ` · ${total} layers` : ""}` : "The main PC runs every layer";
   const read = (t.prompt_tokens || 0) - (t.reused || 0);
   const speeds = [t.decode_ms > 0 && t.output_tokens > 0 ? `decode ${fmt(t.output_tokens / (t.decode_ms / 1000), 1)} tok/s` : "",
                   t.prompt_ms > 0 && read > 0 ? `prompt ${fmt(read / (t.prompt_ms / 1000))} tok/s` : ""].filter(Boolean);
@@ -55,7 +64,7 @@ function renderPool(m) {
     `<span><i style="background:${poolColor(i)}"></i>${esc(pc.name)} · ${s ? `layers ${span(pc.layers)}` : "every layer"} · ${pct(share(pc))}</span>`).join("");
   const w0 = ws[0];
   const split = w0 && w0.state === "connected" && s.gap_ms != null && w0.worker_ms != null && w0.link_ms != null
-    ? [["This PC", s.gap_ms, poolColor(0)], [ws.length > 1 ? "The other PCs" : "The other PC", w0.worker_ms, poolColor(1)],
+    ? [["Main PC", s.gap_ms, poolColor(0)], [ws.length > 1 ? "The other PCs" : "The other PC", w0.worker_ms, poolColor(1)],
        ["Network", w0.link_ms, "var(--st-ink-muted)"]] : null;
   $("pool-split-card").hidden = !split;
   if (split) {
@@ -70,7 +79,7 @@ function renderPool(m) {
       <td>${s ? span(pc.layers) : "all"}</td>
       <td class="num">${pct(share(pc))}</td>
       <td><span class="st-badge ${pc.cls}"${pc.tip ? ` title="${esc(pc.tip)}"` : ""}>${pc.text}</span>${pc.error ? `<span class="muted small wk-sub">${esc(pc.error.text || "")}</span>` : ""}</td>
-      <td>${pc.link == null ? "–" : `${fmt(pc.link, 1)} ms round trip`}${pc.kind ? linkKind(pc.kind) : ""}</td></tr>`).join("");
+      <td>${linkToNext(pc)}${pc.kind ? linkKind(pc.kind) : ""}</td></tr>`).join("");
   $("pool-note").textContent = s ? stageNotes(s, "workers' GPU and VRAM figures").filter(Boolean).join(" ") : "";
 }
 
@@ -82,29 +91,41 @@ const LINK_KINDS = {lan: "Direct, LAN", direct: "Direct, internet", relayed: "Re
 const KIND_WORDS = {lan: "LAN", direct: "direct", relayed: "relayed"};
 const PC_WHY = {never: "Never tested", age: "Older than 7 days", hardware: "Hardware, driver or engine changed since the test"};
 const POOL_MAP_MAX = 8;
+const POOL_BUSY = {check_running: "A check is already running.", request_running: "A request is being served. Try again in a moment."};
+const POOL_CANT = "Could not start the test.";
 const POOL_BOX = [116, 44];
 const POOL_OVERSEER = [96, 32];
 const poolPaths = new Map();
-let poolState = null, poolPage = "overview", poolAskedAt = 0, poolAsking = false, poolText;
+let poolState = null, poolPage = "overview", poolAskedAt = 0, poolAsking = false, poolText, poolRunning = false, poolWatched = false;
 
 /**
- * Asks for GET pool at most every 5 s while the Pools tab is open, one request at a time. The pages are drawn again
- * only when the answer changed, so focus and selection survive. On a 404 the tab stays as it was, and any other
- * failure keeps the last answer on the page.
+ * Asks for GET pool at most every 5 s while the Pools tab is open, and every second while a check runs (a check on a
+ * LAN takes about a second), one request at a time. The pages are drawn again only when something other than the check
+ * changed, so focus and selection survive a running check, which only updates the progress line. On a 404 the tab stays
+ * as it was, and any other failure keeps the last answer on the page and goes back to the 5 s pace.
  */
 async function loadPoolState() {
-  if (poolAsking || Date.now() - poolAskedAt < 5000) return;
+  if (poolAsking || Date.now() - poolAskedAt < (poolRunning ? 1000 : 5000)) return;
   poolAsking = true;
   poolAskedAt = Date.now();
   try {
     const r = await fetch("pool", {headers: headers(), signal: AbortSignal.timeout(5000)});
-    if (!r.ok && r.status !== 404) return;
-    const text = r.ok ? await r.text() : null;
-    if (text !== poolText) {
-      poolText = text;
-      renderPoolState(text === null ? null : JSON.parse(text));
+    if (!r.ok && r.status !== 404) {
+      poolRunning = false;
+      return;
     }
+    const text = r.ok ? await r.text() : null;
+    const p = text === null ? null : JSON.parse(text);
+    const key = p && typeof p === "object" ? JSON.stringify({...p, check: null}) : text;
+    if (key !== poolText) {
+      poolText = key;
+      renderPoolState(p);
+    } else if (poolState && p) {
+      poolState.check = p.check;
+    }
+    showPoolCheck(poolState && poolState.check);
   } catch (e) {
+    poolRunning = false;
     console.error(e);
   } finally {
     poolAsking = false;
@@ -122,11 +143,21 @@ function showPoolPage(page = poolPage) {
   return poolPage === "overview" ? "pool" : `pool/${poolPage}`;
 }
 
+/** Returns a selector for the focused button of the PCs page (a Test link or a Details button), or null. */
+function focusedPoolButton() {
+  const a = document.activeElement;
+  if (!a || !$("pool-page-pcs").contains(a)) return null;
+  if (a.dataset.check) return `[data-check="${CSS.escape(a.dataset.check)}"]`;
+  return a.dataset.pc ? `[data-pc="${CSS.escape(a.dataset.pc)}"]` : null;
+}
+
 /**
  * Draws the pages of the Pools tab from one GET pool answer, or only the Overview and a note when there is none. All
  * the HTML is built before anything on the page changes, so an answer that cannot be drawn leaves the last draw as it was.
+ * A focused button of the PCs page hands its focus to its new copy.
  */
 function renderPoolState(p) {
+  const focused = focusedPoolButton();
   const models = (p && p.models) || [];
   const maps = p ? (p.pools || []).map((pool, i) => poolCardHtml(p, pool, i)).join("") + standbyHtml(p) : "";
   const table = p ? `<thead><tr><th>PC</th><th>GPU · VRAM</th><th>RAM</th><th>CPU</th><th>Drive · read rate</th>
@@ -150,10 +181,74 @@ function renderPoolState(p) {
   };
   $("pool-pcs").innerHTML = table;
   $("pool-links").innerHTML = matrix;
+  if (focused) $("pool-page-pcs").querySelector(focused)?.focus();
   $("pool-page-pcs").onclick = (e) => {
     const button = e.target.closest("[data-pc]");
     if (button) showPc(button.dataset.pc);
+    const test = e.target.closest("[data-check]");
+    if (test) startPoolCheck(JSON.parse(test.dataset.check), test);
   };
+}
+
+/** Returns a button that asks POST pool/check for the test body, followed by the place for its short answer. */
+function checkButtonHtml(text, body, label) {
+  return `<button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-check="${esc(JSON.stringify(body))}" aria-label="${esc(label)}">${text}</button><span class="pool-check-note small" role="status"></span>`;
+}
+
+/**
+ * Returns the line for a check: the round a running one is on, else how the last one ended (it stopped, or it
+ * finished and how many of its links could not be tested), shown only when this page saw it run. A check with no pairs
+ * (the empty one a restarted server answers) has no outcome line.
+ */
+function poolCheckText(c) {
+  if (!c) return "";
+  if (c.running) return c.rounds ? `Testing links: round ${Math.min(c.round + 1, c.rounds)} of ${c.rounds}` : "Testing links: reading the PCs";
+  if (!poolWatched || !(c.pairs > 0)) return "";
+  if (c.error) return "The test stopped.";
+  return c.failed ? `Test finished. ${c.failed} of ${c.pairs} links could not be tested.` : "Test finished.";
+}
+
+/** Empties the short line after every test button. */
+function clearPoolNotes() {
+  for (const note of document.querySelectorAll(".pool-check-note")) note.textContent = "";
+}
+
+/**
+ * Shows how far a check is, and marks every test button disabled while one runs. They stay focusable (aria-disabled),
+ * so a pressed button keeps the keyboard focus. When a check starts, the buttons' old short lines are cleared.
+ */
+function showPoolCheck(c) {
+  const running = Boolean(c && c.running);
+  if (running && !poolRunning) clearPoolNotes();
+  poolRunning = running;
+  poolWatched ||= running;
+  $("pool-check").textContent = poolCheckText(c);
+  for (const b of document.querySelectorAll("[data-check]")) b.setAttribute("aria-disabled", String(poolRunning));
+}
+
+/**
+ * Asks POST pool/check for one test, unless one runs. Once it runs, the polls show its rounds; otherwise the short line
+ * after the button says why not: a check already running, a request being served, nothing to test, or that it could
+ * not start.
+ */
+async function startPoolCheck(body, button) {
+  if (poolRunning) return;
+  const note = button.nextElementSibling;
+  clearPoolNotes();
+  try {
+    const r = await fetch("pool/check", {method: "POST", headers: headers(true), body: JSON.stringify(body), signal: AbortSignal.timeout(10000)});
+    const answer = await r.json().catch(() => ({}));
+    if (r.ok && answer.pairs) {
+      showPoolCheck({running: true, round: 0, rounds: 0, error: null});
+      poolAskedAt = 0;
+      loadPoolState();
+      return;
+    }
+    note.textContent = r.ok ? "Nothing to test." : (r.status === 409 && lookup(POOL_BUSY, (answer.error || {}).type)) || POOL_CANT;
+  } catch (e) {
+    console.error(e);
+    note.textContent = POOL_CANT;
+  }
 }
 
 /** Returns the badge that says how far a number can be trusted: measured, estimated or needs test. Any other key shows Needs test. */
@@ -260,7 +355,7 @@ function linkKindText(l) {
 
 /** Returns the lines shown for a link: its speeds, its kind or how the kind changed, and when it was tested. */
 function linkLines(l) {
-  if (!l || l.why === "never") return [badgeHtml("n"), "Never tested"];
+  if (!l || l.why === "never") return [badgeHtml("n"), l && l.error ? `Test failed: ${esc(l.error)}` : "Never tested"];
   const speed = linkSpeedText(l);
   const [was, now] = [lookup(KIND_WORDS, l.kind), lookup(KIND_WORDS, l.kind_now)];
   const kind = l.why === "kind" && was && now ? `Was ${was}, now ${now}` : linkKindText(l);
@@ -268,10 +363,14 @@ function linkLines(l) {
           `${esc(clock(l.tested_at))} ${badgeHtml(l.state)}`.trim()].filter(Boolean);
 }
 
-/** Returns one cell of the links matrix: the result from the row's PC to the column's PC, or that it needs a test. */
-function linkCellHtml(l) {
+/**
+ * Returns one cell of the links matrix: the result from PC a to PC b, or that it needs a test, and a button that
+ * tests the pair when both PCs are approved.
+ */
+function linkCellHtml(l, a, b) {
   const cls = !l || l.why === "never" ? "pool-todo" : l.state === "n" ? "pool-stale" : "";
-  return `<td${cls ? ` class="${cls}"` : ""}>${linkLines(l).join("<br>")}</td>`;
+  const test = a.approved && b.approved ? checkButtonHtml("Test link", {pair: [a.id, b.id]}, `Test the link from ${a.name} to ${b.name}`) : "";
+  return `<td${cls ? ` class="${cls}"` : ""}>${[...linkLines(l), test].filter(Boolean).join("<br>")}</td>`;
 }
 
 /** Returns the matrix of links between every two PCs: the upper half holds the results, the lower half points to them. */
@@ -280,7 +379,7 @@ function matrixHtml(pcs, links) {
   const rows = pcs.map((pc, i) => `<tr><th>${esc(pc.name)}</th>${pcs.map((other, j) =>
     i === j ? `<td class="pool-self"></td>`
       : i > j ? `<td class="pool-mirror">Same as ${esc(other.name)} to ${esc(pc.name)}</td>`
-        : linkCellHtml(linkBetween(links, pc.id, other.id))).join("")}</tr>`).join("");
+        : linkCellHtml(linkBetween(links, pc.id, other.id), pc, other)).join("")}</tr>`).join("");
   return `${head}<tbody>${rows}</tbody>`;
 }
 
@@ -451,7 +550,10 @@ function standbyHtml(p) {
     <span class="muted small">Joined, not in a pool</span></div>${rows.join("")}</div>` : "";
 }
 
-/** Opens the details panel of one PC: its hardware, its drive, how it would run each model alone, and its links. */
+/**
+ * Opens the details panel of one PC: its hardware, its drive, how it would run each model alone, and its links. On
+ * closing, focus goes back to that PC's Details button, the one on the page now if a redraw replaced the opener.
+ */
 function showPc(id) {
   const p = poolState;
   const pc = p && p.pcs.find((x) => x.id === id);
@@ -466,14 +568,22 @@ function showPc(id) {
   panel.innerHTML = `<div class="pool-panel__body"><div class="req-head"><span class="card-title" id="pc-panel-name">${esc(pc.name)}</span>
       <form method="dialog"><button class="st-btn st-btn--secondary pool-btn-sm">Close</button></form></div>
     <p class="muted">${placeText(p, id)}</p>
+    ${pc.approved ? `<div>${checkButtonHtml("Test system", {pcs: [id]}, `Test ${pc.name} and its links`)}</div>` : ""}
     <div class="pool-panel__part"><b>Hardware</b><dl class="pool-specs">${specsHtml(pc)}</dl></div>
     <div class="pool-panel__part"><b>Storage</b><dl class="pool-specs">${storage}</dl>
       <p class="muted small">A pool does not use the drive. It counts only when this PC runs a model alone and the model does not fit in its memory, which is usually slower.</p></div>
     <div class="pool-panel__part"><b>This PC alone</b>
-      <table class="st-table"><thead><tr><th>Model</th><th>In memory / from drive</th><th>Prose</th></tr></thead><tbody>${solo}</tbody></table></div>
+      <table class="st-table pool-solo"><thead><tr><th>Model</th><th>In memory / from drive</th><th>Prose</th></tr></thead><tbody>${solo}</tbody></table></div>
     <div class="pool-panel__part"><b>Links to the other PCs</b><table class="st-table"><tbody>${links}</tbody></table></div></div>`;
   panel.onclick = (e) => {
     if (e.target === panel) panel.close();
+    const test = e.target.closest("[data-check]");
+    if (test) startPoolCheck(JSON.parse(test.dataset.check), test);
+  };
+  panel.onclose = () => {
+    const opener = document.querySelector(`[data-pc="${CSS.escape(id)}"]`);
+    if (opener) opener.focus();
   };
   panel.showModal();
+  showPoolCheck(p.check);
 }

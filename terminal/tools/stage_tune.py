@@ -73,28 +73,24 @@ the numbers move a few percent between runs: the report lists every run.
 from __future__ import annotations
 
 import collections
-import hashlib
-import http.client
 import ipaddress
 import itertools
 import json
 import os
-import platform
 import re
 import socket
-import ssl
 import statistics
 import subprocess
 import sys
 import time
 import types
 import urllib.error
-import urllib.parse
 import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pool_check  # noqa: E402
+from pool_check import LINK_TIMEOUT_S, Node  # noqa: E402
 from pool_estimate import (arg_value, engine_facts, facts_text, link_facts, model_facts, pc_facts,  # noqa: E402
                            plan_split, row_facts, say)
 import stage_node  # noqa: E402  (the agents' TLS)
@@ -113,7 +109,6 @@ MODEL_HINT = ("; either name a model in its data folder as its cluster.json entr
               "three in its node.json by hand")
 PROBE_MIB = 1
 LINK_TEST_S = 5.0
-LINK_TIMEOUT_S = 60
 
 
 def with_arg(args: list, flag: str, value: str) -> list:
@@ -148,55 +143,6 @@ def model_layers(native: str | None) -> tuple[int, list[int]]:
 
 
 # ---------------------------------------------------------------- nodes (tools/stage_node.py)
-class Node:
-    def __init__(self, spec: dict, ctx: ssl.SSLContext | None):
-        self.name = spec.get("name", spec["host"])
-        self.id = spec.get("fingerprint", "")[:16]
-        self.agent = stage_node.agent_url(spec["agent"])
-        self.host = spec["host"]
-        self.port = int(spec.get("port", 7841))
-        self.cache = spec.get("cache", "auto")
-        self.extra = list(spec.get("extra", []))
-        self.ship = bool(spec.get("ship", False))
-        self.max_layers = int(spec["max_layers"]) if spec.get("max_layers") else None
-        self.ctx = ctx
-        self.opener = stage_node.https_opener(ctx) if ctx is not None else None
-        self.info: dict = {}
-
-    @property
-    def stage_addr(self) -> str:
-        return f"{self.host}:{self.port}"
-
-    @property
-    def stage_agent(self) -> str:
-        """The agent at the stage link's address (the same port): reachable there when node.json's agent_bind is."""
-        u = urllib.parse.urlparse(self.agent)
-        return f"{u.scheme}://{self.host}:{u.port or 7840}"
-
-    def call(self, path: str, body: dict | None = None, timeout: float = 900, data: bytes | None = None,
-             base: str | None = None) -> dict:
-        headers = {}
-        if data is None and body is not None:
-            data = json.dumps(body).encode()
-            headers["Content-Type"] = "application/json"
-        url = (base or self.agent) + path
-        req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data is not None else "GET")
-        try:
-            with self.opener.open(req, timeout=timeout) as r:
-                return json.load(r)
-        except urllib.error.HTTPError as e:
-            return {"ok": False, "error": f"HTTP {e.code}: {e.read().decode(errors='replace')[:300]}"}
-        except (urllib.error.URLError, OSError) as e:
-            return {"ok": False, "error": f"{base or self.agent}: {e}"}
-
-    def log(self, lines: int = 4000) -> list[str]:
-        return self.call(f"/log?port={self.port}&lines={lines}").get("log", [])
-
-    def fetch(self, path: str, base: str) -> bytes:
-        with self.opener.open(base + path, timeout=LINK_TIMEOUT_S) as r:
-            return r.read()
-
-
 def timed_mb_s(mib: int, fn) -> float | None:
     """`mib` MiB over the seconds `fn` took (MB/s), None when it failed or answered false."""
     t0 = time.perf_counter()
@@ -922,12 +868,30 @@ def off_lan_rows(env: dict, hosts: list[str]) -> bool:
     return not all(on_lan(h) for h in hosts)
 
 
-def start(cluster: dict, outdir: Path, split: str, config: str | None) -> None:
+def pool_facts(cfg: dict) -> dict:
+    """The model's planner facts for the server's Pools page (serve/pool.py), from the run config `cfg` the main
+    engine is started with (its final args: the prompt chunk, --max-context and the split included); {} with a line
+    saying why when they cannot be read.  They are read here, before the server starts: `strata --plan-sizes` runs
+    the engine's PCIe probe first, which takes a CUDA context and 256 MiB of VRAM, and that must not happen beside a
+    serving engine.  The model's own files are read first, so a config they refuse never pays for that run."""
+    try:
+        model = model_facts(cfg["args"])
+        sizes = engine_facts(cfg["exe"], cfg, set())
+        return {**model, **row_facts({**os.environ, **cfg.get("env", {})}),
+                **{k: sizes[k] for k in ("session_base_bytes", "session_layer_bytes")}}
+    except (SystemExit, OSError, ValueError, AttributeError, IndexError) as e:
+        say(f"no model facts for the Pools page's estimates: {e}")
+        return {}
+
+
+def start(cluster: dict, outdir: Path, split: str, config: str | None, cluster_file: Path | None = None) -> None:
     """A split given by hand, without tuning: the split checked (check_splits) and every node's agent asked for
     /info, then OUTDIR/main.json (with "stage_agents", and bf16 rows when off_lan_rows says so) and OUTDIR/nodes.json
     written as `tune` writes them, and the workers started by `apply` with the main's agreed_flags and a node entry's
     "model" (a model in its data folder, named as /start names one).  The main config is cluster.json's "main"
-    block, or `config` (a run config of its own)."""
+    block, or `config` (a run config of its own).  With `cluster_file` (the file `cluster` was read from), main.json
+    also names it as "pool" and holds every cut of the chain ("pool_cuts") and the model's "pool_facts" (pool_facts),
+    for the server's GET /pool."""
     tls = stage_node.tls_dir(cluster.get("tls_dir"), "stage_tune")
     main = Main({"config": config} if config else cluster["main"], tls, outdir)
     if not (main.spec.get("exe") or main.base.get("exe")):
@@ -951,6 +915,10 @@ def start(cluster: dict, outdir: Path, split: str, config: str | None) -> None:
         cfg["env"]["STRATA_REMOTE_ROWS"] = "bf16"
         say("a member is off the LAN: the rows cross as bf16 (half the bytes); \"STRATA_REMOTE_ROWS\": \"fp32\" in the "
             "run config's env turns that off")
+    if cluster_file is not None:
+        cfg["pool"] = str(cluster_file.resolve())
+        cfg["pool_cuts"] = splits
+        cfg["pool_facts"] = pool_facts(cfg)
     (outdir / "main.json").write_text(json.dumps(cfg, indent=1), encoding="utf-8")
     reqs = []
     for i, (n, spec, lo) in enumerate(zip(nodes, cluster["nodes"], splits)):
@@ -977,7 +945,8 @@ def stop(cluster: dict, outdir: Path) -> None:
 
 def check(cluster: dict, outdir: Path) -> None:
     """This PC and every node of the cluster checked (its /info) and every pair of them link-tested in rounds
-    (tools/pool_check.py): OUTDIR/check.json written after every round, one line printed per PC and per pair.  A
+    (tools/pool_check.py): OUTDIR/check.json written after every round, one line printed per PC and per pair.  The
+    file's other entries are kept, and so is a measured entry whose new test failed (pool_check.merge).  A
     node with the fingerprint of one before it (or of this PC) is left out, with a line saying so; a node without a
     name is "PC n", n its place in the cluster file.  A PC whose /info got no answer, or one that is not JSON, has its
     pairs saved with that error and is left out of the rounds (one whose /info got an HTTP error is still tested).
@@ -988,11 +957,9 @@ def check(cluster: dict, outdir: Path) -> None:
     if missing:
         sys.exit(f"stage_tune: no \"fingerprint\" for {', '.join(map(str, missing))} in the cluster file "
                  "(stage_join.py invite --cluster writes it)")
-    first = stage_node.PEM_CERT.search((tls / "cert.pem").read_text(encoding="ascii")).group(0)
-    here = types.SimpleNamespace(id=hashlib.sha256(ssl.PEM_cert_to_DER_cert(first)).hexdigest()[:16],
-                                 name="this PC", agent=None)
+    here = types.SimpleNamespace(id=stage_node.own_id(tls), name=pool_check.MAIN, agent=None)
     nodes, names = [], {}
-    listed = [Node({**s, "name": s.get("name") or f"PC {i}"}, ctx) for i, s in enumerate(cluster["nodes"], 1)]
+    listed = [Node({**s, "name": pool_check.pc_name(s, i)}, ctx) for i, s in enumerate(cluster["nodes"], 1)]
     for n in [here] + listed:
         if n.id in names:
             say(f"{n.name}: left out, it has the fingerprint of {names[n.id]}")
@@ -1002,27 +969,23 @@ def check(cluster: dict, outdir: Path) -> None:
     now = int(time.time())
     pcs = {}
     for n in nodes:
-        try:
-            info = {"ok": True, "system": platform.platform(), "gpus": stage_node.gpu_info(),
-                    "ram": stage_node.ram_info()} if n is here else n.call("/info", timeout=30)
-            e = pool_check.pc_entry(info, now) if info.get("ok") else {
-                "at": now, "error": pool_check.reason(info.get("error") or "no answer")}
-        except (http.client.HTTPException, ValueError, AttributeError, TypeError) as x:
-            info, e = {"error": x}, {"at": now, "error": "bad answer"}
-        pcs[n.id] = e = {"name": n.name, **e}
+        info, e = pool_check.pc_reading(n, now)
+        pcs[n.id] = e
         say(f"{n.name}: " + (str(info.get("error")) if "error" in e else
                              f"{', '.join(str(g['name']) for g in e['info']['gpus']) or 'no GPU'}, "
                              f"{e['info']['ram_mib']} MiB RAM"))
     outdir.mkdir(parents=True, exist_ok=True)
-    gone = {i for i, p in pcs.items() if "error" in p and not p["error"].startswith("HTTP")}
-    untested = [{"a": x.id, "b": y.id, "at": now, "error": pcs[x.id if x.id in gone else y.id]["error"]}
-                for k, x in enumerate(nodes) for y in nodes[k + 1:] if {x.id, y.id} & gone]
+    gone, untested = pool_check.unreachable(nodes, pcs, now)
+    path = outdir / "check.json"
+
+    def write(links: list) -> None:
+        pool_check.write_results(path, pool_check.merge(pool_check.read_results(path), pcs, untested + links))
 
     def saved(done: int, total: int, links: list) -> None:
-        pool_check.write_results(outdir / "check.json", {"v": 1, "pcs": pcs, "links": untested + links})
+        write(links)
         say(f"round {done} of {total} done")
 
-    pool_check.write_results(outdir / "check.json", {"v": 1, "pcs": pcs, "links": untested})
+    write([])
     links = untested + pool_check.check_links([n for n in nodes if n.id not in gone], on_round=saved)
     for e in links:
         pair = f"{pcs[e['a']]['name']} - {pcs[e['b']]['name']}"
@@ -1051,7 +1014,7 @@ def main() -> None:
     if sys.argv[1:2] == ["start"] and len(sys.argv) in (6, 8) and sys.argv[4] == "--layer-split" \
             and sys.argv[6:7] in ([], ["--config"]):
         start(json.loads(Path(sys.argv[2]).read_text(encoding="utf-8")), Path(sys.argv[3]), sys.argv[5],
-              sys.argv[7] if len(sys.argv) == 8 else None)
+              sys.argv[7] if len(sys.argv) == 8 else None, Path(sys.argv[2]))
         return
     if len(sys.argv) != 4 or sys.argv[1] not in ("tune", "apply"):
         sys.exit(__doc__)

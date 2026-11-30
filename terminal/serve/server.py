@@ -4307,6 +4307,7 @@ class Service:
         self.effort_end = False
         self.conv_log = ConvCacheLog()                  # #596: the parked conversations, from the engine's log
         self.stages = StageMonitor()                    # a remote stage's workers (the Monitor's Workers card)
+        self.pool = None
         self.config_path = None                         # #564: the run config the web page's Settings view edits
         self.config_lock = threading.Lock()
         # #321: browser pages of these origins may call /v1/* (CORS; "*" = any page - only with an api_key that
@@ -7760,6 +7761,14 @@ def make_handler(svc: Service):
                     self._json(200, svc.metrics(all_requests="requests=all" in q,
                                                 workers="1" in parse_qs(q).get("workers", [])))
                 return
+            if path == "/pool":
+                if self._authorized():
+                    view = svc.pool.view() if svc.pool else None
+                    if view is None:
+                        self._json(404, {"error": {"message": "no pool data"}})
+                    else:
+                        self._json(200, view)
+                return
             if path == "/v1/telemetry":
                 if self._authorized_telemetry():
                     from strata_cli.client import normalize_legacy
@@ -8095,6 +8104,15 @@ def make_handler(svc: Service):
                 return
             if path == "/config":
                 self._config_post()
+                return
+            if path == "/pool/check":
+                if not self._own_page("a pool check can be started"):
+                    return
+                try:
+                    req = json.loads(self._body() or b"{}")
+                except ValueError:
+                    req = None
+                self._json(*(svc.pool.start_check(req) if svc.pool else (404, {"error": {"message": "no pool data"}})))
                 return
             if path == "/model-control" and svc.model_control:   # switch this port to another model (opt-in)
                 if not self._own_page("the model can be switched"):
@@ -9818,6 +9836,14 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
               else f"[strata] also answers to the host names {', '.join(svc.allowed_hosts)} (allowed_hosts)", flush=True)
     svc.api_monitor = a.api_monitor or cfg.get("api_monitor") is True
     svc.stages.agents_cfg = cfg.get("stage_agents")     # opt-in: a remote stage's node agents (serve/stages.py)
+    if cfg.get("pool") and isinstance(cfg["pool"], str):
+        from serve.pool import Pool
+        facts = cfg.get("pool_facts")
+        if facts is not None and not isinstance(facts, dict):
+            print("[strata] pool: \"pool_facts\" in the run config is not an object, so no pool gets an estimate",
+                  flush=True)
+            facts = None
+        svc.pool = Pool(svc, Path(a.config).parent / cfg["pool"], facts, cfg.get("pool_cuts"))
     if svc.api_monitor:
         print("[strata] API request monitor on (/api-monitor): the last 100 requests' prompts and answers are kept in "
               "memory" + ("" if svc.api_key else "; anyone who can reach this server can read them (no API key)"),
