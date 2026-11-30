@@ -455,6 +455,28 @@ class PoolTab(unittest.TestCase):
         self.assertIn("Not in the PC list", standby)
         self.assertNotIn("PC 3", standby)
 
+    def test_a_standby_member_is_never_a_stage(self):
+        """PC 3 joined, the pool serves on Server 1 and Server 2, and GET /pool lists PC 3 on standby."""
+        p = pool_state()
+        els = self.run_page(f"renderPoolState({json.dumps(p)}); renderPool({json.dumps(metrics(two_pc()))});"
+                            f"showPc({json.dumps(PC3)});")
+        card, standby = els["pool-maps"]["innerHTML"].split(">Standby<")
+        self.assertNotIn("PC 3", card + els["pool-legend"]["innerHTML"] + els["pool-body"]["innerHTML"])
+        self.assertIn("Server 2 · layers 26–47", els["pool-legend"]["innerHTML"])
+        self.assertIn("PC 3", standby)
+        self.assertIn("Joined, not in a pool, holds no layers", standby)
+        self.assertIn("On standby, holds no layers", els["pc-panel"]["innerHTML"])
+
+    def test_the_estimator_opens_on_the_serving_pool(self):
+        """The serving pool's PCs ticked with the serving cut, a standby member's row there and not ticked."""
+        els = self.what_if("")
+        form = els["pool-est-form"]["innerHTML"]
+        picks = {re.search(r"<b>([^<]+)</b>", x).group(1): " checked" in x.split("<span")[0]
+                 for x in form.split('<label class="pool-pick"')[1:]}
+        self.assertEqual(picks, {"Server 1": True, "Server 2": True, "PC 3": False})
+        self.assertIn('data-cut="0" value="30"', form)
+        self.assertEqual(form.count("data-cut="), 1)
+
     def test_a_relayed_link_is_dashed_and_carries_its_ping(self):
         p = pool_state()
         p["pools"][0]["pcs"] = [S2, PC3]

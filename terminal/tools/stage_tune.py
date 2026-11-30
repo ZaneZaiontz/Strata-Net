@@ -6,11 +6,14 @@ prompt chunk, and writes the configs that run them.
     python3 tools/stage_tune.py apply cluster.json OUTDIR     start the nodes' workers as OUTDIR/nodes.json says
                                                               (then serve OUTDIR/main.json as any config)
     python3 tools/stage_tune.py start cluster.json OUTDIR --layer-split K[,K2...] [--config RUN_CONFIG]
+                                  [--members NAME[,NAME...]]
                                                               no tuning: start the nodes' workers for that split and
                                                               write OUTDIR/main.json for it (the main config is
                                                               RUN_CONFIG, else cluster.json's "main"; a node's
-                                                              "model" names one in its data folder); prints the
-                                                              command that serves it
+                                                              "model" names one in its data folder; --members: only
+                                                              the nodes of those names serve, in that order, the
+                                                              others stay on standby); prints the command that
+                                                              serves it
     python3 tools/stage_tune.py stop  cluster.json OUTDIR     stop the workers `start` started (OUTDIR/nodes.json)
     python3 tools/stage_tune.py check cluster.json OUTDIR     test this PC and every node, and the link of every
                                                               pair of them, in rounds: OUTDIR/check.json
@@ -817,10 +820,10 @@ def stop_workers(workers: list) -> list[str]:
     return out
 
 
-def check_splits(text: str, members: int, n_layers: int | None) -> list[int]:
+def check_splits(text: str, members: int, n_layers: int | None, picked: bool = True) -> list[int]:
     """--layer-split K[,K2...] as numbers; one plain line (SystemExit) when they are not whole numbers, not strictly
     ascending, not inside the model's layers (1 to n_layers - 1, when the model's layers are known) or not one for
-    each member."""
+    each member.  Too few of them, when the members were not `picked` with --members, also names that option."""
     try:
         splits = [int(k) for k in text.split(",")]
     except ValueError:
@@ -831,8 +834,24 @@ def check_splits(text: str, members: int, n_layers: int | None) -> list[int]:
         sys.exit(f"stage_tune: --layer-split {text}: a split is from 1" + (f" to {n_layers - 1}" if n_layers else "")
                  + ", so each side holds a layer")
     if len(splits) != members:
-        sys.exit(f"stage_tune: --layer-split {text}: {len(splits)} split(s) for {members} member(s), one each")
+        hint = "" if picked or len(splits) > members else \
+            "; to leave members out, name the ones that serve with --members NAME[,NAME...]"
+        sys.exit(f"stage_tune: --layer-split {text}: {len(splits)} split(s) for {members} member(s), one each{hint}")
     return splits
+
+
+def serving_members(nodes: list, names: str | None) -> list:
+    """The cluster file's nodes that serve: the ones --members NAME[,NAME...] names, in that order, else every node.
+    One plain line (SystemExit) for a name no node has or a name given twice."""
+    if names is None:
+        return nodes
+    picked, by_name = names.split(","), {n.get("name"): n for n in nodes}
+    unknown = [x for x in picked if x not in by_name]
+    if unknown:
+        sys.exit(f"stage_tune: --members {names}: the cluster file has no member called {unknown[0]}")
+    if len(set(picked)) != len(picked):
+        sys.exit(f"stage_tune: --members {names}: each member is named once")
+    return [by_name[x] for x in picked]
 
 
 def agreed_flags(args: list) -> list:
@@ -886,24 +905,28 @@ def pool_facts(cfg: dict) -> tuple[dict, dict]:
         return {}, {}
 
 
-def start(cluster: dict, outdir: Path, split: str, config: str | None, cluster_file: Path | None = None) -> None:
-    """A split given by hand, without tuning: the split checked (check_splits) and every node's agent asked for
-    /info, then OUTDIR/main.json (with "stage_agents", the engine's timing lines on for the Pools page's figures, and
-    bf16 rows when off_lan_rows says so) and OUTDIR/nodes.json written as `tune` writes them, and the workers started
-    by `apply` with the main's agreed_flags and a node entry's
-    "model" (a model in its data folder, named as /start names one).  The main config is cluster.json's "main"
-    block, or `config` (a run config of its own).  With `cluster_file` (the file `cluster` was read from), main.json
-    also names it as "pool" and holds every cut of the chain ("pool_cuts"), the model's "pool_facts" and its
-    "pool_node_facts" (pool_facts) and the engine args they were read with ("pool_args"), for the server's GET /pool."""
+def start(cluster: dict, outdir: Path, split: str, config: str | None, cluster_file: Path | None = None,
+          members: str | None = None) -> None:
+    """A split given by hand, without tuning, for the nodes that serve (serving_members: `members`, else every node):
+    the split checked (check_splits) and each of those nodes' agent asked for /info, then OUTDIR/main.json (with
+    "stage_agents", the engine's timing lines on for the Pools page's figures, and bf16 rows when off_lan_rows says
+    so) and OUTDIR/nodes.json written as `tune` writes them, and the workers started by `apply` with the main's
+    agreed_flags and a node entry's "model" (a model in its data folder, named as /start names one).  The main config
+    is cluster.json's "main" block, or `config` (a run config of its own).  With `cluster_file` (the file `cluster`
+    was read from), main.json also names it as "pool" and holds every cut of the chain ("pool_cuts"), the ids of the
+    nodes that serve in chain order ("pool_members", a node without a fingerprint left out), the model's
+    "pool_facts" and its "pool_node_facts" (pool_facts) and the engine args they were read with ("pool_args"), for
+    the server's GET /pool."""
     tls = stage_node.tls_dir(cluster.get("tls_dir"), "stage_tune")
     main = Main({"config": config} if config else cluster["main"], tls, outdir)
     if not (main.spec.get("exe") or main.base.get("exe")):
         sys.exit("stage_tune: no engine: the run config (or cluster.json's \"main\" block) gives no \"exe\"")
     native = arg_value(main.base["args"], "--native")
-    splits = check_splits(split, len(cluster["nodes"]),
-                          model_layers(native)[0] if native and Path(native).exists() else None)
+    specs = serving_members(cluster["nodes"], members)
+    splits = check_splits(split, len(specs), model_layers(native)[0] if native and Path(native).exists() else None,
+                          members is not None)
     ctx = stage_node.client_context(tls, "stage_tune")
-    nodes = [Node(n, ctx) for n in cluster["nodes"]]
+    nodes = [Node(n, ctx) for n in specs]
     for n in nodes:
         info = n.call("/info", timeout=30)
         if not info.get("ok"):
@@ -921,11 +944,12 @@ def start(cluster: dict, outdir: Path, split: str, config: str | None, cluster_f
     if cluster_file is not None:
         cfg["pool"] = str(cluster_file.resolve())
         cfg["pool_cuts"] = splits
+        cfg["pool_members"] = [n.id.lower() for n in nodes if n.id]
         cfg["pool_facts"], cfg["pool_node_facts"] = pool_facts(cfg)
         cfg["pool_args"] = list(cfg["args"])
     (outdir / "main.json").write_text(json.dumps(cfg, indent=1), encoding="utf-8")
     reqs = []
-    for i, (n, spec, lo) in enumerate(zip(nodes, cluster["nodes"], splits)):
+    for i, (n, spec, lo) in enumerate(zip(nodes, specs, splits)):
         req = {"name": n.name, "agent": n.agent, "begin": lo, "port": n.port, "prefill": chunk, "cache": n.cache,
                "extra": n.extra + ["--max-context", str(max_context)] + agreed_flags(main.base["args"])}
         if spec.get("model"):
@@ -1015,10 +1039,11 @@ def main() -> None:
     if sys.argv[1:2] == ["stop"] and len(sys.argv) == 4:
         stop(json.loads(Path(sys.argv[2]).read_text(encoding="utf-8")), Path(sys.argv[3]))
         return
-    if sys.argv[1:2] == ["start"] and len(sys.argv) in (6, 8) and sys.argv[4] == "--layer-split" \
-            and sys.argv[6:7] in ([], ["--config"]):
+    opts = dict(zip(sys.argv[6::2], sys.argv[7::2]))
+    if sys.argv[1:2] == ["start"] and len(sys.argv) >= 6 and sys.argv[4] == "--layer-split" \
+            and len(sys.argv) == 6 + 2 * len(opts) and set(opts) <= {"--config", "--members"}:
         start(json.loads(Path(sys.argv[2]).read_text(encoding="utf-8")), Path(sys.argv[3]), sys.argv[5],
-              sys.argv[7] if len(sys.argv) == 8 else None, Path(sys.argv[2]))
+              opts.get("--config"), Path(sys.argv[2]), opts.get("--members"))
         return
     if len(sys.argv) != 4 or sys.argv[1] not in ("tune", "apply"):
         sys.exit(__doc__)

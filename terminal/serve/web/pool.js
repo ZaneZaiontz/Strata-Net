@@ -426,10 +426,10 @@ function matrixHtml(pcs, links) {
   return `${head}<tbody>${rows}</tbody>`;
 }
 
-/** Returns where a PC sits: head or stage of its pool with its layers, not approved yet, or on standby. */
+/** Returns where a PC sits: head or stage of its pool with its layers, not approved yet, or on standby with no layers. */
 function placeText(p, id) {
   const pool = (p.pools || []).find((x) => x.pcs.includes(id));
-  if (!pool) return "On standby";
+  if (!pool) return "On standby, holds no layers";
   const {ok} = poolLinks(pool, p.pcs, "chain");
   const i = ok.indexOf(id);
   if (i < 0) return `Not approved yet · ${esc(pool.name)}`;
@@ -628,7 +628,7 @@ function poolCardHtml(p, pool, i) {
     <div class="pool-cols2" data-draw>${poolDrawHtml(p, pool, path)}</div></div>`;
 }
 
-/** Returns the card of the PCs in the answer's standby list, each with its GPUs and RAM, or nothing when that list is empty. */
+/** Returns the card of the PCs in the answer's standby list (they hold no layers), each with its GPUs and RAM, or nothing when that list is empty. */
 function standbyHtml(p) {
   const rows = (p.standby || []).map((id) => pcOf(p.pcs, id)).map((pc) => {
     const specs = pcSpecsText(pc);
@@ -636,7 +636,7 @@ function standbyHtml(p) {
       <span>${pc.state === "n" ? badgeHtml("n") : ""}${pc.approved ? "" : ` <span class="muted small">${pc.missing ? "Not in the PC list" : "Waiting for approval"}</span>`}</span></div>`;
   });
   return rows.length ? `<div class="st-card wk-card"><div class="req-head"><span class="card-title">Standby</span>
-    <span class="muted small">Joined, not in a pool</span></div>${rows.join("")}</div>` : "";
+    <span class="muted small">Joined, not in a pool, holds no layers</span></div>${rows.join("")}</div>` : "";
 }
 
 /** Returns a PC's GPUs and RAM on one line, such as "RTX 3080 10 GB + RTX 3070 8 GB · 62 GB RAM". */
