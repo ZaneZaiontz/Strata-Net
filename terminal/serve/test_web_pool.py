@@ -987,7 +987,7 @@ class PoolTab(unittest.TestCase):
     def test_each_failed_estimate_says_why_and_keeps_the_form(self):
         answers = [[409, {"error": {"type": "request_running", "message": "x"}}],
                    [409, {"error": {"type": "estimate_running", "message": "x"}}],
-                   [400, {"error": {"message": "send <rows>"}}], [404, {"error": {"message": "no pool data"}}], [500, {}], "down",
+                   [400, {"error": {"message": "send <rows>"}}], [404, {"error": {"message": "the run config has no <pool_facts>"}}], [500, {}], "down",
                    [200, {"v": 1, "estimates": [estimate(), estimate(), estimate()]}]]
         els = self.what_if(
             f"const answers = {json.dumps(answers)}; const sent = []; const lines = [];\n"
@@ -1001,7 +1001,7 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(els["lines"]["innerHTML"], ["The pool is serving a request. Try again when it is idle.",
                                                      "Another estimate is running. Try again in a moment.",
                                                      "The server refused the form: send &lt;rows&gt;",
-                                                     "No pool data: the server has no pool to estimate for.",
+                                                     "No pool data: the run config has no &lt;pool_facts&gt;",
                                                      "The server could not work out an estimate (status 500).",
                                                      "No answer from the server."])
         self.assertEqual(els["kept"]["innerHTML"], [True, True, False, "Estimate"])

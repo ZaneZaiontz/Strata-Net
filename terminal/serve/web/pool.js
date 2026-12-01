@@ -1054,12 +1054,13 @@ async function askWhatIf() {
   $("pool-est-out").innerHTML = estimates ? whatIfHtml(estimates, body, names, servingOf(p).model) : "";
 }
 
-/** Returns the line for a POST pool/estimate that gave no estimates: the pool busy, the form refused (with the server's message), no pool data, or any other status. */
+/** Returns the line for a POST pool/estimate that gave no estimates: the pool busy, the form refused (with the server's message), no pool data (with the server's reason when it gives one), or any other status. */
 function whatIfError(status, answer) {
   const e = (answer && answer.error) || {};
   if (status === 409) return lookup(WHAT_BUSY, e.type) || WHAT_BUSY.request_running;
   if (status === 400) return `The server refused the form: ${esc(e.message || "no reason given")}`;
-  return status === 404 ? WHAT_NO_POOL : `The server could not work out an estimate (status ${status}).`;
+  if (status === 404) return e.message ? `No pool data: ${esc(e.message)}` : WHAT_NO_POOL;
+  return `The server could not work out an estimate (status ${status}).`;
 }
 
 /** Returns why an estimate has no figures: the fixed "needs test" as a sentence, else the reason with PC ids replaced by names. */
