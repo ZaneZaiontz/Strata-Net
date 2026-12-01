@@ -1745,8 +1745,8 @@ written whole each time:
 
 `run` is when the comparison started (the benchmark's start for one alone); `engine` this PC's release; `settings`
 the engine settings' key of the measured lines; `main_gpus` the cards this PC's engine ran on, numbered as nvidia-smi
-numbers them (null when the run config names none); `links` the newest link test of each neighbour pair (`mbit` a to b,
-then b to a); `estimate` the estimate object as it was before the run; `own_lines` whether it rested on that very
+numbers them ([] when every card is off, null when the run config names none); `links` the newest link test of each
+neighbour pair (`mbit` a to b, then b to a); `estimate` the estimate object as it was before the run; `own_lines` whether it rested on that very
 layout's own measured lines (a second comparison of a layout estimates it from the lines the first one left, so its
 difference is near 0 by construction); `skipped` the figures not run by design (the 30K prompt over a link that is not
 a LAN, or past the context); `diff` (measured less estimate) over estimate in %, 0 inside the estimate's

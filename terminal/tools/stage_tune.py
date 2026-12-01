@@ -987,9 +987,8 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
     """`start` without its writes: the nodes that serve (serving_members: `members`, else every node) checked to be
     trusted (check_trusted), the split checked for them (check_splits) and each of their agents asked for /info (at most
     `timeout` seconds); returns main.json's config (with "stage_agents", the engine's timing lines on for the Pools
-    page's figures, and bf16 rows when off_lan_rows says so, kept as "pool_rows" too: a STRATA_REMOTE_ROWS equal to
-    the config's "pool_rows" was written here, not by the person, so it is dropped before off_lan_rows is asked again)
-    and nodes.json's entries, as `tune` writes them, with the
+    page's figures, and bf16 rows when off_lan_rows says so, noted as "pool_rows" too, so a later call drops the bf16
+    it wrote itself before asking off_lan_rows again) and nodes.json's entries, as `tune` writes them, with the
     main's agreed_flags and a node entry's "model" (a model in its data folder, named as /start names one).  The main
     config is cluster.json's "main" block, or `config` (a run config of its own, a pool's main.json too: its saved facts
     and Settings edits, parking included, are kept).  With `cluster_file` (the file `cluster` was read from), main.json

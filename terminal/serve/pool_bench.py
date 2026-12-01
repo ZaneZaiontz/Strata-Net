@@ -237,7 +237,7 @@ def made(p, g: dict, name: str, layout: dict, est: dict | None, own: bool, run_a
     """One row of ROWS_FILE: the layout `name` benchmarked (or not: `part` then holds no figures), with the estimate
     `est` taken before the run, whether it rested on that layout's own lines, and `found` (links).  A PC that its line
     names is kept by its id (unnamed).  "main_gpus" are the cards this PC's engine runs on, numbered as nvidia-smi
-    numbers them (the run config's "gpu" or "gpu_roles"), null when it names none."""
+    numbers them (the run config's "gpu" or "gpu_roles"), [] when every card is off, null when it names none."""
     three = len(layout["pcs"]) > 2
     measured = part.get("measured") or dict.fromkeys(FIGURES)
     return {"v": 1, "at": int(time.time()), "run": run_at, "pool": name,
@@ -341,8 +341,8 @@ def asked(p, req, g: dict) -> tuple[int, dict] | list[dict]:
     answer that refuses the body.  {} is the layout that serves, named as the saved pool equal to it, else SERVING_NOW.
     {"layouts": [...]} is a comparison of 2 to MAX_LAYOUTS layouts, each checked as POST /pool/layout checks a pool
     of the serving model (pool.layout_body), named once and none twice; the one that serves goes last, and is added
-    (named as above) when it is not among them, so one other layout alone is a comparison too.  400 BAD_BENCH for another body, 409 "layout_stale" for a layout that
-    no longer fits the server, 409 ONE_PC for a layout of one PC."""
+    (named as above) when it is not among them, so one other layout alone is a comparison too.  400 BAD_BENCH for
+    another body, 409 "layout_stale" for a layout that no longer fits the server, 409 ONE_PC for a layout of one PC."""
     serving, bad = g["serving"], (400, {"error": {"message": BAD_BENCH}})
     now = {"name": next((x["name"] for x in g["pools"] if p.applied(x, g)), SERVING_NOW), "pcs": serving["pcs"],
            "cuts": serving["cuts"]}
