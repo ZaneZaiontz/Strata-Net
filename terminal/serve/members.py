@@ -304,7 +304,8 @@ def act(p, req) -> tuple[int, dict]:
     """POST /pool/members: (status, body).  Every action but cancel is refused while the pool is busy (a link test, an
     apply or another action, Pool.occupy), and takes it before it reads the pool (so the serving layout is the one an
     apply left) and runs recover().  Approve and remove then look at every PC and hand the certificates out before
-    they answer, and remove says what still trusts the removed PC.  400 for another shape, 404 without a pool, 409 for
+    they answer, and remove says what still trusts the removed PC.  Approve's answer carries "fetch", the command
+    stage_join.py approve prints to download the model onto the new PC (stage_join.fetch_command).  400 for another shape, 404 without a pool, 409 for
     a refusal (one plain line), 500 when a file cannot be written (why, in the log only)."""
     asked = members_body(req)
     if asked is None:
@@ -327,7 +328,11 @@ def act(p, req) -> tuple[int, dict]:
         if kind == "invite":
             return invite(p, keys, arg)
         if kind == "approve":
+            w = pool_members.waiting_entry(pool_members.load(p.file), arg)
             ok, said = pool_members.approve(p.file, keys, arg)
+            if ok:
+                cl = json.loads(p.file.read_text(encoding="utf-8"))
+                fetch = stage_join.fetch_command(w["agent"], keys, p.file, stage_join.default_run(cl))
         elif kind == "refuse":
             ok, said = pool_members.refuse(p.file, arg)
         elif kind == "remove":
@@ -344,16 +349,17 @@ def act(p, req) -> tuple[int, dict]:
     print(f"[strata] pool: {said}", flush=True)
     if kind not in ("approve", "remove"):
         return 200, {"ok": True, "message": said}
+    answer = {"ok": True, "message": said, **({"fetch": fetch} if kind == "approve" else {})}
     now = p.gather()
     if now is None:
-        return 200, {"ok": True, "message": said}
+        return 200, answer
     p.read_all(now)
     try:
         hand_out(p, now)
     except Exception as e:
         p.say(f"the members' certificates could not be handed out: {e!r}")
     if kind == "approve":
-        return 200, {"ok": True, "message": said}
+        return 200, answer
     pc = next((x for x in g["pcs"] if x[0] == arg.lower()), (arg, arg, {}))
     return 200, {"ok": True, "message": REMOVED.format(pc[1]), "still": still(p, now, pool_members.node_fp(pc[2]))}
 

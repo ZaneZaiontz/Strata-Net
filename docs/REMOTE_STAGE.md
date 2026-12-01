@@ -1891,7 +1891,8 @@ included, else the cluster file's `tls_dir`) must be the cluster file's `tls_dir
 line, so the join is checked against the `peers/` an approval writes to. Otherwise every action but `cancel` gets 409
 and the log names both folders.
 
-**The answers.** 200 `{"ok": true, "message": LINE}` (an invite and a removal answer more, below); 400 for another
+**The answers.** 200 `{"ok": true, "message": LINE}` (an invite and a removal answer more, below, and an approval adds `"fetch"`,
+the download command `approve` prints); 400 for another
 body; 404 without a pool; 409 `{"error": {"type": "members_refused", "message": LINE}}` with the command line's own
 line ("No PC with this id is waiting.", "PC 3 serves now. Apply a layout without it first, then remove it.", "The main
 PC cannot be removed.", "That name is taken." and the others), or `check_running`, `apply_running`, `bench_running` or

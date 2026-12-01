@@ -1707,6 +1707,7 @@ class MembersTest(unittest.TestCase):
         status, answer = self.act(p, {"approve": self.id["c"]})
         self.assertEqual((status, answer["message"]), (200, "PC 3 approved: its certificate is in peers/ and its entry "
                                                             "in cluster.json."))
+        self.assertIn(f"stage_fetch.py start --agent {self.urls['c']} ", answer["fetch"])
         self.assertEqual((self.link_test("a"), self.link_test("c")), ({self.id["c"]}, {self.id["a"]}))
         got = self.look(p)
         self.assertEqual((got["waiting"], got["protection"]), ([], ["tls", "control", "invite", "relay"]))

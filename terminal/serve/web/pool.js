@@ -2600,7 +2600,8 @@ async function sendMembers(body) {
   poolMemSending = true;
   membersNote("", true);
   memberButtons();
-  let line = MEM_NO_ANSWER, ok = false;
+  let line = MEM_NO_ANSWER, ok = false, fetchCommand = "";
+  const name = body.approve && ((poolState.waiting || []).find((w) => w.id === body.approve) || {}).name;
   try {
     const r = await fetch("pool/members", {method: "POST", headers: headers(true), body: JSON.stringify(body), signal: AbortSignal.timeout(120000)});
     const got = await r.json().catch(() => ({}));
@@ -2608,6 +2609,10 @@ async function sendMembers(body) {
     ok = r.ok && !still.length;
     line = r.ok ? esc(got.message || "") + (still.length ? `<ul class="pool-list">${still.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "")
       : membersError(r.status, got);
+    if (r.ok && typeof got.fetch === "string") {
+      fetchCommand = got.fetch;
+      line += fetchHtml(name || "the new PC", fetchCommand);
+    }
     if (r.ok && poolState && ("invite" in body || "cancel" in body)) {
       poolInvite = got.invite ? {text: String(got.invite), until: got.until} : null;
       poolState.invite = got.invite ? {until: got.until} : null;
@@ -2617,6 +2622,7 @@ async function sendMembers(body) {
   }
   poolMemAt = poolPolls;
   membersNote(line, ok);
+  if (fetchCommand) $("pool-fetch-copy").onclick = () => copyText(fetchCommand, $("pool-fetch-copied"));
   drawInvite(poolState);
   if (poolInvite && body.invite) $("pool-inv-copy").focus();
   await pollAgain();
@@ -2666,14 +2672,26 @@ function drawInvite(p) {
 
 /** Copies the shown invite to the clipboard and says whether that worked. */
 async function copyInvite() {
-  if (!poolInvite) return;
+  if (poolInvite) await copyText(poolInvite.text, $("pool-inv-copied"));
+}
+
+/** Copies text to the clipboard and says in the element status whether that worked. */
+async function copyText(text, status) {
   let line = "Copied.";
   try {
-    await navigator.clipboard.writeText(poolInvite.text);
+    await navigator.clipboard.writeText(text);
   } catch (e) {
     line = "Could not copy: select the text and copy it by hand.";
   }
-  $("pool-inv-copied").textContent = line;
+  status.textContent = line;
+}
+
+/** Returns what an approve's answer adds under its line: where to run the command that downloads the model onto the new PC, the command, and Copy. */
+function fetchHtml(name, command) {
+  return `<span class="pool-stack"><span>Next, ${esc(name)} needs the model. Run this in a terminal on this PC: it downloads the model onto ${esc(name)}.</span>
+    <code class="pool-invite" id="pool-fetch-text">${esc(command)}</code>
+    <span class="pool-lay-head"><button class="st-btn st-btn--secondary pool-btn-sm" type="button" id="pool-fetch-copy">Copy</button>
+    <span class="muted small" id="pool-fetch-copied" role="status"></span></span></span>`;
 }
 
 const CHAIN_CERTS = "Each other PC in the chain is also given its neighbours' certificates, so from then on those neighbours can drive its engine, until they are removed from the pool.";

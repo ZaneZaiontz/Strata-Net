@@ -1539,6 +1539,19 @@ class PoolTab(unittest.TestCase):
                                                 {"invite": {}}])
         self.assertFalse(els["seen"]["open"])
 
+    def test_an_approve_shows_the_download_command_to_copy(self):
+        """An approve's answer with "fetch" shows where to run it, the command (escaped) and Copy, which copies it."""
+        els = self.members("""Object.defineProperty(globalThis, 'navigator', {value: {clipboard: {writeText: async (t) => { els.copied = {textContent: t}; }}}});
+            globalThis.fetch = async (url) => (url === 'pool' ? {ok: false, status: 500}
+              : {ok: true, status: 200, json: async () => ({ok: true, message: 'PC 4 approved.', fetch: 'python stage_fetch.py <x>'})});
+            press('approve', '5e6f7a8b9c0d1e2f'); await $('pool-mem-go').onclick(); await $('pool-fetch-copy').onclick();""")
+        note = " ".join(els["pool-mem-note"]["innerHTML"].split())
+        self.assertIn("PC 4 approved.<span class=\"pool-stack\"><span>Next, PC 4 needs the model. Run this in a terminal on "
+                      "this PC: it downloads the model onto PC 4.</span>", note)
+        self.assertIn("python stage_fetch.py &lt;x&gt;</code>", note)
+        self.assertEqual((els["copied"]["textContent"], els["pool-fetch-copied"]["textContent"]),
+                         ("python stage_fetch.py <x>", "Copied."))
+
     def test_a_held_enter_in_the_rename_field_sends_nothing(self):
         """Enter held on Rename opens the dialog and its repeats reach the name field: neither a repeat nor an Enter that
         ends a composition sends; a fresh Enter sends the typed name once."""

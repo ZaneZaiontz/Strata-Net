@@ -134,9 +134,9 @@ are answered meanwhile. The result shows the layouts side by side.
 to share**, then **Save the file**. It holds no address, host name, user name, prompt or answer, and nothing is sent
 anywhere.
 
-To add a PC later, press **Create invite** on the Members page and run steps 2 and 3 on that PC. Then approve it with
-step 4's command, which prints step 5's download command. **Approve** under "Waiting to be approved" works too, once
-the ids match, but it prints nothing: the PC still needs the model (step 5) before a layout can use it.
+To add a PC later, press **Create invite** on the Members page and run steps 2 and 3 on that PC. Once the ids match,
+press **Approve** under "Waiting to be approved", or use step 4's command. Both show step 5's download command: run it
+on the main PC before a layout uses the new PC.
 
 ## Over the internet
 
