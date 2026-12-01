@@ -30,6 +30,7 @@ import os
 import re
 import ssl
 import statistics
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -49,11 +50,42 @@ REASONS = (("refused", "refused"), ("timed out", "timed out"), ("certificate", "
            ("closed", "connection closed"), ("reset", "connection reset"), ("too old", "agent too old"))
 REPLACE_TRIES = 10
 MAIN = "Main PC"
+MAX_ANSWER = 1 << 20
+TEXT_MAX = 200
+DRIVE = ("kind", "pcie_gen", "writable", "total_mib", "free_mib")
+DRIVE_READ = ("decode_mb_s", "prompt_mb_s", "direct", "at")
 
 
 def pc_name(node: dict, place: int) -> str:
     """A cluster file node's name: its "name", else "PC n" by its place n in the file (from 1)."""
     return node.get("name") or f"PC {place}"
+
+
+class CutConnection(http.client.HTTPSConnection):
+    """An HTTPS connection cut off (stage_node.cut) at its request's "deadline" (time.monotonic), when it has one: an
+    agent that answers a byte at a time cannot hold it longer.  (The handshake is within the socket's timeout as a
+    whole already.)"""
+
+    def __init__(self, *args, req, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.req = req
+
+    def connect(self):
+        super().connect()
+        deadline = getattr(self.req, "deadline", None)
+        if deadline is not None:
+            timer = threading.Timer(max(0.0, deadline - time.monotonic()), stage_node.cut, (self.sock,))
+            timer.daemon = True
+            timer.start()
+            self.req.timers.append(timer)
+
+
+class CutHandler(urllib.request.HTTPSHandler):
+    """urllib's HTTPS with CutConnection, ahead of a plain HTTPSHandler in the same opener."""
+    handler_order = 499
+
+    def https_open(self, req):
+        return self.do_open(functools.partial(CutConnection, req=req), req, context=self._context)
 
 
 class Node:
@@ -71,6 +103,8 @@ class Node:
         self.max_layers = int(spec["max_layers"]) if spec.get("max_layers") else None
         self.ctx = ctx
         self.opener = stage_node.https_opener(ctx) if ctx is not None else None
+        if self.opener is not None:
+            self.opener.add_handler(CutHandler(context=ctx))
         self.info: dict = {}
 
     @property
@@ -84,29 +118,45 @@ class Node:
         return f"{u.scheme}://{self.host}:{u.port or 7840}"
 
     def call(self, path: str, body: dict | None = None, timeout: float = 900, data: bytes | None = None,
-             base: str | None = None) -> dict:
+             base: str | None = None, cap: int = MAX_ANSWER) -> dict:
         """The agent's JSON answer; {"ok": false, "error"} for an HTTP error, and with "unanswered": true as well when
-        no answer came (the request may still have reached the agent)."""
+        no answer came (the request may still have reached the agent).  `timeout` bounds each read, and the whole
+        call ends after twice that (the agent's own wait, and as long again for the connection and the bytes), but a
+        call sending raw `data`, whose upload takes what the link takes.  An answer over `cap` bytes or not a JSON
+        object is a ValueError."""
         headers = {}
+        raw = data is not None
         if data is None and body is not None:
             data = json.dumps(body).encode()
             headers["Content-Type"] = "application/json"
         url = (base or self.agent) + path
         req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data is not None else "GET")
+        req.deadline, req.timers = None if raw else time.monotonic() + 2 * timeout, []
         try:
             with self.opener.open(req, timeout=timeout) as r:
-                return json.load(r)
+                got = r.read(cap + 1)
         except urllib.error.HTTPError as e:
-            return {"ok": False, "error": f"HTTP {e.code}: {e.read().decode(errors='replace')[:300]}"}
+            with e:
+                return {"ok": False, "error": f"HTTP {e.code}: {e.read(300).decode(errors='replace')}"}
         except (urllib.error.URLError, OSError) as e:
             return {"ok": False, "error": f"{base or self.agent}: {e}", "unanswered": True}
+        finally:
+            for t in req.timers:
+                t.cancel()
+        if req.deadline is not None and time.monotonic() >= req.deadline:
+            return {"ok": False, "error": f"{base or self.agent}: timed out", "unanswered": True}
+        answer = json.loads(got) if len(got) <= cap else None
+        if not isinstance(answer, dict):
+            raise ValueError(f"{base or self.agent}{path}: not a JSON object of at most {cap} bytes")
+        return answer
 
     def log(self, lines: int = 4000) -> list[str]:
-        return self.call(f"/log?port={self.port}&lines={lines}").get("log", [])
+        return self.call(f"/log?port={self.port}&lines={lines}", cap=lines << 10).get("log", [])
 
-    def fetch(self, path: str, base: str) -> bytes:
+    def fetch(self, path: str, base: str, most: int | None = None) -> bytes:
+        """The bytes of a GET, at most `most` of them when given."""
         with self.opener.open(base + path, timeout=LINK_TIMEOUT_S) as r:
-            return r.read()
+            return r.read(most)
 
 
 def pc_reading(n, now: int) -> tuple[dict, dict]:
@@ -183,7 +233,7 @@ def send_mb_s(frm, to, mib: int) -> float | None:
 def fetch_mb_s(n, mib: int) -> float | None:
     """`mib` MiB from node n's /source, in MB/s; None when fewer came."""
     t0 = time.perf_counter()
-    got = len(n.fetch(f"/source?mib={mib}", n.agent))
+    got = len(n.fetch(f"/source?mib={mib}", n.agent, (mib << 20) + 1))
     return got / (time.perf_counter() - t0) / 1e6 if got == mib << 20 else None
 
 
@@ -279,12 +329,36 @@ def check_links(nodes: list, on_round=None, wanted: set | None = None) -> list[d
     return out
 
 
+def number(x) -> int | float | None:
+    """`x` when it is a number (a bool is not) from 0 to below 1e12, else None."""
+    return x if type(x) in (int, float) and 0 <= x < 1e12 else None
+
+
+def text(x) -> str | None:
+    """`x` when it is a text of at most TEXT_MAX characters, else None."""
+    return x if type(x) is str and len(x) <= TEXT_MAX else None
+
+
+def known(d, keys) -> dict | None:
+    """The `keys` of dict `d` whose values are numbers, true or false, or short texts (text); None when `d` is not a
+    dict."""
+    if not isinstance(d, dict):
+        return None
+    return {k: d[k] for k in keys if type(d.get(k)) in (int, float, bool) or text(d.get(k))}
+
+
 def pc_entry(info: dict, now: int) -> dict:
-    """A `pcs` entry (its "name" aside) from an agent's /info: what a result rests on, never the PC's host name."""
-    return {"at": now, "info": {"system": info.get("system"), "engine": info.get("engine"), "cpu": info.get("cpu"),
-                                "gpus": [{"name": g.get("name"), "vram_mib": g.get("vram_mib")}
-                                         for g in info.get("gpus") or []],
-                                "ram_mib": (info.get("ram") or {}).get("total_mib"), "drive": info.get("drive")}}
+    """A `pcs` entry (its "name" aside) from an agent's /info: what a result rests on, never the PC's host name.  A
+    member wrote it, so only the shapes /info has are kept: numbers by number, texts by text, else None."""
+    gpus, ram, cpu, drive = info.get("gpus"), info.get("ram"), info.get("cpu"), info.get("drive")
+    return {"at": now, "info": {"system": text(info.get("system")), "engine": text(info.get("engine")),
+                                "cpu": {"model": text(cpu.get("model")), "cores": number(cpu.get("cores"))}
+                                if isinstance(cpu, dict) else None,
+                                "gpus": [{"name": text(g.get("name")), "vram_mib": number(g.get("vram_mib"))}
+                                         for g in gpus if isinstance(g, dict)] if isinstance(gpus, list) else [],
+                                "ram_mib": number(ram.get("total_mib")) if isinstance(ram, dict) else None,
+                                "drive": {**known(drive, DRIVE), "read": known(drive.get("read"), DRIVE_READ)}
+                                if isinstance(drive, dict) else None}}
 
 
 def entry_ok(e) -> bool:

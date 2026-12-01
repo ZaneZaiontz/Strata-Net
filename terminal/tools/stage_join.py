@@ -49,7 +49,6 @@ if sys.platform == "win32":
 
 import argparse
 import base64
-import contextlib
 import hashlib
 import hmac
 import http.client
@@ -250,12 +249,6 @@ class JoinServer(stage_node.TlsServer):
             self.open.pop(request, None)
 
 
-def cut(sock: socket.socket) -> None:
-    """Ends a connection's reads and writes from another thread, so a read waiting on it returns at once."""
-    with contextlib.suppress(OSError):
-        socket.socket.shutdown(sock, socket.SHUT_RDWR)
-
-
 def cluster_nodes(cl) -> list:
     """cluster.json's "nodes"; ValueError when the file is not shaped as tools/stage_tune.py reads it."""
     nodes = cl.setdefault("nodes", []) if isinstance(cl, dict) else None
@@ -295,7 +288,7 @@ def make_join_handler(d: Path, invite: Invite, cluster: Path, joined=None):
 
         def handle(self):
             """The request, cut off JOIN_DEADLINE_S after its accept however slowly it sends."""
-            deadline = threading.Timer(JOIN_DEADLINE_S, cut, (self.connection,))
+            deadline = threading.Timer(JOIN_DEADLINE_S, stage_node.cut, (self.connection,))
             deadline.start()
             try:
                 self.connection.settimeout(self.timeout)

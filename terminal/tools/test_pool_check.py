@@ -5,14 +5,17 @@
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import socket
 import ssl
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest import mock
 
@@ -147,6 +150,52 @@ class PairTest(unittest.TestCase):
             e = pc.test_pair(self.node("a", old=True), b, pings=3, sizes=(1,))
             self.assertEqual(sorted(e), ["a", "at", "b", "error"])
             self.assertEqual(e["error"], "agent too old")
+
+    def test_a_member_cannot_hold_or_flood_a_call(self):
+        """An /info that comes a byte at a time is cut at twice the timeout, one over the cap is refused, and pc_entry
+        keeps no list where a number goes."""
+        def slow(h):
+            h.send_response(200)
+            h.send_header("Content-Length", "1000")
+            h.end_headers()
+            for _ in range(100):
+                h.wfile.write(b" ")
+                h.wfile.flush()
+                time.sleep(0.2)
+
+        def big(h):
+            h.send_response(200)
+            h.end_headers()
+            h.wfile.write(b'{"x": "' + b"a" * (pc.MAX_ANSWER + 10) + b'"}')
+
+        t0 = time.monotonic()
+        self.assertTrue(self.raw_node(slow).call("/info", timeout=0.5)["unanswered"])
+        self.assertLess(time.monotonic() - t0, 5)
+        with self.assertRaises(ValueError):
+            self.raw_node(big).call("/info", timeout=5)
+        e = pc.pc_entry({"ram": {"total_mib": [0] * 9}, "gpus": [{"vram_mib": "8"}], "cpu": "x" * 999}, 1)["info"]
+        self.assertEqual((e["ram_mib"], e["gpus"][0]["vram_mib"], e["cpu"]), (None, None, None))
+
+    def raw_node(self, answer) -> st.Node:
+        """A node on an agent that answers every GET with answer(handler)."""
+        class H(BaseHTTPRequestHandler):
+            def handle(self):
+                self.connection.do_handshake()
+                super().handle()
+
+            def log_message(self, fmt, *args):
+                pass
+
+            def do_GET(self):
+                with contextlib.suppress(OSError):
+                    answer(self)
+
+        srv = sn.TlsServer(("127.0.0.1", 0), H, sn.tls_context(self.keys, True))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        spec = {"name": "r", "agent": f"https://127.0.0.1:{srv.server_address[1]}", "host": "127.0.0.1"}
+        return st.Node(spec, sn.tls_context(self.keys, False))
 
     def test_a_pc_that_stops_answering_leaves_its_pairs_untested(self):
         with socket.socket() as s:

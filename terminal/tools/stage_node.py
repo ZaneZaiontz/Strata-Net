@@ -2154,6 +2154,14 @@ def link_kind(host: str) -> dict | None:
     return {"kind": "lan"} if ip.is_private else {"kind": "direct"} if ip.is_global else None
 
 
+def cut(sock: socket.socket) -> None:
+    """Ends a connection's reads and writes from another thread, so a read waiting on it returns at once."""
+    try:
+        socket.socket.shutdown(sock, socket.SHUT_RDWR)
+    except OSError:
+        pass
+
+
 class TlsServer(ThreadingHTTPServer):
     """The agent's HTTPS server: each connection is wrapped as it is accepted, its handshake left to its own thread
     (the handler's handle).  With `cfg`, its contexts are made again first when its key folder changed (reload_tls)."""
