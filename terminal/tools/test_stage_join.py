@@ -15,6 +15,7 @@ import re
 import shutil
 import socket
 import ssl
+import subprocess
 import sys
 import tempfile
 import threading
@@ -431,6 +432,25 @@ class JoinCommandTest(ListenerCase):
         self.assertEqual(run.call_args.args[0][:2], [str(exe.resolve()), "--stage-keygen"])
         self.assertEqual(json.loads(self.node_json.read_text())["exe"], str(exe.resolve()))
         self.assertEqual(sj.default_exe().parent, Path(sj.__file__).resolve().parent.parent / "engine")
+
+    def test_the_key_line_comes_before_a_failure_through_a_pipe(self):
+        """stdout to a pipe is buffered and the failure goes to stderr at exit, so the key line must be flushed."""
+        for f in ("cert.pem", "key.pem"):
+            (self.keys / f).unlink()
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        child = ("import shutil, sys; from pathlib import Path; from unittest import mock\n"
+                 "sys.path.insert(0, sys.argv[1]); import stage_join as sj\n"
+                 "def keygen(argv, **kw):\n"
+                 "    [shutil.copyfile(Path(sys.argv[2], f), Path(argv[2], f)) for f in ('cert.pem', 'key.pem')]\n"
+                 "    return mock.Mock(returncode=0)\n"
+                 "with mock.patch.object(sj.subprocess, 'run', side_effect=keygen):\n"
+                 "    sj.join_command(sys.argv[3], Path(sys.argv[4]), Path(sys.argv[2], 'cert.pem'))\n")
+        r = subprocess.run([sys.executable, "-c", child, str(Path(sj.__file__).parent), str(self.member),
+                            sj.make_invite(f"127.0.0.1:{port}", self.fp, self.inv.token), str(self.node_json)],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+        self.assertLess(r.stdout.index("made this PC's key"), r.stdout.index("cannot reach"), r.stdout)
 
     def test_a_wrong_fingerprint_changes_nothing(self):
         with self.assertRaisesRegex(SystemExit, r"127\.0\.0\.1:\d+ is not the PC this invite is from, no certificate "

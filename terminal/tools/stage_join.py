@@ -142,7 +142,7 @@ def ensure_key(d: Path, exe: Path, cfg: dict | None) -> None:
     r = subprocess.run([str(exe), "--stage-keygen", str(d)], capture_output=True, text=True, env=env)
     if r.returncode != 0:
         sys.exit(f"stage_join: {exe} --stage-keygen {d}: {(r.stderr or r.stdout).strip()}")
-    print(f"stage_join: made this PC's key in {d}")
+    print(f"stage_join: made this PC's key in {d}", flush=True)
 
 
 def fingerprint(pem: str) -> str:
