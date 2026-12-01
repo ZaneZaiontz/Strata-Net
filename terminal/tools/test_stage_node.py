@@ -1651,7 +1651,7 @@ class PcFactsTest(unittest.TestCase):
         self.addCleanup(os.chmod, folder, 0o700)
         self.assertFalse(sn.drive_info(folder)["writable"])
 
-    @unittest.skipIf(os.name == "nt", "sysfs is Linux's")
+    @unittest.skipUnless(sys.platform.startswith("linux"), "sysfs is Linux's")
     def test_disk_kind_from_sysfs(self):
         """An NVMe partition on a PCIe 4 link, LVM on a USB disk that calls itself rotational, a SATA hard disk."""
         root = Path(self.tmp)
@@ -1761,13 +1761,14 @@ class PcFactsTest(unittest.TestCase):
         Path(self.tmp, "odd.gguf.ranges.json").write_text('{"fp": null}')
         self.assertEqual(sn.drive_probe(self.tmp, seconds=0.05)["file_mib"], 70)
 
-    @unittest.skipIf(os.name == "nt", "O_DIRECT is Linux's")
+    @unittest.skipIf(os.name == "nt", "Windows opens the file with CreateFileW, not os.open")
     def test_buffered_reads_are_marked(self):
+        """Marked buffered where the file system refuses O_DIRECT, and on a system without it (macOS)."""
         self.model_file()
         real = os.open
 
         def refuse_direct(path, flags, *args, **kwargs):
-            if flags & os.O_DIRECT:
+            if flags & getattr(os, "O_DIRECT", 0):
                 raise OSError(errno.EINVAL, "Invalid argument")
             return real(path, flags, *args, **kwargs)
 

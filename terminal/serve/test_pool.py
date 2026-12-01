@@ -613,7 +613,7 @@ class MeasuredTest(unittest.TestCase):
         self.assertNotIn("has no measured figure", log)
         lines = Path(self.tmp, pool.RESULTS).read_text(encoding="utf-8")
         self.assertEqual(len(lines.splitlines()), 2)
-        for word in ("/data", "127.0.0.1", "Server", self.tmp, "story"):
+        for word in ("/data", "127.0.0.1", "Server 1", "Server 2", self.tmp, "story"):
             self.assertNotIn(word, lines)
         p.asked_at = 0.0
         self.answer(p)

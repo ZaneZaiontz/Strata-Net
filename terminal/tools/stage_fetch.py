@@ -1,7 +1,8 @@
 """Download a model's GGUF files from Hugging Face into a node's data_dir, each checked against the SHA-256 that
 Hugging Face's API gives for it.
 
-    python tools/stage_fetch.py get REPO@COMMIT FILE... --data-dir DIR [--jsonl]
+    python tools/stage_fetch.py get REPO@COMMIT FILE... --data-dir DIR [--pack NAME [--compat-bf16]] [--profile NAME]
+                                [--jsonl]
     python tools/stage_fetch.py start --agent URL [--agent URL ...] [--tls-dir DIR] REPO[@COMMIT] FILE...
     python tools/stage_fetch.py status --agent URL [--agent URL ...] [--tls-dir DIR] [--watch]
     python tools/stage_fetch.py cancel --agent URL [--agent URL ...] [--tls-dir DIR]
@@ -19,7 +20,12 @@ repository's owner chose both the bytes and the hash, so whoever picks the repos
 A file whose mark names its SHA-256 is skipped without the network; one this tool checked for another commit (its
 mark names another SHA-256) is deleted first.  The names are checked before anything reaches the network, and
 nothing else from the caller goes into a URL or a path.  Less than FREE_MARGIN left on the disk after the download
-is refused before anything is written.  A second `get` into the same folder while one runs (one an agent left
+is refused before anything is written.
+
+--pack NAME builds the engine's pack in DIR/packs/NAME once every file has passed its check, with this install's
+tools/iq_pack.py from shard 1 (setup's step; numpy needed), and --compat-bf16 is passed on to it.  --profile NAME
+copies this install's data/NAME to DIR/data/NAME.  With both, a /start can name the model (the "model" line at the
+end).  A second `get` into the same folder while one runs (one an agent left
 running when it was killed) stops at once.
 
 `start`, `status` and `cancel` run on the admin's PC and drive the agents' /fetch (tools/stage_node.py, which runs
@@ -40,6 +46,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 import urllib.error
@@ -52,6 +59,38 @@ import stage_node  # noqa: E402
 
 FREE_MARGIN = 10 << 30
 WATCH_S = 5
+PACK_TOOL = Path(__file__).resolve().parent / "iq_pack.py"
+
+
+def build_pack(shard: Path, out: Path, pack_args) -> None:
+    """The engine's pack from a checked shard, by this install's tools/iq_pack.py, built in a fresh folder beside `out`
+    that replaces `out` only once it is whole; ValueError (the downloaded files and the old pack stay) when the tool or
+    numpy is missing, the tool fails or the old pack cannot be moved (a worker using it, on Windows)."""
+    import importlib.util
+
+    if not PACK_TOOL.is_file():
+        raise ValueError(f"the files are checked but this install has no tools/{PACK_TOOL.name} to build the pack")
+    if importlib.util.find_spec("numpy") is None:
+        raise ValueError(f"the files are checked but the pack needs numpy, which {sys.executable} does not have "
+                         "(node.json \"python\" picks the agent's Python)")
+    new, old = out.with_name(f".{out.name}.building"), out.with_name(f".{out.name}.old")
+    shutil.rmtree(new, ignore_errors=True)
+    rc = subprocess.run([sys.executable, str(PACK_TOOL), "--gguf", str(shard), "--out", str(new), *pack_args],
+                        stdin=subprocess.DEVNULL).returncode
+    if rc:
+        shutil.rmtree(new, ignore_errors=True)
+        raise ValueError(f"the files are checked but {PACK_TOOL.name} failed (exit {rc}) building {out.name}; its "
+                         "output is above, or in the agent's fetch.log")
+    shutil.rmtree(old, ignore_errors=True)
+    try:
+        if out.exists():
+            out.rename(old)
+        new.rename(out)
+    except OSError as e:
+        if old.exists() and not out.exists():
+            old.rename(out)
+        raise ValueError(f"the pack is built but {out} could not be replaced ({e}); is a worker using it?") from None
+    shutil.rmtree(old, ignore_errors=True)
 
 
 def model_dir(data_dir: Path, repo: str) -> Path:
@@ -91,11 +130,13 @@ def hold_lock(folder: Path):
     return f
 
 
-def fetch(repo, revision, files, data_dir: Path) -> list[Path]:
-    """Download `files` of `repo` at `revision` and check each against Hugging Face's SHA-256; their paths.
-    ValueError, before any file is downloaded, for a name this tool does not take, a file the commit does not hold as
-    a stored (LFS) file, or too little disk; setup's stop (SystemExit) for a download or a check that fails."""
+def fetch(repo, revision, files, data_dir: Path, pack=None, pack_args=(), profile=None) -> list[Path]:
+    """Download `files` of `repo` at `revision` and check each against Hugging Face's SHA-256, then build the pack and
+    copy the profile when asked; their paths.  ValueError, before any file is downloaded, for a name or option this
+    tool does not take, a file the commit does not hold as a stored (LFS) file, or too little disk; setup's stop
+    (SystemExit) for a download or a check that fails; ValueError for a pack that cannot be built."""
     names = stage_node.check_request(repo, revision, files)
+    stage_node.check_pack(names, pack, pack_args, profile)
     import hf_pin_fetch
     import setup
 
@@ -133,6 +174,15 @@ def fetch(repo, revision, files, data_dir: Path) -> list[Path]:
             setup.event("file", name=p.name, state="checking", size=size)
             setup.verify_sha256(p, size, sha)
             setup.event("file", name=p.name, state="ok", size=size)
+        if pack is not None:
+            setup.event("pack", name=pack, state="building")
+            build_pack(dest / stage_node.first_shard(names), Path(data_dir) / "packs" / pack, pack_args)
+            setup.event("pack", name=pack, state="ok")
+        if profile is not None:
+            dst = Path(data_dir) / "data" / profile
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(stage_node.DATA / profile, dst.with_name(dst.name + ".tmp"))
+            os.replace(dst.with_name(dst.name + ".tmp"), dst)
     finally:
         if kept is None:
             setup.REV_PINS.pop(key, None)
@@ -205,6 +255,7 @@ def summary(answer) -> str:
         ok = sum(f["state"] == "ok" for f in files)
         line = (f"{job['state']}: {ok}/{len(files)} files, {done / 1e9:.2f} / {total / 1e9:.2f} GB "
                 f"({job['repo']} at {job['revision'][:12]})")
+        line += f", pack {job['pack_state']}" if job.get("pack_state") else ""
         return printable(line + (f" - {job['error']}" if job.get("error") else ""))
     except (AttributeError, TypeError, KeyError, ValueError):
         return "a malformed answer"
@@ -228,12 +279,14 @@ def get_command(a) -> None:
     if a.jsonl:
         setup.jsonl_start()
     try:
-        paths = fetch(repo, revision, a.files, a.data_dir)
+        paths = fetch(repo, revision, a.files, a.data_dir, a.pack, a.pack_args, a.profile)
     except (ValueError, setup.acquisition.AcquisitionRefused) as e:
         setup.event("error", message=str(e), exit_code=1)
         sys.exit(f"stage_fetch: {e}")
-    setup.ok(f"{len(paths)} files checked in {paths[0].parent}")
-    setup.event("done", dir=str(paths[0].parent))
+    model = {"dir": paths[0].parent.name, "native": stage_node.first_shard([p.name for p in paths]) if a.pack else None,
+             "pack": a.pack, "profile": a.profile}
+    setup.ok(f"{len(paths)} files checked in {paths[0].parent}; model: {json.dumps(model)}")
+    setup.event("done", dir=str(paths[0].parent), model=model)
 
 
 def main() -> None:
@@ -250,6 +303,11 @@ def main() -> None:
     start = sub.add_parser("start", parents=[common], help="have the agents download files of one repository")
     start.add_argument("source", help="REPO or REPO@COMMIT")
     start.add_argument("files", nargs="+", help="a .gguf path or pattern in the repository")
+    for p in (get, start):
+        p.add_argument("--pack", help="build the pack data_dir/packs/PACK after the download")
+        p.add_argument("--profile", help="copy the install's data/PROFILE to data_dir/data/")
+        for flag in stage_node.PACK_FLAGS:
+            p.add_argument(flag, dest="pack_args", action="append_const", const=flag, default=[])
     status = sub.add_parser("status", parents=[common], help="show the agents' downloads")
     status.add_argument("--watch", action="store_true", help="until none is downloading")
     sub.add_parser("cancel", parents=[common], help="stop the agents' downloads")
@@ -265,7 +323,8 @@ def main() -> None:
         except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException) as e:
             sys.exit(f"stage_fetch: {printable(e)}")
         print(f"{repo} at {rev}: {', '.join(files)}")
-        body = {"repo": repo, "revision": rev, "files": files}
+        body = {"repo": repo, "revision": rev, "files": files, "pack": a.pack, "pack_args": a.pack_args,
+                "profile": a.profile}
     if a.cmd == "start" or getattr(a, "watch", False):
         for u in a.agent if body else []:
             print(f"{u}: {summary(call(u, ctx, body))}")
