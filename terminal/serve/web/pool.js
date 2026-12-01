@@ -706,12 +706,14 @@ function poolFiguresHtml(pool, none, names, bench = null, served = true) {
     ${assumedHtml(est, names)}`;
 }
 
+const LEFT_OUT = "The 30K prompt is sent only when every link between neighbouring PCs is a LAN and the engine's context holds it.";
+
 /**
  * Returns what a benchmark row shows for a figure it has none of: "Left out" when every request it sent finished, since
  * only the 30K prompt is left out then, on purpose (a link that is not a LAN, or too small a context); else "Not run".
  */
 function notRunHtml(r) {
-  return r.result === "ok" ? `<span class="muted">Left out</span>` : `Not run ${badgeHtml("n")}`;
+  return r.result === "ok" ? `<span class="muted" title="${LEFT_OUT}">Left out</span>` : `Not run ${badgeHtml("n")}`;
 }
 
 /** Returns names as one list, such as "A, B and C" ("" for none). */

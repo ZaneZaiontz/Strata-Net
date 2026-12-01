@@ -2329,7 +2329,8 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(re.findall(r'<td class="num">(.*?)</td>', prose),
                          ["–", '40.5 tok/s <span class="pool-trust m">Measured</span>', '46.2 tok/s <span class="pool-trust m">Measured</span>'])
         self.assertEqual(re.findall(r'<td class="num">(.*?)</td>', row(html, "30K prompt"))[1:],
-                         ['<span class="muted">Left out</span>', 'Not run <span class="pool-trust n">Needs test</span>'])
+                         ['<span class="muted" title="The 30K prompt is sent only when every link between neighbouring PCs is a LAN and '
+                          "the engine's context holds it.\">Left out</span>", 'Not run <span class="pool-trust n">Needs test</span>'])
         self.assertIn("Server 1 layers 0–23, PC 3 layers 24–47", row(html, "Layout"))
         self.assertIn(">PC 3 does not answer: start its agent, then try again.<", row(html, "Result"))
 
