@@ -2489,9 +2489,9 @@ function memberDialog(act, pc) {
 }
 
 /**
- * Opens the members dialog with its title and text (HTML) and the button go, which sends body() once (or says why the
- * pool refuses it now) and closes the dialog when the answer came, which shows on the page. A fresh Enter in its field
- * presses go; a held one (repeat) or one that ends a composition does not. Escape and Cancel close it, except while its
+ * Opens the members dialog with its title and text (HTML) and the button go (red for Remove), which sends body() once
+ * (or says why the pool refuses it now) and closes the dialog when the answer came, which shows on the page. A fresh
+ * Enter in its field presses go; a held one (repeat) or one that ends a composition does not. Escape and Cancel close it, except while its
  * request is out, and focus goes back to the button that opened it, or to that button's copy when a redraw replaced it,
  * else to the Members page's tab.
  */
@@ -2500,6 +2500,7 @@ function openMemberDialog(opener, title, html, go, body) {
   $("pool-mem-title").innerHTML = title;
   $("pool-mem-text").innerHTML = html;
   $("pool-mem-go").textContent = go;
+  $("pool-mem-go").className = `st-btn ${go === "Remove" ? "st-btn--danger" : "st-btn--primary"} pool-btn-sm`;
   $("pool-mem-why").textContent = "";
   dialog.oncancel = (e) => {
     if (poolMemSending) e.preventDefault();
