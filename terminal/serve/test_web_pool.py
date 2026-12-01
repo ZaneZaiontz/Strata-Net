@@ -1512,7 +1512,7 @@ class PoolTab(unittest.TestCase):
         for text in ('data-tab="pool/members">Members</button>',
                      "Compare each id with the one the new PC printed when it joined, and approve it only when the two match.",
                      "Left empty, the server puts in this PC's address on its default route.",
-                     "The new PC must reach this PC at that address on the invite's port, and a firewall on this PC must let it in.",
+                     "The new PC must reach this PC at the address and port in the invite, and a firewall on this PC must let it in.",
                      '<label class="st-field">Address the new PC reaches this PC at <input class="st-input" id="pool-inv-addr"'):
             self.assertIn(text, html)
 
