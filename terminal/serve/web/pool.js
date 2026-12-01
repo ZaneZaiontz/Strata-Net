@@ -644,12 +644,12 @@ function benchOf(p, pool) {
     && JSON.stringify([r.layout.pcs, r.layout.cuts]) === shape && POOL_FIGURES.some(([k]) => (r.measured || {})[k] != null)) || null;
 }
 
-/** Returns a pool's map, the ring's preview note and the protection line as one block, and the table of its links in full. */
+/** Returns a pool's map, the ring's preview note and the protection line (every approved PC counted) as one block, and the table of its links in full. */
 function poolMapParts(p, pool, path) {
   const links = p.links || [];
   const {ok, pairs} = poolLinks(pool, p.pcs, path);
   const svg = poolMapSvg(pool, p.pcs, links, path, p.models || [], p.protection || []);
-  const protect = poolProtect(p, pool, path);
+  const protect = poolProtect(p, pool, path, p.pcs.filter((pc) => pc.approved).length);
   const name = (id) => esc(pcOf(p.pcs, id).name);
   const rows = pairs.map(([a, b]) => `<tr><td>${name(a)} to ${name(b)}</td><td>${linkLines(linkBetween(links, a, b)).join(" · ")}</td></tr>`);
   return [`<div class="pool-stack${ok.length > 5 ? " pool-wide" : ""}">${svg ?`<div class="pool-drawing">${svg}</div>` : ""}

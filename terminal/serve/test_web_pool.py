@@ -702,7 +702,7 @@ class PoolTab(unittest.TestCase):
         self.assertNotIn("<s>", svg)
         self.assertIn("&lt;s&gt;pc&lt;/s&gt;", svg)
         cards = self.render_state(p)["pool-maps"]["innerHTML"]
-        self.assertIn("2 PCs approved · 1 encrypted link · the relay only passes encrypted data on · requests need an API key", cards)
+        self.assertIn("3 PCs approved · 1 encrypted link · the relay only passes encrypted data on · requests need an API key", cards)
         self.assertIn("Was relayed, now direct", cards)
         p["links"][1]["mbit"] = [934, None]
         els = self.render_state(p, f"showPc({json.dumps(S2)});")
