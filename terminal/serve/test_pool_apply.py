@@ -500,6 +500,19 @@ class ApplyTest(Setup):
         self.calls.clear()
         self.assertEqual(self.applied("Pool C"), ("unchanged", pool_apply.SERVES))
 
+    def test_bf16_rows_a_relayed_layout_got_go_on_the_lan(self):
+        """A run config with the bf16 rows and the mark a relayed layout left: an apply to a LAN layout writes neither
+        and starts the engine without them."""
+        relayed = {**self.cfg, "env": {**self.cfg["env"], "STRATA_REMOTE_ROWS": "bf16"}, "pool_rows": "bf16"}
+        (self.tmp / "main.json").write_text(json.dumps(relayed, indent=1))
+        self.p.config, self.p.written = relayed, copy.deepcopy(relayed)
+        self.engine.spawn = (*self.engine.spawn[:4], dict(relayed["env"]), *self.engine.spawn[5:])
+        self.assertEqual(self.applied("Pool C"), ("applied", "Pool C serves now."))
+        main = json.loads((self.tmp / "main.json").read_text())
+        self.assertNotIn("STRATA_REMOTE_ROWS", main["env"])
+        self.assertNotIn("pool_rows", main)
+        self.assertNotIn("STRATA_REMOTE_ROWS", self.calls[-1][2][1])
+
     def test_a_callers_own_layout_inside_its_hold(self):
         """A layout that is no saved pool is applied as given for a caller that holds the pool, and the caller's words
         stay in svc.applying throughout; without the hold its name is looked up and not found."""

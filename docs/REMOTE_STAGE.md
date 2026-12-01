@@ -509,9 +509,11 @@ layout change that was cut off) is removed.
 
 When a member's host, or the address its name resolves to, is not a loopback, private (RFC 1918) or link-local
 address, a tailnet address included, `start` writes `STRATA_REMOTE_ROWS=bf16` into `main.json`'s env and says so:
-the rows cross at half the bytes, and answers differ only in rounding. Only the run config decides: any
-`STRATA_REMOTE_ROWS` key in its env, even an empty one, is left as it is, so for fp32 over the internet put
-`"STRATA_REMOTE_ROWS": "fp32"` there. `--layer-split K1,K2` with two members makes the first a relay.
+the rows cross at half the bytes, and answers differ only in rounding. It also notes `"pool_rows": "bf16"`, so a
+later `start` or apply with every member on the LAN takes that bf16 out again. Only the run config decides: any
+other `STRATA_REMOTE_ROWS` key in its env, even an empty one, is left as it is, so for fp32 over the internet put
+`"STRATA_REMOTE_ROWS": "fp32"` there, and to keep bf16 on the LAN delete `"pool_rows"`. `--layer-split K1,K2` with
+two members makes the first a relay.
 `python tools/stage_tune.py stop pool/cluster.json pool` stops the workers that `start` started, each on its own
 port (from `pool/nodes.json`); other workers on those PCs keep running.
 
@@ -1640,7 +1642,8 @@ old layout is put back, and one whose Main PC does not start reads "step 5 of 5"
 `down` or `unchanged` (nothing was changed) with its fixed `line`, and `at` when it ended. It holds no agent's or
 engine's text. A `down` result (the cut-off one below included) is no longer shown once the server's engine has been
 loaded again: `"apply"` then holds no result, since the old layout serves. A `STRATA_REMOTE_ROWS` that
-`stage_tune.py start` wrote stays in the new run config, even when every member of the new layout is on the LAN.
+`stage_tune.py start` or an apply wrote by itself is taken out of the new run config when every member of the new
+layout is on the LAN; one the person wrote stays.
 
 **A server stopped in the middle.** A server's start never starts or stops a worker. When it finds `apply.json` beside
 its run config, it reads it against the files, and writes only files:
@@ -1693,7 +1696,7 @@ serving model, each checked as `POST /pool/layout` checks a pool, named once, no
 pools: on the page, Compare's "Add another layout" takes any approved PCs after this PC, in the order they are
 ticked, with the planner's best cuts filled in, so a PC reached over the internet can be compared with one on the LAN.
 The layout that serves is always part of a comparison and goes last; when it is not in the list it is added (named as
-above), so a list without it holds at most 3.
+above), so a list without it holds 1 to 3.
 
 - **202** `{"ok": true}`: it runs on a thread of its own and `GET /pool`'s `"bench"` follows it.
 - **400** for another body; **404** without a pool.
@@ -1770,24 +1773,28 @@ written whole each time:
 ```json
 {"v": 1, "at": 1764288000, "run": 1764287900, "pool": "Pool A",
  "model": {"name": "MODEL", "layers": 48, "bytes": 94489280512}, "engine": "0.1.66", "settings": "0123456789ab",
- "layout": {"pcs": [ID, ID], "cuts": [30]},
+ "main_gpus": [1], "layout": {"pcs": [ID, ID], "cuts": [30]},
  "links": [{"a": ID, "b": ID, "kind": "lan", "ping_ms": 0.41, "mbit": [932.0, 862.0]}],
  "estimate": {...}, "own_lines": false,
  "measured": {"prose_tok_s": 67.68, "code_tok_s": 82.74, "first_token_s": 0.55, "prompt_4k_s": 3.66, "prompt_30k_s": null},
+ "skipped": ["prompt_30k_s"],
  "diff": {"prose_tok_s": 0.0, "code_tok_s": -1.2, "first_token_s": 0.0, "prompt_4k_s": 2.2, "prompt_30k_s": null},
  "requests": [11, 11], "wall_s": 52.3, "result": "ok", "line": null}
 ```
 
 `run` is when the comparison started (the benchmark's start for one alone); `engine` this PC's release; `settings`
-the engine settings' key of the measured lines; `links` the newest link test of each neighbour pair (`mbit` a to b,
-then b to a); `estimate` the estimate object as it was before the run; `own_lines` whether it rested on that very
-layout's own measured lines (a second comparison of a layout estimates it from the lines the first one left, so its
-difference is near 0 by construction); `diff` (measured less estimate) over estimate in %, 0 inside the estimate's
-range, else from its nearer end, null where a side is missing, and always null for three or more PCs (no per-PC
-figure is gathered for those, so no estimate rests on their figures); `requests` answered and sent; `wall_s` the
-benchmark's own time. `result` is `ok`, `failed`, `capped`, `cancelled`, `refused` or `did not start`, with `line`.
-No prompt, answer, PC name or address is in a row: a PC that `line` names is kept by its id. A row never feeds an
-estimate (its requests already did, through `results.jsonl`).
+the engine settings' key of the measured lines, with `STRATA_REMOTE_ROWS` (in any form) mixed in when the engine has
+it, so rows measured on other row formats never share it; `main_gpus` the cards this PC's engine ran on, numbered as
+nvidia-smi numbers them ([] when every card is off, null when the run config names none); `links` the newest link test
+of each neighbour pair (`mbit` a to b, then b to a); `estimate` the estimate object as it was before the run;
+`own_lines` whether it rested on that very layout's own measured lines (a second comparison of a layout estimates it
+from the lines the first one left, so its difference is near 0 by construction); `skipped` the figures not run by design
+(the 30K prompt over a link that is not a LAN, or past the context); `diff` (measured less estimate) over estimate in %,
+0 inside the estimate's range, else from its nearer end, null where a side is missing, and always null for three or more
+PCs (no per-PC figure is gathered for those, so no estimate rests on their figures); `requests` answered and sent;
+`wall_s` the benchmark's own time. `result` is `ok`, `failed`, `capped`, `cancelled`, `refused` or `did not start`, with
+`line`. No prompt, answer, PC name or address is in a row: a PC that `line` names is kept by its id. A row never feeds
+an estimate (its requests already did, through `results.jsonl`).
 
 While a comparison runs, `bench.json` beside the cluster file holds `{"v": 1, "from": {"name", "pcs", "cuts"},
 "layouts": [NAMES], "at"}`; it is deleted at the end once the layout that served before serves again (or no other
@@ -1826,17 +1833,18 @@ Every field comes from a fixed list: `bench` is the benchmark's version (it chan
 row's UTC date (no time); `engine` the release, kept only when it is 1 to 32 letters, digits and `.+-`; `model.name`
 the model file name's last part without `.gguf` and a shard's `-00001-of-00004`, kept only when it is 1 to 96 letters,
 digits, spaces and `()._+-`; each PC by its place in the chain, never by its name or id, with its layers, its GPUs
-("NVIDIA" and "GeForce" dropped, "unknown" for a name that is not 1 to 40 of the
-characters above), its RAM to the GiB and its
+(on the head only those of the row's `main_gpus`; "NVIDIA" and "GeForce" dropped, "unknown" for a name that is
+not 1 to 40 of the characters above), its RAM to the GiB and its
 drive's kind (`nvme`, `sata`, `hdd`, `usb`), PCIe generation and read rate (two significant figures); no CPU; each
 link's kind, ping (to 0.1 ms) and rates in chain order (two significant figures), never its region. Then every string
 of the file is checked: the redactor of `bench_redaction.py` (this PC's host and user names, home and temp folders,
 private addresses), given the API key and every PC's id, fingerprint, name, host and agent address and every saved
 pool's name, must change nothing; no string may hold `/`, `\`, `@` or `:`, nor, but the release, a dotted IPv4 form.
 A field that fails is null and named in `left_out` by its path (`engine`, `model.name`, `layout.0.gpus.1.name`), and
-so is a release or model name left out by its rule. The PCs' GPUs, RAM and drive are taken as `GET /pool` takes them
+so is a release or model name left out by its rule, and a figure the row's `skipped` names (`measured.prompt_30k_s`).
+The PCs' GPUs, RAM and drive are taken as `GET /pool` takes them
 when the file is built (read now from a PC that answers, else what `check.json` holds), also for an older row: a row
-keeps no hardware.
+keeps no hardware but `main_gpus`.
 
 One PC alone is not benchmarked in this build, and nothing schedules a benchmark: it runs only when asked.
 

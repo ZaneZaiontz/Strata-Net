@@ -994,7 +994,8 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
     """`start` without its writes: the nodes that serve (serving_members: `members`, else every node) checked to be
     trusted (check_trusted), the split checked for them (check_splits) and each of their agents asked for /info (at most
     `timeout` seconds); returns main.json's config (with "stage_agents" naming each node's own agent address, the
-    engine's timing lines on for the Pools page's figures, and bf16 rows when off_lan_rows says so) and nodes.json's
+    engine's timing lines on for the Pools page's figures, and bf16 rows when off_lan_rows says so, noted as
+    "pool_rows" too, so a later call drops the bf16 it wrote itself before asking off_lan_rows again) and nodes.json's
     entries, as `tune` writes them, with the main's agreed_flags and a node entry's "model" (a model in its data folder,
     named as /start names one).  The main config is cluster.json's "main" block, or `config` (a run config of its own, a
     pool's main.json too: its saved facts and Settings edits, parking included, are kept).  With `cluster_file` (the file
@@ -1022,8 +1023,10 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
     max_context = int(arg_value(main.base["args"], "--max-context") or 131072)
     cfg = {**main.config(splits, chunk, nodes[0], True, max_context, park=True),
            "stage_agents": {n.stage_addr: n.agent for n in nodes}}
+    if cfg["env"].get("STRATA_REMOTE_ROWS") == cfg.pop("pool_rows", None):
+        cfg["env"].pop("STRATA_REMOTE_ROWS", None)
     if off_lan_rows(cfg["env"], [n.host for n in nodes]):
-        cfg["env"]["STRATA_REMOTE_ROWS"] = "bf16"
+        cfg["env"]["STRATA_REMOTE_ROWS"] = cfg["pool_rows"] = "bf16"
         say("a member is off the LAN: the rows cross as bf16 (half the bytes); \"STRATA_REMOTE_ROWS\": \"fp32\" in the "
             "run config's env turns that off")
     if cluster_file is not None:
