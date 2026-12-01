@@ -157,12 +157,6 @@ What works today, in this tree:
   ![Pools Overview](docs/img/pools/overview.png)
   The Overview: a pool of three PCs and the links between them.
 
-  ![Pools Members page](docs/img/pools/members.png)
-  Members: an open invite and a PC waiting to be approved.
-
-  ![Pools Layout page](docs/img/pools/layout.png)
-  Layout: which PC holds which layers, and the estimate for it.
-
   ![Pools Tests and results page](docs/img/pools/compare.png)
   Tests and results: a LAN layout compared with one over the internet.
 
