@@ -2189,9 +2189,10 @@ class PoolTab(unittest.TestCase):
               : was(url, opts);
             tick({json.dumps(S2)}, false); act('add'); notes.push($('pool-cmp-note').innerHTML);
             tick({json.dumps(PC3)}, true); notes.push($('pool-cmp').innerHTML.includes('Asking the planner')); await settle();
-            els.card = {{innerHTML: $('pool-cmp').innerHTML}}; act('add'); act('run'); await $('pool-bench-go').onclick();
+            els.card = {{innerHTML: $('pool-cmp').innerHTML}}; act('add'); notes.push($('pool-cmp').innerHTML.includes('are filled in'));
+            act('run'); await $('pool-bench-go').onclick();
             els.sent = {{innerHTML: sent}}; els.notes = {{innerHTML: notes}};""")
-        self.assertEqual(els["notes"]["innerHTML"], ["One PC alone is not benchmarked in this build.", True])
+        self.assertEqual(els["notes"]["innerHTML"], ["One PC alone is not benchmarked in this build.", True, False])
         self.assertIn('data-cut="0" value="20"', els["card"]["innerHTML"])
         self.assertIn("The planner's best cuts for these PCs are filled in.", els["card"]["innerHTML"])
         self.assertEqual(els["sent"]["innerHTML"][-2:], [

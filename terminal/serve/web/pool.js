@@ -2364,6 +2364,7 @@ function compareClick(e) {
   if (b.dataset.cmp === "run") return openCompare(on);
   if (b.dataset.cmp === "add" && c.hint === CMP_ASKING) return;
   c.line = b.dataset.cmp === "add" ? addCompareCut(c, list, on.length) : "";
+  if (b.dataset.cmp === "add" && !c.line) c.hint = "";
   if (b.dataset.cmp === "remove") c.added.splice(Number(b.dataset.i), 1);
   drawCompare();
 }
