@@ -1653,8 +1653,10 @@ requests that finished.
 **The body and the answers.** `{}` benchmarks the layout that serves (named as the saved pool equal to it, else
 "Serving now"). `{"layouts": [{"name": "Wide", "pcs": [ID, ID], "cuts": [34]}, ...]}` compares 2 to 4 layouts of the
 serving model, each checked as `POST /pool/layout` checks a pool, named once, none given twice. They need not be saved
-pools. The layout that serves is always part of a comparison and goes last; when it is not in the list it is added
-(named as above), so a list without it holds at most 3.
+pools: on the page, Compare's "Add another layout" takes any approved PCs after this PC, in the order they are
+ticked, with the planner's best cuts filled in, so a PC reached over the internet can be compared with one on the LAN.
+The layout that serves is always part of a comparison and goes last; when it is not in the list it is added (named as
+above), so a list without it holds at most 3.
 
 - **202** `{"ok": true}`: it runs on a thread of its own and `GET /pool`'s `"bench"` follows it.
 - **400** for another body; **404** without a pool.

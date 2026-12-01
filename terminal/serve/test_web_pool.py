@@ -2124,6 +2124,30 @@ class PoolTab(unittest.TestCase):
                                                     ["pool/bench", {"layouts": layouts}]])
         self.assertFalse(els["pool-bench"]["open"])
 
+    def test_compare_adds_a_layout_of_other_pcs(self):
+        """Server 2 unticked alone is not added; with PC 3 ticked the planner's best for Server 1 and PC 3 fills the cut,
+        Add lists the layout after PC 3, and Compare sends it before the serving layout.  With no best a line says
+        to check the cuts."""
+        member = "(id, checked) => $('pool-cmp').oninput({target: {dataset: {member: id}, checked}})"
+        els = self.compare(f"""const tick = {member}, notes = [];
+            const was = globalThis.fetch, mine = {json.dumps({"pcs": [S1, PC3], "cuts": [20]})};
+            globalThis.fetch = async (url, opts) => url === 'pool/estimate' && JSON.parse(opts.body).rows[0].pcs.includes({json.dumps(PC3)})
+              ? (sent.push([url, JSON.parse(opts.body)]), {{ok: true, status: 200, json: async () => ({{estimates: [{{ok: true, layout: mine}}]}})}})
+              : was(url, opts);
+            tick({json.dumps(S2)}, false); act('add'); notes.push($('pool-cmp-note').innerHTML);
+            tick({json.dumps(PC3)}, true); notes.push($('pool-cmp').innerHTML.includes('Asking the planner')); await settle();
+            els.card = {{innerHTML: $('pool-cmp').innerHTML}}; act('add'); act('run'); await $('pool-bench-go').onclick();
+            els.sent = {{innerHTML: sent}}; els.notes = {{innerHTML: notes}};""")
+        self.assertEqual(els["notes"]["innerHTML"], ["One PC alone is not benchmarked in this build.", True])
+        self.assertIn('data-cut="0" value="20"', els["card"]["innerHTML"])
+        self.assertIn("The planner's best cuts for these PCs are filled in.", els["card"]["innerHTML"])
+        self.assertEqual(els["sent"]["innerHTML"][-2:], [
+            ["pool/estimate", {"rows": [{"pcs": [S1, PC3], "cuts": "best"}]}],
+            ["pool/bench", {"layouts": [{"name": "PC 3, cut at 20", "pcs": [S1, PC3], "cuts": [20]},
+                                        {"name": "Serving now", "pcs": [S1, S2], "cuts": [30]}]}]])
+        even = self.compare(f"const tick = {member}; tick({json.dumps(S2)}, false); tick({json.dumps(PC3)}, true); await settle();")
+        self.assertIn("The planner has no best cuts for these PCs yet, so check these before you add them.", even["pool-cmp"]["innerHTML"])
+
     def test_the_dialogs_say_only_what_the_servers_caps_allow(self):
         """Every number in both dialogs comes from the server's caps: a benchmark stops after RUN_S, the main's engine is
         waited for MAIN_READY_S and each other PC's worker CALL_S, so a layout of k PCs can take (k - 1) CALL_S +
