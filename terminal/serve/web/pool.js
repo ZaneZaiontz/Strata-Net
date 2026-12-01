@@ -678,7 +678,7 @@ function noEstimateText(p, pool) {
  * Returns a pool's five figures as rows, the estimate (a range when it has one) beside what the pool measured, each
  * with its badge, then why there is no estimate and what the estimate assumed. With no estimate yet, or one that
  * needs a test, the line is none (noEstimateText's); any other reason shows PC names from names instead of ids. With
- * no estimate and nothing measured only that line is left, and an applied pool with neither object gets nothing. A
+ * no estimate and nothing measured only that line is left. A
  * benchmark row adds its column, each figure with its difference to the estimate, and when it ran.
  */
 function poolFiguresHtml(pool, none, names, bench = null) {
@@ -686,7 +686,7 @@ function poolFiguresHtml(pool, none, names, bench = null) {
   const known = Boolean(est && est.ok);
   const why = known ? "" : !est || !est.why || est.why === "needs test" ? none : whyText(est.why, names);
   const note = why ? `<p class="muted small wk-note">${why}</p>` : "";
-  if (!est && !seen && !bench) return pool.applied ? "" : note;
+  if (!est && !seen && !bench) return note;
   if (!known && !bench && !POOL_FIGURES.some(([key]) => seen && seen[key] != null)) return note;
   const rows = POOL_FIGURES.map(([key, name, unit, d]) => {
     const e = known && Array.isArray(est[key]) ? `${rangeText(est[key], d)} ${unit} ${badgeHtml("e")}`

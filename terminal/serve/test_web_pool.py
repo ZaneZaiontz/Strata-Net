@@ -820,6 +820,7 @@ class PoolTab(unittest.TestCase):
         waiting = ("No estimate yet. Press Run a real benchmark on this card, or keep this page open while the pool "
                    "serves requests.")
         for est, seen, line in ((estimate(ok=False, why="needs test", **{k: None for k in SEEN}), None, waiting),
+                                (None, None, waiting),
                                 (None, {k: None for k in SEEN}, waiting),
                                 (unfit, None, "No estimate: cuts do not match the PCs")):
             card = self.figures(est, seen)
@@ -850,6 +851,9 @@ class PoolTab(unittest.TestCase):
         p["pools"][0].update(pcs=[S1, S2, PC3], cuts=[20, 36], estimate=waiting)
         line = "No estimate yet. This build does not measure a pool of three or more PCs while it serves, so it cannot work one out."
         self.assertIn(line, self.render_state(p)["pool-maps"]["innerHTML"])
+        p["pools"][0]["estimate"] = None
+        self.assertIn(line, self.render_state(p)["pool-maps"]["innerHTML"])
+        p["pools"][0]["estimate"] = waiting
         p["pcs"][2]["approved"] = False
         self.assertIn(line, self.render_state(p)["pool-maps"]["innerHTML"])
         p["serving"] = {"model": "Model A", "pcs": [S1, S2], "cuts": [30], "path": "chain", "estimate": None, "measured": None}
