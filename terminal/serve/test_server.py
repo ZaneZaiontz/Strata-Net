@@ -6323,6 +6323,7 @@ class SilentEngine(unittest.TestCase):
                 f.write("cudaMalloc: out of memory\n")
             self.assertIn("running out of RAM", engine.death_note())
 
+    @unittest.skipIf(sys.platform == "win32", "POSIX signal codes: Windows exit codes are not signals")
     def test_death_note_names_a_finite_rttime_limit_on_signal_9(self):
         # #3238: a hard RLIMIT_RTTIME of 0 (PipeWire without rtkit) kills with -9 and no OOM; say so, not "out of RAM"
         import sys
@@ -6349,6 +6350,7 @@ class SilentEngine(unittest.TestCase):
             self.assertNotIn("running out of RAM", note)
             self.assertIn("SIGSEGV", note)
 
+    @unittest.skipIf(sys.platform == "win32", "POSIX signal codes: Windows exit codes are not signals")
     def test_a_crash_the_system_reports_is_not_blamed_on_ram(self):
         # #7245: the 0.1.69 Windows host-copy overrun ended the engine with 0xC0000005 (an access violation); the note told the reporter it was
         # "running out of RAM" and to close programs. A crash code, a signal that is a crash and an exit nobody can read on Windows are not RAM.
@@ -6394,6 +6396,7 @@ class SilentEngine(unittest.TestCase):
             self.assertIn("Event Viewer", win)
             self.assertIn("running out of RAM", engine.death_note() if sys.platform != "win32" else "running out of RAM")   # Linux keeps its hint
 
+    @unittest.skipIf(sys.platform == "win32", "POSIX signal codes: Windows exit codes are not signals")
     def test_ram_is_still_named_when_the_log_or_the_kill_says_so(self):
         import tempfile
         engine = self.bare(0.3)
