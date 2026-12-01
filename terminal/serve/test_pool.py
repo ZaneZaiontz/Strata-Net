@@ -1769,8 +1769,10 @@ class MembersTest(unittest.TestCase):
         self.assertEqual(self.act(p, {"remove": self.id["b"]}), p.busy_answer())
         p.doing = None
         (Path(self.tmp, "a", "peers") / "b-by-hand.pem").write_text(self.pem["b"])
-        status, answer = self.act(p, {"remove": self.id["b"]})
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            status, answer = p.manage_members({"remove": self.id["b"]})
         self.assertEqual((status, answer["message"]), (200, members.REMOVED.format("PC 3")))
+        self.assertIn("after removing PC 3: Server 2 keeps a copy in its peers/", log.getvalue())
         self.assertEqual(answer["still"], ["Server 2 keeps a copy in its peers/ that this PC cannot delete: delete it "
                                            "there by hand."])
         self.assertEqual(self.link_test("a"), set())
@@ -1789,8 +1791,11 @@ class MembersTest(unittest.TestCase):
         handed = Path(self.tmp, "a", "peers", f"{self.fp['b']}.pem")
         handed.write_text(sj.canonical_pem(self.pem["b"]))
         self.look(p)
-        status, answer = self.act(p, {"remove": self.id["b"]})
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            status, answer = p.manage_members({"remove": self.id["b"]})
         self.assertEqual((status, answer["still"]), (200, []))
+        self.assertIn("after removing PC 3: no other member keeps a copy of its certificate.", log.getvalue())
+        self.assertNotIn("keep their copy", log.getvalue())
         self.assertFalse(handed.exists())
         self.assertEqual(p.reports[self.id["a"]]["trust"]["peers"], [self.here])
         by_hand = Path(self.tmp, "a", "peers", "b-by-hand.pem")

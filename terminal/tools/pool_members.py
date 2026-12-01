@@ -281,7 +281,7 @@ def remove(cluster: Path, d: Path, pc_id: str, serving) -> tuple[bool, str]:
             save(cluster, m)
         forget(cluster, d, fp)
     return True, (f"{name} removed: its certificate is out of peers/ and its entry out of {cluster.name}. Engines "
-                  "running now still accept it until they restart, and other members keep their copy of it.")
+                  "running now still accept it until they restart.")
 
 
 def rename(cluster: Path, pc_id: str, name: str) -> tuple[bool, str]:
