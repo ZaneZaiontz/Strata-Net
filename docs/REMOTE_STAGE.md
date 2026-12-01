@@ -246,6 +246,8 @@ so in one line when its own differed). The other routing variables that change a
 
 ## Join with an invite
 
+For a first pool step by step, on a LAN or over the internet, see [POOLS.md](POOLS.md).
+
 `terminal/tools/stage_join.py` does step 1 above and a worker's `node.json` without copying anything by hand. **This
 changes the join for anyone who used it before:** a PC that joins is no longer trusted at once but waits until the main
 PC's admin runs `stage_join.py approve`, and `invite` needs `--cluster`. Both PCs need this version for a join: a main
