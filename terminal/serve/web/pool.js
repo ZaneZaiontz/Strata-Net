@@ -2269,13 +2269,19 @@ function compareList(p, c) {
 
 /**
  * Draws the Compare card from poolCompare (nothing before Tests and results was first shown; started over when the
- * layout that serves changed, unless a benchmark runs), its line, and the last comparison. The focused box or button
- * keeps focus across the draw.
+ * layout that serves changed, unless a benchmark runs), its line, and the last comparison. A ticked PC that is no
+ * longer approved (or gone) is unticked and the cuts filled in again. The focused box or button keeps focus across the
+ * draw.
  */
 function drawCompare() {
   const p = poolState, c = poolCompare, box = $("pool-cmp"), a = document.activeElement;
   if (!c) return;
   if (!poolBenching() && !benchRefusal(p, servingOf(p).pool) && c.key !== shapeOf(servingLayout(p))) return startCompare();
+  const kept = c.pcs.filter((id) => pcOf(p.pcs, id).approved);
+  if (kept.length < c.pcs.length) {
+    c.pcs = kept;
+    return fillCompareCuts(c);
+  }
   const focus = a && a.dataset && box.contains(a) ? Object.entries(a.dataset)[0] : null;
   box.innerHTML = compareHtml(p, c);
   box.onclick = compareClick;
@@ -2289,7 +2295,8 @@ function drawCompare() {
  * Returns the Compare card: why there is none while a benchmark runs, the pool does not serve or is one PC alone; else
  * every layout it lists with its layers (a box to pick each, the serving one always picked, Remove for an added one),
  * then another layout to add: a box for each approved PC after this PC, a field per cut of the ticked PCs, and Add; and
- * the button that opens the dialog. At four layouts the boxes not picked and Add are disabled.
+ * the button that opens the dialog. At four layouts the boxes not picked and Add are disabled, and Add is while the
+ * planner is asked.
  */
 function compareHtml(p, c) {
   const why = poolBenching() ? BENCH_BUSY : benchRefusal(p, servingOf(p).pool);
@@ -2313,7 +2320,7 @@ function compareHtml(p, c) {
     <span class="pool-cell-main">Add another layout</span>
     <p class="muted small wk-note">${esc(pcOf(p.pcs, p.self).name)} goes first, then the PCs you tick, in the order you tick them.</p>
     <div class="pool-stack">${members.join("")}</div>
-    <div class="pool-lay-head pool-cmp-cuts">${cuts.join("")}<button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-cmp="add" aria-disabled="${full}">Add</button></div>
+    <div class="pool-lay-head pool-cmp-cuts">${cuts.join("")}<button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-cmp="add" aria-disabled="${full || c.hint === CMP_ASKING}">Add</button></div>
     ${c.hint ? `<p class="muted small wk-note">${c.hint}</p>` : ""}`;
 }
 
@@ -2337,12 +2344,13 @@ function compareInput(e) {
   drawCompare();
 }
 
-/** Handles Compare's buttons: Remove takes an added layout away, Add adds the ticked PCs and typed cuts as a layout (addCompareCut), and Compare in turn opens the dialog. */
+/** Handles Compare's buttons: Remove takes an added layout away, Add adds the ticked PCs and typed cuts as a layout (addCompareCut; nothing while the planner is asked), and Compare in turn opens the dialog. */
 function compareClick(e) {
   const b = e.target.closest("[data-cmp]"), c = poolCompare;
   if (!b) return;
   const list = compareList(poolState, c), on = list.filter((x) => x.on);
   if (b.dataset.cmp === "run") return openCompare(on);
+  if (b.dataset.cmp === "add" && c.hint === CMP_ASKING) return;
   c.line = b.dataset.cmp === "add" ? addCompareCut(c, list, on.length) : "";
   if (b.dataset.cmp === "remove") c.added.splice(Number(b.dataset.i), 1);
   drawCompare();

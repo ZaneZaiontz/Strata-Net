@@ -710,6 +710,14 @@ class PoolTab(unittest.TestCase):
             self.assertIn("19.2 ms · not measured / 934 Mbit/s", html)
             self.assertNotIn("null", html)
 
+    def test_the_approved_count_on_a_card_with_one_and_two_pcs_approved(self):
+        p = apply_state()
+        p["protection"] = ["invite"]
+        p["pcs"][2]["approved"] = False
+        self.assertIn("2 PCs approved", self.render_state(p)["pool-maps"]["innerHTML"])
+        p["pcs"][1]["approved"] = False
+        self.assertIn("1 PC approved", self.render_state(p)["pool-maps"]["innerHTML"])
+
     def test_a_comparison_names_the_card_of_the_layout_it_benchmarks(self):
         """The applied pool's card takes the name of the comparison's layout while that layout is benchmarked, and its
         own name otherwise."""
@@ -2159,6 +2167,21 @@ class PoolTab(unittest.TestCase):
                                         {"name": "Serving now", "pcs": [S1, S2], "cuts": [30]}]}]])
         even = self.compare(f"const tick = {member}; tick({json.dumps(S2)}, false); tick({json.dumps(PC3)}, true); await settle();")
         self.assertIn("The planner has no best cuts for these PCs yet. Check the cuts, then press Add.", even["pool-cmp"]["innerHTML"])
+
+    def test_the_layout_builder_refuses_what_it_cannot_add(self):
+        """Add does nothing while the planner is asked; a layout equal to a listed one is refused; a ticked PC that is
+        no longer approved is unticked with its cut field."""
+        member = "(id, checked) => $('pool-cmp').oninput({target: {dataset: {member: id}, checked}})"
+        els = self.compare(f"""const tick = {member}, seen = [];
+            tick({json.dumps(S2)}, false); tick({json.dumps(PC3)}, true);
+            seen.push(/data-cmp="add" aria-disabled="true"/.test($('pool-cmp').innerHTML)); act('add');
+            seen.push($('pool-cmp').innerHTML.includes('PC 3, cut at')); await settle();
+            cut(0, 24); act('add'); seen.push($('pool-cmp-note').innerHTML);
+            poolState.pcs[2].approved = false; drawCompare(); els.card = {{innerHTML: $('pool-cmp').innerHTML}};
+            els.seen = {{innerHTML: seen}};""")
+        self.assertEqual(els["seen"]["innerHTML"], [True, False, "That layout is already in the list."])
+        self.assertNotIn("data-cut=", els["card"]["innerHTML"])
+        self.assertNotIn("PC 3 starts at layer", els["card"]["innerHTML"])
 
     def test_the_dialogs_say_only_what_the_servers_caps_allow(self):
         """Every number in both dialogs comes from the server's caps: a benchmark stops after RUN_S, the main's engine is
