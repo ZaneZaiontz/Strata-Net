@@ -216,6 +216,9 @@ struct StageStats {
     double ms_run_worker = 0;            ///< main side: the worker's own share of ms_run
     double ms_encode = 0, ms_decode = 0; ///< the rows' conversion to and from the link's format (fp32: none); a
                                          ///< worker's chunk replies are added as each one is out
+    double ms_between = 0;               ///< main side, STRATA_REMOTE_TIMING=1: its own time from a window's reply
+                                         ///< to the next window's send, none before a burst's first (new_burst)
+    double ms_chunk_worker = 0;          ///< main side: the worker's own time on the last prompt chunk
 };
 
 /// The main process's end: one connection.  Windows, commits and resets are whole round trips (one thread at a
@@ -296,6 +299,12 @@ public:
                      bool& missing, std::string& err, int wait_s = 0);
 
     const StageStats& stats() const { return stats_; }
+    /// The next window starts a burst: the time before it is not added to ms_between (no window in flight), and
+    /// ms_chunk_worker is 0 until the next chunk's reply.
+    void new_burst() {
+        last_reply_ = {};
+        stats_.ms_chunk_worker = 0;
+    }
     std::string peer_name() const { return peer_; }
     /// the row format the connection agreed on for stream `s` (connect)
     StageRows rows(StageStream s) const { return rows_[(size_t) s]; }
@@ -335,6 +344,7 @@ private:
     uint64_t sent_seq_ = 0;
     std::vector<unsigned char> tx_, rx_;   ///< a slice of rows in the link's format (not fp32): send_mu_'s, recv_mu_'s
     StageStats stats_;
+    std::chrono::steady_clock::time_point last_reply_{};   ///< the last window's reply (ms_between)
 };
 
 /// A relay worker's forwarding of prompt chunks to the next worker: one send in flight, in order.  `rows` must stay

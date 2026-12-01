@@ -554,6 +554,9 @@ strata prefill: layers 0-26, chunk T=5888 at 5888: own 2862 ms, waited 0 ms for 
 strata remote: chunk T=5888: 7005 ms from its send to its rows = worker 2704 + link and queue 4301 (5888 rows back)
 strata remote: 64 windows: mean 23.04 ms a round trip = worker 21.87 + link 1.17 (last: ...)             (main)
 strata remote: main process between windows 25.32 ms each (64 windows: head, drafter, layers 0-K)       (main)
+strata remote: request 6738.4 ms: prompt 527.0 ms, 8 windows = network 11.6 + main 81.9 + worker 26.1 + drive 0.0
+  + left 407.4; decode 6211.4 ms, 365 windows = network 1029.5 + main 3060.0 + worker 2083.6 + drive 0.0
+  + left 38.3                                                                            (main, one line)
 strata stage worker: chunk T=<tokens> at <position>: read in <ms> ms                                   (worker)
 strata stage worker: windows: own layers 11.08 ms, next worker 8.59 ms each (64 windows; wait for the GPU 10.42,
   pool + plan 0.41, host staging 0.00)                                                                  (worker)
@@ -563,10 +566,34 @@ strata stage worker: windows: own layers 11.08 ms, next worker 8.59 ms each (64 
 own window time splits into waiting for its GPU, the CPU expert pool and the plan, and host staging: a GPU wait far
 above another card's for the same layers points at clocks (Windows, above).
 
+The request line comes once per request, after `strata serve: prompt ...`, and splits that line's prompt and generated
+times (in ms, to 0.1) into five parts that add up to each:
+
+- `request`: `prompt` plus `decode`, the serve line's two times (not the request's whole wall time).
+- `prompt`: everything the request read before its first token, a short prompt read as windows (`--short-read`)
+  included, so those windows are never in `decode`. `decode`: the serve line's generated time, from its first window
+  to the end of the generated part. `windows`: the round trips in that part.
+- `network`: the main's wait on the link less the worker's own time. For windows, their round trips less what the
+  worker reports. For a prompt read in chunks, each read's time less the main's own time on its chunks, the worker's
+  time on its last chunk and the main's work after that chunk's reply. Earlier chunks overlap the main's own work, so
+  only the last one is taken out.
+- `main`: the main's own time, less `drive`: between one window's reply and the next window's send (none before the
+  first window of a prompt read or of decode), its own layers of each prompt chunk, and what it does after the last
+  reply of a read in chunks (the drafter's pass over the last chunk and checkpoint saves).
+- `worker`: the worker's own time on the windows, and on the last chunk of each prompt read. In a chain of three or
+  more PCs the first worker's time holds its wait on the next worker.
+- `drive`: the engine's own count of time waiting on reads of expert data from the model's files, on the Linux file
+  tier with io prefetch (the `decode waited` of `file tier I/O this request`), 0 when nothing was read there. With
+  the background-read overlap modes or several waiting threads it can be more than the time the main was blocked.
+  Reads that come in through the mapping without io prefetch are page faults inside the main's own work and are not
+  counted. The worker's own reads are inside `worker`.
+- `left`: the rest of the part: before its first window (a checkpoint restore, the reset of the worker's session),
+  checkpoint saves between prompt reads, and after its last window.
+
 `stage_tune.py start` turns these lines on in the main's run config, since the Pools page's measured figures are read
 from them (see "The Pools page"). In a run config written by hand, put `"STRATA_REMOTE_TIMING": "1"` in its `"env"`.
 At steady decode they add two lines to the main engine's log every 64 windows, about 3,600 lines (about 0.4 MB) an
-hour of answering, plus two lines per prompt chunk. Strata does not trim that log; a log rotated in place is followed.
+hour of answering, plus two lines per prompt chunk and one per request. Strata does not trim that log; a log rotated in place is followed.
 
 ## A PC drops in the middle of an answer
 

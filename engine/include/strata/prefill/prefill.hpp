@@ -43,6 +43,8 @@ struct PrefillStats {
     double cpu_share_balanced = 0;  ///< the balanced share as last measured (the default share's EMA of CPU / GPU ms per expert)
     int64_t cpu_share_readings = 0; ///< how many measurements that balance has taken since the start
     double ms_ple = 0;
+    double ms_stage_own = 0;        ///< remote stage, STRATA_REMOTE_TIMING=1: this stage's own time over its prompt chunks
+    double ms_chunk_after = 0;      ///< its work after the last chunk's reply (the rows' upload, on_chunk), 0 at a run's start
 };
 
 }  // namespace strata::prefill
