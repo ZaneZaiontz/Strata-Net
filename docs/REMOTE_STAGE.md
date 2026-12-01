@@ -321,7 +321,9 @@ listen on, else `0.0.0.0`; a new `node.json` takes the same. `join` prints each 
 since it reads `node.json` only when it starts. `--address` is what the worker connects to: a LAN address, a
 forwarded port or a tailnet address (`HOST:PORT`, IPv4, port 7839 by default). The listener runs only while an invite
 waits, and the joining PC must reach it: open the main PC's invite port (`JOIN_PORT` in `stage_join.py`, 7839, or the
-port given in `--address`) in its firewall for the join. It takes at most 16 connections at once and 2 from one
+port given in `--address`) in its firewall for the join. Once an invite is used, has run out or was cancelled,
+nothing listens there either, so a join that cannot connect names both causes and what to do for each: a new invite,
+or that port opened or tunnelled. It takes at most 16 connections at once and 2 from one
 address, and cuts each off 15 s after it came, so a stranger who sends slowly cannot keep the joining PC out for the
 hour.
 
@@ -351,8 +353,15 @@ runs, which prints a line for it: an approved PC whose certificate did not reach
 certificate and entry are deleted, also a copy of its certificate put back in `peers/` by hand.
 
 No `"ship": true` is written: over the internet a member downloads the model itself with `stage_fetch.py` (below)
-instead of receiving it from the main PC. `approve` prints that command for the PC. The tuner and the planner still
-need the file's `main` block and each PC's `ram_keep_mib`.
+instead of receiving it from the main PC. `approve` prints that command for the PC, with `--cluster` so the model
+lands in its entry. Given the run config this PC serves the model with (`approve ID pool/cluster.json --config
+RUN_CONFIG`, else the cluster file's `main` block's `config`), the command is whole: the repository from the folder
+setup keeps `--native` in (`models/<owner>--<name>/`) with setup's pinned commit (a repository setup does not
+pin gets a note to add the commit this PC's files came from, or the PCs report a pack mismatch), the shards as a pattern of `--native`'s name, `--pack`,
+`--compat-bf16` when the pack's `conversions.json` says it was built with it, and `--profile` from
+`--expert-profile`. What it cannot read is printed as a placeholder with what goes there. A `--config` that cannot be
+read approves nothing; a `main` block's config that cannot be read only leaves the placeholders. The tuner and the planner
+still need the file's `main` block and each PC's `ram_keep_mib`.
 
 **Over Tailscale.** Give the main PC's tailnet address to `invite --address`. The member's join then goes out over
 the tailnet, so its `bind`, and the address in `cluster.json`, is its own tailnet address; its stage worker listens
@@ -373,7 +382,7 @@ model from Hugging Face itself. On the main PC:
 
 ```
 python tools/stage_fetch.py start --agent https://HOST:7840 [--agent ...] REPO[@COMMIT] 'UD-IQ4_XS/*.gguf' \
-    --pack PACK [--compat-bf16] --profile expert-profile.bin
+    --pack PACK [--compat-bf16] --profile expert-profile.bin [--cluster pool/cluster.json]
 python tools/stage_fetch.py status --agent https://HOST:7840 --watch
 python tools/stage_fetch.py cancel --agent https://HOST:7840
 ```
@@ -395,8 +404,11 @@ its own `tools/iq_pack.py` (setup's step, about 30 seconds, numpy needed: `"pyth
 Python). Pass `--compat-bf16` when setup's pack for that model uses it (UD-Q4_K_XL, Gyro); the wrong choice shows up
 as a pack mismatch when the PCs link, not as wrong answers. `--profile NAME` copies the install's `data/NAME` to
 `data_dir/data/`. A `/start` then names `{"dir": "<owner>--<name>", "native": "<shard 1>", "pack": PACK, "profile":
-NAME}` (the job's `"model"` when it is done). The pack is built in a new folder that replaces the old one of that
-name only when it is whole. A pack that cannot be built fails the job with one line and keeps the downloaded files
+NAME}` (the job's `"model"` when it is done). With `--cluster pool/cluster.json` too, `start` writes that into the
+member's entry there as `"model"` once its download is done, under the members lock, and only for an approved member
+(one whose certificate is in `peers/`); a download that failed, or one Ctrl+C stopped following, writes nothing. The same `start` run again then writes
+it, after a new job that checks every file again (none is downloaded) and rebuilds the pack, which replaces the pack a
+running worker uses. The pack is built in a new folder that replaces the old one of that name only when it is whole. A pack that cannot be built fails the job with one line and keeps the downloaded files
 and the old pack.
 
 Only a PC in the agent's `overseers/` (or the PC itself) may use `/fetch`. Downloads are on by default, also on a PC
@@ -416,8 +428,9 @@ Five commands, run from `terminal/` (the member also starts its agent after the 
 ```
 python tools/stage_join.py invite --address main.example --cluster pool/cluster.json     # main; then on the member:
 python tools/stage_join.py join strata-net:...                                            # member
-python tools/stage_join.py approve ID pool/cluster.json                                   # main, ID as join printed it
-python tools/stage_fetch.py start --agent https://worker.example:7840 REPO 'UD-IQ4_XS/*.gguf'   # main
+python tools/stage_join.py approve ID pool/cluster.json --config strata-MODEL.json        # main, ID as join printed it
+python tools/stage_fetch.py start --agent https://worker.example:7840 --cluster pool/cluster.json \
+    REPO 'UD-IQ4_XS/*.gguf' --pack PACK --profile expert-profile.bin                    # main
 python tools/stage_tune.py start pool/cluster.json pool --layer-split 26 --config strata-MODEL.json   # main
 ```
 
@@ -426,7 +439,8 @@ each above the one before, inside the model's layers, one for each member that s
 an engine. Then it asks each of those members' agents for `/info`, writes `pool/main.json` (the run config given with
 `--config`, else cluster.json's `main` block, with `--layer-split`, `--remote-stage`, `STRATA_STAGE_TLS` and
 `"stage_agents": true`) and `pool/nodes.json`, starts each member's worker through its agent as `apply` does, and
-prints the command that serves `pool/main.json`. It does not start the server.
+prints the command that serves `pool/main.json`. It does not start the server. The server, once it is up with a run
+config that names a pool, prints the Pools page's address (`open http://127.0.0.1:8095/#pool for the Pools page`).
 
 Every member of cluster.json serves unless `--members NAME[,NAME...]` names the ones that do, by their names in
 cluster.json and in chain order: `--layer-split 30 --members "PC B"` serves on this PC and PC B only. Only the named
@@ -455,7 +469,8 @@ CUDA context and 256 MiB of VRAM; when they cannot be read `start` says so and g
 they were read with are saved beside them as `"pool_args"`; when the config's own `"args"` differ from them later by
 more than the layout flags (`--layer-split`, `--split-device`, `--remote-stage`), the server hands no measured figure to
 the estimates. The member's worker runs the model its cluster.json entry names as `"model"` (a model in its data folder,
-written as a `/start` names one: the `"model"` of its `/fetch` job), else the one its `node.json` names (`pack`,
+written as a `/start` names one: the `"model"` of its `/fetch` job, which `stage_fetch.py start --cluster` writes),
+else the one its `node.json` names (`pack`,
 `native`, `expert_profile`); with neither, its agent refuses and `start` stops with a line that says both ways. When any
 start fails, `start` stops the workers this run already started, by agent and port. It also stops the failing member's
 port when that start may have changed it: the agent's answer names the port (it took the port, then the worker did not
