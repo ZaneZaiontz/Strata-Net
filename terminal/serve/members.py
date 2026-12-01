@@ -305,8 +305,8 @@ def act(p, req) -> tuple[int, dict]:
     apply or another action, Pool.occupy), and takes it before it reads the pool (so the serving layout is the one an
     apply left) and runs recover().  Approve and remove then look at every PC and hand the certificates out before
     they answer, and remove says what still trusts the removed PC.  Approve's answer carries "fetch", the command
-    stage_join.py approve prints to download the model onto the new PC (stage_join.fetch_command).  400 for another shape, 404 without a pool, 409 for
-    a refusal (one plain line), 500 when a file cannot be written (why, in the log only)."""
+    stage_join.py approve prints to download the model onto the new PC (fetch_of).  400 for another shape, 404
+    without a pool, 409 for a refusal (one plain line), 500 when a file cannot be written (why, in the log only)."""
     asked = members_body(req)
     if asked is None:
         return 400, {"error": {"message": BAD_BODY}}

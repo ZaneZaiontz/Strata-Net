@@ -114,8 +114,8 @@ A layout with a PC that has never served still gets an estimate once its link is
 a measured PC with the same GPU, and the estimate says so. With no such PC measured it reads "needs test" until it
 serves.
 
-**10. Pick and apply a layout.** The Layout page shows This layout beside Planner's best, and each PC alone. Change a PC's
-first layer or press **Use planner's best**, then **Save draft** and **Apply**. Every check runs before anything
+**10. Pick and apply a layout.** The Layout page shows This layout beside Planner's best, and each PC alone. Change a
+PC's first layer or press **Use planner's best**, then **Save draft** and **Apply**. Every check runs before anything
 stops, and a refusal changes nothing. Then the engines restart: clients get "try again" for a minute or two.
 
 **11. Run the benchmark.** On the pool's card, press **Run a real benchmark**, then **Run benchmark**. It takes a few
