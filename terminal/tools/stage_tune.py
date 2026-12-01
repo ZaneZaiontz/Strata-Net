@@ -101,6 +101,7 @@ from pool_check import LINK_TIMEOUT_S, Node  # noqa: E402
 from pool_estimate import (arg_value, engine_facts, facts_text, link_facts, model_facts, pc_facts,  # noqa: E402
                            plan_split, row_facts, say)
 import pool_members  # noqa: E402
+import stage_join  # noqa: E402
 import stage_node  # noqa: E402  (the agents' TLS)
 
 N_LAYERS_DEFAULT = 48      # Qwen3.8-Flash-Next (every variant Strata runs), when the GGUF cannot be read
@@ -1048,9 +1049,10 @@ def start(cluster: dict, outdir: Path, split: str, config: str | None, cluster_f
     (outdir / "main.json").write_text(json.dumps(cfg, indent=1), encoding="utf-8")
     (outdir / "nodes.json").write_text(json.dumps(reqs, indent=1), encoding="utf-8")
     apply(cluster, outdir, checked=True)
-    say(f"start the server: {sys.executable} {Path(__file__).resolve().parents[1] / 'serve' / 'server.py'} "
-        f"--engine strata --config {(outdir / 'main.json').resolve()} (once it is up it prints the Pools page's "
-        "address)")
+    server = Path(__file__).resolve().parents[1] / "serve" / "server.py"
+    say("start the server: " + stage_join.command_line([sys.executable, server, "--engine", "strata", "--config",
+                                                         (outdir / "main.json").resolve()])
+        + " (once it is up it prints the Pools page's address)")
 
 
 def stop(cluster: dict, outdir: Path) -> None:

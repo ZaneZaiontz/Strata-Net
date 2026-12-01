@@ -73,33 +73,41 @@ class InviteStringTest(unittest.TestCase):
 
 class FetchCommandTest(unittest.TestCase):
     def test_whole_from_the_run_config_else_what_to_fill_in(self):
-        """setup's <owner>--<name> folder and the pack's conversions.json give the whole command; without them the
-        line says what to fill in."""
+        """setup's <owner>--<name> folder, its pin and the pack's conversions.json give the whole command, quoted for
+        this PC's shell (the key folder has a space); without them the line says what to fill in."""
+        start = [sys.executable, Path(sj.__file__).with_name("stage_fetch.py"), "start", "--agent",
+                 "https://192.0.2.12:7840", "--tls-dir", Path("my keys"), "--cluster", Path("c.json")]
         with tempfile.TemporaryDirectory() as t:
             run = {"cwd": t, "args": ["--native", "models/owner--Model-GGUF/Model-Q4-00001-of-00003.gguf",
                                       "--pack", "packs/p1", "--expert-profile", "data/expert-profile.bin"]}
             Path(t, "packs", "p1").mkdir(parents=True)
             Path(t, "packs", "p1", "conversions.json").write_text('{"compat_bf16": true}')
+
+            def line() -> str:
+                return sj.fetch_command("192.0.2.12:7840", Path("my keys"), Path("c.json"), run)
+
+            shards, rest = "*Model-Q4-?????-of-00003.gguf", ["--pack", "p1", "--compat-bf16", "--profile",
+                                                             "expert-profile.bin"]
             with mock.patch.dict(setup.HF_REVISIONS, {"owner/Model-GGUF": "c" * 40}):
-                line = sj.fetch_command("192.0.2.12:7840", Path("keys"), Path("c.json"), run)
-            self.assertTrue(line.startswith(f"{sys.executable} "), line)
-            self.assertTrue(line.endswith(" start --agent https://192.0.2.12:7840 --tls-dir keys --cluster c.json "
-                                          f"owner/Model-GGUF@{'c' * 40} '*Model-Q4-?????-of-00003.gguf' --pack p1 "
-                                          "--compat-bf16 --profile expert-profile.bin"), line)
-            self.assertIn(" owner/Model-GGUF '*Model-Q4-?????-of-00003.gguf' --pack p1 --compat-bf16 --profile "
-                          "expert-profile.bin, with @COMMIT after the repository",
-                          sj.fetch_command("192.0.2.12:7840", Path("keys"), Path("c.json"), run))
+                self.assertEqual(line(), sj.command_line(start + [f"owner/Model-GGUF@{'c' * 40}", shards, *rest]))
+            self.assertTrue(line().startswith(sj.command_line(start + ["owner/Model-GGUF", shards, *rest])
+                                              + ", with @COMMIT after the repository"), line())
             look_alikes = ["Q4/Model-Q4-00002-of-00003.gguf", "Q4/Model-Q4-v31-00001-of-00003.gguf",
                            "Model-Q4-00001-of-00004.gguf"]
-            self.assertEqual([n for n in look_alikes if fnmatch.fnmatchcase(n, "*Model-Q4-?????-of-00003.gguf")],
-                             look_alikes[:1])
+            self.assertEqual([n for n in look_alikes if fnmatch.fnmatchcase(n, shards)], look_alikes[:1])
             run["args"][1] = "models/Model-Q4-00001-of-00003.gguf"
             Path(t, "packs", "p1", "conversions.json").unlink()
-            line = sj.fetch_command("192.0.2.12:7840", Path("keys"), Path("c.json"), run)
-            self.assertIn(" REPO '*Model-Q4-?????-of-00003.gguf' --pack p1 --profile expert-profile.bin, with REPO", line)
-            self.assertTrue(line.endswith("and --compat-bf16 if setup built the pack with it"), line)
-        self.assertIn("REPO 'FILES' --pack PACK --profile PROFILE, with REPO the Hugging Face owner/name",
+            self.assertIn(sj.command_line(["REPO", shards, "--pack", "p1", "--profile", "expert-profile.bin"])
+                          + ", with REPO", line())
+            self.assertTrue(line().endswith("and --compat-bf16 if setup built the pack with it"), line())
+        self.assertIn(sj.command_line(["REPO", "FILES", "--pack", "PACK", "--profile", "PROFILE"])
+                      + ", with REPO the Hugging Face owner/name",
                       sj.fetch_command("192.0.2.12:7840", Path("keys"), Path("c.json"), {}))
+
+    def test_command_line_quotes_for_each_shell(self):
+        args = [r"C:\Program Files\Python\python.exe", "a b", "*x?"]
+        self.assertEqual(sj.command_line(args, windows=True), r'"C:\Program Files\Python\python.exe" "a b" *x?')
+        self.assertEqual(sj.command_line(args, windows=False), r"'C:\Program Files\Python\python.exe' 'a b' '*x?'")
 
 
 class ListenerCase(unittest.TestCase):
@@ -123,7 +131,7 @@ class ListenerCase(unittest.TestCase):
         self.admin = Path(shutil.copytree(self.admin_keys, Path(self.tmp.name) / "admin"))
         self.fp = sj.fingerprint((self.admin / "cert.pem").read_text())
         self.inv = sj.Invite()
-        self.cluster = Path(self.tmp.name) / "pool" / "cluster.json"
+        self.cluster = Path(self.tmp.name) / "my pool" / "cluster.json"
         self.err = io.StringIO()
         quiet = mock.patch.object(sys, "stderr", self.err)
         quiet.start()
@@ -179,7 +187,7 @@ class ListenerTest(ListenerCase):
         self.assertEqual(self.peers(), [])
         self.assertEqual(json.loads(self.cluster.read_text())["nodes"], [{"name": "PC 2", "fingerprint": "ab" * 32}])
         self.assertIn(f"PC 3 joined and waits for approval (id {self.member_id}", out.getvalue())
-        self.assertIn(f"approve {self.member_id} {self.cluster}", out.getvalue())
+        self.assertIn(sj.command_line(["approve", self.member_id, self.cluster]), out.getvalue())
         self.assertTrue(self.inv.done.is_set())
         self.assertEqual(self.post(self.inv.token), (403, {"ok": False, "error": "refused"}))
 
@@ -264,7 +272,7 @@ class ListenerTest(ListenerCase):
         with self.assertRaises(SystemExit):
             cli("approve", self.member_id, str(self.cluster), "--config", str(gone))
         self.assertEqual(len(self.waiting()), 1)
-        self.assertIn("REPO 'FILES' --pack PACK", cli("approve", self.member_id, str(self.cluster)))
+        self.assertIn("REPO FILES --pack PACK", cli("approve", self.member_id, str(self.cluster)))
         self.assertEqual(cli("list", str(self.cluster)).splitlines()[1], f"PC 2  {self.member_id}  member")
         cli("rename", self.member_id, "Server 2", str(self.cluster))
         with self.assertRaisesRegex(SystemExit, "Server 2 serves now"):
@@ -384,7 +392,7 @@ class JoinCommandTest(ListenerCase):
 
     def setUp(self):
         super().setUp()
-        self.node_json = Path(self.tmp.name) / "node" / "node.json"
+        self.node_json = Path(self.tmp.name) / "strata node" / "node.json"
         self.keys = Path(shutil.copytree(self.member, self.node_json.parent / "stage-tls"))
         env = mock.patch.dict("os.environ", {"STRATA_STAGE_TLS": ""})
         env.start()
@@ -409,11 +417,12 @@ class JoinCommandTest(ListenerCase):
             sn.https_opener(sn.tls_context(self.admin, False)).open(url, timeout=10)
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.tmp.name)
-        self.node_json = Path("node", "node.json")
+        self.node_json = Path("strata node", "node.json")
         out = self.join()
         self.assertIn("made overseers/", out)
         self.assertIn(f"this PC's id, for the admin to check: {self.member_id}", out)
-        self.assertIn(f"start this PC's agent with: {sys.executable} ", out)
+        self.assertIn("start this PC's agent with: " + sj.command_line(
+            [sys.executable, Path(sj.__file__).with_name("stage_node.py"), self.node_json.resolve()]), out)
         admin_pem = (self.admin / "cert.pem").read_text()
         for folder in ("peers", "overseers"):
             [name] = self.peers(self.keys / folder)

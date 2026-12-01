@@ -60,7 +60,8 @@ python tools/stage_join.py approve 0123456789abcdef pool/cluster.json --config s
 `--config` is the run config the main PC serves the model with alone. It lets `approve` print step 5's command
 whole.
 
-**5. Get the model onto the other PC** (main PC). Run the command `approve` printed. It looks like this:
+**5. Get the model onto the other PC** (main PC). Run the command `approve` printed. It is quoted for the shell
+of the PC that printed it, and on Linux it looks like this:
 
 ```
 python tools/stage_fetch.py start --agent https://192.0.2.11:7840 --tls-dir ~/strata-node/stage-tls \
@@ -86,8 +87,8 @@ python tools/stage_tune.py start pool/cluster.json pool --layer-split 30 --confi
 It starts PC 2's worker and ends with `start the server: python ...`. Run that command.
 
 **7. Open the Pools page** on the main PC at the address the server prints once it is up, as `open
-http://127.0.0.1:8095/#pool for the Pools page`. The Overview shows "Pool A". Open it on the main PC itself: the Members page refuses
-any other address.
+http://127.0.0.1:8095/#pool for the Pools page`. The Overview shows "Pool A". Open it on the main PC itself: the
+Members page refuses any other address.
 
 **8. Test the links.** On PCs and links, press **Test everything that needs a test**. It takes seconds and stops
 nothing. Then the link shows its ping, its speed each way and "Direct, LAN".
