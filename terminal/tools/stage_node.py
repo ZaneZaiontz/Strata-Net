@@ -101,9 +101,9 @@ out, https://):
     POST /service              {"name": NAME, "action": "start"|"stop"|"status"} - runs node.json's services[NAME]
                                [action] (one /service at a time) and answers its exit code, seconds and output's tail;
                                404 without that service, 400 without that action
-    POST /trust                {"add": [PEM, ...], "drop": [FINGERPRINT, ...]} - an overseer or this PC (403
-                               without an overseers/ folder): writes or deletes certificates in tls_dir/link-test/ alone
-                               (trust_request)
+    POST /trust                {"add": [PEM, ...], "drop": [FINGERPRINT, ...], "peers": true?} - an overseer or this
+                               PC (403 without an overseers/ folder): writes or deletes certificates in
+                               tls_dir/link-test/, or with "peers" in tls_dir/peers/ (trust_request)
 The shipped model files keep every offset of the originals, so a node that holds only its layers' bytes (and
 every shard's header) loads them as from the whole file - tools/stage_ship.py sends only those.
 """
@@ -157,6 +157,7 @@ RESTART_STABLE_S = 600.0   # ... back to RESTART_FIRST_S after a run at least th
 
 
 HANDSHAKE_TIMEOUT_S = 10  # a peer's TLS handshake, as a worker allows its main process
+AGENT_PER_ADDRESS = 32
 LINK_TEST_PATHS = {"/ping", "/sink", "/source"}
 LINK_DIR = "link-test"
 MAX_LINK_CERTS = 64
@@ -233,6 +234,22 @@ def accepted_certs(d: Path, folders=("peers",)) -> str:
 def fingerprints(pem: str) -> set[str]:
     """The SHA-256 of each certificate in a PEM text, as hex."""
     return {hashlib.sha256(ssl.PEM_cert_to_DER_cert(m.group(0))).hexdigest() for m in PEM_CERT.finditer(pem)}
+
+
+def canonical_pem(text) -> str:
+    """The one certificate in `text`, written again from its DER with plain line ends, so the text that loads here
+    also loads from a file on any PC; ValueError when `text` holds not exactly one, or when its DER does not end where
+    the certificate's own length says (OpenSSL ignores bytes after it, but they would change its fingerprint)."""
+    certs = PEM_CERT.findall(text)
+    if len(certs) != 1:
+        raise ValueError("not one certificate")
+    der = ssl.PEM_cert_to_DER_cert(certs[0])
+    if len(der) < 2 or der[0] != 0x30:
+        raise ValueError("not a certificate")
+    n = der[1] & 0x7F if der[1] & 0x80 else 0
+    if 2 + n + (int.from_bytes(der[2:2 + n], "big") if n else der[1]) != len(der):
+        raise ValueError("a certificate with bytes after it")
+    return ssl.DER_cert_to_PEM_cert(der)
 
 
 def own_id(d: Path) -> str:
@@ -344,40 +361,45 @@ def trust_ids(d: Path) -> dict | None:
 
 
 def trust_request(d: Path, req: dict) -> tuple[int, dict]:
-    """POST /trust, {"add": [PEM, ...], "drop": [FINGERPRINT, ...]}, on d's LINK_DIR/ alone (authorized() lets only
-    an overseer or this PC here).  Each PEM must hold exactly one certificate that loads; it is written as
-    FINGERPRINT.pem through a temporary file synced to disk, byte for byte the text that was loaded (without
-    carriage returns, which reading the file back would turn into lines of their own).  A drop deletes LINK_DIR/'s
-    files that hold that certificate.  This PC's own and an overseer's certificate are refused, as is an add that
-    would leave more than MAX_LINK_CERTS files there: a refused call writes nothing."""
-    add, drop = req.get("add", []), req.get("drop", [])
+    """POST /trust, {"add": [PEM, ...], "drop": [FINGERPRINT, ...], "peers": true?}, on d's LINK_DIR/, or with "peers"
+    on its peers/, the folder this PC's workers link with (authorized() lets only an overseer or this PC here).  Each
+    PEM must hold exactly one certificate that loads; it is written as FINGERPRINT.pem in canonical_pem's
+    form, through a temporary file synced to disk.  A drop deletes LINK_DIR/'s files that hold that certificate; in
+    peers/ only FINGERPRINT.pem holding that certificate alone, the file an add writes, so a file placed by hand stays.
+    This PC's own and an overseer's certificate are refused, as is an add that would leave more than MAX_LINK_CERTS
+    files in the folder: a refused call writes nothing."""
+    add, drop, peers = req.get("add", []), req.get("drop", []), req.get("peers", False)
     if not (isinstance(add, list) and isinstance(drop, list) and all(isinstance(x, str) for x in add + drop)) \
-            or len(add) > MAX_LINK_CERTS or len(drop) > MAX_LINK_CERTS:
-        return 400, {"ok": False, "error": f"add and drop: lists of at most {MAX_LINK_CERTS} strings each"}
+            or len(add) > MAX_LINK_CERTS or len(drop) > MAX_LINK_CERTS or type(peers) is not bool:
+        return 400, {"ok": False, "error": f"add and drop: lists of at most {MAX_LINK_CERTS} strings each, peers: "
+                                           "true or false"}
     if not all(FINGERPRINT.fullmatch(fp) for fp in drop):
         return 400, {"ok": False, "error": "drop: whole SHA-256 fingerprints, 64 lower case hex characters"}
     certs = {}
     for pem in add:
-        m = PEM_CERT.search(pem)
         try:
-            if pem.count("-----BEGIN") != 1 or not m:
+            if pem.count("-----BEGIN") != 1:
                 raise ValueError("not exactly one certificate")
-            cert = m.group(0).replace("\r", "") + "\n"
+            cert = canonical_pem(pem)
             ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=cert)
             certs[hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert)).hexdigest()] = cert.encode("ascii")
         except (ssl.SSLError, ValueError) as e:
             return 400, {"ok": False, "error": f"add: a PEM that does not load: {e}"}
-    folder = d / LINK_DIR
+    folder = d / ("peers" if peers else LINK_DIR)
     with TLS_LOCK:
         try:
             if (certs.keys() | set(drop)) & fingerprints(accepted_certs(d, ("overseers",))):
                 return 400, {"ok": False, "error": "this PC's own certificate and an overseer's are not taken here"}
             files = sorted(folder.iterdir()) if folder.is_dir() else []
-            gone = [p for p in files if p.suffix in (".pem", ".crt") and p.is_file() and
-                    fingerprints(p.read_text(encoding="ascii", errors="replace")) & set(drop)]
+            held = {p: fingerprints(p.read_text(encoding="ascii", errors="replace")) for p in files
+                    if p.suffix in (".pem", ".crt") and p.is_file()}
+            if peers:
+                gone = [p for p, fps in held.items() if p.suffix == ".pem" and p.stem in drop and fps == {p.stem}]
+            else:
+                gone = [p for p, fps in held.items() if fps & set(drop)]
             if certs and len({p.name for p in files} - {p.name for p in gone} | {f"{fp}.pem" for fp in certs}) \
                     > MAX_LINK_CERTS:
-                return 400, {"ok": False, "error": f"{LINK_DIR}/ holds at most {MAX_LINK_CERTS} files"}
+                return 400, {"ok": False, "error": f"{folder.name}/ holds at most {MAX_LINK_CERTS} files"}
             folder.mkdir(mode=0o700, exist_ok=True)
             for p in gone:
                 p.unlink()
@@ -1728,7 +1750,8 @@ class Store:
         """`want`: the body's sha256 as the shipper read it - the range is recorded only when the bytes that arrived
         hash to it (else they stay on disk unrecorded, and the next ship sends them again)."""
         p = self.path(rel)
-        if not self.allow_bin and (mode or rel.split("/", 1)[0] == "bin"):
+        bin_dir = self.root / "bin"
+        if not self.allow_bin and (mode or p == bin_dir or bin_dir in p.parents):
             return {"ok": False, "error": "this node does not take executables (node.json allow_put_bin)"}
         with self.lock:
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -1823,7 +1846,8 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
             super().handle()
 
         def log_message(self, fmt, *args):   # one line per request on stderr
-            sys.stderr.write("stage_node: %s %s %s\n" % (self.address_string(), self.peer, fmt % args))
+            text = (fmt % args).encode("unicode_escape").decode("ascii")
+            sys.stderr.write("stage_node: %s %s %s\n" % (self.address_string(), self.peer, text))
 
         def reply(self, code: int, obj, keep: bool = False) -> None:
             body = json.dumps(obj).encode()
@@ -1945,6 +1969,9 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
                 return
             if path == "/sink":   # a link test: read the body as fast as it comes
                 n = int(self.headers.get("Content-Length", "0"))
+                if n > MAX_LINK_MIB << 20:
+                    self.reply(400, {"ok": False, "error": f"a link test is 0 to {MAX_LINK_MIB} MiB, not {n} bytes"})
+                    return
                 t0 = time.perf_counter()
                 left = n
                 while left > 0:
@@ -2006,25 +2033,33 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
     return Handler
 
 
-def send_test(url: str, mib: int, ctx: ssl.SSLContext) -> dict:
+def send_test(url: str, mib: int, ctx: ssl.SSLContext, within: float | None = None) -> dict:
     """POST `mib` MiB to another node's /sink: the link's throughput from here (the wall time of the request, its
-    TLS handshake included).  A redirect is not followed."""
+    TLS handshake included), cut after `within` seconds when given.  A redirect is not followed."""
     data = b"\0" * (mib << 20)
     req = urllib.request.Request(agent_url(url) + "/sink", data=data, method="POST",
                                  headers={"Content-Type": "application/octet-stream"})
+    req.deadline, req.timers = time.monotonic() + within if within else None, []
+    opener = https_opener(ctx, follow=False)
+    opener.add_handler(CutHandler(context=ctx))
     t0 = time.perf_counter()
-    with https_opener(ctx, follow=False).open(req, timeout=300) as r:
-        got = json.load(r)
+    try:
+        with opener.open(req, timeout=300) as r:
+            got = json.loads(r.read(MAX_JSON_BYTES))
+    finally:
+        for t in req.timers:
+            t.cancel()
     s = time.perf_counter() - t0
     return {"ok": bool(got.get("ok")), "bytes": len(data), "seconds": s, "mb_s": len(data) / s / 1e6}
 
 
-def ping_ms(url: str, ctx: ssl.SSLContext, n: int) -> list[float]:
+def ping_ms(url: str, ctx: ssl.SSLContext, n: int, within: float | None = None) -> list[float]:
     """`n` round trips to another node's /ping on one kept connection, each timed from the request to the answer, so
     the TCP and TLS handshakes are left out.  A ping that fails is left out of the list and the next one connects
-    again, as it does after every ping to an older agent that closes after each answer; a failed connect raises."""
+    again, as it does after every ping to an older agent that closes after each answer; a failed connect raises.
+    Every connection is cut `within` seconds from now when given."""
     u = urlparse(agent_url(url))
-    c = http.client.HTTPSConnection(u.netloc, timeout=30, context=ctx)
+    c = CutConnection(u.netloc, timeout=30, context=ctx, deadline=time.monotonic() + within if within else None)
     times = []
     try:
         for _ in range(n):
@@ -2033,12 +2068,14 @@ def ping_ms(url: str, ctx: ssl.SSLContext, n: int) -> list[float]:
             try:
                 t0 = time.perf_counter()
                 c.request("GET", u.path + "/ping")
-                c.getresponse().read()
+                c.getresponse().read(MAX_JSON_BYTES)
                 times.append((time.perf_counter() - t0) * 1000)
             except (OSError, http.client.HTTPException):
                 c.close()
     finally:
         c.close()
+        for t in c.timers:
+            t.cancel()
     return times
 
 
@@ -2058,13 +2095,15 @@ def burst_size(n) -> int:
     return n
 
 
-def burst_ms(url: str, ctx: ssl.SSLContext, sizes: list[int], up: bool = True) -> list[float]:
+def burst_ms(url: str, ctx: ssl.SSLContext, sizes: list[int], up: bool = True,
+             within: float | None = None) -> list[float]:
     """For each of `sizes`, the median wall time in ms of BURST_RUNS requests of that many bytes to another node's
     /sink (`up`) or from its /source, on one connection that has answered a request before them.  Raises
     http.client.HTTPException when the node refuses, sends another number of bytes or closes the connection after an
-    answer (an agent from before bursts: its /source is asked for 0 MiB beside the bytes, so it never sends more)."""
+    answer (an agent from before bursts: its /source is asked for 0 MiB beside the bytes, so it never sends more).
+    Every connection is cut `within` seconds from now when given."""
     u = urlparse(agent_url(url))
-    c = http.client.HTTPSConnection(u.netloc, timeout=30, context=ctx)
+    c = CutConnection(u.netloc, timeout=30, context=ctx, deadline=time.monotonic() + within if within else None)
 
     def one(n: int) -> float:
         t0 = time.perf_counter()
@@ -2073,7 +2112,7 @@ def burst_ms(url: str, ctx: ssl.SSLContext, sizes: list[int], up: bool = True) -
         else:
             c.request("GET", f"{u.path}/source?mib=0&bytes={n}")
         r = c.getresponse()
-        got = len(r.read())
+        got = len(r.read(MAX_JSON_BYTES if up else n + 1))
         if r.status != 200 or r.will_close or not up and got != n:
             raise http.client.HTTPException(f"no bursts (HTTP {r.status})")
         return (time.perf_counter() - t0) * 1000
@@ -2083,6 +2122,8 @@ def burst_ms(url: str, ctx: ssl.SSLContext, sizes: list[int], up: bool = True) -
         return [round(statistics.median([one(n) for _ in range(BURST_RUNS)]), 3) for n in sizes]
     finally:
         c.close()
+        for t in c.timers:
+            t.cancel()
 
 
 def p90(xs: list[float]) -> float:
@@ -2153,19 +2194,76 @@ def link_kind(host: str) -> dict | None:
     return {"kind": "lan"} if ip.is_private else {"kind": "direct"} if ip.is_global else None
 
 
+def cut(sock: socket.socket) -> None:
+    """Ends a connection's reads and writes from another thread, so a read waiting on it returns at once."""
+    try:
+        socket.socket.shutdown(sock, socket.SHUT_RDWR)
+    except OSError:
+        pass
+
+
+class CutConnection(http.client.HTTPSConnection):
+    """An HTTPS connection cut (cut) at the time.monotonic `deadline`, when there is one, so an agent that answers a
+    byte at a time cannot hold it longer; each connect's timer goes in `timers`, for the caller to cancel.  A connect
+    after the deadline is refused.  The socket timeout already bounds the handshake."""
+
+    def __init__(self, *args, deadline: float | None = None, timers: list | None = None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.deadline, self.timers = deadline, timers if timers is not None else []
+
+    def connect(self):
+        if self.deadline is not None and time.monotonic() >= self.deadline:
+            raise TimeoutError("timed out: past the deadline")
+        super().connect()
+        if self.deadline is not None:
+            timer = threading.Timer(max(0.0, self.deadline - time.monotonic()), cut, (self.sock,))
+            timer.daemon = True
+            timer.start()
+            self.timers.append(timer)
+
+
+class CutHandler(urllib.request.HTTPSHandler):
+    """urllib's HTTPSHandler using CutConnection with the request's "deadline" and "timers", ordered ahead of a plain
+    HTTPSHandler in the same opener."""
+    handler_order = 499
+
+    def https_open(self, req):
+        conn = functools.partial(CutConnection, deadline=getattr(req, "deadline", None),
+                                 timers=getattr(req, "timers", None))
+        return self.do_open(conn, req, context=self._context)
+
+
 class TlsServer(ThreadingHTTPServer):
     """The agent's HTTPS server: each connection is wrapped as it is accepted, its handshake left to its own thread
-    (the handler's handle).  With `cfg`, its contexts are made again first when its key folder changed (reload_tls)."""
+    (the handler's handle).  With `cfg`, its contexts are made again first when its key folder changed (reload_tls).
+    A connection over its limits is closed as it comes, so one address cannot hold every file descriptor."""
 
     def __init__(self, addr, handler, ctx: ssl.SSLContext, cfg: dict | None = None):
         self.ctx, self.cfg = ctx, cfg
+        self.lock, self.open = threading.Lock(), {}
         super().__init__(addr, handler)
+
+    def limits(self) -> tuple[int | None, int]:
+        """The most open connections in all (None: any number) and from one address."""
+        return None, AGENT_PER_ADDRESS
 
     def get_request(self):
         sock, addr = self.socket.accept()
         if self.cfg is not None:
             self.ctx = reload_tls(self.cfg)
-        return self.ctx.wrap_socket(sock, server_side=True, do_handshake_on_connect=False), addr
+        sock = self.ctx.wrap_socket(sock, server_side=True, do_handshake_on_connect=False)
+        most, per_address = self.limits()
+        with self.lock:
+            if most is not None and len(self.open) >= most or list(self.open.values()).count(addr[0]) >= per_address:
+                sock.close()
+                raise OSError("too many connections")
+            self.open[sock] = addr[0]
+        return sock, addr
+
+    def shutdown_request(self, request):
+        super().shutdown_request(request)
+        with self.lock:
+            self.open.pop(request, None)
 
 
 def main() -> None:

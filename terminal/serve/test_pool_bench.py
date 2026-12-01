@@ -145,8 +145,8 @@ class MeasureTest(Setup):
                          [pool_bench.WARM_UP, pool_bench.SHORT["story"], pool_bench.SHORT["explain"],
                           pool_bench.SHORT["story"], *[pool_bench.SHORT["code"]] * 3, *pool_bench.QUESTIONS])
         self.assertTrue(texts[10].startswith("Batch ") and len(texts[11]) > 5 * len(texts[10]))
-        self.assertEqual(got, {"measured": EXPECTED, "requests": [12, 12], "wall_s": got["wall_s"], "result": "ok",
-                               "line": None})
+        self.assertEqual(got, {"measured": EXPECTED, "skipped": [], "requests": [12, 12], "wall_s": got["wall_s"],
+                               "result": "ok", "line": None})
         first = {x.split(".")[0] for x in texts}
         self.requests.asked.clear()
         with mock.patch.object(time, "time_ns", return_value=time.time_ns() + 1000):
@@ -167,8 +167,8 @@ class MeasureTest(Setup):
         self.engine.max_context = 30720
         self.assertFalse(pool_bench.long_ok(self.p, lan, HERE))
         got = pool_bench.measure(self.p, self.run, False)
-        self.assertEqual((len(self.requests.asked), got["measured"], got["requests"]),
-                         (11, {**EXPECTED, "prompt_30k_s": None}, [11, 11]))
+        self.assertEqual((len(self.requests.asked), got["measured"], got["skipped"], got["requests"]),
+                         (11, {**EXPECTED, "prompt_30k_s": None}, ["prompt_30k_s"], [11, 11]))
 
     def test_a_request_that_fails_or_hits_a_cap_stops_it(self):
         self.requests.fail = {3}
@@ -256,6 +256,7 @@ class BenchTest(Route):
     """POST /pool/bench {} on the layout that serves, and its refusals."""
 
     def test_a_benchmark_of_the_serving_layout(self):
+        self.p.config = {**self.p.config, "gpu": 1}
         self.assertEqual(self.call("/pool/bench", {}), (202, {"ok": True}))
         got = self.wait()
         self.assertEqual({k: got[k] for k in ("running", "kind", "pool", "result", "line", "seconds")},
@@ -273,13 +274,34 @@ class BenchTest(Route):
         self.assertEqual((row["model"]["name"], row["links"], row["settings"]),
                          ("m", [{"a": HERE, "b": S2, "kind": "lan", "ping_ms": 0.4, "mbit": [940.0, 940.0]}],
                           self.p.key(HERE, "main")["engine"]))
-        self.assertEqual(sorted(row), sorted(["v", "at", "run", "pool", "model", "engine", "settings", "layout", "links",
-                                              "estimate", "own_lines", "measured", "diff", "requests", "wall_s",
-                                              "result", "line"]))
+        self.assertEqual(sorted(row), sorted(["v", "at", "run", "pool", "model", "engine", "settings", "main_gpus",
+                                              "layout", "links", "estimate", "own_lines", "measured", "skipped",
+                                              "diff", "requests", "wall_s", "result", "line"]))
+        self.assertEqual(row["main_gpus"], [1])
         text = json.dumps(row)
         for private in ("Server 2", "example", "192.0.2", "Request ", "lighthouse", str(self.tmp)):
             self.assertNotIn(private, text)
         self.assertEqual((self.collects, self.svc.applying, self.p.doing), ([(S2, 30)] * 2, None, None))
+
+    def test_rows_on_other_row_formats_differ_in_settings_and_the_key_stays(self):
+        """The key the estimate looks lines up under is the same on fp32 and bf16 rows, so lines from either still
+        match; the benchmark rows' settings differ."""
+        key = self.p.key(HERE, "main")["engine"]
+        for env in ({}, {"STRATA_REMOTE_ROWS": "bf16"}):
+            self.engine.spawn = (*self.engine.spawn[:4], {**self.engine.spawn[4], **env}, *self.engine.spawn[5:])
+            self.assertEqual(self.p.key(HERE, "main")["engine"], key)
+            self.assertEqual(self.call("/pool/bench", {}), (202, {"ok": True}))
+            self.wait()
+        fp32, bf16 = self.rows()
+        self.assertEqual(fp32["settings"], key)
+        self.assertNotEqual(bf16["settings"], key)
+
+    def test_no_main_gpus_when_every_card_is_off(self):
+        """With every card Off the server hides them all from the engine, even when a "gpu" was typed by hand."""
+        self.p.config = {**self.p.config, "gpu_roles": {"0": "off", "1": "off"}, "gpu_none": True, "gpu": 1}
+        self.assertEqual(self.call("/pool/bench", {}), (202, {"ok": True}))
+        self.wait()
+        self.assertEqual(self.rows()[0]["main_gpus"], [])
 
     def test_every_refusal_sends_nothing_and_writes_nothing(self):
         def status(key, value):
@@ -410,6 +432,10 @@ class CompareTest(Route):
     def test_the_serving_layout_named_in_the_request_goes_last(self):
         got = self.compared([{**SERVING, "name": "Now"}, WIDE])
         self.assertEqual((got["result"], self.ends()), ("ok", [("Wide", "ok", None), ("Now", "ok", None)]))
+
+    def test_only_the_other_layout_gets_the_serving_one_added(self):
+        got = self.compared([WIDE])
+        self.assertEqual((got["result"], self.ends()), ("ok", [("Wide", "ok", None), ("Pool A", "ok", None)]))
 
     def test_a_layout_refused_or_back_at_its_turn_gets_a_row_and_it_goes_on(self):
         """The serving layout then still serves at its turn ("already serving"), so it is benchmarked without an
@@ -576,7 +602,8 @@ class CompareTest(Route):
                 else "needs test"}).__enter__())
 
         rows = [
-            ({"layouts": [WIDE]}, bad, None),
+            ({"layouts": [SERVING]}, bad, None),
+            ({"layouts": []}, bad, None),
             ({"layouts": [WIDE, OTHER, {**WIDE, "name": "W2", "cuts": [36]}, {**WIDE, "name": "W3", "cuts": [38]}]},
              bad, None),
             ({"layouts": [WIDE, {**WIDE, "name": "Again"}]}, bad, None),
@@ -668,6 +695,45 @@ FACTS_OF = {HERE: {"info": {"gpus": [{"name": "NVIDIA GeForce RTX 3080", "vram_m
                           "drive": {"kind": "usb"}}}}
 
 
+class NeighbourRouteTest(Route):
+    """POST /pool/bench with a chain of three PCs whose workers lack each other's certificates."""
+
+    def setUp(self):
+        super().setUp()
+        self.links.append({**self.links[1], "a": S2, "b": S3})
+        (self.tmp / "check.json").write_text(json.dumps({"v": 1, "pcs": self.facts, "links": self.links}))
+        patch = mock.patch.object(pool_apply, "held_certs", return_value={i + "0" * 48: f"cert of {i}" for i in (S2, S3)})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_the_route_hands_out_only_when_sent_from_this_pc(self):
+        url = f"http://127.0.0.1:{self.httpd.server_address[1]}/pool/bench"
+        body = json.dumps({"layouts": [{"name": "Chain", "pcs": [HERE, S2, S3], "cuts": [24, 36]},
+                                       {"name": "Other", "pcs": [HERE, S2], "cuts": [32]}]}).encode()
+        for headers, handed in (({"X-Forwarded-For": "192.0.2.5"}, False), ({}, True)):
+            for name in ("Server 2", "PC 3"):
+                self.agents.trust[name] = {"peers": [HERE], "link_test": [], "drivers": None}
+            self.calls.clear()
+            req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json", **headers})
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    self.assertEqual(r.status, 202)
+                self.wait()
+            except urllib.error.HTTPError as e:
+                with e:
+                    self.assertEqual(json.loads(e.read())["error"]["message"],
+                                     "Chain: " + pool_apply.FROM_HERE.format(a="Server 2", b="PC 3"))
+            self.assertEqual(bool([c for c in self.calls if c[1] == "/trust"]), handed, headers)
+
+    def test_a_later_layout_does_not_say_nothing_was_changed(self):
+        line = pool_apply.NEIGHBOURS.format(a="Server 2", b="PC 3")
+        layouts = [{"name": n, "pcs": [HERE, S2], "cuts": [30]} for n in ("One", "Two")]
+        for local, said in ((True, line.removesuffix(" Nothing was changed.")), (False, line)):
+            with mock.patch.object(pool_apply, "refusal", side_effect=[(None, {}), (line, None)]):
+                got = pool_bench.checked(self.p, self.p.gather(), layouts, local)
+            self.assertEqual(got, (409, {"error": {"type": "apply_refused", "message": f"Two: {said}"}}))
+
+
 class ShareTest(Route):
     """GET /pool/history and GET /pool/share."""
 
@@ -714,6 +780,16 @@ class ShareTest(Route):
             "difference_pct": {"prose_tok_s": 0.0, "code_tok_s": 4.2, "first_token_s": 0.0, "prompt_4k_s": 12.5,
                                "prompt_30k_s": 0.0},
             "left_out": []})
+
+    def test_the_head_lists_only_the_gpus_its_engine_runs_on(self):
+        got = pool_bench.result_file(bench_row(main_gpus=[1]), FACTS_OF, [], "")
+        self.assertEqual([x["gpus"] for x in got["layout"]], [[{"name": "RTX 3070", "vram_mib": 8192}],
+                                                              [{"name": "RTX 5070", "vram_mib": 12227}]])
+
+    def test_a_30k_prompt_left_out_by_design_is_named(self):
+        measured = {**EXPECTED, "prompt_30k_s": None}
+        got = pool_bench.result_file(bench_row(measured=measured, skipped=["prompt_30k_s"]), FACTS_OF, [], "")
+        self.assertEqual((got["measured"]["prompt_30k_s"], got["left_out"]), (None, ["measured.prompt_30k_s"]))
 
     def test_a_negative_difference_is_kept(self):
         diff = {**dict.fromkeys(pool_bench.FIGURES, 0.5), "first_token_s": -10.9, "prompt_4k_s": -2.2}

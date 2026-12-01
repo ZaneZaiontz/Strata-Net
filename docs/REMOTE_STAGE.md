@@ -246,6 +246,8 @@ so in one line when its own differed). The other routing variables that change a
 
 ## Join with an invite
 
+For a first pool step by step, on a LAN or over the internet, see [POOLS.md](POOLS.md).
+
 `terminal/tools/stage_join.py` does step 1 above and a worker's `node.json` without copying anything by hand. **This
 changes the join for anyone who used it before:** a PC that joins is no longer trusted at once but waits until the main
 PC's admin runs `stage_join.py approve`, and `invite` needs `--cluster`. Both PCs need this version for a join: a main
@@ -319,7 +321,9 @@ listen on, else `0.0.0.0`; a new `node.json` takes the same. `join` prints each 
 since it reads `node.json` only when it starts. `--address` is what the worker connects to: a LAN address, a
 forwarded port or a tailnet address (`HOST:PORT`, IPv4, port 7839 by default). The listener runs only while an invite
 waits, and the joining PC must reach it: open the main PC's invite port (`JOIN_PORT` in `stage_join.py`, 7839, or the
-port given in `--address`) in its firewall for the join. It takes at most 16 connections at once and 2 from one
+port given in `--address`) in its firewall for the join. Once an invite is used, has run out or was cancelled,
+nothing listens there either, so a join that cannot connect names both causes and what to do for each: a new invite,
+or that port opened or tunnelled. It takes at most 16 connections at once and 2 from one
 address, and cuts each off 15 s after it came, so a stranger who sends slowly cannot keep the joining PC out for the
 hour.
 
@@ -334,8 +338,8 @@ give the run config that serves now with `--config`, and a member in its `"pool_
 `--not-serving` when no running layout uses it. A run config without `"pool_members"` does not say who serves, so
 `remove` stops and says so. The main PC itself cannot be removed. Engines that run now read `peers/` when they started,
 so they still accept the removed PC until they restart, and the other members keep their own copy of its certificate
-until it is deleted there by hand (a removal from the server also takes it out of their `link-test/`). A removed PC
-cannot join again with the same certificate.
+until it is deleted there by hand (a removal from the server also takes it out of their `link-test/`, and out of
+the `peers/` where an apply handed it to a neighbour). A removed PC cannot join again with the same certificate.
 
 **Names.** `rename` takes 1 to 32 letters, digits, spaces, dots, dashes or underscores, not starting or ending with a
 space, not 16 hex characters (that reads as an id), not `Main PC` and not a name another member or waiting PC has. A
@@ -349,8 +353,15 @@ runs, which prints a line for it: an approved PC whose certificate did not reach
 certificate and entry are deleted, also a copy of its certificate put back in `peers/` by hand.
 
 No `"ship": true` is written: over the internet a member downloads the model itself with `stage_fetch.py` (below)
-instead of receiving it from the main PC. `approve` prints that command for the PC. The tuner and the planner still
-need the file's `main` block and each PC's `ram_keep_mib`.
+instead of receiving it from the main PC. `approve` prints that command for the PC, with `--cluster` so the model
+lands in its entry. Given the run config this PC serves the model with (`approve ID pool/cluster.json --config
+RUN_CONFIG`, else the cluster file's `main` block's `config`), the command is whole: the repository from the folder
+setup keeps `--native` in (`models/<owner>--<name>/`) with setup's pinned commit (a repository setup does not
+pin gets a note to add the commit this PC's files came from, or the PCs report a pack mismatch), the shards as a pattern of `--native`'s name, `--pack`,
+`--compat-bf16` when the pack's `conversions.json` says it was built with it, and `--profile` from
+`--expert-profile`. What it cannot read is printed as a placeholder with what goes there. A `--config` that cannot be
+read approves nothing; a `main` block's config that cannot be read only leaves the placeholders. The tuner and the planner
+still need the file's `main` block and each PC's `ram_keep_mib`.
 
 **Over Tailscale.** Give the main PC's tailnet address to `invite --address`. The member's join then goes out over
 the tailnet, so its `bind`, and the address in `cluster.json`, is its own tailnet address; its stage worker listens
@@ -371,7 +382,7 @@ model from Hugging Face itself. On the main PC:
 
 ```
 python tools/stage_fetch.py start --agent https://HOST:7840 [--agent ...] REPO[@COMMIT] 'UD-IQ4_XS/*.gguf' \
-    --pack PACK [--compat-bf16] --profile expert-profile.bin
+    --pack PACK [--compat-bf16] --profile expert-profile.bin [--cluster pool/cluster.json]
 python tools/stage_fetch.py status --agent https://HOST:7840 --watch
 python tools/stage_fetch.py cancel --agent https://HOST:7840
 ```
@@ -393,8 +404,11 @@ its own `tools/iq_pack.py` (setup's step, about 30 seconds, numpy needed: `"pyth
 Python). Pass `--compat-bf16` when setup's pack for that model uses it (UD-Q4_K_XL, Gyro); the wrong choice shows up
 as a pack mismatch when the PCs link, not as wrong answers. `--profile NAME` copies the install's `data/NAME` to
 `data_dir/data/`. A `/start` then names `{"dir": "<owner>--<name>", "native": "<shard 1>", "pack": PACK, "profile":
-NAME}` (the job's `"model"` when it is done). The pack is built in a new folder that replaces the old one of that
-name only when it is whole. A pack that cannot be built fails the job with one line and keeps the downloaded files
+NAME}` (the job's `"model"` when it is done). With `--cluster pool/cluster.json` too, `start` writes that into the
+member's entry there as `"model"` once its download is done, under the members lock, and only for an approved member
+(one whose certificate is in `peers/`); a download that failed, or one Ctrl+C stopped following, writes nothing. The same `start` run again then writes
+it, after a new job that checks every file again (none is downloaded) and rebuilds the pack, which replaces the pack a
+running worker uses. The pack is built in a new folder that replaces the old one of that name only when it is whole. A pack that cannot be built fails the job with one line and keeps the downloaded files
 and the old pack.
 
 Only a PC in the agent's `overseers/` (or the PC itself) may use `/fetch`. Downloads are on by default, also on a PC
@@ -414,8 +428,9 @@ Five commands, run from `terminal/` (the member also starts its agent after the 
 ```
 python tools/stage_join.py invite --address main.example --cluster pool/cluster.json     # main; then on the member:
 python tools/stage_join.py join strata-net:...                                            # member
-python tools/stage_join.py approve ID pool/cluster.json                                   # main, ID as join printed it
-python tools/stage_fetch.py start --agent https://worker.example:7840 REPO 'UD-IQ4_XS/*.gguf'   # main
+python tools/stage_join.py approve ID pool/cluster.json --config strata-MODEL.json        # main, ID as join printed it
+python tools/stage_fetch.py start --agent https://worker.example:7840 --cluster pool/cluster.json \
+    REPO 'UD-IQ4_XS/*.gguf' --pack PACK --profile expert-profile.bin                    # main
 python tools/stage_tune.py start pool/cluster.json pool --layer-split 26 --config strata-MODEL.json   # main
 ```
 
@@ -423,8 +438,9 @@ python tools/stage_tune.py start pool/cluster.json pool --layer-split 26 --confi
 each above the one before, inside the model's layers, one for each member that serves) and that the run config names
 an engine. Then it asks each of those members' agents for `/info`, writes `pool/main.json` (the run config given with
 `--config`, else cluster.json's `main` block, with `--layer-split`, `--remote-stage`, `STRATA_STAGE_TLS` and
-`"stage_agents": true`) and `pool/nodes.json`, starts each member's worker through its agent as `apply` does, and
-prints the command that serves `pool/main.json`. It does not start the server.
+`"stage_agents"` naming each member's own agent address) and `pool/nodes.json`, starts each member's worker through its agent as `apply` does, and
+prints the command that serves `pool/main.json`. It does not start the server. The server, once it is up with a run
+config that names a pool, prints the Pools page's address (`open http://127.0.0.1:8095/#pool for the Pools page`).
 
 Every member of cluster.json serves unless `--members NAME[,NAME...]` names the ones that do, by their names in
 cluster.json and in chain order: `--layer-split 30 --members "PC B"` serves on this PC and PC B only. Only the named
@@ -453,7 +469,8 @@ CUDA context and 256 MiB of VRAM; when they cannot be read `start` says so and g
 they were read with are saved beside them as `"pool_args"`; when the config's own `"args"` differ from them later by
 more than the layout flags (`--layer-split`, `--split-device`, `--remote-stage`), the server hands no measured figure to
 the estimates. The member's worker runs the model its cluster.json entry names as `"model"` (a model in its data folder,
-written as a `/start` names one: the `"model"` of its `/fetch` job), else the one its `node.json` names (`pack`,
+written as a `/start` names one: the `"model"` of its `/fetch` job, which `stage_fetch.py start --cluster` writes),
+else the one its `node.json` names (`pack`,
 `native`, `expert_profile`); with neither, its agent refuses and `start` stops with a line that says both ways. When any
 start fails, `start` stops the workers this run already started, by agent and port. It also stops the failing member's
 port when that start may have changed it: the agent's answer names the port (it took the port, then the worker did not
@@ -492,9 +509,11 @@ layout change that was cut off) is removed.
 
 When a member's host, or the address its name resolves to, is not a loopback, private (RFC 1918) or link-local
 address, a tailnet address included, `start` writes `STRATA_REMOTE_ROWS=bf16` into `main.json`'s env and says so:
-the rows cross at half the bytes, and answers differ only in rounding. Only the run config decides: any
-`STRATA_REMOTE_ROWS` key in its env, even an empty one, is left as it is, so for fp32 over the internet put
-`"STRATA_REMOTE_ROWS": "fp32"` there. `--layer-split K1,K2` with two members makes the first a relay.
+the rows cross at half the bytes, and answers differ only in rounding. It also notes `"pool_rows": "bf16"`, so a
+later `start` or apply with every member on the LAN takes that bf16 out again. Only the run config decides: any
+other `STRATA_REMOTE_ROWS` key in its env, even an empty one, is left as it is, so for fp32 over the internet put
+`"STRATA_REMOTE_ROWS": "fp32"` there, and to keep bf16 on the LAN delete `"pool_rows"`. `--layer-split K1,K2` with
+two members makes the first a relay.
 `python tools/stage_tune.py stop pool/cluster.json pool` stops the workers that `start` started, each on its own
 port (from `pool/nodes.json`); other workers on those PCs keep running.
 
@@ -524,12 +543,22 @@ clients count too: a PC that ships or tunes needs its certificate on every node)
 also fine.
 
 A PC that joined with an invite holds only the main PC's certificate in its `peers/`; the other members' certificates
-that the server hands out go into its `link-test/`, which no engine reads. So before two joined PCs serve next to each
-other, copy each one's `cert.pem` into the other's `peers/` by hand. The Pools page's Apply and a comparison refuse a
-layout until they do, before anything stops. A PC in a member's `peers/` may also drive that member's worker as its main
-process, so the Pools page then no longer shows the line that members take orders only from this PC and themselves. A
-later removal does not take such a copy out, so it has to be deleted there by hand, and the page does not show that line
-while it is there.
+that the server hands out for link tests go into its `link-test/`, which no engine reads. When the Pools page applies
+or compares a layout and every other check has passed, the server gives each worker the certificates of its neighbours
+in the chain that its `peers/` lacks, through the agent's `POST /trust` with `"peers": true`. It does this only when
+the apply or comparison was started on the main PC itself, under the same rule as managing members (a page on
+localhost, or through an ssh tunnel); started from another PC, it is refused with "Server 2 and PC 3 are neighbours in
+this layout but do not hold each other's cert.pem yet, ...: start it there once, or copy them by hand". That rule is a
+choice made for the owner, who can change it. It sends only the certificate of an approved member, from the main PC's
+own `peers/`, matched by the fingerprint of that member's cluster entry, and only to a member whose agent takes orders
+from the main PC. A member that refuses or does not answer stops the apply with "PC 3 did not take the certificates of
+its neighbours in this layout: ...", and the members before it in the chain keep what they were given. An agent too old
+to take `"peers"` writes them into its `link-test/` instead, so its neighbours still do not link: the apply is refused
+("... were sent each other's cert.pem but still cannot link: update their agents, ...") and the copy by hand is still
+needed. A PC in a member's `peers/` may also drive that member's worker as its main process, so the Pools page then no
+longer shows the line that members take orders only from this PC and themselves. A handed-out certificate stays when
+the layout changes, and is taken back when its PC is removed from the pool; a copy made by hand is not (unless it is
+named exactly as `/trust` names one), so it has to be deleted there by hand.
 
 ## Images (`--vision`)
 
@@ -1114,18 +1143,23 @@ python3 terminal/tools/stage_node.py node.json
   that a main process elsewhere switches to, for example one behind a server's `model_control`
   (DETAILS.md, "Sharing the GPU"). A command that leaves a daemon behind (`setsid nohup`) still returns: the output is
   read from a file, not a pipe. A daemon it starts runs in the agent's service, so restarting the agent's unit ends it.
-- `POST /trust` (`{"add": [PEM, ...], "drop": [FINGERPRINT, ...]}`, an overseer or this PC): hands out certificates
-  that may run the link tests and nothing more. It writes only the key folder's `link-test/`, one file per
-  certificate named from its whole SHA-256 fingerprint (`FINGERPRINT.pem`) and holding exactly the text it checked
-  (carriage returns taken out), and `drop` deletes the files there that hold that certificate; `peers/`,
-  `overseers/` and `cert.pem` are never touched. It answers `{"ok": true, "added": N, "dropped": N}`. A PC without
-  an `overseers/` folder answers **403** (`this PC has no overseers/ folder: give it certificates by hand`). It
-  answers **400** and writes nothing when any entry is refused: a PEM that does not hold exactly one certificate or
-  does not load, this PC's own certificate or an overseer's (to add or to drop), a drop that is not 64 lower case
-  hex characters, more than 64 entries in `add` or in `drop`, or an add that would leave more than 64 files in
-  `link-test/`. The agent reads the folder again on its next request, so no restart is needed. While a file in
-  `link-test/` does not load (one put there by hand, say), the agent leaves the folder out and says so in its log:
-  `peers/` and `overseers/` keep working, and the PCs only in `link-test/` are refused until it loads.
+- `POST /trust` (`{"add": [PEM, ...], "drop": [FINGERPRINT, ...], "peers": true?}`, an overseer or this PC): hands
+  out certificates. Without `"peers"` they may run the link tests and nothing more: it writes only the key folder's
+  `link-test/`, one file per certificate named from its whole SHA-256 fingerprint (`FINGERPRINT.pem`) and holding the
+  certificate written again from its DER, and `drop` deletes the files there that hold that certificate. With
+  `"peers": true` it works on `peers/` instead, the folder the workers link with, and a PC added there gets what any
+  PC in `peers/` gets: its engine may link with this PC's workers and drive them as their main process, and it may run
+  the agent's link tests (the server gives a worker its chain neighbours this way). An add is written the same way,
+  and a drop deletes only `FINGERPRINT.pem` holding that certificate alone, so a file put there by hand stays.
+  `overseers/` and `cert.pem` are never touched, and one call changes one folder. It answers `{"ok": true, "added":
+  N, "dropped": N}`. A PC without an `overseers/` folder answers **403** (`this PC has no overseers/ folder: give it
+  certificates by hand`). It answers **400** and writes nothing when any entry is refused: a PEM that does not hold
+  exactly one certificate or does not load, this PC's own certificate or an overseer's (to add or to drop), a drop
+  that is not 64 lower case hex characters, more than 64 entries in `add` or in `drop`, a `"peers"` that is not true
+  or false, or an add that would leave more than 64 files in the folder. The agent reads the folder again on its next
+  request, so no restart is needed. While a file in `link-test/` does not load (one put there by hand, say), the
+  agent leaves the folder out and says so in its log: `peers/` and `overseers/` keep working, and the PCs only in
+  `link-test/` are refused until it loads.
 - Every JSON body the agent reads is at most 256 KiB: a `Content-Length` that is not a number, is negative or is
   over that answers **400** and closes the connection. `/put` and `/sink` are not JSON and read their bodies in
   pieces, as before.
@@ -1311,9 +1345,10 @@ cluster file, no look since the last apply ended, an apply running (a comparison
 looks' time, 45 s, or, with a run config without `"pool_members"`, a PC approved after the start: only as many members
 as there are cuts held layers then). `"line"` says it in words: for a gone worker "No worker runs on Server 2, so
 requests are not answered until the pool is started again: ..." with the steps of the "nothing serves" line (and the
-server's log gets the command), for a silent agent "No answer from Server 2: the pool may not be serving."; otherwise it
-is null. The Overview then reads "Not serving now" for a gone worker and keeps "Serving now" with the warning for a
-silent agent. The server only says it: it refuses no request on it.
+server's log gets the command), for a silent agent "No answer from Server 2: the pool may not be serving. Check that
+the agent runs there (stage_node.py with its node.json)."; otherwise it is null. The Overview then reads "Not serving
+now" for a gone worker and keeps "Serving now" with the warning for a silent agent. The server only says it: it refuses
+no request on it.
 
 Each PC's facts come from its agent's `/info` (this PC's are read here), asked at most every 15 s and only while the
 page asks, on threads of their own, so a slow agent never holds the answer. The first request after the server starts
@@ -1500,8 +1535,9 @@ the old layout back when a start fails. It is guarded like `POST /pool/check` (J
   down." while it does.
 
 Everything that refuses an apply is checked before anything stops, in this order, and the first that holds is the
-answer. The agents are only asked (`/info`, `/ranges`, `/fetch`), each call for at most 10 s; nothing is written,
-started or stopped:
+answer. The agents are only asked (`/info`, `/ranges`, `/fetch`), each call for at most 10 s; nothing is started or
+stopped, and nothing is written but, at the last check, the neighbours' certificates a member lacks in its `peers/`
+(see [More than two PCs](#more-than-two-pcs-relay-workers)), after which its `/info` is read again:
 
 | What | The line |
 |---|---|
@@ -1511,7 +1547,6 @@ started or stopped:
 | A member not approved | PC 3 is not approved yet: approve it or move it to standby. |
 | A member's agent does not answer `/info` | PC 3 does not answer: start its agent, then try again. |
 | Another release (the agent's `"engine"` against this PC's; two unknown ones count as the same) | PC 3 runs release A, this PC runs B: update it first. |
-| Two neighbouring members, neither of them this PC, of whom one does not hold the other in its `peers/` (the `"peers"` of its agent's `"trust"` in `/info`; an agent too old to report it is not checked), so their workers cannot link ([More than two PCs](#more-than-two-pcs-relay-workers)) | Server 2 and PC 3 are neighbours in this layout, but their workers cannot link: copy each one's cert.pem into the other's peers/ folder where it is missing, then try again. Nothing was changed. |
 | The new run config cannot be made (`stage_tune.py`'s own checks of the split, the members and their trust) | The new run config could not be made: the server's log says why. |
 | A member's model is set in its own `node.json` | PC 3's model is set in its node.json, so this server cannot see its files: name the model in the cluster file. |
 | A member's agent would refuse a flag its new worker gets (the agent's `/info` lists what it allows in `"extra_allow"`; an agent too old to list them is not checked, and refuses at the start as before) | PC 3's agent would refuse --bad-flag: add each to extra_allow in its node.json, or take it out of the cluster file. |
@@ -1528,6 +1563,10 @@ started or stopped:
 | A member's agent does not answer whether it runs one | PC 3 does not answer: start its agent, then try again. |
 | No `nodes.json` beside the run config, or a run config without `"pool_members"` | This pool was started by an older stage_tune.py: start it once more from the command line. |
 | The run config's file changed since the server started (a Settings save, an edit by hand) | The run config changed since this server started. Restart the server, then apply. |
+| Two neighbouring members, neither of them this PC, of whom one does not hold the other in its `peers/` and this PC holds no certificate of one of them (the `"peers"` of its agent's `"trust"` in `/info`; an agent too old to report it is not checked), so their workers cannot link ([More than two PCs](#more-than-two-pcs-relay-workers)) | Server 2 and PC 3 are neighbours in this layout, but their workers cannot link without each other's cert.pem: copy Server 2's from its key folder into PC 3's peers/ folder and PC 3's into Server 2's, where it is missing, then try again. Nothing was changed. |
+| The same, when the apply or comparison was not started on the main PC itself (members.on_this_pc: a page on localhost or through an ssh tunnel) | Server 2 and PC 3 are neighbours in this layout but do not hold each other's cert.pem yet, and the main PC hands them out only when this is started on it: start it there once, or copy them by hand. Nothing was changed. |
+| A member that lacks a chain neighbour in its `peers/` does not take that neighbour's certificate (its agent refuses `/trust` or does not answer) | PC 3 did not take the certificates of its neighbours in this layout: make sure its agent runs and this PC is in its overseers/ folder, or copy them into its peers/ folder by hand, then try again. Nothing was stopped, and the members before it in the chain keep any certificates they were given. |
+| A member took them, but its agent still does not report them (an agent too old to take `"peers"`) | Server 2 and PC 3 were sent each other's cert.pem but still cannot link: update their agents, or copy Server 2's from its key folder into PC 3's peers/ folder and PC 3's into Server 2's by hand, then try again. Nothing was stopped. |
 | An agent's answer cannot be read | The checks could not be finished: the server's log says why. |
 
 Then the apply, in this order:
@@ -1611,7 +1650,8 @@ old layout is put back, and one whose Main PC does not start reads "step 5 of 5"
 `down` or `unchanged` (nothing was changed) with its fixed `line`, and `at` when it ended. It holds no agent's or
 engine's text. A `down` result (the cut-off one below included) is no longer shown once the server's engine has been
 loaded again: `"apply"` then holds no result, since the old layout serves. A `STRATA_REMOTE_ROWS` that
-`stage_tune.py start` wrote stays in the new run config, even when every member of the new layout is on the LAN.
+`stage_tune.py start` or an apply wrote by itself is taken out of the new run config when every member of the new
+layout is on the LAN; one the person wrote stays.
 
 **A server stopped in the middle.** A server's start never starts or stops a worker. When it finds `apply.json` beside
 its run config, it reads it against the files, and writes only files:
@@ -1642,8 +1682,8 @@ tokens each), three code requests (a Python LRU cache class with type hints and 
 questions (why the sky is blue, houseplants in winter, bicycle gears; 200 tokens), a 4K prompt (a log haystack of
 about 3,800 tokens with a passphrase in the middle; 32 tokens) and a 30K prompt (the same at about 30,100 tokens; 32
 tokens). The 30K prompt is sent only when every neighbour link of the layout was a LAN when tested and still is one
-where this PC sees its kind now, and the engine's context holds at least 31,161 tokens; otherwise its figure reads
-"not run" (null). Each prompt starts with "Request N." or "Batch N.", N new on every run, so nothing is read from the
+where this PC sees its kind now, and the engine's context holds at least 31,161 tokens; otherwise its figure is null
+and the page reads "Left out". Each prompt starts with "Request N." or "Batch N.", N new on every run, so nothing is read from the
 conversation cache. Each request goes through the same code a chat request takes after HTTP, so it is a served
 request like any other: it shows in the Monitor's history and totals (not in the request list) and its timings are
 gathered into `results.jsonl` under the layout it ran on, before any apply starts a new engine run. On the request
@@ -1661,8 +1701,10 @@ requests that finished.
 **The body and the answers.** `{}` benchmarks the layout that serves (named as the saved pool equal to it, else
 "Serving now"). `{"layouts": [{"name": "Wide", "pcs": [ID, ID], "cuts": [34]}, ...]}` compares 2 to 4 layouts of the
 serving model, each checked as `POST /pool/layout` checks a pool, named once, none given twice. They need not be saved
-pools. The layout that serves is always part of a comparison and goes last; when it is not in the list it is added
-(named as above), so a list without it holds at most 3.
+pools: on the page, Compare's "Add another layout" takes any approved PCs after this PC, in the order they are
+ticked, with the planner's best cuts filled in, so a PC reached over the internet can be compared with one on the LAN.
+The layout that serves is always part of a comparison and goes last; when it is not in the list it is added (named as
+above), so a list without it holds 1 to 3.
 
 - **202** `{"ok": true}`: it runs on a thread of its own and `GET /pool`'s `"bench"` follows it.
 - **400** for another body; **404** without a pool.
@@ -1739,24 +1781,28 @@ written whole each time:
 ```json
 {"v": 1, "at": 1764288000, "run": 1764287900, "pool": "Pool A",
  "model": {"name": "MODEL", "layers": 48, "bytes": 94489280512}, "engine": "0.1.66", "settings": "0123456789ab",
- "layout": {"pcs": [ID, ID], "cuts": [30]},
+ "main_gpus": [1], "layout": {"pcs": [ID, ID], "cuts": [30]},
  "links": [{"a": ID, "b": ID, "kind": "lan", "ping_ms": 0.41, "mbit": [932.0, 862.0]}],
  "estimate": {...}, "own_lines": false,
  "measured": {"prose_tok_s": 67.68, "code_tok_s": 82.74, "first_token_s": 0.55, "prompt_4k_s": 3.66, "prompt_30k_s": null},
+ "skipped": ["prompt_30k_s"],
  "diff": {"prose_tok_s": 0.0, "code_tok_s": -1.2, "first_token_s": 0.0, "prompt_4k_s": 2.2, "prompt_30k_s": null},
  "requests": [11, 11], "wall_s": 52.3, "result": "ok", "line": null}
 ```
 
 `run` is when the comparison started (the benchmark's start for one alone); `engine` this PC's release; `settings`
-the engine settings' key of the measured lines; `links` the newest link test of each neighbour pair (`mbit` a to b,
-then b to a); `estimate` the estimate object as it was before the run; `own_lines` whether it rested on that very
-layout's own measured lines (a second comparison of a layout estimates it from the lines the first one left, so its
-difference is near 0 by construction); `diff` (measured less estimate) over estimate in %, 0 inside the estimate's
-range, else from its nearer end, null where a side is missing, and always null for three or more PCs (no per-PC
-figure is gathered for those, so no estimate rests on their figures); `requests` answered and sent; `wall_s` the
-benchmark's own time. `result` is `ok`, `failed`, `capped`, `cancelled`, `refused` or `did not start`, with `line`.
-No prompt, answer, PC name or address is in a row: a PC that `line` names is kept by its id. A row never feeds an
-estimate (its requests already did, through `results.jsonl`).
+the engine settings' key of the measured lines, with `STRATA_REMOTE_ROWS` (in any form) mixed in when the engine has
+it, so rows measured on other row formats never share it; `main_gpus` the cards this PC's engine ran on, numbered as
+nvidia-smi numbers them ([] when every card is off, null when the run config names none); `links` the newest link test
+of each neighbour pair (`mbit` a to b, then b to a); `estimate` the estimate object as it was before the run;
+`own_lines` whether it rested on that very layout's own measured lines (a second comparison of a layout estimates it
+from the lines the first one left, so its difference is near 0 by construction); `skipped` the figures not run by design
+(the 30K prompt over a link that is not a LAN, or past the context); `diff` (measured less estimate) over estimate in %,
+0 inside the estimate's range, else from its nearer end, null where a side is missing, and always null for three or more
+PCs (no per-PC figure is gathered for those, so no estimate rests on their figures); `requests` answered and sent;
+`wall_s` the benchmark's own time. `result` is `ok`, `failed`, `capped`, `cancelled`, `refused` or `did not start`, with
+`line`. No prompt, answer, PC name or address is in a row: a PC that `line` names is kept by its id. A row never feeds
+an estimate (its requests already did, through `results.jsonl`).
 
 While a comparison runs, `bench.json` beside the cluster file holds `{"v": 1, "from": {"name", "pcs", "cuts"},
 "layouts": [NAMES], "at"}`; it is deleted at the end once the layout that served before serves again (or no other
@@ -1795,17 +1841,18 @@ Every field comes from a fixed list: `bench` is the benchmark's version (it chan
 row's UTC date (no time); `engine` the release, kept only when it is 1 to 32 letters, digits and `.+-`; `model.name`
 the model file name's last part without `.gguf` and a shard's `-00001-of-00004`, kept only when it is 1 to 96 letters,
 digits, spaces and `()._+-`; each PC by its place in the chain, never by its name or id, with its layers, its GPUs
-("NVIDIA" and "GeForce" dropped, "unknown" for a name that is not 1 to 40 of the
-characters above), its RAM to the GiB and its
+(on the head only those of the row's `main_gpus`; "NVIDIA" and "GeForce" dropped, "unknown" for a name that is
+not 1 to 40 of the characters above), its RAM to the GiB and its
 drive's kind (`nvme`, `sata`, `hdd`, `usb`), PCIe generation and read rate (two significant figures); no CPU; each
 link's kind, ping (to 0.1 ms) and rates in chain order (two significant figures), never its region. Then every string
 of the file is checked: the redactor of `bench_redaction.py` (this PC's host and user names, home and temp folders,
 private addresses), given the API key and every PC's id, fingerprint, name, host and agent address and every saved
 pool's name, must change nothing; no string may hold `/`, `\`, `@` or `:`, nor, but the release, a dotted IPv4 form.
 A field that fails is null and named in `left_out` by its path (`engine`, `model.name`, `layout.0.gpus.1.name`), and
-so is a release or model name left out by its rule. The PCs' GPUs, RAM and drive are taken as `GET /pool` takes them
+so is a release or model name left out by its rule, and a figure the row's `skipped` names (`measured.prompt_30k_s`).
+The PCs' GPUs, RAM and drive are taken as `GET /pool` takes them
 when the file is built (read now from a PC that answers, else what `check.json` holds), also for an older row: a row
-keeps no hardware.
+keeps no hardware but `main_gpus`.
 
 One PC alone is not benchmarked in this build, and nothing schedules a benchmark: it runs only when asked.
 
@@ -1871,7 +1918,8 @@ looked up for a link kind: the main PC opens no connection to the address it gav
 link tests and nothing else (the agent's `POST /trust`). At every look at the PCs (while the page asks, at most every
 15 s), and right after an approval or a removal before the answer, the server reads each approved member's `/info`
 and, where its `"trust"` differs from what it should hold, posts the difference to its `/trust`: its `link-test/`
-holds every other approved member's certificate (taken from this PC's `peers/`) and none of a removed PC's. A
+holds every other approved member's certificate (taken from this PC's `peers/`) and none of a removed PC's, and a
+removed PC's certificate that an apply put in its `peers/` is taken back (its `/info` is then read again). A
 member that does not answer is brought up to date the first time it answers again. A member whose agent is too old to
 report `"trust"` is left alone, and so is one whose agent this PC does not drive (no `overseers/` folder, or this PC
 not in it: its agent refuses `/trust`; the log names it once). The first look after the server starts also finishes
@@ -1916,9 +1964,10 @@ handout, every member that may still trust the removed PC:
   - `control`, "members take orders only from this PC and themselves": this PC's own agent takes orders from this PC
     alone (it has an `overseers/` folder with no other certificate), and every approved member reports exactly itself
     and this PC as the PCs that drive its agent, and this PC alone in its `peers/` (a PC there drives the member's
-    worker as a main process). A member that did not answer or does not report, a second overseer, and a copy made by
-    hand in a member's `peers/` each leave it out. It rests on each member's word, which is enough for a line about
-    members that tell the truth: a member that lies misstates only its own PC.
+    worker as a main process). A member that did not answer or does not report, a second overseer, and another PC's
+    certificate in a member's `peers/` (a neighbour's an apply handed out, or a copy made by hand) each leave it out.
+    It rests on each member's word, which is enough for a line about members that tell the truth: a member that lies
+    misstates only its own PC.
   - `invite`, "3 PCs approved" (the count of approved PCs): every approved member answered with its lists and has this
     PC among its drivers (so it can be told), no member and not this PC holds a removed PC's certificate in `peers/`,
     `link-test/` or `overseers/`, and after a removal every member was seen with no worker running and no removed PC in
@@ -2031,7 +2080,9 @@ What it does not do:
   how long it is (a chunk's size), and the pace of the answer (one round trip a window).
 - **Floods.** Anyone who reaches the port can open connections. A worker serves one main process at a time and drops
   a connection that has not finished the handshake and its hello within 10 s; still bind the worker and the agent to
-  the LAN address (`--stage-bind`, `"agent_bind"`) and firewall their ports.
+  the LAN address (`--stage-bind`, `"agent_bind"`) and firewall their ports. The agent takes at most 32 open
+  connections from one address and closes the next one as it comes: keep `stage_ship.py --parallel` well under that,
+  and PCs behind one public address share the 32 when they reach the same agent.
 - **No address checks.** A PC is known by its certificate, not its address, so a worker may move to another address
   or NIC without new certificates.
 - **The PC's OpenSSL configuration does not apply to the link.** The engine sets the versions, ciphers, keys and the
