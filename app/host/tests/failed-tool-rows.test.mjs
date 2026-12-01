@@ -81,7 +81,7 @@ test('the page: a superseded failure is never drawn; "Hide failed steps" hides e
 test('the setting: default "show" is one constant; the choice is saved only once made; a toggle and its words exist in every language', async () => {
   const features = await readFile(new URL('../src/lib/features.ts', import.meta.url), 'utf8');
   assert.match(features, /export const HIDE_FAILED_TOOLS_BY_DEFAULT = false;/);
-  const store = await readFile(new URL('../src/lib/store.ts', import.meta.url), 'utf8');
+  const store = (await readFile(new URL('../src/lib/store.ts', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
   assert.match(store, /hideFailedTools: prefs\.hideFailedTools \?\? HIDE_FAILED_TOOLS_BY_DEFAULT,/);
   assert.match(store, /hideFailedTools: hideFailedToolsChosen \? state\.hideFailedTools : undefined,/);
   assert.match(store, /export function setHideFailedTools\(hideFailedTools: boolean\) \{\n  hideFailedToolsChosen = true;/);
