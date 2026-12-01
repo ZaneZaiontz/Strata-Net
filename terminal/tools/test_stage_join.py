@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import fnmatch
 import http.client
 import io
 import json
@@ -81,12 +82,16 @@ class FetchCommandTest(unittest.TestCase):
             line = sj.fetch_command("192.0.2.12:7840", Path("keys"), Path("c.json"), run)
             self.assertTrue(line.startswith(f"{sys.executable} "), line)
             self.assertTrue(line.endswith(" start --agent https://192.0.2.12:7840 --tls-dir keys --cluster c.json "
-                                          "owner/Model-GGUF '*Model-Q4-*-of-00003.gguf' --pack p1 --compat-bf16 "
+                                          "owner/Model-GGUF '*Model-Q4-?????-of-00003.gguf' --pack p1 --compat-bf16 "
                                           "--profile expert-profile.bin"), line)
+            look_alikes = ["Q4/Model-Q4-00002-of-00003.gguf", "Q4/Model-Q4-v31-00001-of-00003.gguf",
+                           "Model-Q4-00001-of-00004.gguf"]
+            self.assertEqual([n for n in look_alikes if fnmatch.fnmatchcase(n, "*Model-Q4-?????-of-00003.gguf")],
+                             look_alikes[:1])
             run["args"][1] = "models/Model-Q4-00001-of-00003.gguf"
             Path(t, "packs", "p1", "conversions.json").unlink()
             line = sj.fetch_command("192.0.2.12:7840", Path("keys"), Path("c.json"), run)
-            self.assertIn(" REPO '*Model-Q4-*-of-00003.gguf' --pack p1 --profile expert-profile.bin, with REPO", line)
+            self.assertIn(" REPO '*Model-Q4-?????-of-00003.gguf' --pack p1 --profile expert-profile.bin, with REPO", line)
             self.assertTrue(line.endswith("and --compat-bf16 if setup built the pack with it"), line)
         self.assertIn("REPO 'FILES' --pack PACK --profile PROFILE, with REPO the Hugging Face owner/name",
                       sj.fetch_command("192.0.2.12:7840", Path("keys"), Path("c.json"), {}))

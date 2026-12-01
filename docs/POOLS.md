@@ -64,7 +64,7 @@ whole.
 
 ```
 python tools/stage_fetch.py start --agent https://192.0.2.11:7840 --tls-dir ~/strata-node/stage-tls \
-    --cluster pool/cluster.json OWNER/NAME '*MODEL-*-of-00004.gguf' --pack PACK --profile expert-profile.bin
+    --cluster pool/cluster.json OWNER/NAME '*MODEL-?????-of-00004.gguf' --pack PACK --profile expert-profile.bin
 ```
 
 The repository comes from the folder setup keeps the model in (`models/OWNER--NAME/`), `--compat-bf16` is added

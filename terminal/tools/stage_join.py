@@ -592,7 +592,7 @@ def fetch_command(agent: str, d: Path, cluster: Path, run: dict) -> str:
         compat = json.loads((pack / "conversions.json").read_text(encoding="utf-8")).get("compat_bf16") is True
     except (OSError, ValueError, AttributeError):
         compat = None
-    shards = "*" + re.sub(r"-00001-of-(\d{5})\.gguf$", r"-*-of-\1.gguf", native.name)
+    shards = "*" + re.sub(r"-00001-of-(\d{5})\.gguf$", r"-?????-of-\1.gguf", native.name)
     cmd += f" {repo if known else 'REPO'} '{shards}' --pack {pack.name}{' --compat-bf16' if compat else ''} " \
            f"--profile {profile.name}"
     if not known:
