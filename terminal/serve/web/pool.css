@@ -77,6 +77,7 @@
 .pool-banner.applied { background: var(--st-accent-tint); color: var(--st-accent-text); }
 .pool-banner.back, .pool-banner.unchanged { background: var(--st-warn-tint); color: var(--st-warn-text); }
 .pool-banner.down { background: var(--st-danger-tint); color: var(--st-danger-text); }
+.pool-banner .pool-btn-sm, .pool-banner .small { margin-left: var(--st-s-3); }
 .pool-apply { width: min(460px, calc(100vw - 32px)); box-sizing: border-box; padding: var(--st-s-4); border: 1px solid var(--st-line);
               border-top: 3px solid var(--st-warn); border-radius: var(--st-r-md); background: var(--st-surface); color: var(--st-ink);
               box-shadow: var(--st-sh-pop); }
@@ -134,6 +135,24 @@
 .pool-drop { display: flex; align-items: center; justify-content: center; width: 150px; min-height: 40px; border: 1px dashed var(--st-line);
              border-radius: var(--st-r-md); font-size: var(--st-fs-xs); color: var(--st-ink-muted); }
 .pool-lay-wait { opacity: .5; }
+
+.pool-figures td:first-child { white-space: nowrap; }
+.pool-history td { vertical-align: top; }
+.pool-history td:first-child { white-space: nowrap; }
+@media (min-width: 1101px) {
+  .pool-history td:nth-child(5) { white-space: nowrap; }
+  .pool-history td:nth-child(2) { min-width: 13rem; }
+}
+.pool-old td { color: var(--st-ink-muted); }
+#pool-cmp .pool-pick { --c: var(--st-line); }
+#pool-cmp .pool-pick > button { margin-left: auto; }
+.pool-cmp-cuts { align-items: flex-end; }
+.pool-cmp-cuts .st-field { gap: 4px; font-size: var(--st-fs-sm); color: var(--st-ink-soft); }
+.pool-cmp-cuts .st-input { height: 32px; padding: 0 8px; }
+.pool-cmp-table td:first-child { white-space: nowrap; }
+#pool-page-results p { margin: 0; }
+.pool-file { margin: 0; max-height: 420px; overflow: auto; padding: 10px 12px; border-radius: var(--st-r-sm); background: var(--st-bg);
+             font: 400 12px var(--st-font-mono); }
 
 #pool-mem-busy:empty, #pool-mem-note:empty { display: none; }
 #pool-inv-form .st-field { gap: 4px; font-size: var(--st-fs-sm); color: var(--st-ink-soft); }

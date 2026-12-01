@@ -245,12 +245,16 @@
         <button class="st-tab" role="tab" id="pool-btn-pcs" aria-controls="pool-page-pcs" aria-selected="false" data-tab="pool/pcs">PCs and links</button>
         <button class="st-tab" role="tab" id="pool-btn-layout" aria-controls="pool-page-layout" aria-selected="false" data-tab="pool/layout">Layout</button>
         <button class="st-tab" role="tab" id="pool-btn-estimator" aria-controls="pool-page-estimator" aria-selected="false" data-tab="pool/estimator">Estimator</button>
+        <button class="st-tab" role="tab" id="pool-btn-results" aria-controls="pool-page-results" aria-selected="false" data-tab="pool/results">Tests and results</button>
         <button class="st-tab" role="tab" id="pool-btn-members" aria-controls="pool-page-members" aria-selected="false" data-tab="pool/members">Members</button>
         <button class="st-tab" role="tab" id="pool-btn-security" aria-controls="pool-page-security" aria-selected="false" data-tab="pool/security">Security</button>
       </nav>
       <p class="muted small" id="pool-none" hidden>No pool data yet.</p>
       <div class="pool-page" id="pool-page-overview" role="tabpanel" aria-labelledby="pool-btn-overview">
         <p class="pool-banner" id="pool-apply-over" hidden><span id="pool-apply-over-line" role="status"></span><span id="pool-apply-over-time"></span></p>
+        <div class="pool-banner" id="pool-bench-over" hidden><span id="pool-bench-over-line" role="status"></span><span id="pool-bench-over-time"></span>
+          <button class="st-btn st-btn--secondary pool-btn-sm" type="button" id="pool-bench-over-stop" hidden>Cancel</button>
+          <span class="small" id="pool-bench-over-note" role="status"></span></div>
         <div class="pool-cards" id="pool-maps"></div>
 
         <div class="st-card wk-card">
@@ -341,6 +345,33 @@
         <div class="pool-est">
           <form class="pool-stack" id="pool-est-form" aria-label="What if"></form>
           <div class="pool-stack"><p class="pool-est-note" id="pool-est-note" role="status"></p><div class="pool-stack" id="pool-est-out"></div></div>
+        </div>
+      </div>
+
+      <div class="pool-page" id="pool-page-results" role="tabpanel" aria-labelledby="pool-btn-results" hidden>
+        <div class="pool-banner" id="pool-bench-res" hidden><span id="pool-bench-res-line" role="status"></span><span id="pool-bench-res-time"></span>
+          <button class="st-btn st-btn--secondary pool-btn-sm" type="button" id="pool-bench-res-stop" hidden>Cancel</button>
+          <span class="small" id="pool-bench-res-note" role="status"></span></div>
+        <div class="st-card wk-card">
+          <div class="req-head"><span class="card-title">History</span><span class="muted small">Every test and benchmark, newest first</span></div>
+          <div class="pool-stack" id="pool-hist"></div>
+        </div>
+        <div class="st-card wk-card">
+          <div class="pool-stack" id="pool-cmp"></div>
+          <p class="pool-est-note" id="pool-cmp-note" role="status"></p>
+          <div class="pool-stack" id="pool-cmp-run"></div>
+        </div>
+        <div class="st-card wk-card">
+          <span class="card-title">Share a result</span>
+          <p class="muted small" id="pool-share-hint">To share a real benchmark, open its figures in the history above and press Show the file to share.</p>
+          <p class="pool-est-note" id="pool-share-note" role="status"></p>
+          <div class="pool-stack" id="pool-share-out" hidden>
+            <p class="muted small">This is the whole file. It holds no address, host name, user name, prompt or answer, and nothing is sent anywhere: save it and post it where you choose.</p>
+            <p class="muted small" id="pool-share-left"></p>
+            <p class="muted small" id="pool-share-hw"></p>
+            <pre class="pool-file" id="pool-share-text" tabindex="0" aria-label="The result file"></pre>
+            <div><button class="st-btn st-btn--secondary pool-btn-sm" type="button" id="pool-share-save">Save the file</button></div>
+          </div>
         </div>
       </div>
 
@@ -538,6 +569,13 @@
   <p class="pool-est-note" id="pool-apply-note" role="alert"></p>
   <div class="pool-apply-buttons"><button class="st-btn st-btn--secondary pool-btn-sm" type="button" id="pool-apply-cancel">Cancel</button>
     <button class="st-btn st-btn--primary pool-btn-sm" type="button" id="pool-apply-go">Apply</button></div>
+</dialog>
+<dialog class="pool-apply" id="pool-bench" aria-labelledby="pool-bench-title" aria-describedby="pool-bench-text">
+  <span class="card-title" id="pool-bench-title"></span>
+  <div class="pool-stack muted small" id="pool-bench-text"></div>
+  <p class="pool-est-note" id="pool-bench-note" role="alert"></p>
+  <div class="pool-apply-buttons"><button class="st-btn st-btn--secondary pool-btn-sm" type="button" id="pool-bench-cancel">Cancel</button>
+    <button class="st-btn st-btn--primary pool-btn-sm" type="button" id="pool-bench-go"></button></div>
 </dialog>
 <dialog class="pool-apply" id="pool-mem-dialog" aria-labelledby="pool-mem-title" aria-describedby="pool-mem-text">
   <span class="card-title" id="pool-mem-title"></span>
