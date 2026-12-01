@@ -798,6 +798,8 @@ class RocmSplitLayout(unittest.TestCase):
         env = {k: v for k, v in setup.os.environ.items() if k not in ("ROCM_PATH",)}
         env.update(kw)
         env.setdefault("PATH", str(self._empty_bin))   # no hipcc on PATH unless a test puts one there
+        if setup.os.name == "nt":
+            env["PATHEXT"] = env.get("PATHEXT", "") + ";."
         return mock.patch.dict(setup.os.environ, env, clear=True)
 
     def setUp(self):
