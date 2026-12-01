@@ -145,8 +145,8 @@ class MeasureTest(Setup):
                          [pool_bench.WARM_UP, pool_bench.SHORT["story"], pool_bench.SHORT["explain"],
                           pool_bench.SHORT["story"], *[pool_bench.SHORT["code"]] * 3, *pool_bench.QUESTIONS])
         self.assertTrue(texts[10].startswith("Batch ") and len(texts[11]) > 5 * len(texts[10]))
-        self.assertEqual(got, {"measured": EXPECTED, "requests": [12, 12], "wall_s": got["wall_s"], "result": "ok",
-                               "line": None})
+        self.assertEqual(got, {"measured": EXPECTED, "skipped": [], "requests": [12, 12], "wall_s": got["wall_s"],
+                               "result": "ok", "line": None})
         first = {x.split(".")[0] for x in texts}
         self.requests.asked.clear()
         with mock.patch.object(time, "time_ns", return_value=time.time_ns() + 1000):
@@ -167,8 +167,8 @@ class MeasureTest(Setup):
         self.engine.max_context = 30720
         self.assertFalse(pool_bench.long_ok(self.p, lan, HERE))
         got = pool_bench.measure(self.p, self.run, False)
-        self.assertEqual((len(self.requests.asked), got["measured"], got["requests"]),
-                         (11, {**EXPECTED, "prompt_30k_s": None}, [11, 11]))
+        self.assertEqual((len(self.requests.asked), got["measured"], got["skipped"], got["requests"]),
+                         (11, {**EXPECTED, "prompt_30k_s": None}, ["prompt_30k_s"], [11, 11]))
 
     def test_a_request_that_fails_or_hits_a_cap_stops_it(self):
         self.requests.fail = {3}
@@ -275,8 +275,8 @@ class BenchTest(Route):
                          ("m", [{"a": HERE, "b": S2, "kind": "lan", "ping_ms": 0.4, "mbit": [940.0, 940.0]}],
                           self.p.key(HERE, "main")["engine"]))
         self.assertEqual(sorted(row), sorted(["v", "at", "run", "pool", "model", "engine", "settings", "main_gpus",
-                                              "layout", "links", "estimate", "own_lines", "measured", "diff",
-                                              "requests", "wall_s", "result", "line"]))
+                                              "layout", "links", "estimate", "own_lines", "measured", "skipped",
+                                              "diff", "requests", "wall_s", "result", "line"]))
         self.assertEqual(row["main_gpus"], [1])
         text = json.dumps(row)
         for private in ("Server 2", "example", "192.0.2", "Request ", "lighthouse", str(self.tmp)):
@@ -733,6 +733,11 @@ class ShareTest(Route):
         got = pool_bench.result_file(bench_row(main_gpus=[1]), FACTS_OF, [], "")
         self.assertEqual([x["gpus"] for x in got["layout"]], [[{"name": "RTX 3070", "vram_mib": 8192}],
                                                               [{"name": "RTX 5070", "vram_mib": 12227}]])
+
+    def test_a_30k_prompt_left_out_by_design_is_named(self):
+        measured = {**EXPECTED, "prompt_30k_s": None}
+        got = pool_bench.result_file(bench_row(measured=measured, skipped=["prompt_30k_s"]), FACTS_OF, [], "")
+        self.assertEqual((got["measured"]["prompt_30k_s"], got["left_out"]), (None, ["measured.prompt_30k_s"]))
 
     def test_a_negative_difference_is_kept(self):
         diff = {**dict.fromkeys(pool_bench.FIGURES, 0.5), "first_token_s": -10.9, "prompt_4k_s": -2.2}

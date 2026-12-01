@@ -1738,6 +1738,7 @@ written whole each time:
  "links": [{"a": ID, "b": ID, "kind": "lan", "ping_ms": 0.41, "mbit": [932.0, 862.0]}],
  "estimate": {...}, "own_lines": false,
  "measured": {"prose_tok_s": 67.68, "code_tok_s": 82.74, "first_token_s": 0.55, "prompt_4k_s": 3.66, "prompt_30k_s": null},
+ "skipped": ["prompt_30k_s"],
  "diff": {"prose_tok_s": 0.0, "code_tok_s": -1.2, "first_token_s": 0.0, "prompt_4k_s": 2.2, "prompt_30k_s": null},
  "requests": [11, 11], "wall_s": 52.3, "result": "ok", "line": null}
 ```
@@ -1747,7 +1748,8 @@ the engine settings' key of the measured lines; `main_gpus` the cards this PC's 
 numbers them (null when the run config names none); `links` the newest link test of each neighbour pair (`mbit` a to b,
 then b to a); `estimate` the estimate object as it was before the run; `own_lines` whether it rested on that very
 layout's own measured lines (a second comparison of a layout estimates it from the lines the first one left, so its
-difference is near 0 by construction); `diff` (measured less estimate) over estimate in %, 0 inside the estimate's
+difference is near 0 by construction); `skipped` the figures not run by design (the 30K prompt over a link that is not
+a LAN, or past the context); `diff` (measured less estimate) over estimate in %, 0 inside the estimate's
 range, else from its nearer end, null where a side is missing, and always null for three or more PCs (no per-PC
 figure is gathered for those, so no estimate rests on their figures); `requests` answered and sent; `wall_s` the
 benchmark's own time. `result` is `ok`, `failed`, `capped`, `cancelled`, `refused` or `did not start`, with `line`.
@@ -1799,9 +1801,10 @@ of the file is checked: the redactor of `bench_redaction.py` (this PC's host and
 private addresses), given the API key and every PC's id, fingerprint, name, host and agent address and every saved
 pool's name, must change nothing; no string may hold `/`, `\`, `@` or `:`, nor, but the release, a dotted IPv4 form.
 A field that fails is null and named in `left_out` by its path (`engine`, `model.name`, `layout.0.gpus.1.name`), and
-so is a release or model name left out by its rule. The PCs' GPUs, RAM and drive are taken as `GET /pool` takes them
+so is a release or model name left out by its rule, and a figure the row's `skipped` names (`measured.prompt_30k_s`).
+The PCs' GPUs, RAM and drive are taken as `GET /pool` takes them
 when the file is built (read now from a PC that answers, else what `check.json` holds), also for an older row: a row
-keeps no hardware.
+keeps no hardware but `main_gpus`.
 
 One PC alone is not benchmarked in this build, and nothing schedules a benchmark: it runs only when asked.
 

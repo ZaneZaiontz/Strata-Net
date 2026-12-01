@@ -143,7 +143,8 @@ def measure(p, run, long: bool) -> dict:
     after REQUEST_S and all of them after RUN_S, stopping at the first that does not finish ("failed", "capped" or
     "cancelled" when `run.cancel` is set).  GET /pool's "bench" follows each request.  Returns a row's part:
     "measured" (the five figures of the requests that finished, the warm-up left out; the 30K prompt None when it is
-    not sent), "requests" ([answered, sent]), "wall_s", "result" ("ok" or one of the three) and "line"."""
+    not sent, and then named in "skipped"), "requests" ([answered, sent]), "wall_s", "result" ("ok" or one of the
+    three) and "line"."""
     asked, t0, rows, sent = requests(long), time.monotonic(), [], 0
     result, line = "ok", None
     for n, (text, most) in enumerate(asked, 1):
@@ -169,7 +170,8 @@ def measure(p, run, long: bool) -> dict:
             ("capped", REQUEST_CAP if REQUEST_S <= left else RUN_CAP) if cancel.is_set() else ("failed", FAILED)
         break
     return {"measured": pools.seen(pools.sums(rows[1:])) if rows else dict.fromkeys(FIGURES),
-            "requests": [len(rows), sent], "wall_s": round(time.monotonic() - t0, 1), "result": result,
+            "skipped": [] if long else ["prompt_30k_s"], "requests": [len(rows), sent],
+            "wall_s": round(time.monotonic() - t0, 1), "result": result,
             "line": line and line.format(n=n, total=len(asked), request_s=REQUEST_S, run_s=RUN_S)}
 
 
@@ -243,9 +245,9 @@ def made(p, g: dict, name: str, layout: dict, est: dict | None, own: bool, run_a
             "engine": stage_node.release(), "settings": p.key(layout["pcs"][0], "main")["engine"],
             "main_gpus": [] if gpu_all_off(p.config) else gpu_list(p.config) or None,
             "layout": {"pcs": layout["pcs"], "cuts": layout["cuts"]}, "links": found, "estimate": est,
-            "own_lines": own, "measured": measured, "diff": dict.fromkeys(FIGURES) if three else
-            difference(est, measured), "requests": part.get("requests", [0, 0]), "wall_s": part.get("wall_s", 0.0),
-            "result": part["result"],
+            "own_lines": own, "measured": measured, "skipped": part.get("skipped", []),
+            "diff": dict.fromkeys(FIGURES) if three else difference(est, measured),
+            "requests": part.get("requests", [0, 0]), "wall_s": part.get("wall_s", 0.0), "result": part["result"],
             "line": unnamed(g, part.get("line")) or (THREE if three and part["result"] == "ok" else None)}
 
 
@@ -692,10 +694,11 @@ def result_file(row: dict, facts: dict, extra: list[str], key) -> dict:
     place in the chain with its layers, GPUs (the head's only those of the row's "main_gpus" when it names them), RAM
     (to the GiB) and drive from `facts` (check.json's "pcs" shape; no CPU, no name, no id), each neighbour link
     (kind, ping, rates to two figures), the estimate taken before the run, the five measured figures and the
-    differences.  A name that is not plain text is left out (the model's) or reads
-    "unknown" (a GPU's).  Then every string is proved: bench_redaction.redactor, given `extra` (secrets) and the API
-    key `key`, must change nothing, and no string but the release may hold a dotted IPv4 form, none "/", "\\", "@" or
-    ":".  A field the proof refuses, or a name left out, is null and named in "left_out"."""
+    differences.  A figure the row's "skipped" names (the 30K prompt over a link that is not a LAN, or past the
+    context) is named in "left_out" as "measured.FIGURE".  A name that is not plain text is left out (the model's) or
+    reads "unknown" (a GPU's).  Then every string is proved: bench_redaction.redactor, given `extra` (secrets) and
+    the API key `key`, must change nothing, and no string but the release may hold a dotted IPv4 form, none "/",
+    "\\", "@" or ":".  A field the proof refuses, or a name left out, is null and named in "left_out"."""
     import bench_redaction
     left, model = [], row.get("model") if isinstance(row.get("model"), dict) else {}
     pcs, cuts = row["layout"]["pcs"], row["layout"]["cuts"]
@@ -742,6 +745,7 @@ def result_file(row: dict, facts: dict, extra: list[str], key) -> dict:
                          and all(pools.number(x) for x in est[f]) else None for f in FIGURES},
            "measured": {f: number((row.get("measured") or {}).get(f)) for f in FIGURES},
            "difference_pct": {f: number((row.get("diff") or {}).get(f), -1e12) for f in FIGURES}}
+    left += [f"measured.{f}" for f in row.get("skipped") or [] if f in FIGURES]
     left += [k for k, v in (("engine", out["engine"] if row.get("engine") else ""),
                             ("model.name", out["model"]["name"] if name else "")) if v is None]
     red = bench_redaction.redactor(extra, key)
