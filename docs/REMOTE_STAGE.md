@@ -1453,7 +1453,9 @@ straight back to the main; the engine has only the chain, so a ring row is a pre
   replaces a measured link of the same pair for this answer, is always untested, and a typed link between neighbours
   adds `typed link` to `"assumed"`. Every pair of a row needs a link, measured or typed, else the row reads
   "needs test" with the pair in `"untested"` (not the serving layout with nothing made up, which is read as
-  `GET /pool` reads it).
+  `GET /pool` reads it). A typed link never changes the row format: apply decides that from the PCs' addresses, and
+  a made-up PC has none, so a made-up PC behind a typed `relayed` link is priced in the format the row's real PCs give
+  (fp32 unless the run config's env sets bf16).
 - **Memory.** In a what-if row each PC's RAM room is its RAM less the cluster file's `ram_keep_mib` for it, else 6144
   MiB (what a worker was measured to take besides its experts and K/V, plus the engine's own floor), and the pinned K/V
   copies count against it (`kv_host_layer`, which `stage_tune.py start` saves as the run config's
