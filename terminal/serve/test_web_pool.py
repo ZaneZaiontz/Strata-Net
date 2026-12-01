@@ -1923,7 +1923,8 @@ class PoolTab(unittest.TestCase):
 
     def test_one_pc_alone_or_a_pool_that_does_not_serve_gets_a_line(self):
         """A serving pool of one PC alone gets the line of this build and no button; so does a pool the Overview reads as
-        not serving, with its own line.  Compare says the same instead of its form.  Only the one-PC card points to Members."""
+        not serving, with its own line.  Compare says the same instead of its form.  Only the one-PC card points to
+        Members."""
         gone = {**apply_state(), "bench": dict(NO_BENCH)}
         gone["serving"]["workers"] = {S2: "gone"}
         for p, line in ((chain_state(1), "One PC alone is not benchmarked in this build."),

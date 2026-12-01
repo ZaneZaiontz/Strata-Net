@@ -314,9 +314,9 @@ class NeighbourTest(Setup):
             self.agents.trust[name] = {"peers": peers, "link_test": [], "drivers": None}
 
     def test_workers_that_do_not_hold_each_other_are_refused_before_anything_stops(self):
-        line = ("Server 2 and PC 3 are neighbours in this layout, but they do not hold each other's certificate, so "
-                "their workers cannot link: copy the cert.pem from Server 2's key folder into PC 3's peers/ folder and "
-                "PC 3's into Server 2's, where it is missing, then try again. Nothing was changed.")
+        line = ("Server 2 and PC 3 are neighbours in this layout, but their workers cannot link without each other's "
+                "cert.pem: copy Server 2's from its key folder into PC 3's peers/ folder and PC 3's into Server 2's, "
+                "where it is missing, then try again. Nothing was changed.")
         for s2, s3 in (([HERE], [HERE]), ([HERE, S3], [HERE]), ([HERE], [HERE, S2])):
             with self.subTest(s2=s2, s3=s3):
                 self.setUp()

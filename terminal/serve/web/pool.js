@@ -125,7 +125,7 @@ const POOL_DRAFT_WAIT = "No estimate yet. A draft's estimate is worked out while
 const POOL_SERVING = "Serving now";
 const POOL_NOT_SERVING = "Not serving now";
 const POOL_OFF = "Not serving now: see the line above";
-const POOL_ALONE = `This pool is only this PC. To add one, open <a href="#pool/members">Members</a> and create an invite.`;
+const POOL_ALONE = `This pool is only this PC. To add a PC, open <a href="#pool/members">Members</a> and create an invite.`;
 const POOL_MAP_MAX = 8;
 const BENCH_BUSY = "A benchmark is running. Try again when it ends.";
 const POOL_BUSY = {check_running: "A check is already running.", request_running: "A request is being served. Try again in a moment.",
@@ -2491,9 +2491,9 @@ function memberDialog(act, pc) {
 /**
  * Opens the members dialog with its title and text (HTML) and the button go (red for Remove), which sends body() once
  * (or says why the pool refuses it now) and closes the dialog when the answer came, which shows on the page. A fresh
- * Enter in its field presses go; a held one (repeat) or one that ends a composition does not. Escape and Cancel close it, except while its
- * request is out, and focus goes back to the button that opened it, or to that button's copy when a redraw replaced it,
- * else to the Members page's tab.
+ * Enter in its field presses go; a held one (repeat) or one that ends a composition does not. Escape and Cancel close
+ * it, except while its request is out, and focus goes back to the button that opened it, or to that button's copy when
+ * a redraw replaced it, else to the Members page's tab.
  */
 function openMemberDialog(opener, title, html, go, body) {
   const dialog = $("pool-mem-dialog");
