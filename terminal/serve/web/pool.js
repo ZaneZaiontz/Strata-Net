@@ -405,14 +405,14 @@ function specsHtml(pc) {
           ["CPU", cpuText(pc.cpu)]].map(([name, value]) => `<dt>${name}</dt><dd>${value}</dd>`).join("");
 }
 
-/** Returns how a PC would run one model alone: [in memory / from drive, prose speed], each with its badge. */
+/** Returns how a PC would run one model alone: [in memory / from drive, prose speed], each with its badge, the speed "Not served yet" without one since only serving measures it. */
 function soloHtml(pc, model) {
   const s = (pc.solo || []).find((x) => x.model === model.name);
-  const none = badgeHtml("n");
-  if (!s) return [none, none];
+  const none = badgeHtml("n"), unserved = `<span class="muted">Not served yet</span>`;
+  if (!s) return [none, unserved];
   const sizes = s.drive_mib == null ? `${gbText(s.memory_mib, 1)} / Unknown` : `${gb(s.memory_mib * MIB)} / ${gbText(s.drive_mib, 1)}`;
   return [s.memory_mib != null ? `${sizes} ${badgeHtml(s.state)}` : none,
-          s.prose_tok_s != null ? `${fmt(s.prose_tok_s, 1)} tok/s ${badgeHtml(s.state)}` : none];
+          s.prose_tok_s != null ? `${fmt(s.prose_tok_s, 1)} tok/s ${badgeHtml(s.state)}` : unserved];
 }
 
 /** Returns one row of the PCs table. */

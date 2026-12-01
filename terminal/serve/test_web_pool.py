@@ -306,6 +306,7 @@ class PoolTab(unittest.TestCase):
         for text in ("RTX 3080", "RTX 3070", "62 GB", "2.3 GB/s", '<span class="pool-trust m">Measured</span>'):
             self.assertIn(text, s1)
         self.assertNotIn(S1, els["pool-pcs"]["innerHTML"].replace(f'data-pc="{S1}"', ""))
+        self.assertIn('Model A: <span class="muted">Not served yet</span>', row(els["pool-pcs"]["innerHTML"], "PC 3"))
         self.assertFalse(els["pool-pages"]["hidden"])
         self.assertTrue(els["pool-none"]["hidden"])
 
