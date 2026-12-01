@@ -28,6 +28,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pool_members as pm  # noqa: E402
 import stage_join as sj  # noqa: E402
+import setup  # noqa: E402
 import stage_node as sn  # noqa: E402
 from test_stage_node import OPENSSL, make_keys  # noqa: E402
 
@@ -79,11 +80,15 @@ class FetchCommandTest(unittest.TestCase):
                                       "--pack", "packs/p1", "--expert-profile", "data/expert-profile.bin"]}
             Path(t, "packs", "p1").mkdir(parents=True)
             Path(t, "packs", "p1", "conversions.json").write_text('{"compat_bf16": true}')
-            line = sj.fetch_command("192.0.2.12:7840", Path("keys"), Path("c.json"), run)
+            with mock.patch.dict(setup.HF_REVISIONS, {"owner/Model-GGUF": "c" * 40}):
+                line = sj.fetch_command("192.0.2.12:7840", Path("keys"), Path("c.json"), run)
             self.assertTrue(line.startswith(f"{sys.executable} "), line)
             self.assertTrue(line.endswith(" start --agent https://192.0.2.12:7840 --tls-dir keys --cluster c.json "
-                                          "owner/Model-GGUF '*Model-Q4-?????-of-00003.gguf' --pack p1 --compat-bf16 "
-                                          "--profile expert-profile.bin"), line)
+                                          f"owner/Model-GGUF@{'c' * 40} '*Model-Q4-?????-of-00003.gguf' --pack p1 "
+                                          "--compat-bf16 --profile expert-profile.bin"), line)
+            self.assertIn(" owner/Model-GGUF '*Model-Q4-?????-of-00003.gguf' --pack p1 --compat-bf16 --profile "
+                          "expert-profile.bin, with @COMMIT after the repository",
+                          sj.fetch_command("192.0.2.12:7840", Path("keys"), Path("c.json"), run))
             look_alikes = ["Q4/Model-Q4-00002-of-00003.gguf", "Q4/Model-Q4-v31-00001-of-00003.gguf",
                            "Model-Q4-00001-of-00004.gguf"]
             self.assertEqual([n for n in look_alikes if fnmatch.fnmatchcase(n, "*Model-Q4-?????-of-00003.gguf")],

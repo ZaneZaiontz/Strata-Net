@@ -68,6 +68,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
 import pool_check  # noqa: E402
 import pool_estimate  # noqa: E402
 import pool_members  # noqa: E402
@@ -575,14 +576,18 @@ def fetch_command(agent: str, d: Path, cluster: Path, run: dict) -> str:
     """The tools/stage_fetch.py command that downloads the model of the run config `run` (this PC serving it alone)
     onto the member at `agent` and names it in `cluster`: the repository from --native's folder (setup keeps a
     repository's files in <owner>--<name>), the files as a pattern of --native's name, the pack, --compat-bf16 as its
-    conversions.json says, and the profile.  Without a run config that names the three files, with placeholders and
-    what to put in them."""
+    conversions.json says, and the profile.  The repository goes with setup's pinned commit when it has one (what setup
+    installed here), else a note says to add the commit this PC's files came from.  Without a run config that names
+    the three files, with placeholders and what to put in them."""
+    import setup
+
     files = [pool_estimate.arg_value(run.get("args", []), f) for f in ("--native", "--pack", "--expert-profile")]
     cmd = f"{sys.executable} {Path(__file__).with_name('stage_fetch.py')} start --agent https://{agent} " \
           f"--tls-dir {d} --cluster {cluster}"
     if None in files:
         return (f"{cmd} REPO 'FILES' --pack PACK --profile PROFILE, with REPO the Hugging Face owner/name of the "
-                "model this PC serves and FILES its .gguf path there ('FOLDER/*.gguf'), PACK and PROFILE the names "
+                "model this PC serves (with @COMMIT, the commit its files came from, when setup does not pin it) and "
+                "FILES its .gguf path there ('FOLDER/*.gguf'), PACK and PROFILE the names "
                 "of its run config's --pack and --expert-profile, and --compat-bf16 if setup built the pack with it "
                 "(approve --config RUN_CONFIG fills them in)")
     native, pack, profile = (Path(run.get("cwd") or ".") / f for f in files)
@@ -593,10 +598,14 @@ def fetch_command(agent: str, d: Path, cluster: Path, run: dict) -> str:
     except (OSError, ValueError, AttributeError):
         compat = None
     shards = "*" + re.sub(r"-00001-of-(\d{5})\.gguf$", r"-?????-of-\1.gguf", native.name)
-    cmd += f" {repo if known else 'REPO'} '{shards}' --pack {pack.name}{' --compat-bf16' if compat else ''} " \
-           f"--profile {profile.name}"
+    pin = setup.HF_REVISIONS.get(repo) if known else None
+    cmd += f" {(repo + ('@' + pin if pin else '')) if known else 'REPO'} '{shards}' --pack {pack.name}" \
+           f"{' --compat-bf16' if compat else ''} --profile {profile.name}"
     if not known:
         cmd += f", with REPO the Hugging Face owner/name {native.name} comes from"
+    if not pin:
+        cmd += ", with @COMMIT after the repository for the commit this PC's files came from (else that PC gets the " \
+               "repository's current files)"
     return cmd + (", and --compat-bf16 if setup built the pack with it" if compat is None else "")
 
 

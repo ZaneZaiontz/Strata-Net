@@ -356,7 +356,8 @@ No `"ship": true` is written: over the internet a member downloads the model its
 instead of receiving it from the main PC. `approve` prints that command for the PC, with `--cluster` so the model
 lands in its entry. Given the run config this PC serves the model with (`approve ID pool/cluster.json --config
 RUN_CONFIG`, else the cluster file's `main` block's `config`), the command is whole: the repository from the folder
-setup keeps `--native` in (`models/<owner>--<name>/`), the shards as a pattern of `--native`'s name, `--pack`,
+setup keeps `--native` in (`models/<owner>--<name>/`) with setup's pinned commit (a repository setup does not
+pin gets a note to add the commit this PC's files came from, or the PCs report a pack mismatch), the shards as a pattern of `--native`'s name, `--pack`,
 `--compat-bf16` when the pack's `conversions.json` says it was built with it, and `--profile` from
 `--expert-profile`. What it cannot read is printed as a placeholder with what goes there. A `--config` that cannot be
 read approves nothing; a `main` block's config that cannot be read only leaves the placeholders. The tuner and the planner

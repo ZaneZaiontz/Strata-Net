@@ -64,12 +64,13 @@ whole.
 
 ```
 python tools/stage_fetch.py start --agent https://192.0.2.11:7840 --tls-dir ~/strata-node/stage-tls \
-    --cluster pool/cluster.json OWNER/NAME '*MODEL-?????-of-00004.gguf' --pack PACK --profile expert-profile.bin
+    --cluster pool/cluster.json OWNER/NAME@COMMIT '*MODEL-?????-of-00004.gguf' --pack PACK --profile expert-profile.bin
 ```
 
-The repository comes from the folder setup keeps the model in (`models/OWNER--NAME/`), `--compat-bf16` is added
-when the pack was built with it, and the rest comes from the run config. If one of them cannot be read, the line
-says what to fill in: REPO is the model's Hugging Face owner/name.
+The repository comes from the folder setup keeps the model in (`models/OWNER--NAME/`), with the commit setup pins
+for it, so both PCs get the same files. `--compat-bf16` is added when the pack was built with it, and the rest comes
+from the run config. If one of them cannot be read, the line says what to fill in: REPO is the model's Hugging Face
+owner/name, and @COMMIT the commit the main PC's files came from.
 
 When the download is done, `--cluster` writes the model into PC 2's entry in `pool/cluster.json` and prints it. If
 you stop following it with Ctrl+C, nothing is written. Running the same command again once the download is done
