@@ -2158,7 +2158,8 @@ class PoolTab(unittest.TestCase):
             ["pool/bench", {"layouts": [{"name": "PC 3, cut at 20", "pcs": [S1, PC3], "cuts": [20]},
                                         {"name": "Serving now", "pcs": [S1, S2], "cuts": [30]}]}]])
         even = self.compare(f"const tick = {member}; tick({json.dumps(S2)}, false); tick({json.dumps(PC3)}, true); await settle();")
-        self.assertIn("The planner has no best cuts for these PCs yet, so check these before you add them.", even["pool-cmp"]["innerHTML"])
+        self.assertIn("The planner has no best cuts for these PCs yet, so the layers are split evenly. "
+                      "Check the cuts, then press Add.", even["pool-cmp"]["innerHTML"])
 
     def test_the_dialogs_say_only_what_the_servers_caps_allow(self):
         """Every number in both dialogs comes from the server's caps: a benchmark stops after RUN_S, the main's engine is

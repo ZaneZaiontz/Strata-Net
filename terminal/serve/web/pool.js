@@ -2174,7 +2174,7 @@ const CMP_TWICE = "That layout is already in the list.";
 const CMP_ONE_MORE = "Pick at least one more layout to compare with the one that serves.";
 const CMP_ASKING = "Asking the planner for the best cuts…";
 const CMP_BEST_CUTS = "The planner's best cuts for these PCs are filled in.";
-const CMP_EVEN = "The planner has no best cuts for these PCs yet, so check these before you add them.";
+const CMP_EVEN = "The planner has no best cuts for these PCs yet, so the layers are split evenly. Check the cuts, then press Add.";
 let poolCompare = null;
 
 /** Returns a layout's PCs and cuts as one text, to tell two layouts apart. */
