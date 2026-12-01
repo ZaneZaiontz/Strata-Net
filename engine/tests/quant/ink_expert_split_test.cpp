@@ -7,6 +7,7 @@
 #include "strata/quant/sk_codecs.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -149,9 +150,10 @@ void check(const Expert& e, const std::vector<float>& x) {
             expert_m1_dn_rows(e.body.data(), e.dn, e.dn_offset, act.data(), kHidden, kInter, a, b, y.data());
         }
         ++g_checks;
-        if (std::memcmp(y.data(), ref.data(), kHidden * sizeof(float)) != 0) {
-            size_t bad = 0;
-            while (bad < kHidden && std::memcmp(&y[bad], &ref[bad], 4) == 0) ++bad;
+        auto same = [&](size_t i) { return std::memcmp(&y[i], &ref[i], 4) == 0 || (std::isnan(y[i]) && std::isnan(ref[i])); };
+        size_t bad = 0;
+        while (bad < kHidden && same(bad)) ++bad;
+        if (bad < kHidden) {
             std::printf("FAIL %s slices=%zu first differing row %zu: split %.9g vs whole %.9g\n",
                         e.label.c_str(), S, bad, y[bad], ref[bad]);
             ++g_fails;
