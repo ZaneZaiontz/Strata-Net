@@ -1069,7 +1069,7 @@ class PoolTab(unittest.TestCase):
             await askLayoutEstimate(poolLayout); els.est = {{innerHTML: $('pool-lay-est').innerHTML, best: $('pool-lay-best').disabled}};
             useLayoutBest(); els.used = {{innerHTML: poolLayout.pools[0], sent: sent, wait: $('pool-lay-est').innerHTML}};""")
         html = els["est"]["innerHTML"]
-        for text in ("Pool A estimates", "<th class=\"num\">This layout</th><th class=\"num\">Planner's best</th><th class=\"num\">Best PC alone</th>",
+        for text in ("Pool A estimates", "<th class=\"num\">This layout</th><th class=\"num\">Planner's best</th></tr>",
                      "Planner's best: Server 1 layers 0–31, Server 2 layers 32–47.",
                      "The planner searched only within 3 layers of the cut the main was measured with. A wider search was not tried.",
                      "Best PC alone: Server 1.", "A PC holds a different number of layers than it was measured with.",
@@ -1078,7 +1078,7 @@ class PoolTab(unittest.TestCase):
         cells = row(html, "Prose").split("<td")
         self.assertIn("38.8 to 53.5 tok/s", cells[2])
         self.assertIn("40.0 to 55.0 tok/s", cells[3])
-        self.assertIn("46.0 tok/s", cells[4])
+        self.assertEqual(len(cells), 4)
         self.assertNotIn(S2, html)
         self.assertFalse(els["est"]["best"])
         used = els["used"]["innerHTML"]

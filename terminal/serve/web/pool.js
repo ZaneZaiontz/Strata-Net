@@ -1136,7 +1136,7 @@ function aloneHtml(ids, alone, pooled, names) {
 const LAY_DELAY = 600;
 const LAY_RETRY = 5000;
 const LAY_MAX_POOLS = 8;
-const LAY_COLUMNS = ["This layout", "Planner's best", "Best PC alone"];
+const LAY_COLUMNS = ["This layout", "Planner's best"];
 const LAY_EMPTY = "Drag a PC onto this pool.";
 const LAY_NONE_APPROVED = "No PC of this pool is approved yet, so it has no estimate.";
 const LAY_NO_POOL = "Add a pool with New pool.";
@@ -1436,20 +1436,19 @@ function drawLayoutEstimate() {
 
 /**
  * Returns the selected pool's estimate from the answers to ask's rows, and the Alone and pooled card: the five figures
- * (all estimated, as the card's badge says) of this layout beside the planner's best and the best PC alone (the one
- * with the highest prose figure), why a column has none, what this layout assumed and what is untested, the planner's
- * best with each PC's layers and whom it leaves out, and which PC is best alone. One PC has this layout only.
+ * (all estimated, as the card's badge says) of this layout beside the planner's best, why a column has none, what this layout assumed and what is untested, the planner's
+ * best with each PC's layers and whom it leaves out, and which PC is best alone (the highest prose figure, each PC
+ * alone is on the Alone and pooled card). One PC has this layout only.
  */
 function layoutResultHtml(ask, answer, names) {
   const ids = ask.rows[0].pcs, [mine, best, ...alone] = answer, model = layoutModel();
   const name = (id) => esc(Object.hasOwn(names, id) ? names[id] : "Unknown PC");
   const prose = (est) => (est.ok && Array.isArray(est.prose_tok_s) ? est.prose_tok_s[0] : -1);
   const top = alone.reduce((k, est, i) => (prose(est) >= 0 && (k < 0 || prose(est) > prose(alone[k])) ? i : k), -1);
-  const cols = ids.length > 1 ? [[LAY_COLUMNS[0], mine], [LAY_COLUMNS[1], best], [LAY_COLUMNS[2], top < 0 ? null : alone[top]]] : [[LAY_COLUMNS[0], mine]];
+  const cols = ids.length > 1 ? [[LAY_COLUMNS[0], mine], [LAY_COLUMNS[1], best]] : [[LAY_COLUMNS[0], mine]];
   const cell = (est, key, unit, d) => (est && est.ok ? figureText(est, key, unit, d) : `<span class="muted">No estimate</span>`);
   const rows = POOL_FIGURES.map(([key, label, unit, d]) => `<tr><td>${label}</td>${cols.map(([, est]) => `<td class="num">${cell(est, key, unit, d)}</td>`).join("")}</tr>`);
   const whys = cols.filter(([, est]) => est && !est.ok).map(([label, est]) => `<b>${label}.</b> ${whyText(est.why, names)}`);
-  if (ids.length > 1 && top < 0) whys.push(`<b>${LAY_COLUMNS[2]}.</b> No PC has an estimate alone.`);
   const left = best && best.layout ? ids.filter((id) => !best.layout.pcs.includes(id)) : [];
   const notes = [best && best.layout ? `Planner's best: ${layersText(best.layout.pcs, best.layout.cuts, model, names)}.` : "",
                  left.length ? `It leaves out ${left.map(name).join(", ")}.` : "",
