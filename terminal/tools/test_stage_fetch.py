@@ -220,6 +220,23 @@ class FetchTest(unittest.TestCase):
             self.assertEqual(sf.summary(bad), "a malformed answer", bad)
             self.assertFalse(sf.running(bad))
 
+    def test_a_finished_download_writes_its_model_to_the_cluster_file(self):
+        """Only an agent whose job is this download and is done gets the model; the others get a line."""
+        body = {"repo": REPO, "revision": REV, "files": FILES, "pack": "p1", "pack_args": [], "profile": None}
+        cluster = self.tmp / "cluster.json"
+        cluster.write_text(json.dumps({"tls_dir": str(self.tmp / "keys"), "nodes": []}))
+        answers = {"https://a:7840": {"ok": True, "fetch": {**body, "state": "done"}},
+                   "https://b:7840": {"ok": True, "fetch": {**body, "state": "failed"}},
+                   "https://c:7840": {"ok": True, "fetch": {**body, "pack": "p2", "state": "done"}},
+                   "https://d:7840": {"ok": False, "error": "refused"}}
+        import pool_members
+        with mock.patch.object(pool_members, "set_model", return_value=(True, "written")) as written, \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            sf.record_models(cluster, answers, body)
+        written.assert_called_once_with(cluster, (self.tmp / "keys").resolve(), "https://a:7840", {
+            "dir": "owner--Model-GGUF", "native": "Model-Q4-00001-of-00002.gguf", "pack": "p1"})
+        self.assertEqual(out.getvalue().count("is not written"), 3)
+
     def packing(self, numpy=True):
         """Patches for the pack step: a stub iq_pack.py, a data/ folder with one profile, numpy found or not."""
         (self.tmp / "stub").mkdir(exist_ok=True)

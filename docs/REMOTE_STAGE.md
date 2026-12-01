@@ -373,7 +373,7 @@ model from Hugging Face itself. On the main PC:
 
 ```
 python tools/stage_fetch.py start --agent https://HOST:7840 [--agent ...] REPO[@COMMIT] 'UD-IQ4_XS/*.gguf' \
-    --pack PACK [--compat-bf16] --profile expert-profile.bin
+    --pack PACK [--compat-bf16] --profile expert-profile.bin [--cluster pool/cluster.json]
 python tools/stage_fetch.py status --agent https://HOST:7840 --watch
 python tools/stage_fetch.py cancel --agent https://HOST:7840
 ```
@@ -395,7 +395,9 @@ its own `tools/iq_pack.py` (setup's step, about 30 seconds, numpy needed: `"pyth
 Python). Pass `--compat-bf16` when setup's pack for that model uses it (UD-Q4_K_XL, Gyro); the wrong choice shows up
 as a pack mismatch when the PCs link, not as wrong answers. `--profile NAME` copies the install's `data/NAME` to
 `data_dir/data/`. A `/start` then names `{"dir": "<owner>--<name>", "native": "<shard 1>", "pack": PACK, "profile":
-NAME}` (the job's `"model"` when it is done). The pack is built in a new folder that replaces the old one of that
+NAME}` (the job's `"model"` when it is done). With `--cluster pool/cluster.json` too, `start` writes that into the
+member's entry there as `"model"` once its download is done, under the members lock, and only for an approved member
+(one whose certificate is in `peers/`); a download that failed, or one Ctrl+C stopped following, writes nothing. The pack is built in a new folder that replaces the old one of that
 name only when it is whole. A pack that cannot be built fails the job with one line and keeps the downloaded files
 and the old pack.
 
@@ -417,7 +419,8 @@ Five commands, run from `terminal/` (the member also starts its agent after the 
 python tools/stage_join.py invite --address main.example --cluster pool/cluster.json     # main; then on the member:
 python tools/stage_join.py join strata-net:...                                            # member
 python tools/stage_join.py approve ID pool/cluster.json                                   # main, ID as join printed it
-python tools/stage_fetch.py start --agent https://worker.example:7840 REPO 'UD-IQ4_XS/*.gguf'   # main
+python tools/stage_fetch.py start --agent https://worker.example:7840 --cluster pool/cluster.json \
+    REPO 'UD-IQ4_XS/*.gguf' --pack PACK --profile expert-profile.bin                    # main
 python tools/stage_tune.py start pool/cluster.json pool --layer-split 26 --config strata-MODEL.json   # main
 ```
 
@@ -455,7 +458,8 @@ CUDA context and 256 MiB of VRAM; when they cannot be read `start` says so and g
 they were read with are saved beside them as `"pool_args"`; when the config's own `"args"` differ from them later by
 more than the layout flags (`--layer-split`, `--split-device`, `--remote-stage`), the server hands no measured figure to
 the estimates. The member's worker runs the model its cluster.json entry names as `"model"` (a model in its data folder,
-written as a `/start` names one: the `"model"` of its `/fetch` job), else the one its `node.json` names (`pack`,
+written as a `/start` names one: the `"model"` of its `/fetch` job, which `stage_fetch.py start --cluster` writes),
+else the one its `node.json` names (`pack`,
 `native`, `expert_profile`); with neither, its agent refuses and `start` stops with a line that says both ways. When any
 start fails, `start` stops the workers this run already started, by agent and port. It also stops the failing member's
 port when that start may have changed it: the agent's answer names the port (it took the port, then the worker did not

@@ -112,9 +112,9 @@ SHORT_PROMPTS = ("Write a Python function that merges two sorted lists into one 
                  "Explain in two paragraphs how a refrigerator moves heat from inside to outside.",
                  "List twelve European capitals with one sentence about each.")
 SHORT_ANSWER = 256
-MODEL_HINT = ("; either name a model in its data folder as its cluster.json entry's \"model\" (the /fetch job's "
-              "\"model\" after `stage_fetch.py ... --pack PACK --profile PROFILE`, a separate change), or enter the "
-              "three in its node.json by hand")
+MODEL_HINT = ("; either name a model in its data folder as its cluster.json entry's \"model\" (`stage_fetch.py start "
+              "... --pack PACK --profile PROFILE --cluster FILE` writes it), or enter the three in its node.json by "
+              "hand")
 PROBE_MIB = 1
 LINK_TEST_S = 5.0
 
