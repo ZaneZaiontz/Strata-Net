@@ -37,6 +37,7 @@ import pool_estimate
 import stage_node
 from serve import pool as pools
 from serve import pool_apply
+from serve.server_parts.engines import gpu_all_off, gpu_list
 
 SHORT = {"story": "Write a short story about a lighthouse keeper.",
          "explain": "Explain how a refrigerator keeps food cold, step by step.",
@@ -233,12 +234,14 @@ def made(p, g: dict, name: str, layout: dict, est: dict | None, own: bool, run_a
          found: list[dict]) -> dict:
     """One row of ROWS_FILE: the layout `name` benchmarked (or not: `part` then holds no figures), with the estimate
     `est` taken before the run, whether it rested on that layout's own lines, and `found` (links).  A PC that its line
-    names is kept by its id (unnamed)."""
+    names is kept by its id (unnamed).  "main_gpus" are the cards this PC's engine runs on, numbered as nvidia-smi
+    numbers them (the run config's "gpu" or "gpu_roles"), null when it names none."""
     three = len(layout["pcs"]) > 2
     measured = part.get("measured") or dict.fromkeys(FIGURES)
     return {"v": 1, "at": int(time.time()), "run": run_at, "pool": name,
             "model": {"name": p.svc.model, "layers": p.facts.get("layers"), "bytes": p.bytes or None},
             "engine": stage_node.release(), "settings": p.key(layout["pcs"][0], "main")["engine"],
+            "main_gpus": [] if gpu_all_off(p.config) else gpu_list(p.config) or None,
             "layout": {"pcs": layout["pcs"], "cuts": layout["cuts"]}, "links": found, "estimate": est,
             "own_lines": own, "measured": measured, "diff": dict.fromkeys(FIGURES) if three else
             difference(est, measured), "requests": part.get("requests", [0, 0]), "wall_s": part.get("wall_s", 0.0),
@@ -686,9 +689,10 @@ def gpu(name) -> str:
 def result_file(row: dict, facts: dict, extra: list[str], key) -> dict:
     """The result file of one benchmark row, every field from a fixed list: the UTC date, the release, the model's
     name (its file name's last part without .gguf and a shard's "-00001-of-00004"), layers and bytes, each PC by its
-    place in the chain with its layers, GPUs, RAM (to the GiB) and drive from `facts` (check.json's "pcs" shape; no
-    CPU, no name, no id), each neighbour link (kind, ping, rates to two figures), the estimate taken before the run,
-    the five measured figures and the differences.  A name that is not plain text is left out (the model's) or reads
+    place in the chain with its layers, GPUs (the head's only those of the row's "main_gpus" when it names them), RAM
+    (to the GiB) and drive from `facts` (check.json's "pcs" shape; no CPU, no name, no id), each neighbour link
+    (kind, ping, rates to two figures), the estimate taken before the run, the five measured figures and the
+    differences.  A name that is not plain text is left out (the model's) or reads
     "unknown" (a GPU's).  Then every string is proved: bench_redaction.redactor, given `extra` (secrets) and the API
     key `key`, must change nothing, and no string but the release may hold a dotted IPv4 form, none "/", "\\", "@" or
     ":".  A field the proof refuses, or a name left out, is null and named in "left_out"."""
@@ -713,6 +717,8 @@ def result_file(row: dict, facts: dict, extra: list[str], key) -> dict:
     for i, pid in enumerate(pcs):
         info = (facts.get(pid) or {}).get("info") or {}
         cards = info.get("gpus") if isinstance(info.get("gpus"), list) else []
+        used = row.get("main_gpus") if i == 0 and isinstance(row.get("main_gpus"), list) else None
+        cards = cards if used is None else [c for n, c in enumerate(cards) if n in used]
         layout.append({"pc": i + 1, "role": "head" if i == 0 else "worker",
                        "layers": [([0, *cuts])[i], ends[i] - 1 if type(ends[i]) is int else None],
                        "gpus": [{"name": gpu(c.get("name")), "vram_mib": int(c["vram_mib"]) if number(

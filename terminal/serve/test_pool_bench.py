@@ -256,6 +256,7 @@ class BenchTest(Route):
     """POST /pool/bench {} on the layout that serves, and its refusals."""
 
     def test_a_benchmark_of_the_serving_layout(self):
+        self.p.config = {**self.p.config, "gpu": 1}
         self.assertEqual(self.call("/pool/bench", {}), (202, {"ok": True}))
         got = self.wait()
         self.assertEqual({k: got[k] for k in ("running", "kind", "pool", "result", "line", "seconds")},
@@ -273,13 +274,21 @@ class BenchTest(Route):
         self.assertEqual((row["model"]["name"], row["links"], row["settings"]),
                          ("m", [{"a": HERE, "b": S2, "kind": "lan", "ping_ms": 0.4, "mbit": [940.0, 940.0]}],
                           self.p.key(HERE, "main")["engine"]))
-        self.assertEqual(sorted(row), sorted(["v", "at", "run", "pool", "model", "engine", "settings", "layout", "links",
-                                              "estimate", "own_lines", "measured", "diff", "requests", "wall_s",
-                                              "result", "line"]))
+        self.assertEqual(sorted(row), sorted(["v", "at", "run", "pool", "model", "engine", "settings", "main_gpus",
+                                              "layout", "links", "estimate", "own_lines", "measured", "diff",
+                                              "requests", "wall_s", "result", "line"]))
+        self.assertEqual(row["main_gpus"], [1])
         text = json.dumps(row)
         for private in ("Server 2", "example", "192.0.2", "Request ", "lighthouse", str(self.tmp)):
             self.assertNotIn(private, text)
         self.assertEqual((self.collects, self.svc.applying, self.p.doing), ([(S2, 30)] * 2, None, None))
+
+    def test_no_main_gpus_when_every_card_is_off(self):
+        """With every card Off the server hides them all from the engine, even when a "gpu" was typed by hand."""
+        self.p.config = {**self.p.config, "gpu_roles": {"0": "off", "1": "off"}, "gpu_none": True, "gpu": 1}
+        self.assertEqual(self.call("/pool/bench", {}), (202, {"ok": True}))
+        self.wait()
+        self.assertEqual(self.rows()[0]["main_gpus"], [])
 
     def test_every_refusal_sends_nothing_and_writes_nothing(self):
         def status(key, value):
@@ -719,6 +728,11 @@ class ShareTest(Route):
             "difference_pct": {"prose_tok_s": 0.0, "code_tok_s": 4.2, "first_token_s": 0.0, "prompt_4k_s": 12.5,
                                "prompt_30k_s": 0.0},
             "left_out": []})
+
+    def test_the_head_lists_only_the_gpus_its_engine_runs_on(self):
+        got = pool_bench.result_file(bench_row(main_gpus=[1]), FACTS_OF, [], "")
+        self.assertEqual([x["gpus"] for x in got["layout"]], [[{"name": "RTX 3070", "vram_mib": 8192}],
+                                                              [{"name": "RTX 5070", "vram_mib": 12227}]])
 
     def test_a_negative_difference_is_kept(self):
         diff = {**dict.fromkeys(pool_bench.FIGURES, 0.5), "first_token_s": -10.9, "prompt_4k_s": -2.2}

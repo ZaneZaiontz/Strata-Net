@@ -1734,7 +1734,7 @@ written whole each time:
 ```json
 {"v": 1, "at": 1764288000, "run": 1764287900, "pool": "Pool A",
  "model": {"name": "MODEL", "layers": 48, "bytes": 94489280512}, "engine": "0.1.66", "settings": "0123456789ab",
- "layout": {"pcs": [ID, ID], "cuts": [30]},
+ "main_gpus": [1], "layout": {"pcs": [ID, ID], "cuts": [30]},
  "links": [{"a": ID, "b": ID, "kind": "lan", "ping_ms": 0.41, "mbit": [932.0, 862.0]}],
  "estimate": {...}, "own_lines": false,
  "measured": {"prose_tok_s": 67.68, "code_tok_s": 82.74, "first_token_s": 0.55, "prompt_4k_s": 3.66, "prompt_30k_s": null},
@@ -1743,7 +1743,8 @@ written whole each time:
 ```
 
 `run` is when the comparison started (the benchmark's start for one alone); `engine` this PC's release; `settings`
-the engine settings' key of the measured lines; `links` the newest link test of each neighbour pair (`mbit` a to b,
+the engine settings' key of the measured lines; `main_gpus` the cards this PC's engine ran on, numbered as nvidia-smi
+numbers them (null when the run config names none); `links` the newest link test of each neighbour pair (`mbit` a to b,
 then b to a); `estimate` the estimate object as it was before the run; `own_lines` whether it rested on that very
 layout's own measured lines (a second comparison of a layout estimates it from the lines the first one left, so its
 difference is near 0 by construction); `diff` (measured less estimate) over estimate in %, 0 inside the estimate's
@@ -1790,8 +1791,8 @@ Every field comes from a fixed list: `bench` is the benchmark's version (it chan
 row's UTC date (no time); `engine` the release, kept only when it is 1 to 32 letters, digits and `.+-`; `model.name`
 the model file name's last part without `.gguf` and a shard's `-00001-of-00004`, kept only when it is 1 to 96 letters,
 digits, spaces and `()._+-`; each PC by its place in the chain, never by its name or id, with its layers, its GPUs
-("NVIDIA" and "GeForce" dropped, "unknown" for a name that is not 1 to 40 of the
-characters above), its RAM to the GiB and its
+(on the head only those of the row's `main_gpus`; "NVIDIA" and "GeForce" dropped, "unknown" for a name that is
+not 1 to 40 of the characters above), its RAM to the GiB and its
 drive's kind (`nvme`, `sata`, `hdd`, `usb`), PCIe generation and read rate (two significant figures); no CPU; each
 link's kind, ping (to 0.1 ms) and rates in chain order (two significant figures), never its region. Then every string
 of the file is checked: the redactor of `bench_redaction.py` (this PC's host and user names, home and temp folders,
