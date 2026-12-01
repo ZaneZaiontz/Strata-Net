@@ -399,6 +399,7 @@ class AnswerTest(unittest.TestCase):
                  {"name": "PC 3", "fingerprint": fp3, "agent": "https://127.0.0.1:1"}]
         Path(self.tmp, "cluster.json").write_text(json.dumps({"tls_dir": str(self.main), "nodes": nodes}))
         p = pool.Pool(self.svc, Path(self.tmp, "cluster.json"), None, [30, 34])
+        self.assertEqual(p.what_if({"rows": [{"pcs": [self.here]}]}), (404, {"error": {"message": pool.NO_FACTS}}))
         self.assertEqual(p.view()["pools"], [{"name": "Pool A", "model": "m", "pcs": [self.here, self.id, fp3[:16]],
                                               "cuts": [30, 34], "path": "chain", "applied": True, "estimate": None,
                                               "measured": None}])

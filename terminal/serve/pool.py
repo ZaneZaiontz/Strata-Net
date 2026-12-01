@@ -80,6 +80,7 @@ BAD_ESTIMATE = ('send {"rows": [{"pcs": [IDS], "cuts": [CUTS]}], "new": [{"id", 
                 'PCs as serve) or "best" in at most one row, a "path" of "chain" or "ring" (a best row "chain"), at '
                 'most 7 new PCs, each pair typed once')
 ESTIMATING = "An estimate is already being worked out."
+NO_FACTS = 'no estimate: the run config has no "pool_facts" until stage_tune.py start writes it'
 SAME_GPU, TYPED_LINK = "same GPU", "typed link"
 MAX_POOLS, NAME_MAX = 8, 32
 DIRECTION_MARKS = {"\u200e", "\u200f", *map(chr, range(0x202A, 0x202F)), *map(chr, range(0x2066, 0x206A))}
@@ -1273,12 +1274,12 @@ class Pool:
         test".  A best row (cuts None) is searched by pool_estimate.estimate, which checks every pair itself and keeps
         "layout", the PCs it kept and their cuts; its figures come from the serving layout's lines first, it is never
         the serving layout and never probed, and SAME_GPU and TYPED_LINK count only the PCs it kept.  After the
-        planner fails, the later rows read FAILED without asking it.  404 without a pool or the model's facts, 400 for
-        a body what_if_body refuses, 409 while a request is served or queued (asked before each row) or another
-        estimate runs.  Nothing is written and no agent is asked."""
+        planner fails, the later rows read FAILED without asking it.  404 without a pool or the model's facts
+        (NO_FACTS), 400 for a body what_if_body refuses, 409 while a request is served or queued (asked before each
+        row) or another estimate runs.  Nothing is written and no agent is asked."""
         g = self.gather()
         if g is None or not self.facts:
-            return 404, {"error": {"message": "no pool data"}}
+            return 404, {"error": {"message": "no pool data" if g is None else NO_FACTS}}
         asked = what_if_body(req, g)
         if asked is None:
             return 400, {"error": {"message": BAD_ESTIMATE}}
