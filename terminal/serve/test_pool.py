@@ -174,7 +174,7 @@ class PureTest(unittest.TestCase):
 
     def test_a_what_if_room_holds_a_keep_and_the_kv_copies(self):
         kv = {"kv_host_layer": 276825088}
-        self.assertEqual(pool.reserve({"ram_mib": 30623}, {}, kv), {**kv, "ram_room": (30623 - 4096) * 2**20})
+        self.assertEqual(pool.reserve({"ram_mib": 30623}, {}, kv), {**kv, "ram_room": (30623 - 6144) * 2**20})
         self.assertEqual(pool.reserve({"ram_mib": 30623}, {"ram_keep_mib": 2048}, {}),
                          {"ram_room": (30623 - 2048) * 2**20})
         self.assertEqual(pool.reserve({"ram_mib": 2048}, None, {}), {"ram_room": 1})
@@ -753,8 +753,8 @@ class MeasuredTest(unittest.TestCase):
         self.assertEqual((made["untested"], made["assumed"][-2:]),
                          (["new-1", f"{S1}-new-1"], ["same GPU", "typed link"]))
         self.assertEqual(made["prose_tok_s"][0], made["prose_tok_s"][1])
-        for word in ("lan=0", "up_mbit=300", "delay=10.00", f"ram_room={(62162 - 4096) * 2**20} ",
-                     f"ram_room={(32768 - 4096) * 2**20} ", "kv_host_layer=7"):
+        for word in ("lan=0", "up_mbit=300", "delay=10.00", f"ram_room={(62162 - 6144) * 2**20} ",
+                     f"ram_room={(32768 - 6144) * 2**20} ", "kv_host_layer=7"):
             self.assertIn(word, calls[0])
         self.assertEqual((unknown["ok"], unknown["why"], unknown["assumed"]), (False, "needs test", []))
         self.assertIn("new-2", unknown["untested"])
@@ -832,6 +832,13 @@ class MeasuredTest(unittest.TestCase):
                      {"new": [{**pc, "vram_mib": 10**400}], "rows": rows},
                      {"links": [{**link, "ping_ms": 1e300}], "rows": [{"pcs": [S1, S2]}]}):
             self.assertEqual(p.what_if(body), (400, {"error": {"message": pool.BAD_ESTIMATE}}))
+
+    def test_one_best_row_a_call(self):
+        """A second best row, or cuts of another word, answers 400."""
+        p = self.server()
+        for rows in ([{"pcs": [S1, S2], "cuts": "best"}, {"pcs": [S2, S1], "cuts": "best"}],
+                     [{"pcs": [S1, S2], "cuts": "worst"}]):
+            self.assertEqual(p.what_if({"rows": rows}), (400, {"error": {"message": pool.BAD_ESTIMATE}}))
 
     def test_what_makes_no_figure_says_why_once(self):
         few = [r for r in RUN_2["history"] if r["output_tokens"] < 300]
@@ -959,6 +966,147 @@ class MeasuredTest(unittest.TestCase):
 
 
 RUN_3 = json.loads((Path(__file__).parent / "fixtures" / "pool_run_3.json").read_text(encoding="utf-8"))
+RUN_5 = json.loads((Path(__file__).parent / "fixtures" / "pool_run_5.json").read_text(encoding="utf-8"))
+
+
+def saved_pool(run: dict, cut: int = 30, exe: str = "") -> tuple[pool.Pool, dict]:
+    """A Pool of Server 1 and Server 2 serving at `cut` from a saved run (its RESULTS lines, check.json and model
+    facts, moved to now) and Pool.gather's answer for it."""
+    shift = int(time.time()) - run["end"]
+    engine = types.SimpleNamespace(spawn=(exe, [], None, None, {}, False, None))
+    svc = types.SimpleNamespace(engine=engine, model="m", status_lock=threading.Lock(), status={})
+    p = pool.Pool(svc, "cluster.json", run["facts"], [cut], {"pool_node_facts": run["node_facts"]})
+    p.lines = [{**x, "at": x["at"] + shift, "key": p.key(x["key"]["pc"], x["key"]["role"])} for x in run["lines"]]
+    check = run["check"]
+    results = {"v": 1, "pcs": {k: {**v, "at": v["at"] + shift} for k, v in check["pcs"].items()},
+               "links": [{**e, "at": e["at"] + shift} for e in check["links"]]}
+    serving = {"pcs": [S1, S2], "cuts": [cut], "path": "chain"}
+    return p, {"here": S1, "pcs": [(S1, "Server 1", None, True), (S2, "Server 2", {}, True)], "serving": serving,
+               "pools": [{"name": "Pool A", "model": "m", **serving}], "approved": {S1, S2}, "results": results}
+
+
+class Run5Test(unittest.TestCase):
+    """Two cuts of the same two PCs, measured one after the other (fixtures/pool_run_5.json: the RESULTS lines,
+    check.json and model facts, numbers only): Server 1 and Server 2 served at cut 30, then at cut 32.  Cut 32's lines
+    hold prompt chunks of one size only."""
+
+    def test_a_served_cut_is_priced_from_its_own_lines(self):
+        """The serving cut 30 takes its own lines though cut 32's are newer.  Cut 32's own lines give no figure and a
+        cut never served (31) has none, so both take the newest layout that gives one: cut 30's."""
+        p, g = saved_pool(RUN_5)
+        now = int(time.time())
+        for cut in (30, 32, 31):
+            got = p.measured({"pcs": [S1, S2], "cuts": [cut]}, now, {}, {})
+            self.assertEqual([(f["layers"], f["rows_ms"]) for f in got["pcs"].values()],
+                             [(30, [0.0, 7.7443]), (18, [3.1104, 0.8831])], cut)
+
+    def other_cut(self, measured_at: int, cut: int) -> tuple[dict, dict]:
+        """The estimate of `cut` by the real planner from the figures measured at `measured_at` (cut 32's prompt fit
+        from cut 30's chunks, as its lines hold one chunk size), and what `cut` itself measured."""
+        exe, now = os.environ["STRATA_PLAN_EXE"], int(time.time())
+        p, g = saved_pool(RUN_5)
+        got = {"pcs": {}}
+        for pc, role in ((S1, "main"), (S2, "worker")):
+            line, chunks = (pool.gathered(p.lines, p.key(pc, role), now, None, {"pcs": [S1, S2], "cuts": [c]})[0]
+                            for c in (measured_at, 30))
+            sums = {**line["sums"], **{k: chunks["sums"][k] for k in ("chunks", "deepest")}}
+            got["pcs"][pc] = pool.figure({**line, "sums": sums}, role)[0]
+            got["counts"] = got.get("counts") or pool.counts(sums)
+        est = pool_estimate.estimate(exe, RUN_5["facts"], {"pcs": [S1, S2], "cuts": [cut], "path": "chain"},
+                                     g["results"], got, now)
+        main, _ = pool.gathered(p.lines, p.key(S1, "main"), now, None, {"pcs": [S1, S2], "cuts": [cut]})
+        seen = pool.seen(main["sums"])
+        print(f"run 5, cut {cut} from cut {measured_at}'s figures: " + ", ".join(
+            f"{k} {est[k][0]} (measured {seen[k]})" for k in pool_estimate.FIGURES) + f", assumed {est['assumed']}")
+        return est, seen
+
+    @unittest.skipUnless(os.environ.get("STRATA_PLAN_EXE"), "needs STRATA_PLAN_EXE: a strata that runs --plan-split")
+    def test_cut_32_from_cut_30s_figures(self):
+        """The planner's 65.19 / 80.80 tok/s, 0.56, 3.49 and 15.13 s (the prompts with 0.115 s added); decode within
+        5% and the first token and 4K prompt within 12% of what cut 32 measured."""
+        est, seen = self.other_cut(30, 32)
+        self.assertEqual({k: est[k][0] for k in pool_estimate.FIGURES},
+                         {"prose_tok_s": 65.19, "code_tok_s": 80.8, "first_token_s": 0.56, "prompt_4k_s": 3.61,
+                          "prompt_30k_s": 15.25})
+        for k, band in (("prose_tok_s", 0.05), ("code_tok_s", 0.05), ("first_token_s", 0.12), ("prompt_4k_s", 0.12)):
+            self.assertLessEqual(abs(est[k][0] / seen[k] - 1), band, k)
+
+    @unittest.skipUnless(os.environ.get("STRATA_PLAN_EXE"), "needs STRATA_PLAN_EXE: a strata that runs --plan-split")
+    def test_cut_30_from_cut_32s_figures(self):
+        """The planner's 67.17 / 81.36 tok/s, within 5% of what cut 30 measured."""
+        est, seen = self.other_cut(32, 30)
+        self.assertEqual((est["prose_tok_s"][0], est["code_tok_s"][0]), (67.17, 81.36))
+        for k in ("prose_tok_s", "code_tok_s"):
+            self.assertLessEqual(abs(est[k][0] / seen[k] - 1), 0.05, k)
+
+    def best(self, body: dict, run: dict = RUN_5) -> list[dict]:
+        """POST /pool/estimate's rows for `body` by the real planner, from `run`'s lines (all of RUN_5's by default),
+        Server 1 and Server 2 serving at cut 30.  The search's FACTS go in self.search."""
+        p, g = saved_pool(run, 30, os.environ["STRATA_PLAN_EXE"])
+        real, self.search = pool_estimate.plan_split, []
+
+        def planner(exe, path, timeout=None):
+            text = Path(path).read_text(encoding="utf-8")
+            self.search += [text] if "first_min=" in text else []
+            return real(exe, path, timeout)
+        with mock.patch.object(p, "gather", return_value=g), mock.patch.object(pool_estimate, "plan_split", planner), \
+                contextlib.redirect_stdout(io.StringIO()):
+            status, answer = p.what_if(body)
+        self.assertEqual(status, 200)
+        for est in answer["estimates"]:
+            print(f"run 5 row: {est.get('layout')} " + (", ".join(f"{k} {est[k]}" for k in pool_estimate.FIGURES)
+                                                         if est["ok"] else est["why"]) + f", assumed {est['assumed']}")
+        return answer["estimates"]
+
+    @unittest.skipUnless(os.environ.get("STRATA_PLAN_EXE"), "needs STRATA_PLAN_EXE: a strata that runs --plan-split")
+    def test_the_best_row_of_the_two_servers_is_what_serves(self):
+        """With the 6 GiB keep the search from cut 30 (first_min 27) picks cut 30, though cut 32's lines are newer,
+        and the row equals the serving layout's: the planner's 67.04 / 83.33 tok/s, 0.55 s, 3.464 and 14.375 s (the
+        prompts with 0.115 s added)."""
+        best, fixed = self.best({"rows": [{"pcs": [S1, S2], "cuts": "best"}, {"pcs": [S1, S2], "cuts": [30]}]})
+        self.assertEqual(best.pop("layout"), {"pcs": [S1, S2], "cuts": [30]})
+        self.assertEqual([("first_min=27" in x, "at=" in x) for x in self.search], [(True, False)])
+        self.assertEqual(best, fixed)
+        self.assertEqual({k: best[k][0] for k in pool_estimate.FIGURES},
+                         {"prose_tok_s": 67.04, "code_tok_s": 83.33, "first_token_s": 0.55, "prompt_4k_s": 3.58,
+                          "prompt_30k_s": 14.49})
+
+    @unittest.skipUnless(os.environ.get("STRATA_PLAN_EXE"), "needs STRATA_PLAN_EXE: a strata that runs --plan-split")
+    def test_the_best_row_after_a_later_cut_still_searches_from_the_serving_cut(self):
+        """Lines of a cut 36 measured after the pool went back to cut 30 (cut 30's own, moved) leave the search on
+        cut 30: first_min 27, and it picks cut 30."""
+        later = [{**x, "at": x["at"] + 600, "layers": 36 if x["key"]["role"] == "main" else 12,
+                  "layout": {"pcs": [S1, S2], "cuts": [36]}} for x in RUN_5["lines"] if x["layout"]["cuts"] == [30]]
+        run = {**RUN_5, "end": RUN_5["end"] + 600, "lines": RUN_5["lines"] + later}
+        [best] = self.best({"rows": [{"pcs": [S1, S2], "cuts": "best"}]}, run)
+        self.assertEqual(best["layout"], {"pcs": [S1, S2], "cuts": [30]})
+        self.assertIn("first_min=27\n", self.search[0])
+
+    @unittest.skipUnless(os.environ.get("STRATA_PLAN_EXE"), "needs STRATA_PLAN_EXE: a strata that runs --plan-split")
+    def test_a_what_if_at_cut_32_takes_cut_30s_figures(self):
+        """Cut 32's own lines give no figure, so the row is priced from cut 30's: the same as cut 32 from cut 30's
+        figures, marked cut."""
+        [est] = self.best({"rows": [{"pcs": [S1, S2], "cuts": [32]}]})
+        self.assertEqual(({k: est[k][0] for k in pool_estimate.FIGURES}, est["assumed"]),
+                         ({"prose_tok_s": 65.19, "code_tok_s": 80.8, "first_token_s": 0.56, "prompt_4k_s": 3.61,
+                           "prompt_30k_s": 15.25}, ["cut"]))
+
+    @unittest.skipUnless(os.environ.get("STRATA_PLAN_EXE"), "needs STRATA_PLAN_EXE: a strata that runs --plan-split")
+    def test_the_best_row_with_a_made_up_5070(self):
+        """A made-up 5070 on the LAN: Server 1 and the 5070 at cut 28, Server 2 dropped, as the planner gives it:
+        68.90 / 85.94 tok/s, 0.53, 3.442 and 13.625 s (the prompts with 0.115 s added).  Behind a slow link the 5070
+        is dropped instead, and the row says nothing of it."""
+        new = [{"id": "new-1", "gpu": "RTX 5070", "vram_mib": 12288, "ram_mib": 32768}]
+        links = [{"a": pc, "b": "new-1", "ping_ms": 0.3, "mbit": [900, 900], "kind": "lan"} for pc in (S1, S2)]
+        [est] = self.best({"new": new, "links": links, "rows": [{"pcs": [S1, S2, "new-1"], "cuts": "best"}]})
+        self.assertEqual(est["layout"], {"pcs": [S1, "new-1"], "cuts": [28]})
+        self.assertEqual({k: est[k][0] for k in pool_estimate.FIGURES},
+                         {"prose_tok_s": 68.9, "code_tok_s": 85.94, "first_token_s": 0.53, "prompt_4k_s": 3.56,
+                          "prompt_30k_s": 13.74})
+        self.assertEqual((est["untested"], est["assumed"][-2:]), (["new-1", f"{S1}-new-1"], ["same GPU", "typed link"]))
+        slow = [{**x, "ping_ms": 40, "mbit": [20, 20], "kind": "relayed"} for x in links]
+        [est] = self.best({"new": new, "links": slow, "rows": [{"pcs": [S1, S2, "new-1"], "cuts": "best"}]})
+        self.assertEqual((est["layout"], est["assumed"]), ({"pcs": [S1, S2], "cuts": [30]}, []))
 
 
 @unittest.skipUnless(os.environ.get("STRATA_PLAN_EXE"), "needs STRATA_PLAN_EXE: a strata that runs --plan-split")
@@ -968,18 +1116,8 @@ class WhatIfRun3Test(unittest.TestCase):
     276,825,088 bytes."""
 
     def test_run_3_what_ifs(self):
-        shift = int(time.time()) - RUN_3["end"]
-        engine = types.SimpleNamespace(spawn=(os.environ["STRATA_PLAN_EXE"], [], None, None, {}, False, None))
-        svc = types.SimpleNamespace(engine=engine, model="m", status_lock=threading.Lock(), status={})
-        p = pool.Pool(svc, "cluster.json", RUN_3["facts"], RUN_3["cuts"], {"pool_node_facts": RUN_3["node_facts"]})
-        p.lines = [{**x, "at": x["at"] + shift, "key": p.key(x["key"]["pc"], x["key"]["role"])} for x in RUN_3["lines"]]
-        check = RUN_3["check"]
-        results = {"v": 1, "pcs": {k: {**v, "at": v["at"] + shift} for k, v in check["pcs"].items()},
-                   "links": [{**e, "at": e["at"] + shift} for e in check["links"]]}
-        serving = {"name": "Pool A", "model": "m", "pcs": [S1, S2], "cuts": [30], "path": "chain"}
-        g = {"here": S1, "pcs": [(S1, "Server 1", None, True), (S2, "Server 2", {}, True)],
-             "serving": {"pcs": [S1, S2], "cuts": [30], "path": "chain"}, "pools": [serving], "approved": {S1, S2},
-             "results": results}
+        p, g = saved_pool(RUN_3, RUN_3["cuts"][0], os.environ["STRATA_PLAN_EXE"])
+        serving = g["pools"][0]
         new = [{"id": "new-1", "gpu": "RTX 5070", "vram_mib": 12288, "ram_mib": 32768},
                {"id": "new-3", "gpu": "RTX 5070", "vram_mib": 12288, "ram_mib": 32768},
                {"id": "new-2", "gpu": "RTX 4090", "vram_mib": 24564, "ram_mib": 65536}]
@@ -997,16 +1135,16 @@ class WhatIfRun3Test(unittest.TestCase):
         self.assertEqual((status, same), (200, p.estimates[json.dumps(serving)][1]))
         figures = {k: same[k][0] for k in pool_estimate.FIGURES}
         self.assertEqual(figures, {"prose_tok_s": 67.42, "code_tok_s": 81.28, "first_token_s": 0.55,
-                                   "prompt_4k_s": 3.49, "prompt_30k_s": 14.53})
+                                   "prompt_4k_s": 3.6, "prompt_30k_s": 14.64})
         self.assertEqual({k: made[k] for k in pool_estimate.FIGURES},
                          {"prose_tok_s": [37.71, 37.71], "code_tok_s": [48.82, 48.82], "first_token_s": [0.82, 0.82],
-                          "prompt_4k_s": [7.03, 7.03], "prompt_30k_s": [35.88, 35.88]})
+                          "prompt_4k_s": [7.15, 7.15], "prompt_30k_s": [36.0, 36.0]})
         self.assertEqual((made["assumed"][-2:], made["working"][2]["ms"]), (["same GPU", "typed link"], 13.09))
         self.assertEqual((relayed["prose_tok_s"], relayed["code_tok_s"]), ([37.71, 56.57], [48.82, 73.23]))
         self.assertEqual((one["ok"], one["why"]), (False, f"{S1}'s RAM cannot hold the experts and the K/V copies of "
-                                                          "layers 0-47 (56.2 + 3.1 GiB, 56.7 GiB free)"))
+                                                          "layers 0-47 (56.2 + 3.1 GiB, 54.7 GiB free)"))
         self.assertEqual((two["ok"], two["why"]), (False, f"{S2}'s RAM cannot hold the experts and the K/V copies of "
-                                                          "layers 0-47 (56.2 + 3.1 GiB, 25.9 GiB free)"))
+                                                          "layers 0-47 (56.2 + 3.1 GiB, 23.9 GiB free)"))
         self.assertEqual((unknown["ok"], unknown["why"]), (False, "needs test"))
         self.assertIn("new-2", unknown["untested"])
 

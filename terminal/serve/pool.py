@@ -65,12 +65,12 @@ SERVER_ADDED = ("--draft-costs", "--draft-costs-key", "--conversation-cache-min-
 LAYOUT = ("--layer-split", "--split-device", "--remote-stage")
 NEW_ID = re.compile(r"[A-Za-z0-9._-]{1,32}")
 KINDS = ("lan", "direct", "relayed")
-RAM_KEEP_MIB = 4096
+RAM_KEEP_MIB = 6144
 MAX_ROWS, MAX_NEW, MAX_PCS = 12, 7, 8
 BAD_ESTIMATE = ('send {"rows": [{"pcs": [IDS], "cuts": [CUTS]}], "new": [{"id", "gpu", "vram_mib", "ram_mib"}], '
                 '"links": [{"a", "b", "ping_ms", "mbit": [A_TO_B, B_TO_A], "kind"}]}: 1 to 12 rows of 1 to 8 approved '
                 'or new PCs with one cut fewer than the PCs (left out: none for one PC, the serving cuts for as many '
-                'PCs as serve), at most 7 new PCs, each pair typed once')
+                'PCs as serve) or "best" in at most one row, at most 7 new PCs, each pair typed once')
 ESTIMATING = "An estimate is already being worked out."
 SAME_GPU, TYPED_LINK = "same GPU", "typed link"
 
@@ -445,7 +445,8 @@ def what_if_body(req, g: dict) -> tuple[dict, list, list] | None:
     {"new": [made_up's], "links": [typed_link's], "rows": [{"pcs": [IDS], "cuts": [CUTS]}]} ("new" and "links" may be
     left out): at most MAX_NEW made-up PCs, each pair typed once, 1 to MAX_ROWS rows of 1 to MAX_PCS approved or
     made-up PCs (`g`, Pool.gather's) in chain order with one whole-number cut fewer than the PCs.  Cuts left out (or
-    null) are none for one PC and the serving layout's for as many PCs as it has."""
+    null) are none for one PC and the serving layout's for as many PCs as it has.  "cuts": "best", in one row at most,
+    gives a layout whose cuts are None: the planner picks them."""
     if not isinstance(req, dict):
         return None
     new, links, rows = req.get("new", []), req.get("links", []), req.get("rows")
@@ -470,9 +471,12 @@ def what_if_body(req, g: dict) -> tuple[dict, list, list] | None:
             return None
         if cuts is None:
             cuts = [] if len(pcs) == 1 else list(serving["cuts"]) if len(pcs) == len(serving["pcs"]) else None
-        if not isinstance(cuts, list) or len(cuts) != len(pcs) - 1 or not all(type(c) is int for c in cuts):
+        if cuts != "best" and (not isinstance(cuts, list) or len(cuts) != len(pcs) - 1
+                               or not all(type(c) is int for c in cuts)):
             return None
-        layouts.append({"pcs": pcs, "cuts": cuts, "path": "chain"})
+        layouts.append({"pcs": pcs, "cuts": None if cuts == "best" else cuts, "path": "chain"})
+    if sum(x["cuts"] is None for x in layouts) > 1:
+        return None
     return made, typed, layouts
 
 
@@ -797,20 +801,41 @@ class Pool:
                                  {"samples": t["samples"], "chunks": t["worker_chunks"], "deepest": t["deepest"]})])
         self.lines = read_lines(path)
 
-    def measured(self, layout: dict, now: int, current: dict, names: dict, like: dict | None = None) -> dict:
+    def figure_of(self, pc: str, role: str, now: int, current: dict,
+                  exact: dict) -> tuple[dict | None, dict | None, str]:
+        """A PC's figure in `role` from the lines of RESULTS that still count, with its line, or (None, a line or
+        None, why): the lines of the `exact` layout first, then those of each other layout of its key, newest first,
+        the first that gives a figure."""
+        key = self.key(pc, role)
+        shapes = [exact]
+        for x in reversed(self.lines):
+            if x["key"] == key and x.get("layout") not in shapes:
+                shapes.append(x.get("layout"))
+        tried = []
+        for shape in shapes:
+            line, why = gathered(self.lines, key, now, current.get(pc), shape)
+            fig, why = figure(line, role) if line else (None, why)
+            if fig:
+                return fig, line, ""
+            tried.append((line, why))
+        return None, *next((t for t in tried if t[0]), tried[0])
+
+    def measured(self, layout: dict, now: int, current: dict, names: dict, like: dict | None = None,
+                 exact: dict | None = None) -> dict:
         """What pool_estimate.estimate takes for `layout`: each PC's figure in the role it holds there (the first is
-        the main) from the lines of RESULTS that still count, and the main's counts of each kind with MODEL_WINDOWS
-        windows or more.  A PC of `like` ({ID: [IDS]}, a made-up PC and the real PCs with its GPU) takes the figure
-        of the first of those measured in that role, with "like" naming it.  Nothing while self.blocked says why.  A
-        real PC without a figure is said once, with why (a made-up one is not, so made-up ids do not pile up)."""
+        the main, see figure_of, from the lines of `exact`, the layout itself when not given), and the main's counts
+        of each kind with MODEL_WINDOWS windows or more.  A PC of `like` ({ID: [IDS]}, a made-up PC and the real PCs
+        with its GPU) takes the figure of the first of those measured in that role, with "like" naming it.  Nothing
+        while self.blocked says why.  A real PC without a figure is said once, with why (a made-up one is not, so
+        made-up ids do not pile up)."""
         if self.blocked:
             return {}
         out: dict = {"pcs": {}}
+        exact = exact or {"pcs": layout["pcs"], "cuts": layout.get("cuts")}
         for i, pc in enumerate(layout["pcs"]):
             role, fig, line, why = "worker" if i else "main", None, None, "no PC with the same GPU was measured"
             for src in (like or {}).get(pc, [pc]):
-                line, why = gathered(self.lines, self.key(src, role), now, current.get(src))
-                fig, why = figure(line, role) if line else (None, why)
+                fig, line, why = self.figure_of(src, role, now, current, exact)
                 if fig:
                     break
             if fig:
@@ -912,9 +937,12 @@ class Pool:
         copies in its RAM (reserve), and a row with no GPU time for a PC is asked again for whether it fits
         (probed), except the serving layout with nothing made up: that row is GET /pool's estimate, the planner's
         no-fit included.  Every pair of any other row must have a link with numbers (gaps), else it reads "needs
-        test".  After the planner fails, the later rows read FAILED without asking it.  404 without a pool or the
-        model's facts, 400 for a body what_if_body refuses, 409 while a request is served or queued (asked before
-        each row) or another estimate runs.  Nothing is written and no agent is asked."""
+        test".  A best row (cuts None) is searched by pool_estimate.estimate, which checks every pair itself and keeps
+        "layout", the PCs it kept and their cuts; its figures come from the serving layout's lines first, it is never
+        the serving layout and never probed, and SAME_GPU and TYPED_LINK count only the PCs it kept.  After the
+        planner fails, the later rows read FAILED without asking it.  404 without a pool or the model's facts, 400 for
+        a body what_if_body refuses, 409 while a request is served or queued (asked before each row) or another
+        estimate runs.  Nothing is written and no agent is asked."""
         g = self.gather()
         if g is None or not self.facts:
             return 404, {"error": {"message": "no pool data"}}
@@ -944,28 +972,30 @@ class Pool:
         for layout in layouts:
             if self.serving():
                 return 409, {"error": {"type": "request_running", "message": SERVING}}
-            pcs, run = layout["pcs"], "" if failed else exe
+            pcs, run, best = layout["pcs"], "" if failed else exe, layout["cuts"] is None
             plain = layout == serving and not pairs & {frozenset(x) for x in itertools.combinations(pcs, 2)}
             rooms = {} if plain else {p: reserve((results["pcs"].get(p) or {}).get("info") or {}, specs.get(p),
                                                  self.node_facts) for p in pcs}
-            got = self.measured(layout, now, current, names, like)
+            got = self.measured(layout, now, current, names, like,
+                                {k: serving[k] for k in ("pcs", "cuts")} if best else None)
             for p, room in rooms.items():
                 got.setdefault("pcs", {}).setdefault(p, {}).update(room)
-            holes = [] if plain else gaps(pcs, results["links"])
+            holes = [] if plain or best else gaps(pcs, results["links"])
             est = pool_estimate.estimate("" if holes else run, self.facts, layout, results, got, now, current)
             if holes:
                 est = {**est, "why": "needs test" if est["why"] == pool_estimate.FAILED else est["why"],
                        "untested": est["untested"] + holes}
             elif plain:
                 est = {**est, "why": "needs test"} if pool_estimate.unfit({"estimate": est}) else est
-            else:
+            elif not best:
                 est = probed(run, self.facts, layout, results, est, rooms, now, current)
             failed = failed or est["why"] == pool_estimate.FAILED
-            donors = {p: f["like"] for p, f in (got.get("pcs") or {}).items() if "like" in f}
+            kept = est.get("layout", layout)["pcs"]
+            donors = {p: f["like"] for p, f in (got.get("pcs") or {}).items() if "like" in f and p in kept}
             for w in est["working"]:
                 if w["part"] == "gpu" and w["pc"] in donors:
                     w.update(source="assumed", like=donors[w["pc"]])
-            neighbours = pairs & set(map(frozenset, zip(pcs, pcs[1:])))
+            neighbours = pairs & set(map(frozenset, zip(kept, kept[1:])))
             words = [w for w, why in ((SAME_GPU, donors), (TYPED_LINK, neighbours)) if why and est["ok"]]
             out.append({**est, "assumed": est.get("assumed", []) + words})
         return 200, {"v": 1, "estimates": out}

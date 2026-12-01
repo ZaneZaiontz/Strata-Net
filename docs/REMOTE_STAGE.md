@@ -1320,20 +1320,26 @@ default for, with the value the engine gets, a path by its last part only. The l
 a changed setting starts a new key, whose figures count again after 200 windows. A setting given only through the shell
 that starts the server is not seen, so put engine settings in the run config.
 
-A PC's figure adds the newest lines of its key until they hold 5,000 windows, and needs 200 of them. The worker also
-needs samples of two sizes, and each PC needs prompt chunks of two sizes, the larger at least twice the smaller. A line
-older than 7 days, or of a PC whose hardware or engine changed since, no longer counts. Past 1,000 lines each key keeps
-its newest lines up to 5,000 windows (at most 500 lines), so one busy model never pushes out another's, and a line the
-server does not understand is skipped. A PC without a figure is named in the log once, with the reason.
+A PC's figure for a layout adds the newest lines of its key until they hold 5,000 windows, and needs 200 of them. It
+takes the lines of that very layout first, so a cut that was served is priced from its own lines, then those of each
+other layout of its key, newest first, and keeps the first that gives a figure. A best row (see `POST /pool/estimate`)
+starts from the serving layout's lines. The worker also needs samples of two sizes, and each PC needs prompt chunks of
+two sizes, the larger at least twice the smaller. A line older than 7 days, or of a PC whose hardware or engine
+changed since, no longer counts. Past 1,000 lines each key keeps its newest lines up to 5,000 windows (at most 500
+lines), so one busy model never pushes out another's, and a line the server does not understand is skipped. A PC
+without a figure is named in the log once, with the reason.
 
 An estimate's `"assumed"` lists what it rests on that was not measured for its layout: `prose counts` or `code counts`
 (the pool served fewer than 200 windows of that kind, so reference counts are used), `rows` (a kind's rows per window
 lie outside what a PC was measured over), `cut` (a PC holds another number of layers than it was measured with),
-`first token` (priced as a prompt chunk) and `long prompts` (no chunk 15,000 tokens or more into a prompt was measured;
-a 30K prompt then reads about 9% low). The first token of the 50-token reference request is priced as the windows a
-main reads a short prompt in, when it was seen doing so. That rule is checked against prompts of 44 to 56 tokens; a
-shorter prompt carries a fixed cost of about 120 ms that it does not price. Every figure is the engine's own time: a
-client sees its first token a little later.
+`first token` (priced as a prompt chunk), `long prompts` (no chunk 15,000 tokens or more into a prompt was measured;
+a 30K prompt then reads about 9% low) and `near cut` (a best row's search stopped at the main's lowest layer count, see
+`POST /pool/estimate`). The first token of the 50-token reference request is priced as the windows a main reads a short
+prompt in, when it was seen doing so. That rule is checked against prompts of 44 to 56 tokens; a shorter prompt reads
+about 0.115 s low. The 4K and 30K prompt figures add 0.115 s a request, a fixed part the planner does not price: it was
+measured on the short prompts of one pool and is taken as the same for every pool. The first token gets none of it:
+read as windows it already matches what was measured, and priced as a prompt chunk it is marked `first token`. Every
+figure is the engine's own time: a client sees its first token a little later.
 
 A pool's `"measured"` is what that very layout measured, each figure a number or null: `prose_tok_s` and `code_tok_s`
 pooled over its requests, `first_token_s`, `prompt_4k_s` and `prompt_30k_s` the median time to read prompts within 10%
@@ -1370,9 +1376,18 @@ main:
 
 The answer is `{"v": 1, "estimates": [...]}`, one estimate per row in the same order, in the shape of a pool's
 `"estimate"` and always with `"assumed"`. A row's `"cuts"` may be left out for one PC (it has none) or for as many PCs
-as serve (it takes the serving cuts). Otherwise it needs one cut fewer than its PCs: the endpoint never picks cuts.
-Cuts of the right number that do not rise, or that fall outside the model's layers, do not get a 400: that row reads
-"cuts do not match the PCs".
+as serve (it takes the serving cuts). Otherwise it needs one cut fewer than its PCs, or `"best"`. Cuts of the right
+number that do not rise, or that fall outside the model's layers, do not get a 400: that row reads "cuts do not match
+the PCs".
+
+- **A best row** (`"cuts": "best"`, at most one per call) lets the planner pick the cuts, on the 4K prose job. It may
+  drop or move any PC after the main; the main stays first. Its answer adds `"layout": {"pcs": [...], "cuts": [...]}`,
+  the PCs the planner kept in its order and their cuts, and is the estimate of that layout; a dropped or moved PC shows
+  by comparing it with the row's `"pcs"`. Two limits hold the search near what was measured: the main keeps at least
+  its measured layers less 3 (the planner's own trust distance), and every PC keeps the what-if RAM keep (below). When
+  the first limit is what stopped the search, `"assumed"` holds `near cut`: a pick with the main holding fewer layers
+  was not tried. A row with a PC that has no measured figure in its role reads "needs test" without a search, and so
+  does a row with a pair of PCs without a link, with that pair in `"untested"`. `GET /pool` never searches.
 
 - **A made-up PC** (`"new"`, at most 7) has an id of letters, digits, `.`, `_` or `-` (at most 32) that no PC of the
   cluster file has, a GPU name, and VRAM and RAM in MiB. It is always untested. It takes the measured figure, in the
@@ -1387,19 +1402,22 @@ Cuts of the right number that do not rise, or that fall outside the model's laye
   adds `typed link` to `"assumed"`. Every pair of a row needs a link, measured or typed, else the row reads
   "needs test" with the pair in `"untested"` (not the serving layout with nothing made up, which is read as
   `GET /pool` reads it).
-- **Memory.** In a what-if row each PC's RAM room is its RAM less the cluster file's `ram_keep_mib` for it, else 4096
-  MiB, and the pinned K/V copies count against it (`kv_host_layer`, which `stage_tune.py start` saves as the run
-  config's `"pool_node_facts"`), so a PC that would run short of RAM in use does not read as fitting. The serving layout
-  with nothing made up holds neither: it serves, so it fits, and that row is exactly the pool's estimate in `GET /pool`.
+- **Memory.** In a what-if row each PC's RAM room is its RAM less the cluster file's `ram_keep_mib` for it, else 6144
+  MiB (what a worker was measured to take besides its experts and K/V, plus the engine's own floor), and the pinned K/V
+  copies count against it (`kv_host_layer`, which `stage_tune.py start` saves as the run config's
+  `"pool_node_facts"`), so a PC that would run short of RAM in use does not read as fitting. The serving layout with
+  nothing made up holds neither: it serves, so it fits, and that row is exactly the pool's estimate in `GET /pool`.
   A typed link between two of its PCs makes it a what-if row like any other, keep and K/V copies included.
 
 Without a pool, or without `"pool_facts"`, the answer is 404. A body of another shape, an id that is not an approved or
-made-up PC, a link from a PC to itself or a pair typed twice, cuts of the wrong number, or more than 12 rows gets 400.
+made-up PC, a link from a PC to itself or a pair typed twice, cuts of the wrong number, more than one best row, or more
+than 12 rows gets 400.
 While a request is being served or queued (asked before every row), or while another estimate runs, the answer is
 409. A running check does not block it. The rows are worked out on the request's own thread, about 85 ms per planner
 call and up to about 10 calls a row. When the planner fails, that row and every later one read "the planner failed"
 without asking it again. Nothing is written, no agent is asked, and nothing it answers can be applied. It knows no
-other model than the serving one, never searches for cuts, and has no drive term (a made-up PC has no drive).
+other model than the serving one, searches for cuts only in a best row, and has no drive term (a made-up PC has no
+drive).
 
 ## What is turned off or refused
 

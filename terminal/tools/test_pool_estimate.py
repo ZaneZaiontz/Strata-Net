@@ -99,10 +99,11 @@ class CountsTest(unittest.TestCase):
 
 class EstimateTest(unittest.TestCase):
     """estimate() against a stand-in planner: 10 ms a window per layer_ms unit on each PC, 4 ms a crossing pair, a
-    prompt of 1 ms a token per PC (1.5 with split_uplink), and "does not fit" for a PC with ram_room=1."""
+    prompt of 1 ms a token per PC (1.5 with split_uplink), and "does not fit" for a PC with ram_room=1.  Asked to
+    search (first_min given) it keeps the first and the last PC and cuts `over` layers past first_min."""
 
     def setUp(self):
-        self.facts = []
+        self.facts, self.over = [], 1
         patcher = mock.patch.object(pp.subprocess, "run", side_effect=self.planner)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -118,23 +119,26 @@ class EstimateTest(unittest.TestCase):
                 model.update([line.split("=", 1)])
         if any(n.get("ram_room") == "1" for n in nodes):
             return subprocess.CompletedProcess(cmd, 3, '{"ok":false,"why":"Server 1\'s RAM cannot hold it"}\n', "")
+        if "first_min" in model:
+            nodes = [nodes[0], nodes[-1]]
         ms = [10.0 * float(n["layer_ms"]) for n in nodes]
         window, n = sum(ms) + 4.0 * (len(nodes) - 1), float(model.get("window_tokens", 1))
-        answer = {"ok": True, "nodes": [{"name": x["node"], "ms": m} for x, m in zip(nodes, ms)], "window_ms": window,
+        answer = {"ok": True, "at": [int(model["first_min"]) + self.over] if "first_min" in model else [],
+                  "nodes": [{"name": x["node"], "ms": m} for x, m in zip(nodes, ms)], "window_ms": window,
                   "decode_tok_s": n * 1000 / window, "inputs": {"window_tokens": n},
                   "prompt_ms": int(model["prompt_tokens"]) * len(nodes) * (1.5 if "split_uplink" in model else 1.0)}
         return subprocess.CompletedProcess(cmd, 0, json.dumps(answer) + "\n", "")
 
     def estimate(self, *links, pcs=(S1, S2), measured=MEASURED, cuts=(30,), current=None) -> dict:
-        return pp.estimate("strata", MODEL, {"pcs": list(pcs), "cuts": list(cuts), "path": "chain"}, results(*links),
-                           measured, NOW, current)
+        return pp.estimate("strata", MODEL, {"pcs": list(pcs), "cuts": None if cuts is None else list(cuts),
+                                             "path": "chain"}, results(*links), measured, NOW, current)
 
     def test_a_lan_pair_has_no_range_and_names_its_inputs(self):
         e = self.estimate(link(S1, S2))
         n = pp.REFERENCE_COUNTS["prose"]["window_tokens"]
         self.assertEqual(e["prose_tok_s"], [round(n * 1000 / 12, 2)] * 2)
         self.assertEqual(e["first_token_s"], [0.1, 0.1])
-        self.assertEqual(e["prompt_30k_s"], [60.27, 60.27])
+        self.assertEqual(e["prompt_30k_s"], [60.39, 60.39])
         self.assertEqual((e["ok"], e["why"], e["band"], e["untested"]), (True, None, "lan", []))
         self.assertEqual(e["working"], [{"part": "gpu", "pc": S1, "ms": round(4 / n, 2), "source": "measured"},
                                         {"part": "gpu", "pc": S2, "ms": round(4 / n, 2), "source": "measured"},
@@ -160,21 +164,21 @@ class EstimateTest(unittest.TestCase):
         e = self.estimate(link(S1, S2, "relayed", 21.0, (22.0, 22.0)))
         t = pp.REFERENCE_COUNTS["prose"]["window_tokens"] * 1000 / 12
         self.assertEqual((e["band"], e["prose_tok_s"]), ("relayed", [round(t, 2), round(t * 1.5, 2)]))
-        self.assertEqual(e["prompt_4k_s"], [round(7.608 * 0.95, 2), round(7.608 * 1.35, 2)])
+        self.assertEqual(e["prompt_4k_s"], [round(7.608 * 0.95 + 0.115, 2), round(7.608 * 1.35 + 0.115, 2)])
         self.assertIn(f"delay={S2}:10.50", self.facts[0])
 
     def test_three_pcs_off_the_lan_run_both_uplink_splits(self):
         e = self.estimate(link(S1, S2, "direct", 30.0, (300.0, 300.0)), link(S2, P3, "lan"), pcs=(S1, S2, P3),
                           cuts=(16, 32))
         self.assertEqual((e["band"], len(self.facts)), ("direct", 8))
-        self.assertEqual(e["prompt_4k_s"], [11.41, 17.12])
+        self.assertEqual(e["prompt_4k_s"], [11.53, 17.23])
         self.assertEqual(e["code_tok_s"][0], e["code_tok_s"][1])
         self.assertEqual(sum("split_uplink=1" in f for f in self.facts), 4)
         e = self.estimate(link(S1, S2, "relayed", 30.0, (30.0, 30.0)), link(S2, P3, "lan"), pcs=(S1, S2, P3),
                           cuts=(16, 32))
-        self.assertEqual(e["prompt_4k_s"], [round(11.412 * 0.95, 2), round(17.118 * 1.35, 2)])
+        self.assertEqual(e["prompt_4k_s"], [round(11.412 * 0.95 + 0.115, 2), round(17.118 * 1.35 + 0.115, 2)])
         e = self.estimate(link(S1, S2), link(S2, P3), pcs=(S1, S2, P3), cuts=(16, 32))
-        self.assertEqual(e["prompt_4k_s"], [11.41, 11.41])
+        self.assertEqual(e["prompt_4k_s"], [11.53, 11.53])
 
     def test_no_gpu_time_or_no_link_numbers_is_needs_test(self):
         for s2 in ({"role": "worker", "layers": 18, "pf_layer_ms": 10.0}, {**MEASURED["pcs"][S2], "role": "main"}):
@@ -317,6 +321,29 @@ class EstimateTest(unittest.TestCase):
         self.assertEqual((e["ok"], e["why"]), (False, "a PC is in the layout twice"))
         e = self.estimate(pcs=(S1, S1))
         self.assertEqual((e["why"], e["untested"]), ("a PC is in the layout twice", [S1]))
+        self.assertEqual(self.facts, [])
+
+    def test_a_best_row_searches_once_then_estimates_the_pick(self):
+        """Without at= and with first_min 27 for a main measured at 30, on the prose 4K job, every pair with its link
+        line; then the pick (the stand-in drops Server 2) as a layout of its own.  At first_min it says near cut."""
+        lan = (link(S1, S2), link(S2, P3), link(S1, P3))
+        e = self.estimate(*lan, pcs=(S1, S2, P3), cuts=None)
+        self.assertEqual((e["ok"], e["layout"], len(self.facts)), (True, {"pcs": [S1, P3], "cuts": [28]}, 5))
+        search = self.facts[0]
+        self.assertIn("first_min=27\nprompt_tokens=3804\n", search)
+        self.assertNotIn("at=", search)
+        self.assertEqual(sum(x.startswith(("node=", "link=")) for x in search.splitlines()), 6)
+        self.assertTrue(all("at=28\n" in f and S2 not in f for f in self.facts[1:]))
+        self.assertEqual((e["untested"], e["assumed"]), ([], ["prose counts", "code counts", "cut", "first token",
+                                                              "long prompts"]))
+        self.over = 0
+        self.assertEqual(self.estimate(*lan, pcs=(S1, S2, P3), cuts=None)["assumed"][-1], "near cut")
+
+    def test_a_best_row_with_a_pair_missing_its_link_needs_a_test(self):
+        e = self.estimate(link(S1, S2), link(S2, P3), pcs=(S1, S2, P3), cuts=None)
+        self.assertEqual((e["ok"], e["why"], e["untested"]), (False, "needs test", [f"{S1}-{P3}", "three or more PCs"]))
+        e = self.estimate(link(S1, S2), cuts=None, measured={"pcs": {S2: MEASURED["pcs"][S2]}})
+        self.assertEqual((e["why"], e["untested"]), ("needs test", [S1]))
         self.assertEqual(self.facts, [])
 
     def test_every_measured_pair_gets_a_link_line(self):

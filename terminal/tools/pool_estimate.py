@@ -9,7 +9,10 @@ REFERENCE_COUNTS are the tokens and rows per decode window counted on the relay 
 rows and chunks of 736, on the LAN), used before a pool has served a request.  REQUESTS are the prompts of the three
 reference requests: a chat turn with its conversation cached, and the bench's "4K" and "30K" prompts at their real
 sizes.  RELAYED_DECODE and RELAYED_PROMPT are how far the measured relay rows ran from the planner (design 5.11).
-SHORT_WINDOW is the rows of the windows a main reads a short prompt in instead of a chunk.
+SHORT_WINDOW is the rows of the windows a main reads a short prompt in instead of a chunk.  PROMPT_FIXED_S is what a
+request costs besides its prompt's chunks, which the planner does not price: the intercept of the short prompts of one
+two-PC pool, taken as the same for every pool.  It goes on the 4K and 30K prompt figures, not on the first token.
+TRUST is how many layers fewer than it was measured with a search may give the main (the planner's own kTrust).
 """
 from __future__ import annotations
 
@@ -39,6 +42,7 @@ RUNS = (("prose", REQUESTS["chat"]), ("prose", REQUESTS["4k"]), ("prose", REQUES
 RELAYED_DECODE = 1.50
 RELAYED_PROMPT = (0.95, 1.35)
 SHORT_WINDOW = 6
+PROMPT_FIXED_S = 0.115
 FIGURES = ("prose_tok_s", "code_tok_s", "first_token_s", "prompt_4k_s", "prompt_30k_s")
 PURPOSES = {"balanced": [(p, t) for t in ("prose_tok_s", "code_tok_s")
                          for p in ("first_token_s", "prompt_4k_s", "prompt_30k_s")],
@@ -52,6 +56,8 @@ BAD_CUTS = "cuts do not match the PCs"
 TWICE = "a PC is in the layout twice"
 NOT_FIT = ("needs test", FAILED, BAD_CUTS, TWICE)
 UNTESTED_LAYOUT = "three or more PCs"
+TRUST = 3
+NEAR_CUT = "near cut"
 NODE_KEYS = ("vram_room", "ram_room", "kv_host_layer", "pf_layer_ms", "pf_layer_chunk_ms")
 
 
@@ -287,34 +293,40 @@ def needs_test(untested: list[str], band: str, why: str = "needs test") -> dict:
 def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict, now: int,
              current: dict | None = None) -> dict:
     """The estimate for exactly `layout` ({"pcs": chain order, "cuts": one fewer than the PCs, rising, "path"}), from
-    check.json `results`, the model's facts and what runs measured.  The planner never picks the members, their
-    order or the cuts here: every run of a pool gives it the cuts.
+    check.json `results`, the model's facts and what runs measured.  Unless "cuts" is None (below), the planner never
+    picks the members, their order or the cuts here: every run of a pool gives it the cuts.
+
+    With "cuts" None the planner picks them: one call on the prose 4K job without `at` and with first_min the main's
+    measured layers less TRUST (at least 2), which may reorder or drop the PCs after the main.  Every pair of the PCs
+    then needs a link, and the answer is the estimate of the pick with "layout": {"pcs", "cuts"}, the planner's.  Its
+    `assumed` gets NEAR_CUT after the pick's own words when the pick's first cut is first_min, so that limit is what
+    stopped the search (a POST /pool/estimate answer adds its own words after that).
 
     `measured` is {"counts": {"prose": {...}, "code": {...}}, "pcs": {ID: {"role": "main" or "worker", "layers": N,
     "rows_ms": [A, B], "rows": [LOW, HIGH], "pf_layer_ms", "pf_layer_chunk_ms", "long_prompts": bool, and optionally
     "vram_room", "ram_room", "kv_host_layer"}}} in the planner's units: a PC's GPU time of a decode window over the N
-    layers it held is A + B ms a row, measured over windows of LOW to HIGH rows; a kind's layer_ms is that at the
-    kind's rows over N.  A PC measured in the other role, or with no row model, has no GPU time.  A kind without
-    counts uses REFERENCE_COUNTS.  `assumed` lists, in this order, what a figure rests on that was not measured for
-    this layout: "prose counts" and "code counts" (that kind's reference counts), "rows" (a kind's rows outside a PC's
-    measured range), "cut" (a PC holds another number of layers than it was measured with, so its fixed part per
-    window, the main's head and drafter included, is scaled with its layers), "first token" (priced as a prompt
-    chunk) and "long prompts" (a PC's prompt figures were measured with no chunk deep in a prompt, where a chunk costs
-    more).  A main measured reading short prompts as windows ("short_reads": true) gets its first token as the next
-    whole number of REQUESTS["chat"] / SHORT_WINDOW windows of SHORT_WINDOW rows, each priced by the planner as a
+    layers it held is A + B ms a row, measured over windows of LOW to HIGH rows; a kind's layer_ms is that at the kind's
+    rows over N.  A PC measured in the other role, or with no row model, has no GPU time.  A kind without counts uses
+    REFERENCE_COUNTS.  `assumed` lists, in this order, what a figure rests on that was not measured for this layout:
+    "prose counts" and "code counts" (that kind's reference counts), "rows" (a kind's rows outside a PC's measured
+    range), "cut" (a PC holds another number of layers than it was measured with, so its fixed part per window, the
+    main's head and drafter included, is scaled with its layers), "first token" (priced as a prompt chunk), "long
+    prompts" (a PC's prompt figures were measured with no chunk deep in a prompt, where a chunk costs more) and, for a
+    pick, NEAR_CUT.  A main measured reading short prompts as windows ("short_reads": true) gets its first token as the
+    next whole number of REQUESTS["chat"] / SHORT_WINDOW windows of SHORT_WINDOW rows, each priced by the planner as a
     decode window: the planner prices a chunk, which a prompt that short is not.  Being decode windows, it takes
     decode's range on a relayed link.  Those windows are not held against a PC's measured "rows": the rule is checked
-    against the measured first tokens of 44- to 56-token prompts as a whole, and a shorter prompt carries a fixed cost
-    of about 120 ms that it does not price.  The first token is the engine's time to read the prompt; a client sees a
-    little more.  Without rooms a PC gets its total VRAM and RAM from check.json, so a model that does not fit can
-    look as if it does and `needed` can then be missed; a ram_room of 0 means no limit to the planner.  `ok` is false,
-    with `why`: "needs test" for a PC with no measured GPU time or no RAM figure, or a link with no measured number;
+    against the measured first tokens of 44- to 56-token prompts as a whole, and a shorter prompt carries about
+    PROMPT_FIXED_S that it does not price.  The first token is the engine's time to read the prompt; a client sees a
+    little more.  Without rooms a PC gets its total VRAM and RAM from check.json, so a model that does not fit can look
+    as if it does and `needed` can then be missed; a ram_room of 0 means no limit to the planner.  `ok` is false, with
+    `why`: "needs test" for a PC with no measured GPU time or no RAM figure, or a link with no measured number;
     BAD_CUTS; TWICE for a PC listed twice in the layout; FAILED when the planner gives no answer (its own message goes
     to the log, never into the estimate); or the planner's own reason why the layout does not fit.  The band is "lan"
     when every link is, "relayed" when any link is, else "direct" (a link of unknown kind included, and listed in
-    `untested`), and "solo" for one PC.  `now` and `current` ({ID or "A-B": what pool_check.stale compares with})
-    decide what is listed in `untested`; nothing here reads a clock.  A layout of three or more PCs adds UNTESTED_LAYOUT
-    to it: no run of that many PCs was measured.  An empty `exe` reads FAILED where the planner would be asked.
+    `untested`), and "solo" for one PC.  `now` and `current` ({ID or "A-B": what pool_check.stale compares with}) decide
+    what is listed in `untested`; nothing here reads a clock.  A layout of three or more PCs adds UNTESTED_LAYOUT to it:
+    no run of that many PCs was measured.  An empty `exe` reads FAILED where the planner would be asked.
 
     Every pair of the layout's PCs with a measured link gets a link line with its own rates and delay (lan=1 only for
     a link of kind "lan"), neighbours or not, so a slow hop between two LAN pairs is priced at its own speed; the
@@ -326,8 +338,9 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     without one.  The figures are the requests of REQUESTS, prose and code apart, each a [low, high] range:
     decode up to RELAYED_DECODE and prompts within RELAYED_PROMPT times the planner's figure on a relayed link, and
     for three or more PCs with a link that is not "lan", prompts from the lower to the higher of the planner with
-    split_uplink 0 and 1."""
+    split_uplink 0 and 1.  The 4K and 30K figures add PROMPT_FIXED_S after the range."""
     current = current or {}
+    search = layout.get("cuts") is None
     pcs, gpu_time, cuts = layout["pcs"], measured.get("pcs") or {}, list(layout.get("cuts") or [])
     infos = {p: (results["pcs"].get(p) or {}).get("info") or {} for p in pcs}
     missing = [p for i, p in enumerate(pcs) if not {"rows_ms", "layers"} <= set(gpu_time.get(p, {}))
@@ -337,6 +350,8 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
                                   or pool_check.stale(results["pcs"].get(p), now, current.get(p))))
     hops, kinds, links_untested = [], [], []
     pairs = list(zip(pcs, pcs[1:])) + ([(pcs[-1], pcs[0])] if layout.get("path") == "ring" and len(pcs) > 2 else [])
+    if search:
+        pairs = list(itertools.combinations(pcs, 2))
 
     def entry_hop(frm: str, to: str) -> tuple[dict | None, dict | None, bool]:
         entry = next((e for e in reversed(results["links"]) if {e["a"], e["b"]} == {frm, to}), None)
@@ -353,7 +368,7 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     untested += links_untested + ([UNTESTED_LAYOUT] if len(pcs) > 2 else [])
     band = "solo" if not pairs else "lan" if all(k == "lan" for k in kinds) else \
         "relayed" if "relayed" in kinds else "direct"
-    if (len(cuts) != len(pcs) - 1 or not all(type(c) is int for c in cuts) or cuts != sorted(set(cuts))
+    if not search and (len(cuts) != len(pcs) - 1 or not all(type(c) is int for c in cuts) or cuts != sorted(set(cuts))
             or not all(0 < c < model.get("layers", 0) for c in cuts) or (cuts and cuts[0] < model.get("first_min", 2))):
         return needs_test(untested, band, BAD_CUTS)
     if len(set(pcs)) != len(pcs):
@@ -370,6 +385,8 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     base["hop_overhead_ms"] = 0
     if cuts:
         base["at"] = ",".join(map(str, cuts))
+    if search:
+        base["first_min"] = max(base.get("first_min", 2), gpu_time[pcs[0]]["layers"] - TRUST)
     wanted = measured.get("counts") or {}
     use = {work: wanted.get(work) or REFERENCE_COUNTS[work] for work in REFERENCE_COUNTS}
     edges = [0, *cuts, model.get("layers", 0)]
@@ -389,7 +406,9 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     short = gpu_time[pcs[0]].get("short_reads") is True
     six = {"window_tokens": SHORT_WINDOW, "window_rows": SHORT_WINDOW}
     jobs = [(work, tokens, use[work]) for work, tokens in RUNS] + ([("short", REQUESTS["chat"], six)] if short else [])
-    splits = (0, 1) if len(pcs) >= 3 and band != "lan" else (0,)
+    if search:
+        jobs = [("prose", REQUESTS["4k"], use["prose"])]
+    splits = (0, 1) if len(pcs) >= 3 and band != "lan" and not search else (0,)
     answers = {}
     for split in splits:
         for work, tokens, counts in jobs:
@@ -404,12 +423,20 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
             if not a.get("ok"):
                 return needs_test(untested, band, a.get("why") or FAILED)
             answers[work, tokens, split] = a
+    if search:
+        names = {facts_name(p): p for p in pcs}
+        a = answers["prose", REQUESTS["4k"], 0]
+        pick = {"pcs": [names[n["name"]] for n in a["nodes"]], "cuts": a["at"], "path": "chain"}
+        got = estimate(exe, model, pick, results, measured, now, current)
+        if got["ok"] and pick["cuts"][:1] == [base["first_min"]]:
+            got["assumed"].append(NEAR_CUT)
+        return {**got, "layout": {"pcs": pick["pcs"], "cuts": pick["cuts"]}}
     faster = RELAYED_DECODE if band == "relayed" else 1.0
     low, high = RELAYED_PROMPT if band == "relayed" else (1.0, 1.0)
 
-    def prompt_s(tokens: int) -> list[float]:
+    def prompt_s(tokens: int, fixed: float = 0.0) -> list[float]:
         s = [answers["prose", tokens, split]["prompt_ms"] / 1000 for split in splits]
-        return [round(min(s) * low, 2), round(max(s) * high, 2)]
+        return [round(min(s) * low + fixed, 2), round(max(s) * high + fixed, 2)]
 
     def tok_s(work: str) -> list[float]:
         t = answers[work, REQUESTS["4k"], 0]["decode_tok_s"]
@@ -434,7 +461,8 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
                                       ("long prompts", not all(gpu_time[p].get("long_prompts") for p in pcs))) if why]
     return {"ok": True, "why": None, "prose_tok_s": tok_s("prose"), "code_tok_s": tok_s("code"),
             "first_token_s": windows_s() if short else prompt_s(REQUESTS["chat"]),
-            "prompt_4k_s": prompt_s(REQUESTS["4k"]), "prompt_30k_s": prompt_s(REQUESTS["30k"]), "band": band,
+            "prompt_4k_s": prompt_s(REQUESTS["4k"], PROMPT_FIXED_S),
+            "prompt_30k_s": prompt_s(REQUESTS["30k"], PROMPT_FIXED_S), "band": band,
             "working": gpu + [{"part": "network", "pc": None, "ms": round(network, 2),
                                "source": "measured" if tested else "assumed"},
                               {"part": "drive", "pc": None, "ms": 0.0, "source": "assumed"}],
