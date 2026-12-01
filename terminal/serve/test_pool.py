@@ -1018,9 +1018,9 @@ class MeasuredTest(unittest.TestCase):
                 est = self.what_if(p, {"rows": [{"pcs": [S1, S3], "cuts": [30]}]})[1]["estimates"][0]
                 self.assertEqual((est["why"], est["assumed"]), ("needs test", []))
 
-    def test_a_pcs_own_figure_wins_and_the_serving_row_takes_none(self):
+    def test_a_pcs_own_figure_wins(self):
         """Server 2 keeps its own figure beside its twin Server 3.  With Server 2's figure gone and Server 3 holding
-        one, a row at another cut takes Server 3's, while the serving layout's row still needs a test."""
+        one, the serving layout's row and a row at another cut both take Server 3's."""
         p = self.with_server_3()
         est = self.what_if(p, {"rows": [{"pcs": [S1, S2], "cuts": [28]}]})[1]["estimates"][0]
         self.assertEqual((est["working"][1]["source"], "like" in est["working"][1], "same GPU" in est["assumed"]),
@@ -1030,8 +1030,27 @@ class MeasuredTest(unittest.TestCase):
                                else real(S2 if src == S3 else src, *a)):
             serving, other = self.what_if(p, {"rows": [{"pcs": [S1, S2]}, {"pcs": [S1, S2], "cuts": [28]}]})[1][
                 "estimates"]
-        self.assertEqual(serving["why"], "needs test")
+        self.assertEqual((serving["ok"], serving["working"][1].get("like"), serving["assumed"][-1:]),
+                         (True, S3, ["same GPU"]))
         self.assertEqual((other["ok"], other["working"][1].get("like")), (True, S3))
+
+    def test_the_serving_layout_takes_a_figure_of_its_gpu(self):
+        """GET /pool's serving estimate takes Server 3's figure while Server 2 has none, marked assumed as a draft's
+        is.  With Server 2's own figure it is the same as without any twin."""
+        p = self.with_server_3()
+        real, p.asked_at = p.figure_of, 0.0
+        with mock.patch.object(p, "figure_of", side_effect=lambda src, *a: (None, None, "none") if src == S2
+                               else real(S2 if src == S3 else src, *a)):
+            est = self.answer(p)[0]["serving"]["estimate"]
+        self.assertEqual((est["ok"], est["working"][1]["source"], est["working"][1].get("like"), est["assumed"][-1:]),
+                         (True, "assumed", S3, ["same GPU"]))
+        p.asked_at = 0.0
+        own = self.answer(p)[0]["serving"]["estimate"]
+        p.estimates.clear()
+        with mock.patch.object(p, "twins", return_value={}):
+            p.asked_at = 0.0
+            self.assertEqual(self.answer(p)[0]["serving"]["estimate"], own)
+        self.assertNotIn("like", own["working"][1])
 
     def test_a_draft_is_estimated_again_once_a_pc_with_its_gpu_has_a_figure(self):
         """The draft holding Server 3 needs a test while Server 2 has no figure, and gets one at the next refresh
