@@ -151,7 +151,20 @@ What works today, in this tree:
   `stage_tune.py plan` and the Pools tab use it for their estimates, the best layout and the fit check.
 - **Pools.** One PC invites the others and approves each one, then tests the links between them. The Pools tab of the
   server's page estimates how the layers could be split, applies a layout, benchmarks it and compares layouts. It
-  works on a LAN or through a VPN such as Tailscale. To set one up: [docs/POOLS.md](docs/POOLS.md).
+  works on a LAN or through a VPN such as Tailscale. To set one up: [docs/POOLS.md](docs/POOLS.md). The pictures
+  below use made-up PCs.
+
+  ![Pools Overview](docs/img/pools/overview.png)
+  The Overview: a pool of three PCs and the links between them.
+
+  ![Pools Members page](docs/img/pools/members.png)
+  Members: an open invite and a PC waiting to be approved.
+
+  ![Pools Layout page](docs/img/pools/layout.png)
+  Layout: which PC holds which layers, and the estimate for it.
+
+  ![Pools Tests and results page](docs/img/pools/compare.png)
+  Tests and results: a LAN layout compared with one over the internet.
 
 Slow links have only been tested on a LAN with two PCs (an RTX 3080 and an RTX 5070), through a proxy that slows the
 link to 15 ms and 20 Mbit/s each way. No run between two homes has happened yet.

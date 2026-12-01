@@ -2,7 +2,19 @@
 
 A pool runs one model across two or more PCs. The main PC holds the first layers and each other PC holds a later
 range. This page gets you to a first pool, on a LAN or over the internet. The details are in
-[REMOTE_STAGE.md](REMOTE_STAGE.md).
+[REMOTE_STAGE.md](REMOTE_STAGE.md). The pictures use made-up PCs.
+
+![Pools Overview](img/pools/overview.png)
+The Overview: a pool of three PCs and the links between them.
+
+![Pools Members page](img/pools/members.png)
+Members: an open invite and a PC waiting to be approved.
+
+![Pools Layout page](img/pools/layout.png)
+Layout: which PC holds which layers, and the estimate for it.
+
+![Pools Tests and results page](img/pools/compare.png)
+Tests and results: a LAN layout compared with one over the internet.
 
 ## What you need
 
