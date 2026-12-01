@@ -107,9 +107,8 @@ nothing. Then the link shows its ping, its speed each way and "Direct, LAN".
 
 **9. Read the estimate** on the pool's card: Prose and Code in tok/s, First token, 4K prompt and 30K prompt. Before
 the link test the card says "No estimate yet. Test this pool's links first, on the PCs and links page." After it, until
-the pool has answered some requests with the page open, it says "No estimate yet. Run a benchmark on the Tests and
-results page, or keep this page open while the pool serves requests." The benchmark is the **Run a real benchmark**
-button on this same card (step 11), and it is the quickest way.
+the pool has answered some requests with the page open, it says "No estimate yet. Press Run a real benchmark on this
+card, or keep this page open while the pool serves requests." That button (step 11) is the quickest way.
 
 A layout with a PC that has never served still gets an estimate once its link is tested: that PC takes the figures of
 a measured PC with the same GPU, and the estimate says so. With no such PC measured it reads "needs test" until it

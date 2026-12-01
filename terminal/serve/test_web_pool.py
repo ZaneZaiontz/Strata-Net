@@ -817,8 +817,8 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(card.count('<span class="muted">No estimate</span>'), 5)
         self.assertNotIn("Needs test", card)
         self.assertIn("No estimate: cuts do not match the PCs", card)
-        waiting = ("No estimate yet. Run a benchmark on the Tests and results page, or keep this page open while the "
-                   "pool serves requests.")
+        waiting = ("No estimate yet. Press Run a real benchmark on this card, or keep this page open while the pool "
+                   "serves requests.")
         for est, seen, line in ((estimate(ok=False, why="needs test", **{k: None for k in SEEN}), None, waiting),
                                 (None, {k: None for k in SEEN}, waiting),
                                 (unfit, None, "No estimate: cuts do not match the PCs")):
@@ -835,11 +835,11 @@ class PoolTab(unittest.TestCase):
         p["pools"][0].update(pcs=[S1, PC3], estimate=waiting, measured={**SEEN, "code_tok_s": None})
         card = self.render_state(p)["pool-maps"]["innerHTML"].split(">Standby<")[0]
         self.assertIn("No estimate yet. Test this pool's links first, on the PCs and links page.", card)
-        self.assertNotIn("Run a benchmark", card)
-        self.assertIn("No estimate yet. Run a benchmark", self.figures(waiting, None))
+        self.assertNotIn("Run a real benchmark on this card", card)
+        self.assertIn("No estimate yet. Press Run a real benchmark", self.figures(waiting, None))
         p["pools"][0].update(pcs=[S1, S2, PC3], cuts=[20, 36])
         ring = self.run_page(f"const p = {json.dumps(p)}; els.ring = {{innerHTML: poolDrawHtml(p, p.pools[0], 'ring')}};")
-        self.assertNotIn("Run a benchmark", ring["ring"]["innerHTML"])
+        self.assertNotIn("Run a real benchmark on this card", ring["ring"]["innerHTML"])
 
     def test_a_serving_pool_of_three_says_it_is_not_measured(self):
         """Three PCs serve and nothing is measured: the card says why instead of asking to keep the page open.  The
