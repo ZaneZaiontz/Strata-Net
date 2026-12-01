@@ -856,15 +856,15 @@ class Pool:
         kind, line = BUSY.get((self.doing or {}).get("what"), BUSY["apply"])
         return 409, {"error": {"type": kind, "message": line}}
 
-    def start_apply(self, req) -> tuple[int, dict]:
-        """POST /pool/apply (serve/pool_apply.py's start)."""
+    def start_apply(self, req, local: bool = False) -> tuple[int, dict]:
+        """POST /pool/apply (serve/pool_apply.py's start); `local`: sent from this PC itself (members.on_this_pc)."""
         from serve import pool_apply
-        return pool_apply.start(self, req)
+        return pool_apply.start(self, req, local)
 
-    def start_bench(self, req) -> tuple[int, dict]:
-        """POST /pool/bench (serve/pool_bench.py's start)."""
+    def start_bench(self, req, local: bool = False) -> tuple[int, dict]:
+        """POST /pool/bench (serve/pool_bench.py's start); `local` as start_apply's."""
         from serve import pool_bench
-        return pool_bench.start(self, req)
+        return pool_bench.start(self, req, local)
 
     def cancel_bench(self, req) -> tuple[int, dict]:
         """POST /pool/bench/cancel (serve/pool_bench.py's cancel); the body is not read."""

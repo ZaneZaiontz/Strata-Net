@@ -8130,18 +8130,20 @@ def make_handler(svc: Service):
                                       "a benchmark can be run" if path.startswith("/pool/bench") else
                                       "a pool check, estimate or layout can be asked for"):
                     return
-                if path == "/pool/members":
-                    from serve import members
-                    if not members.on_this_pc(self.client_address[0], self.headers):
-                        self._json(403, {"error": {"type": "forbidden", "message": members.ONLY_HERE}})
-                        return
+                from serve import members
+                local = members.on_this_pc(self.client_address[0], self.headers)
+                if path == "/pool/members" and not local:
+                    self._json(403, {"error": {"type": "forbidden", "message": members.ONLY_HERE}})
+                    return
                 try:
                     req = json.loads(self._body() or b"{}")
                 except ValueError:
                     req = None
                 run = svc.pool and {"/pool/check": svc.pool.start_check, "/pool/estimate": svc.pool.what_if,
-                                    "/pool/layout": svc.pool.save_layout, "/pool/apply": svc.pool.start_apply,
-                                    "/pool/members": svc.pool.manage_members, "/pool/bench": svc.pool.start_bench,
+                                    "/pool/layout": svc.pool.save_layout,
+                                    "/pool/apply": lambda r: svc.pool.start_apply(r, local),
+                                    "/pool/members": svc.pool.manage_members,
+                                    "/pool/bench": lambda r: svc.pool.start_bench(r, local),
                                     "/pool/bench/cancel": svc.pool.cancel_bench}[path]
                 self._json(*(run(req) if run else (404, {"error": {"message": "no pool data"}})),
                            {"Cache-Control": "no-store"} if path == "/pool/members" else None)
