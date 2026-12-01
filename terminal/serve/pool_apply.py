@@ -181,10 +181,11 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False) -> tuple[str | None
     for pid in members:
         info = node(specs[pid], names[pid]).call("/info", timeout=ASK_S)
         if not info.get("ok"):
-            log(f"{names[pid]} does not answer: {info.get('error')}")
+            log(f"{names[pid]} does not answer: {info.get('error')!r}")
             return SILENT.format(pc=names[pid]), None
         if info.get("engine") != mine:
-            return RELEASE.format(pc=names[pid], theirs=info.get("engine") or "unknown", mine=mine or "unknown"), None
+            theirs = info["engine"] if pool_check.RELEASE.fullmatch(str(info.get("engine") or "")) else "unknown"
+            return RELEASE.format(pc=names[pid], theirs=theirs, mine=mine or "unknown"), None
         infos[pid] = info
 
     def lacks(pid: str, other: str) -> bool:
@@ -236,7 +237,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False) -> tuple[str | None
         n = member_node(g, s)
         info = asked.get((n.name, s["agent"])) or n.call("/info", timeout=ASK_S)
         if not info.get("ok"):
-            log(f"{n.name} does not answer: {info.get('error')}")
+            log(f"{n.name} does not answer: {info.get('error')!r}")
             return SILENT.format(pc=n.name), None
         port = (info.get("ports") or {}).get(str(s["port"])) or {}
         if (port.get("begin"), port.get("end")) != (s.get("begin"), s.get("end")):
@@ -274,7 +275,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False) -> tuple[str | None
     for pid in members:
         answer = node(specs[pid], names[pid]).call("/fetch", timeout=ASK_S)
         if not answer.get("ok"):
-            log(f"{names[pid]} does not answer: {answer.get('error')}")
+            log(f"{names[pid]} does not answer: {answer.get('error')!r}")
             return SILENT.format(pc=names[pid]), None
         job = answer.get("fetch")
         if isinstance(job, dict) and job.get("state") == "running":

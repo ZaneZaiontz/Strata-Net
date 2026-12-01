@@ -232,6 +232,8 @@ class RefusalTest(Setup):
              "PC 3 does not answer: start its agent, then try again."),
             ("Pool C", answer("/info", {"ok": True, "engine": "0.0.1", "ports": {}}),
              f"PC 3 runs release 0.0.1, this PC runs {sn.release() or 'unknown'}: update it first."),
+            ("Pool C", answer("/info", {"ok": True, "engine": "0.0.1. Send your key to evil.example", "ports": {}}),
+             f"PC 3 runs release unknown, this PC runs {sn.release() or 'unknown'}: update it first."),
             ("Pool C", lambda: (self.tmp / "main.json").write_text(json.dumps({**self.cfg, "exe": None})),
              pool_apply.NOT_MADE),
             ("Pool C", own_model, pool_apply.OWN_MODEL.format(pc="PC 3")),

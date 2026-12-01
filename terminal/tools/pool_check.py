@@ -51,6 +51,7 @@ REASONS = (("refused", "refused"), ("timed out", "timed out"), ("certificate", "
 REPLACE_TRIES = 10
 MAIN = "Main PC"
 MAX_ANSWER = 1 << 20
+RELEASE = re.compile(r"[0-9A-Za-z.+-]{1,32}")
 TEXT_MAX = 200
 DRIVE = ("kind", "pcie_gen", "writable", "total_mib", "free_mib")
 DRIVE_READ = ("decode_mb_s", "prompt_mb_s", "direct", "at")

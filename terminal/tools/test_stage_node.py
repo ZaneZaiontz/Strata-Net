@@ -1297,6 +1297,15 @@ class AgentTlsTest(unittest.TestCase):
             finally:
                 s.close()
 
+    def test_a_request_line_is_logged_without_control_characters(self):
+        raw = socket.create_connection(self.srv.server_address, timeout=5)
+        with sn.tls_context(self.main, False).wrap_socket(raw) as s:
+            s.sendall(b"GET /x\x1b[2J\rfake HTTP/1.1\r\nConnection: close\r\n\r\n")
+            while s.recv(4096):
+                pass
+        self.assertIn("/x\\x1b[2J\\rfake", self.err.getvalue())
+        self.assertNotIn("\x1b", self.err.getvalue())
+
     def test_one_address_holds_at_most_agent_per_address(self):
         """A handshake sent a byte at a time ends at HANDSHAKE_TIMEOUT_S, and a connection over AGENT_PER_ADDRESS
         from one address is closed as it comes, long before that."""

@@ -1825,7 +1825,8 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
             super().handle()
 
         def log_message(self, fmt, *args):   # one line per request on stderr
-            sys.stderr.write("stage_node: %s %s %s\n" % (self.address_string(), self.peer, fmt % args))
+            text = (fmt % args).encode("unicode_escape").decode("ascii")
+            sys.stderr.write("stage_node: %s %s %s\n" % (self.address_string(), self.peer, text))
 
         def reply(self, code: int, obj, keep: bool = False) -> None:
             body = json.dumps(obj).encode()
