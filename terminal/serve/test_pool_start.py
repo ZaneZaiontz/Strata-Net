@@ -203,6 +203,25 @@ class StartTest(unittest.TestCase):
         self.assertEqual(calls, [([str(own), "--stage-keygen", str(self.keys.resolve())], env)])
         self.assertEqual((self.keys / "key.pem").read_bytes(), key)
 
+    def test_a_keygen_that_hangs_starts_nothing(self):
+        own = self.tmp / "bin" / "strata"
+        own.parent.mkdir()
+        own.write_bytes(b"")
+        self.svc.engine.spawn = (str(own), [], None, None, {}, False, None)
+        path, before = self.run_config()
+        waited = []
+
+        def hangs(argv, **kw):
+            waited.append(kw["timeout"])
+            raise subprocess.TimeoutExpired(argv, kw["timeout"])
+
+        with mock.patch.object(sj.subprocess, "run", hangs):
+            status, answer = self.call("/pool/start", {})
+        self.assertEqual((status, answer["error"]["message"], waited), (500, pool_start.NO_KEY, [sj.KEYGEN_S]))
+        self.assertEqual(path.read_bytes(), before)
+        self.assertFalse(self.cluster.exists())
+        self.assertIsNone(self.svc.pool)
+
     def test_no_key_and_no_engine_starts_nothing(self):
         status, answer = self.call("/pool/start", {})
         self.assertEqual((status, answer["error"]["message"]), (500, pool_start.NO_KEY))
