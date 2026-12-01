@@ -1571,6 +1571,7 @@ stopped, and nothing is written but, at the last check, the neighbours' certific
 | A member's new port runs, supervises or is about to restart a worker the old `nodes.json` does not name | PC 3 already runs a worker on its port that this pool did not start. |
 | An old worker no longer runs the layers of the old `nodes.json`, or the engine does not link to its first worker | The pool was changed from outside since it was started: start it again by hand (stage_tune.py start), then apply. |
 | The run config has no `"pool_facts"` | The model's facts were never saved: start the pool once more with stage_tune.py start, then apply. |
+| The run config has no `"pool_facts"` and no `"pool_members"` (a pool from **Start a pool** that was never laid out over members) | This pool has no layout yet: run stage_tune.py start, then restart the server on the run config it writes (pool/main.json). |
 | A PC of the layout has no RAM figure in `check.json` (a link test fills it in) | PC 3's RAM is not known yet, so the fit cannot be checked: run a link test first. |
 | It does not fit (each PC's RAM less 6144 MiB, or its `ram_keep_mib`; a PC without a measured speed does fit) | This layout does not fit: REASON. |
 | The planner failed or took too long, so the fit is not known | The fit could not be checked: the server's log says why. |

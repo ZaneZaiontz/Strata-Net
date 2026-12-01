@@ -252,6 +252,7 @@ class RefusalTest(Setup):
             ("Pool C", lambda: setattr(self, "why", f"{S3}'s RAM cannot hold the experts"),
              "This layout does not fit: PC 3's RAM cannot hold the experts."),
             ("Pool C", lambda: setattr(self.p, "facts", {}), pool_apply.NO_FACTS),
+            ("Pool C", lambda: (setattr(self.p, "facts", {}), self.p.config.pop("pool_members")), pool_apply.NO_LAYOUT),
             ("Pool C", no_ram, "PC 3's RAM is not known yet, so the fit cannot be checked: run a link test first."),
             ("Pool C", lambda: setattr(self, "why", pool_estimate.FAILED), pool_apply.FIT_UNKNOWN),
             ("Pool C", lambda: setattr(self, "why", pool_estimate.BAD_CUTS),
