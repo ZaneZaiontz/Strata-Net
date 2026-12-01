@@ -125,6 +125,7 @@ const POOL_DRAFT_WAIT = "No estimate yet. A draft's estimate is worked out while
 const POOL_SERVING = "Serving now";
 const POOL_NOT_SERVING = "Not serving now";
 const POOL_OFF = "Not serving now: see the line above";
+const POOL_ALONE = `This pool is only this PC. To add a PC, open <a href="#pool/members">Members</a> and create an invite.`;
 const POOL_MAP_MAX = 8;
 const BENCH_BUSY = "A benchmark is running. Try again when it ends.";
 const POOL_BUSY = {check_running: "A check is already running.", request_running: "A request is being served. Try again in a moment.",
@@ -193,7 +194,8 @@ async function loadPoolState() {
 }
 
 /**
- * Shows one page of the Pools tab (the Overview while there is no pool data) and returns the tab's place for the address.
+ * Shows one page of the Pools tab (the Overview while there is no pool data), scrolls a newly shown page's tab into view,
+ * and returns the tab's place for the address.
  * The Estimator starts over each time it is shown after another page. The Layout keeps its draft: shown after another
  * page it is drawn again and asks for its estimate again. Tests and results asks for the history and starts Compare over
  * each time it is shown after another page. Leaving the Members page forgets the invite it showed.
@@ -205,6 +207,7 @@ function showPoolPage(page = poolPage) {
     $(`pool-btn-${name}`).setAttribute("aria-selected", String(name === shown));
     $(`pool-page-${name}`).hidden = name !== shown;
   }
+  if (shown !== poolShown) $(`pool-btn-${shown}`).scrollIntoView?.({block: "nearest", inline: "nearest"});
   if (shown !== "members") forgetInvite();
   if (shown !== "estimator") poolWhat = null;
   else if (!poolWhat) startWhatIf();
@@ -758,7 +761,7 @@ function workerGone(p) {
  * Returns the Overview's card of one pool: its name (marked when it is a draft, or when it is the applied saved pool
  * while nothing serves or a worker of it is gone) and model, the chain / ring switch for three or more PCs, the
  * server's line about the workers of what serves (unless an apply's line says it already), why a draft can never be
- * applied in the Layout page's words, and its map.
+ * applied in the Layout page's words, its map, and where to add a PC when it is only this PC.
  */
 function poolCardHtml(p, pool, i) {
   const model = (p.models || []).find((m) => m.name === pool.model);
@@ -776,7 +779,7 @@ function poolCardHtml(p, pool, i) {
     <div class="req-head"><div><span class="card-title">${esc(pool.name)}</span>${mark ? ` <span class="pool-ex">${mark}</span>` : ""} <span class="muted small">${about}</span></div>${pick}</div>
     ${line ? `<p class="pool-est-note">${esc(line)}</p>` : ""}
     ${never.map((x) => `<p class="muted small wk-note">${x}</p>`).join("")}
-    <div class="pool-cols2" data-draw>${poolDrawHtml(p, pool, path)}</div>${bench}</div>`;
+    <div class="pool-cols2" data-draw>${poolDrawHtml(p, pool, path)}</div>${pool.applied && p.pcs.length < 2 ? `<p class="muted small wk-note">${POOL_ALONE}</p>` : ""}${bench}</div>`;
 }
 
 /**
@@ -2411,7 +2414,7 @@ function memberSelector(b) {
 /** Returns one row of the Members table: the PC, its place as the details panel says it, whether it answers, and Rename and Remove unless it is this PC. */
 function memberRowHtml(p, pc) {
   const here = pc.id === p.self;
-  const answers = pc.online ? `<span class="st-badge st-badge--generating">Answers</span>` : `<span class="st-badge">No answer</span>`;
+  const answers = pc.online ? `<span class="st-badge st-badge--generating">Answers</span>` : `<span class="st-badge">No answer</span><span class="muted small wk-sub">Check that its agent runs</span>`;
   return `<tr><td><span class="wk-name">${esc(pc.name)}</span>${here ? `<span class="muted small wk-sub">This PC</span>` : ""}</td>
     <td>${placeText(p, pc.id)}</td><td>${answers}</td>
     <td><div class="pool-acts">${here ? "" : memberButtonHtml("rename", pc, "Rename") + memberButtonHtml("remove", pc, "Remove")}</div></td></tr>`;
@@ -2486,17 +2489,18 @@ function memberDialog(act, pc) {
 }
 
 /**
- * Opens the members dialog with its title and text (HTML) and the button go, which sends body() once (or says why the
- * pool refuses it now) and closes the dialog when the answer came, which shows on the page. A fresh Enter in its field
- * presses go; a held one (repeat) or one that ends a composition does not. Escape and Cancel close it, except while its
- * request is out, and focus goes back to the button that opened it, or to that button's copy when a redraw replaced it,
- * else to the Members page's tab.
+ * Opens the members dialog with its title and text (HTML) and the button go (red for Remove), which sends body() once
+ * (or says why the pool refuses it now) and closes the dialog when the answer came, which shows on the page. A fresh
+ * Enter in its field presses go; a held one (repeat) or one that ends a composition does not. Escape and Cancel close
+ * it, except while its request is out, and focus goes back to the button that opened it, or to that button's copy when
+ * a redraw replaced it, else to the Members page's tab.
  */
 function openMemberDialog(opener, title, html, go, body) {
   const dialog = $("pool-mem-dialog");
   $("pool-mem-title").innerHTML = title;
   $("pool-mem-text").innerHTML = html;
   $("pool-mem-go").textContent = go;
+  $("pool-mem-go").className = `st-btn ${go === "Remove" ? "st-btn--danger" : "st-btn--primary"} pool-btn-sm`;
   $("pool-mem-why").textContent = "";
   dialog.oncancel = (e) => {
     if (poolMemSending) e.preventDefault();

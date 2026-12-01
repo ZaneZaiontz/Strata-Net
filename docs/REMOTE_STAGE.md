@@ -1320,9 +1320,10 @@ cluster file, no look since the last apply ended, an apply running (a comparison
 looks' time, 45 s, or, with a run config without `"pool_members"`, a PC approved after the start: only as many members
 as there are cuts held layers then). `"line"` says it in words: for a gone worker "No worker runs on Server 2, so
 requests are not answered until the pool is started again: ..." with the steps of the "nothing serves" line (and the
-server's log gets the command), for a silent agent "No answer from Server 2: the pool may not be serving."; otherwise it
-is null. The Overview then reads "Not serving now" for a gone worker and keeps "Serving now" with the warning for a
-silent agent. The server only says it: it refuses no request on it.
+server's log gets the command), for a silent agent "No answer from Server 2: the pool may not be serving. Check that
+the agent runs there (stage_node.py with its node.json)."; otherwise it is null. The Overview then reads "Not serving
+now" for a gone worker and keeps "Serving now" with the warning for a silent agent. The server only says it: it refuses
+no request on it.
 
 Each PC's facts come from its agent's `/info` (this PC's are read here), asked at most every 15 s and only while the
 page asks, on threads of their own, so a slow agent never holds the answer. The first request after the server starts
@@ -1514,7 +1515,7 @@ stopped, and nothing is written but the neighbours' certificates a member lacks 
 | A member's agent does not answer `/info` | PC 3 does not answer: start its agent, then try again. |
 | Another release (the agent's `"engine"` against this PC's; two unknown ones count as the same) | PC 3 runs release A, this PC runs B: update it first. |
 | A member that lacks a chain neighbour in its `peers/` does not take that neighbour's certificate (its agent refuses `/trust` or does not answer) | PC 3 did not take the certificates of its neighbours in this layout: make sure its agent runs and this PC is in its overseers/ folder, or copy them into its peers/ folder by hand, then try again. |
-| Two neighbouring members, neither of them this PC, of whom one still does not hold the other in its `peers/` after that (the `"peers"` of its agent's `"trust"` in `/info`; an agent too old to report it is not checked), so their workers cannot link ([More than two PCs](#more-than-two-pcs-relay-workers)) | Server 2 and PC 3 are neighbours in this layout, but their workers cannot link: copy each one's cert.pem into the other's peers/ folder where it is missing, then try again. Nothing was changed. |
+| Two neighbouring members, neither of them this PC, of whom one still does not hold the other in its `peers/` after that (the `"peers"` of its agent's `"trust"` in `/info`; an agent too old to report it is not checked), so their workers cannot link ([More than two PCs](#more-than-two-pcs-relay-workers)) | Server 2 and PC 3 are neighbours in this layout, but their workers cannot link without each other's cert.pem: copy Server 2's from its key folder into PC 3's peers/ folder and PC 3's into Server 2's, where it is missing, then try again. Nothing was changed. |
 | The new run config cannot be made (`stage_tune.py`'s own checks of the split, the members and their trust) | The new run config could not be made: the server's log says why. |
 | A member's model is set in its own `node.json` | PC 3's model is set in its node.json, so this server cannot see its files: name the model in the cluster file. |
 | A member's agent would refuse a flag its new worker gets (the agent's `/info` lists what it allows in `"extra_allow"`; an agent too old to list them is not checked, and refuses at the start as before) | PC 3's agent would refuse --bad-flag: add each to extra_allow in its node.json, or take it out of the cluster file. |
