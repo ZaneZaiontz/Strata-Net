@@ -287,9 +287,11 @@ def record_models(cluster: Path, answers: dict, body: dict) -> None:
 
     d = stage_node.tls_dir(json.loads(cluster.read_text(encoding="utf-8")).get("tls_dir"), "stage_fetch")
     model = {k: v for k, v in model_entry(body["repo"], body["files"], body["pack"], body["profile"]).items() if v}
+    names = [f.split("/")[-1] for f in body["files"]]
     for u, answer in answers.items():
         job = answer.get("fetch") if isinstance(answer, dict) else None
-        if not isinstance(job, dict) or job.get("state") != "done" or any(job.get(k) != v for k, v in body.items()):
+        if not isinstance(job, dict) or job.get("state") != "done" or not isinstance(job.get("files"), dict) \
+                or list(job["files"]) != names or any(job.get(k) != v for k, v in body.items() if k != "files"):
             print(f"{u}: this download did not finish there, so its model is not in {cluster.name}")
             continue
         print(f"{u}: {pool_members.set_model(cluster, d, u, model)[1]}")
