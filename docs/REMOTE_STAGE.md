@@ -1292,10 +1292,11 @@ On a 404 the tab shows a card with the commands of [From a join to a serving poo
 and a **Start a pool** button, which calls `POST /pool/start`. That route is guarded like `POST /pool/members` (this PC
 itself, JSON from the server's own page) and takes no input. It does what `stage_join.py invite` does first: this PC's
 key in node.json's key folder if it has none, and `terminal/pool/cluster.json` if there is none (one that names
-another key folder is refused, and an existing file is never written over). From then on the server has a pool of
-this PC alone, and the page opens its Members page for the first invite. The pool is kept in memory only: after a
-restart the card shows again and the button opens the same file. The members hold layers once `stage_tune.py start`
-wrote `pool/main.json` and the server was restarted with it.
+another key folder is refused, and an existing file is never written over). It leaves `overseers/` alone: the first
+invite makes it, as `invite` does. From then on the server has a pool of this PC alone, and the page opens its Members
+page for the first invite. The pool is kept in memory only: after a restart the card shows again and the button opens
+the same file. The members hold layers once `stage_tune.py start` wrote `pool/main.json` and the server was restarted
+with it.
 
 Its PCs are this PC and every node of the cluster file that has a `"fingerprint"`: a node without one is left out,
 and the server's log says so. A PC is named by its cluster file `"name"`, else "PC n" by its place in the file, and

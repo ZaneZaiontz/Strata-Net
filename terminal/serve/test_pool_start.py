@@ -50,8 +50,8 @@ class StartTest(unittest.TestCase):
 
     def call(self, path: str, body: dict | None = None, kind: str = "application/json", **extra) -> tuple[int, dict]:
         data = None if body is None else json.dumps(body).encode()
-        req = urllib.request.Request(self.base + path, data=data, method="GET" if body is None else "POST",
-                                     headers={"Content-Type": kind, **{k.replace("_", "-"): v for k, v in extra.items()}})
+        heads = {"Content-Type": kind, **{k.replace("_", "-"): v for k, v in extra.items()}}
+        req = urllib.request.Request(self.base + path, data, heads, method="GET" if body is None else "POST")
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
                 return r.status, json.loads(r.read())
@@ -70,10 +70,12 @@ class StartTest(unittest.TestCase):
 
     def test_start_makes_the_cluster_file_and_the_members_page_works(self):
         make_keys(self.keys, "main")
+        key = [(self.keys / f).read_bytes() for f in ("cert.pem", "key.pem")]
         self.assertEqual(self.call("/pool")[0], 404)
         self.assertEqual(self.call("/pool/start", {}), (200, {"ok": True}))
         self.assertEqual(json.loads(self.cluster.read_text()), {"tls_dir": str(self.keys.resolve()), "nodes": []})
-        self.assertTrue((self.keys / "overseers").is_dir())
+        self.assertEqual([(self.keys / f).read_bytes() for f in ("cert.pem", "key.pem")], key)
+        self.assertFalse((self.keys / "overseers").exists())
         status, view = self.call("/pool")
         self.assertEqual(status, 200)
         self.assertEqual([pc["name"] for pc in view["pcs"]], ["Main PC"])
@@ -84,6 +86,7 @@ class StartTest(unittest.TestCase):
         status, answer = self.call("/pool/members", {"invite": {"address": f"127.0.0.1:{port}"}})
         self.assertEqual(status, 200, answer)
         self.assertTrue(answer["invite"].startswith("strata-net:"))
+        self.assertTrue((self.keys / "overseers").is_dir())
         self.assertEqual(self.call("/pool/members", {"cancel": True})[0], 200)
         self.assertEqual(self.call("/pool/start", {}), (409, members.refused(pool_start.HAVE)))
 
@@ -95,12 +98,19 @@ class StartTest(unittest.TestCase):
         status, answer = self.call("/pool/start", {})
         self.assertEqual(status, 409)
         self.assertIn("different key folder", answer["error"]["message"])
+        self.assertEqual(self.cluster.read_bytes(), before)
         self.assertIsNone(self.svc.pool)
+        self.cluster.write_text(json.dumps({"tls_dir": 5, "nodes": []}))
+        before = self.cluster.read_bytes()
+        status, answer = self.call("/pool/start", {})
+        self.assertEqual(status, 409)
+        self.assertIn("different key folder", answer["error"]["message"])
+        self.assertEqual(self.cluster.read_bytes(), before)
+        self.assertFalse((self.keys / "overseers").exists())
         mine = json.dumps({"tls_dir": str(self.keys), "nodes": [{"name": "PC 2"}]}).encode()
         self.cluster.write_bytes(mine)
         self.assertEqual(self.call("/pool/start", {})[0], 200)
         self.assertEqual(self.cluster.read_bytes(), mine)
-        self.assertNotEqual(before, mine)
 
     def test_members_of_a_pool_with_no_remote_stage_are_on_standby(self):
         """A run config that names a cluster file but no "pool_members", with an engine that has no --remote-stage
