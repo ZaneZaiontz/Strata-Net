@@ -1,7 +1,7 @@
 # Pools: one model on several PCs
 
-A pool runs one model across two or more PCs: the main PC holds the first layers, each other PC a later range. This
-page is the short path to a first pool, on a LAN and over the internet. The details are in
+A pool runs one model across two or more PCs. The main PC holds the first layers and each other PC holds a later
+range. This page gets you to a first pool, on a LAN or over the internet. The details are in
 [REMOTE_STAGE.md](REMOTE_STAGE.md).
 
 ## What you need
@@ -18,7 +18,7 @@ Run the commands from the `terminal/` folder. The examples use made-up addresses
 
 ## On a LAN
 
-The first PC joins from the command line: the Pools page only shows once a pool has been started.
+The first PC joins from the command line, because the Pools page only shows once a pool has started.
 
 **1. Make an invite** (main PC):
 
@@ -87,7 +87,7 @@ nothing. Then the link shows its ping, its speed each way and "Direct, LAN".
 
 **9. Read the estimate** on the pool's card: Prose and Code in tok/s, First token, 4K prompt and 30K prompt. Until
 the pool has answered some requests with the page open, it says "No estimate yet. Keep this page open while the pool
-serves requests, so they get measured." The benchmark in step 11 counts.
+serves requests, so they get measured." The benchmark in step 11 counts too.
 
 **10. Pick and apply a layout.** The Layout page shows This layout, Planner's best and Best PC alone. Change a PC's
 first layer or press **Use planner's best**, then **Save draft** and **Apply**. Every check runs before anything
@@ -98,8 +98,8 @@ takes about a minute, and clients get "The pool is running a benchmark. Try agai
 shows the measured figures beside the estimate.
 
 **12. Compare two layouts.** On Tests and results, type a first layer into "PC 2 starts at layer", press **Add**,
-then **Compare in turn** and **Compare**. Each layout is applied and benchmarked, the one serving now last, so it
-serves again at the end. Two layouts take about five minutes with no requests answered.
+then **Compare in turn** and **Compare**. Each layout is applied and benchmarked in turn. The one serving now goes
+last, so it serves again at the end. Two layouts take about five minutes, and no requests are answered meanwhile.
 
 **13. Share the result.** In the history on Tests and results, open a benchmark's **Figures**, press **Show the file
 to share**, then **Save the file**. It holds no address, host name, user name, prompt or answer, and nothing is sent
@@ -128,9 +128,9 @@ The steps are the same. What changes:
 
 ## When something does not work
 
-**`stage_join: cannot reach 192.0.2.10:7839: ...`** when joining: the main PC's firewall drops the invite port (or no
-invite waits). Open TCP 7839 on the main PC for the join, or tunnel it with ssh. Then the invite is made for the
-tunnel's end, and the join gives the joining PC's own address:
+**`stage_join: cannot reach 192.0.2.10:7839: ...`** when joining: the main PC's firewall blocks the invite port, or no
+invite is waiting. Open TCP 7839 on the main PC for the join, or tunnel it with ssh. With a tunnel, make the invite
+for the tunnel's end and give the join the joining PC's own address:
 
 ```
 ssh -N -L 7839:127.0.0.1:7839 USER@192.0.2.10                                       # joining PC, keep it open
@@ -142,8 +142,8 @@ python tools/stage_join.py join strata-net:... --address 192.0.2.11             
 "Test failed: timed out": PC 2's agent is not running, or its port 7840 cannot be reached. Start the agent (step 3)
 and check that PC's firewall. If the join changed its `node.json`, restart the agent.
 
-**`stage_join: the invite was refused (used, expired or cancelled): ask for a new one`**: the main PC waits for
-another invite than this one, or this PC already joined or was removed. Ask for a new invite. A removed PC cannot
+**`stage_join: the invite was refused (used, expired or cancelled): ask for a new one`**: the main PC is waiting on
+a different invite, or this PC already joined or was removed. Ask for a new invite. A removed PC cannot
 join again with the same certificate.
 
 **"Members are managed on the main PC itself: open this page there (localhost) or through an ssh tunnel."**: open
@@ -160,6 +160,6 @@ certificates by hand, any way you like (they are not secret):
 - PC 2's `~/strata-node/stage-tls/cert.pem` into PC 3's `~/strata-node/stage-tls/peers/`, as `pc-2.pem`.
 - PC 3's `~/strata-node/stage-tls/cert.pem` into PC 2's `~/strata-node/stage-tls/peers/`, as `pc-3.pem`.
 
-The key folder is `node.json`'s `tls_dir` when it names one. Then press **Apply** again; the agents read `peers/` on
+The key folder is `node.json`'s `tls_dir` when it names one. Then press **Apply** again. The agents read `peers/` on
 their next request. Each of the two can now drive the other's worker, so the Security page drops "members take orders
 only from this PC and themselves". A first `stage_tune.py start` of three or more PCs needs the same copies.

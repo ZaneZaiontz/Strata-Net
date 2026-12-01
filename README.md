@@ -158,7 +158,7 @@ link to 15 ms and 20 Mbit/s each way. No run between two homes has happened yet.
 
 Planned, not built:
 
-- Picking the model on the Pools tab: today it works with the model that serves. Several admins per pool, with
+- Picking the model on the Pools tab. Today it uses the model that is already serving. Several admins per pool, with
   roles.
 - Each member controls their own PC: they can cap what it shares and pause it.
 - Windows and Linux with NVIDIA cards first, and one request at a time.
