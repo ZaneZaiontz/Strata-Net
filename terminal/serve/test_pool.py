@@ -399,6 +399,7 @@ class AnswerTest(unittest.TestCase):
                  {"name": "PC 3", "fingerprint": fp3, "agent": "https://127.0.0.1:1"}]
         Path(self.tmp, "cluster.json").write_text(json.dumps({"tls_dir": str(self.main), "nodes": nodes}))
         p = pool.Pool(self.svc, Path(self.tmp, "cluster.json"), None, [30, 34])
+        self.assertEqual(p.what_if({"rows": [{"pcs": [self.here]}]}), (404, {"error": {"message": pool.NO_FACTS}}))
         self.assertEqual(p.view()["pools"], [{"name": "Pool A", "model": "m", "pcs": [self.here, self.id, fp3[:16]],
                                               "cuts": [30, 34], "path": "chain", "applied": True, "estimate": None,
                                               "measured": None}])
@@ -975,6 +976,104 @@ class MeasuredTest(unittest.TestCase):
         self.assertAlmostEqual(relayed["prose_tok_s"][1], relayed["prose_tok_s"][0] * 1.5, delta=0.01)
         self.assertIn(f"link={S1}:{S2} up_mbit=50 down_mbit=100 delay=15.00 lan=0", calls[0])
         self.assertIn("kv_host_layer=7", calls[0])
+
+    def with_server_3(self) -> pool.Pool:
+        """A Pool of run 2 after a refresh, with Server 3 added: approved, Server 2's GPU, a tested relayed link to
+        Server 1, never served."""
+        p = self.server()
+        self.answer(p)
+        p.live.clear()
+        self.g["pcs"].append((S3, "Server 3", {"agent": ""}, True))
+        self.g["approved"].add(S3)
+        self.g["results"]["pcs"][S3] = {"name": S3, "at": self.now, "info": RUN_2_INFO[S2]}
+        self.g["results"]["links"].append({**RUN_2_LINK, "b": S3, "at": self.now, "kind": "relayed"})
+        return p
+
+    def test_a_pc_that_never_served_takes_the_figure_of_its_gpu(self):
+        """Server 3's row is worked out from Server 2's worker figure, marked assumed.  Without the link, or with its
+        GPU unknown, it still needs a test."""
+        p = self.with_server_3()
+        row = {"rows": [{"pcs": [S1, S3], "cuts": [30]}]}
+        est = self.what_if(p, row)[1]["estimates"][0]
+        self.assertEqual((est["ok"], est["band"], est["assumed"][-1:]), (True, "relayed", ["same GPU"]))
+        self.assertEqual([(w["pc"], w["source"], w.get("like")) for w in est["working"][:2]],
+                         [(S1, "measured", None), (S3, "assumed", S2)])
+        self.g["results"]["links"].pop()
+        self.assertEqual(self.what_if(p, row)[1]["estimates"][0]["why"], "needs test")
+        self.g["results"]["links"].append({**RUN_2_LINK, "b": S3, "at": self.now, "kind": "relayed"})
+        self.g["results"]["pcs"][S3] = {"name": S3, "at": self.now, "info": {**SAVED, "gpus": []}}
+        self.assertEqual(self.what_if(p, row)[1]["estimates"][0]["why"], "needs test")
+
+    def test_no_figure_is_taken_without_a_matching_single_gpu_on_an_approved_pc(self):
+        five, other = {"name": "RTX 5070", "vram_mib": 12227}, {"name": "RTX 5070 Ti", "vram_mib": 12227}
+        for pc, change in ((S3, {"gpus": [other]}), (S3, {"gpus": [{**five, "vram_mib": 16384}]}),
+                           (S3, {"gpus": [five, five]}), (S2, {"gpus": [five, five]}), (S2, None)):
+            with self.subTest(pc=pc, change=change):
+                p = self.with_server_3()
+                if change is None:
+                    self.g["pcs"][1] = (S2, "Server 2", {"agent": ""}, False)
+                    self.g["approved"].discard(S2)
+                else:
+                    entry = self.g["results"]["pcs"][pc]
+                    self.g["results"]["pcs"][pc] = {**entry, "info": {**entry["info"], **change}}
+                est = self.what_if(p, {"rows": [{"pcs": [S1, S3], "cuts": [30]}]})[1]["estimates"][0]
+                self.assertEqual((est["why"], est["assumed"]), ("needs test", []))
+
+    def test_a_pcs_own_figure_wins(self):
+        """Server 2 keeps its own figure beside its twin Server 3.  With Server 2's figure gone and Server 3 holding
+        one, the serving layout's row and a row at another cut both take Server 3's."""
+        p = self.with_server_3()
+        est = self.what_if(p, {"rows": [{"pcs": [S1, S2], "cuts": [28]}]})[1]["estimates"][0]
+        self.assertEqual((est["working"][1]["source"], "like" in est["working"][1], "same GPU" in est["assumed"]),
+                         ("measured", False, False))
+        real = p.figure_of
+        with mock.patch.object(p, "figure_of", side_effect=lambda src, *a: (None, None, "none") if src == S2
+                               else real(S2 if src == S3 else src, *a)):
+            serving, other = self.what_if(p, {"rows": [{"pcs": [S1, S2]}, {"pcs": [S1, S2], "cuts": [28]}]})[1][
+                "estimates"]
+        self.assertEqual((serving["ok"], serving["working"][1].get("like"), serving["assumed"][-1:]),
+                         (True, S3, ["same GPU"]))
+        self.assertEqual((other["ok"], other["working"][1].get("like")), (True, S3))
+
+    def test_the_serving_layout_takes_a_figure_of_its_gpu(self):
+        """GET /pool's serving estimate takes Server 3's figure while Server 2 has none, marked assumed as a draft's
+        is.  With Server 2's own figure it is the same as without any twin."""
+        p = self.with_server_3()
+        real, p.asked_at = p.figure_of, 0.0
+        with mock.patch.object(p, "figure_of", side_effect=lambda src, *a: (None, None, "none") if src == S2
+                               else real(S2 if src == S3 else src, *a)):
+            est = self.answer(p)[0]["serving"]["estimate"]
+        self.assertEqual((est["ok"], est["working"][1]["source"], est["working"][1].get("like"), est["assumed"][-1:]),
+                         (True, "assumed", S3, ["same GPU"]))
+        p.asked_at = 0.0
+        own = self.answer(p)[0]["serving"]["estimate"]
+        p.estimates.clear()
+        with mock.patch.object(p, "twins", return_value={}):
+            p.asked_at = 0.0
+            self.assertEqual(self.answer(p)[0]["serving"]["estimate"], own)
+        self.assertNotIn("like", own["working"][1])
+
+    def test_a_draft_is_estimated_again_once_a_pc_with_its_gpu_has_a_figure(self):
+        """The draft holding Server 3 needs a test while Server 2 has no figure, and gets one at the next refresh
+        after Server 2's appears, with nothing else changed."""
+        p = self.with_server_3()
+        self.g["pools"].append({"name": "Draft", "model": "m", "pcs": [S1, S3], "cuts": [30], "path": "chain"})
+        real, p.asked_at = p.figure_of, 0.0
+        with mock.patch.object(p, "figure_of", side_effect=lambda src, *a: (None, None, "none")
+                               if src == S2 else real(src, *a)):
+            got, _ = self.answer(p)
+        self.assertEqual(got["pools"][1]["estimate"]["why"], "needs test")
+        p.asked_at = 0.0
+        got, _ = self.answer(p)
+        self.assertEqual((got["pools"][1]["estimate"]["ok"], got["pools"][1]["estimate"]["assumed"][-1:]),
+                         (True, ["same GPU"]))
+
+    def test_the_log_gives_a_pcs_own_reason_for_no_figure(self):
+        p = self.with_server_3()
+        with mock.patch.object(p, "figure_of", side_effect=lambda src, *a: (None, None, f"reason of {src}")),                 contextlib.redirect_stdout(io.StringIO()) as log:
+            p.measured({"pcs": [S1, S3], "cuts": [30]}, self.now, {}, {S3: "Server 3"}, {S3: [S3, S2]})
+        self.assertIn(f"Server 3 has no measured figure as the worker yet: reason of {S3}", log.getvalue())
+        self.assertNotIn(f"reason of {S2}", log.getvalue())
 
     def test_this_pcs_keep_comes_from_the_main_block(self):
         """The cluster file's "main" block holds this PC's ram_keep_mib."""
@@ -1628,11 +1727,26 @@ class MembersTest(unittest.TestCase):
         status, answer = self.act(p, {"approve": self.id["c"]})
         self.assertEqual((status, answer["message"]), (200, "PC 3 approved: its certificate is in peers/ and its entry "
                                                             "in cluster.json."))
+        self.assertIn(f"stage_fetch.py start --agent {self.urls['c']} ", answer["fetch"])
         self.assertEqual((self.link_test("a"), self.link_test("c")), ({self.id["c"]}, {self.id["a"]}))
         got = self.look(p)
         self.assertEqual((got["waiting"], got["protection"]), ([], ["tls", "control", "invite", "relay"]))
         self.assertEqual(self.act(p, {"refuse": self.id["c"]}),
                          (409, {"error": {"type": "members_refused", "message": pool_members.NOT_WAITING}}))
+
+    def test_approve_with_a_bad_run_config_still_answers_with_placeholders(self):
+        """A run config of wrong types does not stop an approve that succeeded: the hand-out runs and the download
+        command has placeholders."""
+        self.agent("a")
+        p = self.pool(["a"])
+        bad = Path(self.tmp, "bad.json")
+        bad.write_text(json.dumps({"args": 5, "cwd": 3}))
+        self.cluster.write_text(json.dumps({**json.loads(self.cluster.read_text()), "main": {"config": str(bad)}}))
+        pool_members.add_waiting(self.cluster, self.main, self.pem["c"], self.agent("c")[len("https://"):])
+        status, answer = self.act(p, {"approve": self.id["c"]})
+        self.assertEqual(status, 200)
+        self.assertIn("REPO FILES --pack PACK --profile PROFILE", answer["fetch"])
+        self.assertEqual(self.link_test("c"), {self.id["a"]})
 
     def test_an_entry_at_another_members_address_reaches_nobody(self):
         """PC 5's entry gives Server 2's agent address: every call meant for PC 5 fails, so Server 2 never reads as PC
@@ -1671,8 +1785,10 @@ class MembersTest(unittest.TestCase):
         self.assertEqual(self.act(p, {"remove": self.id["b"]}), p.busy_answer())
         p.doing = None
         (Path(self.tmp, "a", "peers") / "b-by-hand.pem").write_text(self.pem["b"])
-        status, answer = self.act(p, {"remove": self.id["b"]})
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            status, answer = p.manage_members({"remove": self.id["b"]})
         self.assertEqual((status, answer["message"]), (200, members.REMOVED.format("PC 3")))
+        self.assertIn("after removing PC 3: Server 2 keeps a copy in its peers/", log.getvalue())
         self.assertEqual(answer["still"], ["Server 2 keeps a copy in its peers/ that this PC cannot delete: delete it "
                                            "there by hand."])
         self.assertEqual(self.link_test("a"), set())
@@ -1683,6 +1799,50 @@ class MembersTest(unittest.TestCase):
         self.assertEqual(self.look(p)["protection"], ["tls", "control", "relay"])
         busy.clear()
         self.assertEqual(self.look(p)["protection"], ["tls", "control", "invite", "relay"])
+
+    def test_remove_takes_back_what_an_apply_handed_out(self):
+        self.agent("a")
+        self.agent("b")
+        p = self.pool(["a", "b"], serving=[self.id["a"]])
+        handed = Path(self.tmp, "a", "peers", f"{self.fp['b']}.pem")
+        handed.write_text(sj.canonical_pem(self.pem["b"]))
+        self.look(p)
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            status, answer = p.manage_members({"remove": self.id["b"]})
+        self.assertEqual((status, answer["still"]), (200, []))
+        self.assertIn("after removing PC 3: no other member keeps a copy of its certificate.", log.getvalue())
+        self.assertNotIn("keep their copy", log.getvalue())
+        self.assertFalse(handed.exists())
+        self.assertEqual(p.reports[self.id["a"]]["trust"]["peers"], [self.here])
+        by_hand = Path(self.tmp, "a", "peers", "b-by-hand.pem")
+        by_hand.write_text(self.pem["b"])
+        self.look(p)
+        self.assertTrue(by_hand.exists())
+        self.assertEqual(members.still(p, p.gather(), self.fp["b"]),
+                         ["Server 2 keeps a copy in its peers/ that this PC cannot delete: delete it there by hand."])
+        (self.main / "peers" / "b-again.pem").write_text(self.pem["b"])
+        self.assertNotIn(self.fp["b"], members.held_certs(p, p.gather()))
+
+    def test_a_bad_answer_does_not_stop_the_take_back_for_the_next_member(self):
+        for n in ("a", "b", "h"):
+            self.agent(n)
+        p = self.pool(["a", "b", "h"], serving=[self.id["a"]])
+        handed = [Path(self.tmp, n, "peers", f"{self.fp['h']}.pem") for n in ("a", "b")]
+        for f in handed:
+            f.write_text(sj.canonical_pem(self.pem["h"]))
+        self.look(p)
+        real, dropped = members.call, []
+
+        def call(keys, spec, path, body=None):
+            if path == "/trust" and (body or {}).get("peers"):
+                dropped.append(spec["fingerprint"])
+            if path == "/info" and dropped[-1:] == [self.fp["a"]] == [spec["fingerprint"]]:
+                raise ValueError("not JSON")
+            return real(keys, spec, path, body)
+        with mock.patch.object(members, "call", call):
+            status, _ = self.act(p, {"remove": self.id["h"]})
+        self.assertEqual((status, [f.exists() for f in handed]), (200, [False, False]))
+        self.assertEqual(dropped, [self.fp["a"], self.fp["b"]])
 
     def test_a_worker_started_while_a_copy_by_hand_was_there_holds_invite_back(self):
         """Server 2 keeps a copy of the removed PC 3 in its peers/ and runs no worker; a worker starts (an apply), the
@@ -1855,6 +2015,24 @@ class MembersTest(unittest.TestCase):
         self.engine.spawn = ("strata", [], None, None, {"STRATA_STAGE_TLS": str(Path(self.tmp, "a"))}, False, None)
         self.assertEqual(self.act(p, {"refuse": self.id["c"]}),
                          (409, {"error": {"type": "members_refused", "message": members.KEYS}}))
+
+
+class ReadyLineTest(unittest.TestCase):
+    def test_a_pool_server_prints_the_pools_page(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "cluster.json").write_text('{"nodes": []}')
+            Path(d, "main.json").write_text('{"pool": "cluster.json", "args": []}')
+            p = subprocess.Popen([sys.executable, "-m", "serve.server", "--engine", "mock", "--port", "0", "--config",
+                                  str(Path(d, "main.json"))], cwd=Path(__file__).resolve().parents[1],
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            try:
+                lines = [p.stdout.readline() for _ in range(3)]
+            finally:
+                p.kill()
+                p.communicate()
+        port = lines[0].split("/v1")[0].rsplit(":", 1)[1]
+        self.assertEqual(lines[2].strip(), f"open http://127.0.0.1:{port}/#pool for the Pools page; its Members page "
+                                           "works only on this PC", lines)
 
 
 if __name__ == "__main__":

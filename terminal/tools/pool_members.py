@@ -201,6 +201,23 @@ def approve(cluster: Path, d: Path, pc_id: str) -> tuple[bool, str]:
     return True, f"{name} approved: its certificate is in peers/ and its entry in {cluster.name}."
 
 
+def set_model(cluster: Path, d: Path, agent: str, model: dict) -> tuple[bool, str]:
+    """`model` (a /start's model names) as the "model" of the one cluster entry whose agent is `agent`, its other keys
+    kept.  Refused when no entry or more than one has that agent, or when its certificate is not in d/peers/ (only an
+    approved member gets one)."""
+    with locked(cluster):
+        nodes = read_nodes(cluster)
+        hit = [(i, n) for i, n in enumerate(nodes, 1)
+               if stage_node.agent_url(str(n.get("agent", ""))) == stage_node.agent_url(agent)]
+        if len(hit) != 1 or node_fp(hit[0][1]) not in trusted(d):
+            return False, f"no approved member of {cluster.name} has its agent at {agent}"
+        hit[0][1]["model"] = model
+        cl = json.loads(cluster.read_text(encoding="utf-8"))
+        cl["nodes"] = nodes
+        stage_join.write_json(cluster, cl)
+    return True, f"{pool_check.pc_name(hit[0][1], hit[0][0])}'s model is in {cluster.name} now: {json.dumps(model)}"
+
+
 def refuse(cluster: Path, pc_id: str) -> tuple[bool, str]:
     """A waiting PC's entry dropped; nothing else was written for it."""
     with locked(cluster):
@@ -264,7 +281,7 @@ def remove(cluster: Path, d: Path, pc_id: str, serving) -> tuple[bool, str]:
             save(cluster, m)
         forget(cluster, d, fp)
     return True, (f"{name} removed: its certificate is out of peers/ and its entry out of {cluster.name}. Engines "
-                  "running now still accept it until they restart, and other members keep their copy of it.")
+                  "running now still accept it until they restart.")
 
 
 def rename(cluster: Path, pc_id: str, name: str) -> tuple[bool, str]:

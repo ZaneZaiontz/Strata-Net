@@ -44,11 +44,18 @@ BOTH_MIB = 8
 MAX_AGE_S = 7 * 86400
 TIMEOUT_S = 120
 LINK_TIMEOUT_S = 60
+SLOWEST_B_S = 125_000
 HARDWARE = ("system", "engine", "cpu", "gpus", "ram_mib")
 REASONS = (("refused", "refused"), ("timed out", "timed out"), ("certificate", "certificate not trusted"),
            ("closed", "connection closed"), ("reset", "connection reset"), ("too old", "agent too old"))
 REPLACE_TRIES = 10
 MAIN = "Main PC"
+MAX_ANSWER = 1 << 20
+MAX_LOG = 64 << 20
+RELEASE = re.compile(r"[0-9A-Za-z.+-]{1,32}")
+TEXT_MAX = 200
+DRIVE = ("kind", "pcie_gen", "writable", "total_mib", "free_mib")
+DRIVE_READ = ("decode_mb_s", "prompt_mb_s", "direct", "at")
 
 
 def pc_name(node: dict, place: int) -> str:
@@ -71,6 +78,8 @@ class Node:
         self.max_layers = int(spec["max_layers"]) if spec.get("max_layers") else None
         self.ctx = ctx
         self.opener = stage_node.https_opener(ctx) if ctx is not None else None
+        if self.opener is not None:
+            self.opener.add_handler(stage_node.CutHandler(context=ctx))
         self.info: dict = {}
 
     @property
@@ -84,29 +93,53 @@ class Node:
         return f"{u.scheme}://{self.host}:{u.port or 7840}"
 
     def call(self, path: str, body: dict | None = None, timeout: float = 900, data: bytes | None = None,
-             base: str | None = None) -> dict:
+             base: str | None = None, cap: int = MAX_ANSWER) -> dict:
         """The agent's JSON answer; {"ok": false, "error"} for an HTTP error, and with "unanswered": true as well when
-        no answer came (the request may still have reached the agent)."""
+        no answer came (the request may still have reached the agent).  `timeout` bounds each read and the whole call
+        ends after twice that: the agent's own wait, then as long again for the connection and the bytes.  A call
+        with raw `data` has no overall limit, since its upload takes as long as the link needs.  An answer over `cap`
+        bytes or not a JSON object raises ValueError."""
         headers = {}
+        raw = data is not None
         if data is None and body is not None:
             data = json.dumps(body).encode()
             headers["Content-Type"] = "application/json"
         url = (base or self.agent) + path
         req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data is not None else "GET")
+        req.deadline, req.timers = None if raw else time.monotonic() + 2 * timeout, []
         try:
             with self.opener.open(req, timeout=timeout) as r:
-                return json.load(r)
+                got = r.read(cap + 1)
         except urllib.error.HTTPError as e:
-            return {"ok": False, "error": f"HTTP {e.code}: {e.read().decode(errors='replace')[:300]}"}
+            with e:
+                return {"ok": False, "error": f"HTTP {e.code}: {e.read(300).decode(errors='replace')}"}
         except (urllib.error.URLError, OSError) as e:
             return {"ok": False, "error": f"{base or self.agent}: {e}", "unanswered": True}
+        finally:
+            for t in req.timers:
+                t.cancel()
+        if req.deadline is not None and time.monotonic() >= req.deadline:
+            return {"ok": False, "error": f"{base or self.agent}: timed out", "unanswered": True}
+        answer = json.loads(got) if len(got) <= cap else None
+        if not isinstance(answer, dict):
+            raise ValueError(f"{base or self.agent}{path}: not a JSON object of at most {cap} bytes")
+        return answer
 
     def log(self, lines: int = 4000) -> list[str]:
-        return self.call(f"/log?port={self.port}&lines={lines}").get("log", [])
+        """The last `lines` lines of the worker's log, up to MAX_LOG bytes of answer: 16 KiB a line over the default
+        4000, far past the engine's own short lines."""
+        return self.call(f"/log?port={self.port}&lines={lines}", cap=MAX_LOG).get("log", [])
 
-    def fetch(self, path: str, base: str) -> bytes:
-        with self.opener.open(base + path, timeout=LINK_TIMEOUT_S) as r:
-            return r.read()
+    def fetch(self, path: str, base: str, most: int | None = None, within: float | None = None) -> bytes:
+        """The bytes of a GET, at most `most` of them when given, cut after `within` seconds when given."""
+        req = urllib.request.Request(base + path)
+        req.deadline, req.timers = time.monotonic() + within if within else None, []
+        try:
+            with self.opener.open(req, timeout=LINK_TIMEOUT_S) as r:
+                return r.read(most)
+        finally:
+            for t in req.timers:
+                t.cancel()
 
 
 def pc_reading(n, now: int) -> tuple[dict, dict]:
@@ -170,9 +203,15 @@ def reason(failure) -> str:
     return type(failure).__name__ if isinstance(failure, BaseException) else "failed"
 
 
+def link_s(nbytes: int) -> float:
+    """How long a link test call from here may take with `nbytes` to move: LINK_TIMEOUT_S, and the bytes at
+    SLOWEST_B_S."""
+    return LINK_TIMEOUT_S + nbytes / SLOWEST_B_S
+
+
 def sink_mb_s(n, mib: int) -> float | None:
     """`mib` MiB sent from here to node n's /sink, in MB/s."""
-    return stage_node.send_test(n.agent, mib, n.ctx)["mb_s"]
+    return stage_node.send_test(n.agent, mib, n.ctx, link_s(mib << 20))["mb_s"]
 
 
 def send_mb_s(frm, to, mib: int) -> float | None:
@@ -183,7 +222,7 @@ def send_mb_s(frm, to, mib: int) -> float | None:
 def fetch_mb_s(n, mib: int) -> float | None:
     """`mib` MiB from node n's /source, in MB/s; None when fewer came."""
     t0 = time.perf_counter()
-    got = len(n.fetch(f"/source?mib={mib}", n.agent))
+    got = len(n.fetch(f"/source?mib={mib}", n.agent, (mib << 20) + 1, link_s(mib << 20)))
     return got / (time.perf_counter() - t0) / 1e6 if got == mib << 20 else None
 
 
@@ -217,12 +256,14 @@ def test_pair(a, b, pings: int = 20, sizes=SIZES_MIB) -> dict:
     entry = {"a": a.id, "b": b.id, "at": int(time.time())}
     if a.agent is None:
         try:
-            rtt = stage_node.ping_ms(b.agent, b.ctx, pings)
+            rtt = stage_node.ping_ms(b.agent, b.ctx, pings, link_s(0))
         except (OSError, http.client.HTTPException) as e:
             return {**entry, "error": reason(e)}
         kind = stage_node.link_kind(urlparse(b.agent).hostname or "") or {}
         there, back = functools.partial(sink_mb_s, b), functools.partial(fetch_mb_s, b)
-        bursts = [functools.partial(stage_node.burst_ms, b.agent, b.ctx, BURST_BYTES, up) for up in (True, False)]
+        burst_s = link_s(sum(BURST_BYTES) * (stage_node.BURST_RUNS + 1))
+        bursts = [functools.partial(stage_node.burst_ms, b.agent, b.ctx, BURST_BYTES, up, burst_s)
+                  for up in (True, False)]
     else:
         kind = a.call("/send", {"url": b.agent, "mib": 0, "pings": pings}, timeout=TIMEOUT_S)
         if not kind.get("ok"):
@@ -279,12 +320,36 @@ def check_links(nodes: list, on_round=None, wanted: set | None = None) -> list[d
     return out
 
 
+def number(x) -> int | float | None:
+    """`x` when it is a number (a bool is not) from 0 to below 1e12, else None."""
+    return x if type(x) in (int, float) and 0 <= x < 1e12 else None
+
+
+def text(x) -> str | None:
+    """`x` when it is a text of at most TEXT_MAX characters, else None."""
+    return x if type(x) is str and len(x) <= TEXT_MAX else None
+
+
+def known(d, keys) -> dict | None:
+    """The `keys` of dict `d` whose values are numbers, true or false, or short texts (text); None when `d` is not a
+    dict."""
+    if not isinstance(d, dict):
+        return None
+    return {k: d[k] for k in keys if type(d.get(k)) in (int, float, bool) or text(d.get(k))}
+
+
 def pc_entry(info: dict, now: int) -> dict:
-    """A `pcs` entry (its "name" aside) from an agent's /info: what a result rests on, never the PC's host name."""
-    return {"at": now, "info": {"system": info.get("system"), "engine": info.get("engine"), "cpu": info.get("cpu"),
-                                "gpus": [{"name": g.get("name"), "vram_mib": g.get("vram_mib")}
-                                         for g in info.get("gpus") or []],
-                                "ram_mib": (info.get("ram") or {}).get("total_mib"), "drive": info.get("drive")}}
+    """A `pcs` entry (its "name" aside) from an agent's /info: what a result rests on, never the PC's host name.  A
+    member sent it, so only the shapes /info really has are kept (checked by number and text), anything else is None."""
+    gpus, ram, cpu, drive = info.get("gpus"), info.get("ram"), info.get("cpu"), info.get("drive")
+    return {"at": now, "info": {"system": text(info.get("system")), "engine": text(info.get("engine")),
+                                "cpu": {"model": text(cpu.get("model")), "cores": number(cpu.get("cores"))}
+                                if isinstance(cpu, dict) else None,
+                                "gpus": [{"name": text(g.get("name")), "vram_mib": number(g.get("vram_mib"))}
+                                         for g in gpus if isinstance(g, dict)] if isinstance(gpus, list) else [],
+                                "ram_mib": number(ram.get("total_mib")) if isinstance(ram, dict) else None,
+                                "drive": {**known(drive, DRIVE), "read": known(drive.get("read"), DRIVE_READ)}
+                                if isinstance(drive, dict) else None}}
 
 
 def entry_ok(e) -> bool:
