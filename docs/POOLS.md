@@ -108,8 +108,8 @@ nothing. Then the link shows its ping, its speed each way and "Direct, LAN".
 **9. Read the estimate** on the pool's card: Prose and Code in tok/s, First token, 4K prompt and 30K prompt. Before
 the link test the card says "No estimate yet. Test this pool's links first, on the PCs and links page." After it, until
 the pool has answered some requests with the page open, it says "No estimate yet. Run a benchmark on the Tests and
-results page, or keep this page open while the pool serves requests." The benchmark is the **Run a real benchmark**
-button on this same card (step 11), and it is the quickest way.
+results page, or keep this page open while the pool serves requests." The quickest way is the **Run a real benchmark**
+button on this same card (step 11).
 
 A layout with a PC that has never served still gets an estimate once its link is tested: that PC takes the figures of
 a measured PC with the same GPU, and the estimate says so. With no such PC measured it reads "needs test" until it
@@ -124,11 +124,11 @@ minutes and stops after 15 at most, and clients get "The pool is running a bench
 The card then shows the measured figures beside the estimate.
 
 **12. Compare layouts.** On Tests and results, under "Add another layout", tick the PCs that follow the main PC, in
-order. The planner's best first layers are filled in; change them if you like, then press **Add**. The layouts need
-not be saved, so this is also how you compare the LAN layout with one that takes a PC reached over the internet:
-tick that PC instead. Then press **Compare in turn** and **Compare**. Each layout is applied and benchmarked in turn,
-and the one serving now goes last, so it serves again at the end. Count on a few minutes per layout, and no requests
-are answered meanwhile. The result shows the layouts side by side.
+order. The planner's best first layers are filled in. Change them if you like, then press **Add**. The layouts do not
+need saving. To compare your LAN layout with one that uses a PC over the internet, tick that PC instead. Then press
+**Compare in turn** and **Compare**. Each layout is applied and benchmarked in turn, and the one serving now goes
+last, so it serves again at the end. Count on a few minutes per layout, and no requests are answered meanwhile.
+The result shows the layouts side by side.
 
 **13. Share the result.** In the history on Tests and results, open a benchmark's **Figures**, press **Show the file
 to share**, then **Save the file**. It holds no address, host name, user name, prompt or answer, and nothing is sent
