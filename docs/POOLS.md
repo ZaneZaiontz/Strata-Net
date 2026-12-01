@@ -2,7 +2,19 @@
 
 A pool runs one model across two or more PCs. The main PC holds the first layers and each other PC holds a later
 range. This page gets you to a first pool, on a LAN or over the internet. The details are in
-[REMOTE_STAGE.md](REMOTE_STAGE.md).
+[REMOTE_STAGE.md](REMOTE_STAGE.md). The pictures use made-up PCs.
+
+![Pools Overview](img/pools/overview.png)
+The Overview: a pool of three PCs and the links between them.
+
+![Pools Members page](img/pools/members.png)
+Members: an open invite and a PC waiting to be approved.
+
+![Pools Layout page](img/pools/layout.png)
+Layout: which PC holds which layers, and the estimate for it.
+
+![Pools Tests and results page](img/pools/compare.png)
+Tests and results: a LAN layout compared with one over the internet.
 
 ## What you need
 
@@ -93,28 +105,38 @@ Members page refuses any other address.
 **8. Test the links.** On PCs and links, press **Test everything that needs a test**. It takes seconds and stops
 nothing. Then the link shows its ping, its speed each way and "Direct, LAN".
 
-**9. Read the estimate** on the pool's card: Prose and Code in tok/s, First token, 4K prompt and 30K prompt. Until
+**9. Read the estimate** on the pool's card: Prose and Code in tok/s, First token, 4K prompt and 30K prompt. Before
+the link test the card says "No estimate yet. Test this pool's links first, on the PCs and links page." After it, until
 the pool has answered some requests with the page open, it says "No estimate yet. Run a benchmark on the Tests and
-results page, or keep this page open while the pool serves requests." The benchmark in step 11 is the quickest way.
+results page, or keep this page open while the pool serves requests." The quickest way is the **Run a real benchmark**
+button on this same card (step 11).
+
+A layout with a PC that has never served still gets an estimate once its link is tested: that PC takes the figures of
+a measured PC with the same GPU, and the estimate says so. With no such PC measured it reads "needs test" until it
+serves.
 
 **10. Pick and apply a layout.** The Layout page shows This layout, Planner's best and Best PC alone. Change a PC's
 first layer or press **Use planner's best**, then **Save draft** and **Apply**. Every check runs before anything
 stops, and a refusal changes nothing. Then the engines restart: clients get "try again" for a minute or two.
 
-**11. Run the benchmark.** On the pool's card, press **Run a real benchmark**, then **Run benchmark**. On two PCs it
-takes about a minute, and clients get "The pool is running a benchmark. Try again in a few minutes." The card then
-shows the measured figures beside the estimate.
+**11. Run the benchmark.** On the pool's card, press **Run a real benchmark**, then **Run benchmark**. It takes a few
+minutes and stops after 15 at most, and clients get "The pool is running a benchmark. Try again in a few minutes."
+The card then shows the measured figures beside the estimate.
 
-**12. Compare two layouts.** On Tests and results, type a first layer into "PC 2 starts at layer", press **Add**,
-then **Compare in turn** and **Compare**. Each layout is applied and benchmarked in turn. The one serving now goes
-last, so it serves again at the end. Two layouts take about five minutes, and no requests are answered meanwhile.
+**12. Compare layouts.** On Tests and results, under "Add another layout", tick the PCs that follow the main PC, in
+order. The planner's best first layers are filled in. Change them if you like, then press **Add**. The layouts do not
+need saving. To compare your LAN layout with one that uses a PC over the internet, tick that PC instead. Then press
+**Compare in turn** and **Compare**. Each layout is applied and benchmarked in turn, and the one serving now goes
+last, so it serves again at the end. Count on a few minutes per layout, and no requests are answered meanwhile.
+The result shows the layouts side by side.
 
 **13. Share the result.** In the history on Tests and results, open a benchmark's **Figures**, press **Show the file
 to share**, then **Save the file**. It holds no address, host name, user name, prompt or answer, and nothing is sent
 anywhere.
 
-To add a PC later, press **Create invite** on the Members page, run steps 2 and 3 on that PC, then press **Approve**
-under "Waiting to be approved" once the ids match.
+To add a PC later, press **Create invite** on the Members page and run steps 2 and 3 on that PC. Then approve it with
+step 4's command, which prints step 5's download command. **Approve** under "Waiting to be approved" works too, once
+the ids match, but it prints nothing: the PC still needs the model (step 5) before a layout can use it.
 
 ## Over the internet
 
@@ -137,6 +159,20 @@ The steps are the same. What changes:
 - **The estimate's band** is the slowest link kind in the layout: LAN, direct or relayed. On LAN and direct links
   each figure is one number. On a relayed link it is a range, since measured relayed runs decoded up to 1.5 times
   faster than the planner's figure and read prompts in 0.95 to 1.35 times its time.
+
+## Three or more PCs
+
+Add each PC as in "To add a PC later", then put them in a layout on the Layout page. A worker hands its rows straight
+to the next one, so neighbours must trust each other, and the join only made each PC trust the main PC. So apply or
+compare a layout of three or more PCs from the Pools page **on the main PC itself** (localhost, or through an ssh
+tunnel to it): the main PC then hands each PC its neighbours' certificates. The Apply dialog says what that allows:
+"Each other PC in the chain is also given its neighbours' certificates, so from then on those neighbours can drive its
+engine, until they are removed from the pool." The Security page then drops "members take orders only from this PC
+and themselves". Started from another PC, Apply is refused with a line that says to start it on the main PC once.
+
+A first `stage_tune.py start` of three or more PCs hands out nothing: copy the certificates by hand first, as in
+[Two neighbours cannot link](#two-neighbours-cannot-link), or start with two PCs and apply the bigger layout from the
+page.
 
 ## When something does not work
 
@@ -165,19 +201,15 @@ join again with the same certificate.
 `http://localhost:8095/` on the main PC, or tunnel it from another PC with `ssh -N -L 8095:127.0.0.1:8095
 USER@192.0.2.10`.
 
-### A pool of three or more PCs is refused at Apply
+### Two neighbours cannot link
 
-A worker hands its rows straight to the next one, so neighbours must trust each other, and the join only made each
-PC trust the main PC. Started on the main PC itself, Apply gives each PC its neighbours' certificates on its own.
-Started from another PC, it is refused with a line that says to start it on the main PC once. When the main PC does
-not hold a neighbour's certificate, Apply says "PC 2 and PC 3 are neighbours in this layout, but their workers cannot
-link without each other's cert.pem: copy PC 2's from its key folder into PC 3's peers/ folder and PC 3's into PC 2's,
-where it is missing, then try again. Nothing was changed." Copy the certificates by hand then, any way you like (they
-are not secret):
+When the main PC does not hold a neighbour's certificate, Apply says "PC 2 and PC 3 are neighbours in this layout,
+but their workers cannot link without each other's cert.pem: copy PC 2's from its key folder into PC 3's peers/ folder
+and PC 3's into PC 2's, where it is missing, then try again. Nothing was changed." Copy them by hand, any way you like
+(they are not secret):
 
 - PC 2's `~/strata-node/stage-tls/cert.pem` into PC 3's `~/strata-node/stage-tls/peers/`, as `pc-2.pem`.
 - PC 3's `~/strata-node/stage-tls/cert.pem` into PC 2's `~/strata-node/stage-tls/peers/`, as `pc-3.pem`.
 
 The key folder is `node.json`'s `tls_dir` when it names one. Then press **Apply** again. The agents read `peers/` on
-their next request. Each of the two can now drive the other's worker, so the Security page drops "members take orders
-only from this PC and themselves". A first `stage_tune.py start` of three or more PCs needs the same copies.
+their next request.
