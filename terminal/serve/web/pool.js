@@ -703,7 +703,7 @@ function poolFiguresHtml(pool, none, names, bench = null, served = true) {
       <tbody>${rows.join("")}</tbody></table></div>
     ${bench ? `<p class="muted small wk-note">Benchmark: the real benchmark at ${esc(clock(bench.at))}, with its difference to the estimate.</p>` : ""}
     ${note}
-    ${assumedHtml(est)}`;
+    ${assumedHtml(est, names)}`;
 }
 
 /**
@@ -724,9 +724,11 @@ function rangeText([lo, hi], d) {
   return fmt(lo, d) === fmt(hi, d) ? fmt(lo, d) : `${fmt(lo, d)} to ${fmt(hi, d)}`;
 }
 
-/** Returns what an estimate assumed as a list of sentences (an unknown word as it is), or nothing. */
-function assumedHtml(est) {
-  const items = ((est && est.assumed) || []).map((w) => `<li>${lookup(ASSUMED, w) || esc(w)}</li>`).join("");
+/** Returns what an estimate assumed as a list of sentences (an unknown word as it is), or nothing. Same GPU names each PC and the PC it takes its GPU time from when the working says ("like"), with names from names. */
+function assumedHtml(est, names = {}) {
+  const name = (id) => esc(Object.hasOwn(names, id) ? names[id] : "Unknown PC");
+  const like = ((est && est.working) || []).filter((x) => x.like).map((x) => `${name(x.pc)} has not served yet, so it takes its GPU time from ${name(x.like)} (same GPU).`);
+  const items = ((est && est.assumed) || []).map((w) => `<li>${w === "same GPU" && like.length ? like.join(" ") : lookup(ASSUMED, w) || esc(w)}</li>`).join("");
   return items ? `<ul class="pool-list">${items}</ul>` : "";
 }
 
@@ -1085,7 +1087,7 @@ function whatIfHtml(estimates, body, names, model) {
   const steps = work.map((x) => `<tr><td>${lookup(WHAT_PARTS, x.part) || esc(x.part)}</td><td>${x.pc == null ? "–" : name(x.pc)}</td>
     <td class="num">${x.ms == null ? "–" : `${fmt(x.ms, 1)} ${badgeHtml("e")}`}</td><td>${x.like ? `Assumed, same GPU as ${name(x.like)}` : x.source === "measured" ? "Measured" : "Assumed"}</td></tr>`);
   return `<div class="st-card wk-card"><div class="req-head"><span class="card-title">Estimate</span><span class="muted small">${head}</span></div>
-      ${figures}${assumedHtml(layout)}${untestedHtml(layout, names)}</div>
+      ${figures}${assumedHtml(layout, names)}${untestedHtml(layout, names)}</div>
     ${steps.length ? `<div class="st-card wk-card"><span class="card-title">The working: one prose token</span>
       <div class="table-wrap"><table class="st-table pool-work"><thead><tr><th>Part</th><th>PC</th><th class="num">ms</th><th>From</th></tr></thead>
         <tbody>${steps.join("")}<tr><td><b>Total</b></td><td></td><td class="num"><b>${fmt(total, 1)}</b> ${badgeHtml("e")}</td><td></td></tr></tbody></table></div></div>` : ""}
@@ -1450,7 +1452,7 @@ function layoutResultHtml(ask, answer, names) {
                  top < 0 ? "" : `Best PC alone: ${name(ids[top])}.`].filter(Boolean).join(" ");
   return [`<div class="table-wrap"><table class="st-table pool-lay-figures"><thead><tr><th></th>${cols.map(([label]) => `<th class="num">${label}</th>`).join("")}</tr></thead>
       <tbody>${rows.join("")}</tbody></table></div>
-    ${whys.map((x) => `<p class="muted small wk-note">${x}</p>`).join("")}${assumedHtml(mine)}${untestedHtml(mine, names)}
+    ${whys.map((x) => `<p class="muted small wk-note">${x}</p>`).join("")}${assumedHtml(mine, names)}${untestedHtml(mine, names)}
     ${notes ? `<p class="muted small wk-note">${notes}</p>` : ""}`, aloneHtml(ids, alone, mine, names)];
 }
 
