@@ -27,6 +27,17 @@ import stage_tune as st  # noqa: E402
 from test_stage_node import OPENSSL, make_keys  # noqa: E402
 
 
+def slow(h):
+    """An answer of 1000 bytes sent a byte every 0.2 s."""
+    h.send_response(200)
+    h.send_header("Content-Length", "1000")
+    h.end_headers()
+    for _ in range(100):
+        h.wfile.write(b" ")
+        h.wfile.flush()
+        time.sleep(0.2)
+
+
 class RoundsTest(unittest.TestCase):
     def test_five_pcs_take_five_rounds_of_two(self):
         r = pc.rounds(list("abcde"))
@@ -154,15 +165,6 @@ class PairTest(unittest.TestCase):
     def test_a_member_cannot_hold_or_flood_a_call(self):
         """An /info that comes a byte at a time is cut at twice the timeout, one over the cap is refused, and pc_entry
         keeps no list where a number goes."""
-        def slow(h):
-            h.send_response(200)
-            h.send_header("Content-Length", "1000")
-            h.end_headers()
-            for _ in range(100):
-                h.wfile.write(b" ")
-                h.wfile.flush()
-                time.sleep(0.2)
-
         def big(h):
             h.send_response(200)
             h.end_headers()
@@ -176,8 +178,20 @@ class PairTest(unittest.TestCase):
         e = pc.pc_entry({"ram": {"total_mib": [0] * 9}, "gpus": [{"vram_mib": "8"}], "cpu": "x" * 999}, 1)["info"]
         self.assertEqual((e["ram_mib"], e["gpus"][0]["vram_mib"], e["cpu"]), (None, None, None))
 
+    def test_a_member_cannot_hold_the_link_test(self):
+        """Pings, /source, /sink and bursts from here, each answered a byte at a time, end at link_s."""
+        n = self.raw_node(slow)
+        here = types.SimpleNamespace(id="h" * 16, name="this PC", agent=None)
+        with mock.patch.object(pc, "link_s", return_value=1.0):
+            t0 = time.monotonic()
+            self.assertIn("error", pc.test_pair(here, n, pings=3))
+            self.assertIsNone(pc.quiet(lambda: pc.fetch_mb_s(n, 1)))
+            self.assertIsNone(pc.quiet(lambda: pc.sink_mb_s(n, 1)))
+            self.assertIsNone(pc.quiet(lambda: sn.burst_ms(n.agent, n.ctx, [10], False, 1.0)))
+            self.assertLess(time.monotonic() - t0, 10)
+
     def raw_node(self, answer) -> st.Node:
-        """A node on an agent that answers every GET with answer(handler)."""
+        """A node on an agent that answers every GET and POST with answer(handler)."""
         class H(BaseHTTPRequestHandler):
             def handle(self):
                 self.connection.do_handshake()
@@ -189,6 +203,8 @@ class PairTest(unittest.TestCase):
             def do_GET(self):
                 with contextlib.suppress(OSError):
                     answer(self)
+
+            do_POST = do_GET
 
         srv = sn.TlsServer(("127.0.0.1", 0), H, sn.tls_context(self.keys, True))
         threading.Thread(target=srv.serve_forever, daemon=True).start()

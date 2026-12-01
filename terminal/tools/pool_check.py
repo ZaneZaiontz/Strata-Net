@@ -45,6 +45,7 @@ BOTH_MIB = 8
 MAX_AGE_S = 7 * 86400
 TIMEOUT_S = 120
 LINK_TIMEOUT_S = 60
+SLOWEST_B_S = 125_000
 HARDWARE = ("system", "engine", "cpu", "gpus", "ram_mib")
 REASONS = (("refused", "refused"), ("timed out", "timed out"), ("certificate", "certificate not trusted"),
            ("closed", "connection closed"), ("reset", "connection reset"), ("too old", "agent too old"))
@@ -60,32 +61,6 @@ DRIVE_READ = ("decode_mb_s", "prompt_mb_s", "direct", "at")
 def pc_name(node: dict, place: int) -> str:
     """A cluster file node's name: its "name", else "PC n" by its place n in the file (from 1)."""
     return node.get("name") or f"PC {place}"
-
-
-class CutConnection(http.client.HTTPSConnection):
-    """An HTTPS connection cut (stage_node.cut) at its request's time.monotonic `deadline`, when it has one, so an
-    agent that answers a byte at a time cannot hold it longer.  The socket timeout already bounds the handshake."""
-
-    def __init__(self, *args, req, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.req = req
-
-    def connect(self):
-        super().connect()
-        deadline = getattr(self.req, "deadline", None)
-        if deadline is not None:
-            timer = threading.Timer(max(0.0, deadline - time.monotonic()), stage_node.cut, (self.sock,))
-            timer.daemon = True
-            timer.start()
-            self.req.timers.append(timer)
-
-
-class CutHandler(urllib.request.HTTPSHandler):
-    """urllib's HTTPSHandler using CutConnection, ordered ahead of a plain HTTPSHandler in the same opener."""
-    handler_order = 499
-
-    def https_open(self, req):
-        return self.do_open(functools.partial(CutConnection, req=req), req, context=self._context)
 
 
 class Node:
@@ -104,7 +79,7 @@ class Node:
         self.ctx = ctx
         self.opener = stage_node.https_opener(ctx) if ctx is not None else None
         if self.opener is not None:
-            self.opener.add_handler(CutHandler(context=ctx))
+            self.opener.add_handler(stage_node.CutHandler(context=ctx))
         self.info: dict = {}
 
     @property
@@ -153,10 +128,16 @@ class Node:
     def log(self, lines: int = 4000) -> list[str]:
         return self.call(f"/log?port={self.port}&lines={lines}", cap=lines << 10).get("log", [])
 
-    def fetch(self, path: str, base: str, most: int | None = None) -> bytes:
-        """The bytes of a GET, at most `most` of them when given."""
-        with self.opener.open(base + path, timeout=LINK_TIMEOUT_S) as r:
-            return r.read(most)
+    def fetch(self, path: str, base: str, most: int | None = None, within: float | None = None) -> bytes:
+        """The bytes of a GET, at most `most` of them when given, cut after `within` seconds when given."""
+        req = urllib.request.Request(base + path)
+        req.deadline, req.timers = time.monotonic() + within if within else None, []
+        try:
+            with self.opener.open(req, timeout=LINK_TIMEOUT_S) as r:
+                return r.read(most)
+        finally:
+            for t in req.timers:
+                t.cancel()
 
 
 def pc_reading(n, now: int) -> tuple[dict, dict]:
@@ -220,9 +201,15 @@ def reason(failure) -> str:
     return type(failure).__name__ if isinstance(failure, BaseException) else "failed"
 
 
+def link_s(nbytes: int) -> float:
+    """How long a link test call from here may take with `nbytes` to move: LINK_TIMEOUT_S, and the bytes at
+    SLOWEST_B_S."""
+    return LINK_TIMEOUT_S + nbytes / SLOWEST_B_S
+
+
 def sink_mb_s(n, mib: int) -> float | None:
     """`mib` MiB sent from here to node n's /sink, in MB/s."""
-    return stage_node.send_test(n.agent, mib, n.ctx)["mb_s"]
+    return stage_node.send_test(n.agent, mib, n.ctx, link_s(mib << 20))["mb_s"]
 
 
 def send_mb_s(frm, to, mib: int) -> float | None:
@@ -233,7 +220,7 @@ def send_mb_s(frm, to, mib: int) -> float | None:
 def fetch_mb_s(n, mib: int) -> float | None:
     """`mib` MiB from node n's /source, in MB/s; None when fewer came."""
     t0 = time.perf_counter()
-    got = len(n.fetch(f"/source?mib={mib}", n.agent, (mib << 20) + 1))
+    got = len(n.fetch(f"/source?mib={mib}", n.agent, (mib << 20) + 1, link_s(mib << 20)))
     return got / (time.perf_counter() - t0) / 1e6 if got == mib << 20 else None
 
 
@@ -267,12 +254,14 @@ def test_pair(a, b, pings: int = 20, sizes=SIZES_MIB) -> dict:
     entry = {"a": a.id, "b": b.id, "at": int(time.time())}
     if a.agent is None:
         try:
-            rtt = stage_node.ping_ms(b.agent, b.ctx, pings)
+            rtt = stage_node.ping_ms(b.agent, b.ctx, pings, link_s(0))
         except (OSError, http.client.HTTPException) as e:
             return {**entry, "error": reason(e)}
         kind = stage_node.link_kind(urlparse(b.agent).hostname or "") or {}
         there, back = functools.partial(sink_mb_s, b), functools.partial(fetch_mb_s, b)
-        bursts = [functools.partial(stage_node.burst_ms, b.agent, b.ctx, BURST_BYTES, up) for up in (True, False)]
+        burst_s = link_s(sum(BURST_BYTES) * (stage_node.BURST_RUNS + 1))
+        bursts = [functools.partial(stage_node.burst_ms, b.agent, b.ctx, BURST_BYTES, up, burst_s)
+                  for up in (True, False)]
     else:
         kind = a.call("/send", {"url": b.agent, "mib": 0, "pings": pings}, timeout=TIMEOUT_S)
         if not kind.get("ok"):

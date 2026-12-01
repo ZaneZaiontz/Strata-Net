@@ -68,7 +68,7 @@ def node(keys: str, spec: dict) -> pool_check.Node:
     n = pool_check.Node({"host": "", "agent": "", **spec, "fingerprint": fp}, ctx)
     handlers = [urllib.request.ProxyHandler({}), urllib.request.UnknownHandler()]
     if fp:
-        handlers += [pool_check.CutHandler(context=ctx), urllib.request.HTTPDefaultErrorHandler(),
+        handlers += [stage_node.CutHandler(context=ctx), urllib.request.HTTPDefaultErrorHandler(),
                      stages._NoRedirect(), urllib.request.HTTPErrorProcessor()]
     n.opener = urllib.request.OpenerDirector()
     for h in handlers:
