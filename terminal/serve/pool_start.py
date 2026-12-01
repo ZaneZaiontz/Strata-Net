@@ -20,8 +20,8 @@ CLUSTER = Path(__file__).resolve().parents[1] / "pool" / "cluster.json"
 NODE_JSON = Path.home() / "strata-node" / "node.json"
 LOCK = threading.Lock()
 HAVE = "This server has a pool already."
-OTHER_KEYS = ("{cluster} names another key folder than this PC's {keys}: make both the same folder, or start the pool "
-              "on the command line.")
+OTHER_KEYS = ("{cluster} names a different key folder from this PC's ({keys}). Use one folder for both, or start the "
+              "pool on the command line.")
 NO_KEY = "This PC has no key and the engine could not make one: the server's log says why."
 NOT_MADE = "The pool could not be started: the server's log says why."
 

@@ -94,7 +94,7 @@ class StartTest(unittest.TestCase):
         before = self.cluster.read_bytes()
         status, answer = self.call("/pool/start", {})
         self.assertEqual(status, 409)
-        self.assertIn("another key folder", answer["error"]["message"])
+        self.assertIn("different key folder", answer["error"]["message"])
         self.assertIsNone(self.svc.pool)
         mine = json.dumps({"tls_dir": str(self.keys), "nodes": [{"name": "PC 2"}]}).encode()
         self.cluster.write_bytes(mine)
