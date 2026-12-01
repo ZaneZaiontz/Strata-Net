@@ -1021,7 +1021,8 @@ shipper's paths.
 and reports the PC (GPU, RAM, CPU) and the link speed toward other nodes. It speaks HTTPS (TLS 1.3 only) with the
 PC's key folder, the workers' (`"tls_dir"`, or `STRATA_STAGE_TLS`, which wins), and serves only a client whose
 certificate is in that folder's `peers/` or `overseers/` (or is its own); the shipper and the tuner check the agent's
-certificate against their own `peers/`. With an `overseers/` folder, only those PCs drive the agent
+certificate against their own `peers/`. With an `overseers/` folder, only those PCs drive the agent, and a client
+whose certificate is only in `link-test/` runs the link tests alone, with or without `overseers/`
 ([Security](#security)). A client that is refused is closed in the handshake, and the agent prints
 `stage_node: ADDRESS refused: TLS: ...`; every request it serves names its client in the agent's log. An `http://`
 agent address in an older config is taken as `https://`.
@@ -1070,7 +1071,10 @@ python3 terminal/tools/stage_node.py node.json
   tree's `LINK_VERSION`), with data_dir `"drive"`: `"kind"` (`nvme`, `sata`, `usb`, `hdd` or null), `"pcie_gen"` (NVMe
   on Linux only), `"writable"` (checked once), `"total_mib"`, `"free_mib"` and after a `POST /drive` its rates in
   `"read"`, or null if the folder is missing or its free space can't be read; the clock setting, and in `"idle"` the
-  free VRAM and RAM last read while no worker of this agent ran), `POST /stop`, `GET /log`, `POST /sink`, `GET /source`
+  free VRAM and RAM last read while no worker of this agent ran; `"trust"`: `"peers"`, `"link_test"` and
+  `"drivers"`, the ids (the first 16 hex characters of a fingerprint) in `peers/`, in `link-test/` and of the PCs
+  that drive the agent, this PC included, with `"drivers"` null without an `overseers/` folder, and `"trust"` null
+  while the key folder does not load), `POST /stop`, `GET /log`, `POST /sink`, `GET /source`
   and `POST /send` (a link test; `"pings": N` adds N round trips, and the answer says how this PC reaches the target:
   `"kind"` `lan`, `direct` or `relayed` with its `"region"`, or null; `GET /source?mib=0&bytes=B` answers B bytes and
   `"bursts": [B, ...]` on `/send` answers `"bursts_ms"`, the median of five requests of each size on one warm
@@ -1094,6 +1098,21 @@ python3 terminal/tools/stage_node.py node.json
   that a main process elsewhere switches to, for example one behind a server's `model_control`
   (DETAILS.md, "Sharing the GPU"). A command that leaves a daemon behind (`setsid nohup`) still returns: the output is
   read from a file, not a pipe. A daemon it starts runs in the agent's service, so restarting the agent's unit ends it.
+- `POST /trust` (`{"add": [PEM, ...], "drop": [FINGERPRINT, ...]}`, an overseer or this PC): hands out certificates
+  that may run the link tests and nothing more. It writes only the key folder's `link-test/`, one file per
+  certificate named from its whole SHA-256 fingerprint (`FINGERPRINT.pem`) and holding exactly the text it checked
+  (carriage returns taken out), and `drop` deletes the files there that hold that certificate; `peers/`,
+  `overseers/` and `cert.pem` are never touched. It answers `{"ok": true, "added": N, "dropped": N}`. A PC without
+  an `overseers/` folder answers **403** (`this PC has no overseers/ folder: give it certificates by hand`). It
+  answers **400** and writes nothing when any entry is refused: a PEM that does not hold exactly one certificate or
+  does not load, this PC's own certificate or an overseer's (to add or to drop), a drop that is not 64 lower case
+  hex characters, more than 64 entries in `add` or in `drop`, or an add that would leave more than 64 files in
+  `link-test/`. The agent reads the folder again on its next request, so no restart is needed. While a file in
+  `link-test/` does not load (one put there by hand, say), the agent leaves the folder out and says so in its log:
+  `peers/` and `overseers/` keep working, and the PCs only in `link-test/` are refused until it loads.
+- Every JSON body the agent reads is at most 256 KiB: a `Content-Length` that is not a number, is negative or is
+  over that answers **400** and closes the connection. `/put` and `/sink` are not JSON and read their bodies in
+  pieces, as before.
 - Shipped files are sparse: on Windows they are marked sparse and grown with `SetEndOfFile` (NTFS and ReFS would
   otherwise write the gaps as zeros), so 84.77 GiB of shards holding 8 layers took 11.94 GiB of disk. A drive that
   cannot hold sparse files (FAT32, exFAT) is refused with that reason.
@@ -1453,27 +1472,35 @@ What it does not do:
   `peers/` folder chooses whom that PC accepts. `--stage-keygen` makes the folder the user's alone (mode 0700; on
   Windows a DACL of that user, SYSTEM and Administrators, not the one a folder under `C:\` inherits, which lets every
   signed-in user change it); keep it so, and run Strata as that user. To shut a PC out, delete its certificate from
-  every `peers/` and `overseers/` folder and restart the stages there: they read the folder at start, and nothing
-  else revokes a certificate. An agent reads its folder again on its next request after a change, also on a
-  connection already open, so it needs no restart. While a changed folder does not load (a half-copied file, say),
-  the agent accepts only this PC until it does. The certificates' dates are not checked: a pinned certificate is
-  the PC, also on a PC whose clock is wrong.
+  every `peers/`, `overseers/` and `link-test/` folder and restart the stages there: they read the folder at start,
+  and nothing else revokes a certificate. An agent reads its folder again on its next request after a change, also
+  on a connection already open, so it needs no restart. While a changed `peers/` or `overseers/` folder does not
+  load (a half-copied file, say), the agent accepts only this PC until it does; a `link-test/` folder that does not
+  load is only left out. The certificates' dates are not checked: a pinned certificate is the PC, also on a PC
+  whose clock is wrong.
 - **Few roles.** A main process can drive every worker that accepts it. A client that drives an agent can do
   whatever the agent allows: start the engine with the flags it allows, write files under `data_dir` and (with
   `"allow_put_bin"`) the engine itself. An agent run as administrator for `"gpu_clocks"` starts its workers as
-  administrator too. Without an `overseers/` folder in the key folder, every PC the agent accepts drives it. With
-  one, only this PC and the PCs whose certificates are in `overseers/` do, and a PC that is only in `peers/` gets
-  the link tests and a 403 for everything else:
+  administrator too. Without an `overseers/` folder in the key folder, every PC the agent accepts drives it, except
+  one only in `link-test/`. With one, only this PC and the PCs whose certificates are in `overseers/` do, and a PC
+  that is only in `peers/` gets the link tests and a 403 for everything else. A PC only in `link-test/` gets the
+  same, also without an `overseers/` folder; a certificate there that is also in `peers/` or `overseers/` keeps what
+  those give it:
 
-  | Path | A PC only in `peers/` |
-  |---|---|
-  | `/ping`, `/sink`, `/source` | allowed: the link tests the tuner runs between neighbours |
-  | `/info`, `/log`, `/ranges`, `/sha256` | refused: they show the PC, its workers and its files |
-  | `/start`, `/stop`, `/put`, `/service`, `/fetch` | refused: they run or change things on the PC |
-  | `/send` | refused: it makes the agent connect to an address of the caller's choice |
+  | Path | A PC only in `peers/` (with `overseers/`) | A PC only in `link-test/` |
+  |---|---|---|
+  | `/ping`, `/sink`, `/source` | allowed: the link tests the tuner runs between neighbours | allowed |
+  | `/info`, `/log`, `/ranges`, `/sha256` | refused: they show the PC, its workers and its files | refused |
+  | `/start`, `/stop`, `/put`, `/service`, `/fetch`, `/drive` | refused: they run or change things on the PC | refused |
+  | `/send` | refused: it makes the agent connect to an address of the caller's choice | refused |
+  | `/trust` | refused: it changes whom the agent accepts (only an overseer or this PC) | refused |
 
   The engine reads only `peers/`, so a PC that is only in `overseers/` drives the agent but does not link with its
-  workers, and the agent's own client side (`/send`) does not take it as an agent.
+  workers, and the agent's own client side (`/send`) does not take it as an agent. Only the agent reads
+  `link-test/`: no engine links with a PC that is only there, and no tool counts it as a peer. The agent's own client
+  side takes it as an agent, so two PCs whose overseer gave each the other's certificate with `POST /trust` can test
+  their link without a certificate of each other in `peers/`, which would also let each drive the other's worker as
+  its main process.
 - **The sizes and times of messages are visible.** Someone on the network sees when a prompt is read and roughly
   how long it is (a chunk's size), and the pace of the answer (one round trip a window).
 - **Floods.** Anyone who reaches the port can open connections. A worker serves one main process at a time and drops

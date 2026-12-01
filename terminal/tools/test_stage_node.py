@@ -1333,16 +1333,19 @@ class TrustListsTest(unittest.TestCase):
         self.addCleanup(self.quiet.stop)
         self.addCleanup(self.tmp.cleanup)
 
-    def serve(self) -> None:
-        cfg = {"_tls": self.node, "bind": "127.0.0.1", "data_dir": self.tmp.name, "drop_cache": False,
-               "_stamp": sn.trust_stamp(self.node),
-               "_server_ctx": sn.tls_context(self.node, True), "_client_ctx": sn.tls_context(self.node, False)}
+    def serve(self, node: Path | None = None) -> str:
+        """An agent on `node`'s key folder (self.node's by default); its address, also in self.url."""
+        node = node or self.node
+        cfg = {"_tls": node, "bind": "127.0.0.1", "data_dir": self.tmp.name, "drop_cache": False,
+               "_stamp": sn.trust_stamp(node)}
+        cfg["_server_ctx"], cfg["_client_ctx"] = sn.agent_contexts(node)
         srv = sn.TlsServer(("127.0.0.1", 0), sn.make_handler(cfg, sn.Workers(cfg), sn.Store(cfg)),
                            cfg["_server_ctx"], cfg)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
         self.url = f"https://127.0.0.1:{srv.server_address[1]}"
+        return self.url
 
     def call(self, who: Path, path: str, body: bytes | None = None) -> int:
         """The HTTP status `who` gets for a GET (or a POST with `body`)."""
@@ -1357,6 +1360,20 @@ class TrustListsTest(unittest.TestCase):
     def oversee(self, who: Path) -> None:
         (self.node / "overseers").mkdir(exist_ok=True)
         shutil.copyfile(who / "cert.pem", self.node / "overseers" / f"{who.name}.pem")
+
+    def post(self, who: Path, path: str, body) -> tuple[int, dict]:
+        """The status and JSON answer `who` gets for a POST of `body` (bytes as they are, anything else as JSON)."""
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        try:
+            with sn.https_opener(sn.tls_context(who, False)).open(self.url + path, data=data, timeout=30) as r:
+                return r.status, json.load(r)
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.load(e)
+
+    def link(self, who: Path) -> None:
+        (self.node / sn.LINK_DIR).mkdir(exist_ok=True)
+        shutil.copyfile(who / "cert.pem", self.node / sn.LINK_DIR / f"{who.name}.pem")
 
     def test_without_overseers_every_peer_drives(self):
         self.serve()
@@ -1424,6 +1441,156 @@ class TrustListsTest(unittest.TestCase):
         (self.node / "peers" / "neighbour.pem").unlink()
         self.assertEqual(put("b.bin"), 403)
         self.assertFalse((Path(self.tmp.name) / "b.bin").exists())
+
+    def test_a_link_test_certificate_runs_link_tests_alone(self):
+        self.serve()
+        with self.assertRaises((ssl.SSLError, urllib.error.URLError, ConnectionError)):
+            self.call(self.stranger, "/ping")
+        self.link(self.stranger)
+        self.link(self.neighbour)
+        for overseers in (False, True):
+            if overseers:
+                self.oversee(self.boss)
+                self.link(self.boss)
+            for path, body in (("/ping", None), ("/source?mib=1", None), ("/sink", b"x" * 1000)):
+                self.assertEqual(self.call(self.stranger, path, body), 200, (path, overseers))
+            for path in ("/info", "/log", "/ranges?path=a", "/sha256?path=a", "/fetch"):
+                self.assertEqual(self.call(self.stranger, path), 403, (path, overseers))
+            for path in ("/send", "/start", "/stop", "/put?path=a&offset=0&total=1", "/trust", "/service", "/fetch",
+                         "/drive"):
+                self.assertEqual(self.call(self.stranger, path, b"{}"), 403, (path, overseers))
+            self.assertEqual(self.call(self.neighbour, "/info"), 403 if overseers else 200)
+            self.assertEqual(self.call(self.boss, "/info"), 200)
+        stranger = min(sn.fingerprints((self.stranger / "cert.pem").read_text()))
+        for ctx in (sn.tls_context(self.node, True), sn.tls_context(self.node, False)):
+            self.assertNotIn(stranger, ctx.pinned)
+        self.assertNotIn(stranger, sn.fingerprints(sn.accepted_certs(self.node, ("peers", "overseers"))))
+
+    def test_two_pcs_test_their_link_with_link_test_alone(self):
+        t = Path(self.tmp.name)
+        main = Path(shutil.copytree(self.boss, t / "main"))
+        pcs = [make_keys(t / n, n) for n in ("b", "c")]
+        for me, other in (pcs, pcs[::-1]):
+            trust(main, me)
+            for folder, who in (("overseers", self.boss), (sn.LINK_DIR, other)):
+                (me / folder).mkdir()
+                shutil.copyfile(who / "cert.pem", me / folder / f"{who.name}.pem")
+        nodes = [st.Node({"name": d.name, "fingerprint": d.name * 64, "agent": self.serve(d), "host": "127.0.0.1"},
+                         sn.tls_context(main, False)) for d in pcs]
+        e = st.pool_check.test_pair(*nodes, pings=3, sizes=(1,))
+        self.assertNotIn("error", e)
+        self.assertTrue(all(e["mbit"]["1"]), e)
+
+    def test_info_lists_who_is_trusted(self):
+        ids = {who.name: min(sn.fingerprints((who / "cert.pem").read_text()))[:16]
+               for who in (self.boss, self.neighbour, self.stranger, self.made)}
+        self.link(self.stranger)
+        self.assertEqual(sn.trust_ids(self.node), {"peers": sorted([ids["boss"], ids["neighbour"]]),
+                                                   "link_test": [ids["stranger"]], "drivers": None})
+        self.oversee(self.boss)
+        self.serve()
+        with sn.https_opener(sn.tls_context(self.boss, False)).open(self.url + "/info", timeout=30) as r:
+            self.assertEqual(json.load(r)["trust"], {"peers": sorted([ids["boss"], ids["neighbour"]]),
+                                                     "link_test": [ids["stranger"]],
+                                                     "drivers": sorted([ids["boss"], ids["node"]])})
+        (self.node / "peers" / "junk.pem").write_text("not a certificate\n")
+        self.assertIsNone(sn.trust_ids(self.node))
+
+    def test_an_overseer_hands_out_link_test_certificates(self):
+        self.oversee(self.boss)
+        self.serve()
+        pem = (self.stranger / "cert.pem").read_text()
+        fp = min(sn.fingerprints(pem))
+        self.assertEqual(self.post(self.neighbour, "/trust", {"add": [pem]})[0], 403)
+        self.assertEqual(self.post(self.boss, "/trust", {"add": [pem]}), (200, {"ok": True, "added": 1, "dropped": 0}))
+        self.assertEqual(os.listdir(self.node / sn.LINK_DIR), [f"{fp}.pem"])
+        self.assertEqual(self.call(self.stranger, "/ping"), 200)
+        self.assertEqual(self.call(self.stranger, "/info"), 403)
+        trust(self.node, self.stranger)
+        self.assertEqual(self.post(self.boss, "/trust", {"drop": [fp]}), (200, {"ok": True, "added": 0, "dropped": 1}))
+        self.assertEqual(os.listdir(self.node / sn.LINK_DIR), [])
+        self.assertTrue((self.node / "peers" / "stranger.pem").exists())
+
+    def test_a_pem_with_carriage_returns_keeps_the_overseer(self):
+        self.oversee(self.boss)
+        self.serve()
+        pem = (self.stranger / "cert.pem").read_text()
+        fp = min(sn.fingerprints(pem))
+        for end in ("\r\n", "\r\r\n"):
+            self.assertEqual(self.post(self.boss, "/trust", {"add": [pem.replace("\n", end)]})[0], 200, repr(end))
+            self.assertEqual((self.node / sn.LINK_DIR / f"{fp}.pem").read_bytes(), pem.encode())
+            self.assertEqual(self.call(self.boss, "/info"), 200, repr(end))
+            self.assertEqual(self.call(self.stranger, "/ping"), 200, repr(end))
+            self.assertEqual(self.post(self.boss, "/trust", {"drop": [fp]})[0], 200, repr(end))
+
+    def test_a_bad_link_test_file_keeps_the_overseer(self):
+        self.oversee(self.boss)
+        self.link(self.stranger)
+        self.serve()
+        self.assertEqual(self.call(self.stranger, "/ping"), 200)
+        (self.node / sn.LINK_DIR / "junk.pem").write_text("not a certificate\n")
+        self.assertEqual(self.call(self.boss, "/info"), 200)
+        self.assertEqual(self.call(self.neighbour, "/ping"), 200)
+        with self.assertRaises((ssl.SSLError, urllib.error.URLError, ConnectionError)):
+            self.call(self.stranger, "/ping")
+        self.assertIn("link-test/ does not load, left out", self.err.getvalue())
+        (self.node / sn.LINK_DIR / "junk.pem").unlink()
+        self.assertEqual(self.call(self.stranger, "/ping"), 200)
+
+    def test_a_json_body_without_a_sane_length_is_refused(self):
+        self.link(self.stranger)
+        self.serve()
+        for path, length in (("/ping", "-1"), ("/source", "abc")):
+            c = http.client.HTTPSConnection(self.url[len("https://"):], timeout=10,
+                                            context=sn.tls_context(self.stranger, False))
+            self.addCleanup(c.close)
+            c.putrequest("POST", path)
+            c.putheader("Content-Length", length)
+            c.endheaders()
+            r = c.getresponse()
+            self.assertEqual((r.status, r.getheader("Connection")), (400, "close"), length)
+            r.read()
+        self.assertEqual(self.call(self.stranger, "/ping", b"x" * (sn.MAX_JSON_BYTES + 1)), 400)
+        self.assertEqual(self.call(self.stranger, "/ping"), 200)
+
+    def test_trust_needs_an_overseers_folder(self):
+        self.serve()
+        pem = (self.stranger / "cert.pem").read_text()
+        for who in (self.boss, self.made):
+            code, body = self.post(who, "/trust", {"add": [pem]})
+            self.assertEqual((code, body["error"]), (403, "this PC has no overseers/ folder: give it certificates by "
+                                                            "hand"))
+        self.assertFalse((self.node / sn.LINK_DIR).exists())
+
+    def test_a_refused_trust_call_writes_nothing(self):
+        self.oversee(self.boss)
+        self.link(self.neighbour)
+        self.serve()
+        folder = self.node / sn.LINK_DIR
+        pem = {d.name: (d / "cert.pem").read_text() for d in (self.stranger, self.neighbour, self.boss, self.made)}
+        fp = {name: min(sn.fingerprints(text)) for name, text in pem.items()}
+        garbled = "-----BEGIN CERTIFICATE-----\nAAAA" + pem["stranger"].split("\n", 2)[2]
+        for body in ({"add": ["not a certificate"]}, {"add": [garbled]}, {"add": [pem["stranger"] + pem["neighbour"]]},
+                     {"add": [pem["stranger"], "junk"]}, {"add": [pem["node"]]}, {"add": [pem["boss"]]},
+                     {"drop": [fp["boss"]]}, {"drop": [fp["node"]]}, {"drop": [fp["neighbour"][:16]]},
+                     {"add": pem["stranger"]}, {"add": [pem["stranger"]] * 65},
+                     {"add": [pem["stranger"]], "pad": "x" * sn.MAX_JSON_BYTES}):
+            before = sorted(os.listdir(folder))
+            self.assertEqual(self.post(self.boss, "/trust", body)[0], 400, str(body)[:80])
+            self.assertEqual(sorted(os.listdir(folder)), before)
+            self.assertEqual(self.call(self.boss, "/info"), 200)
+        for i in range(sn.MAX_LINK_CERTS - 1):
+            (folder / f"note-{i}.txt").write_text("not read")
+        before = sorted(os.listdir(folder))
+        code, body = self.post(self.boss, "/trust", {"add": [pem["stranger"]]})
+        self.assertEqual((code, body["error"]), (400, f"{sn.LINK_DIR}/ holds at most {sn.MAX_LINK_CERTS} files"))
+        self.assertEqual(sorted(os.listdir(folder)), before)
+        self.assertEqual(self.post(self.boss, "/trust", {"add": [pem["stranger"]], "drop": [fp["neighbour"]]})[0], 200)
+        self.assertEqual(self.call(self.boss, "/info"), 200)
+        for i in range(2):
+            (folder / f"by-hand-{i}.txt").write_text("over the cap")
+        self.assertEqual(self.post(self.boss, "/trust", {"drop": [fp["stranger"]]})[0], 200)
+        self.assertEqual(len(os.listdir(folder)), sn.MAX_LINK_CERTS + 1)
 
 
 class GgufItemsTest(unittest.TestCase):
