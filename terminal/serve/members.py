@@ -210,8 +210,11 @@ def hand_out(p, g: dict) -> None:
         if got is None:
             p.say(f"{name} did not give back a removed PC's certificate: its agent refused or did not answer.")
         elif got.get("dropped"):
-            info = call(g["keys"], spec, "/info")
-            p.reports[pid] = report(info) if info.get("ok") else None
+            try:
+                info = call(g["keys"], spec, "/info")
+            except (OSError, ssl.SSLError, ValueError):
+                info = None
+            p.reports[pid] = report(info) if isinstance(info, dict) and info.get("ok") else None
 
 
 def proven(p, g: dict) -> list[str]:
