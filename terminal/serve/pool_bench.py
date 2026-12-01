@@ -324,6 +324,7 @@ class Run:
 
     def __init__(self, token: dict):
         self.token, self.cancel, self.request, self.started = token, threading.Event(), None, time.time()
+        self.local = False
 
 
 def refused(kind: str, line: str) -> tuple[int, dict]:
@@ -369,18 +370,20 @@ def asked(p, req, g: dict) -> tuple[int, dict] | list[dict]:
     return layouts
 
 
-def checked(p, g: dict, layouts: list[dict]) -> tuple[int, dict] | None:
+def checked(p, g: dict, layouts: list[dict], local: bool = False) -> tuple[int, dict] | None:
     """Apply's refusals (pool_apply.refusal) asked of every layout of a comparison before anything runs, the last (the
     one that serves, put back at the end) without "already serving": the first that refuses answers 409
-    "apply_refused" with the layout's name and its line."""
+    "apply_refused" with the layout's name and its line.  Started on this PC itself (`local`), a layout before it may
+    have handed out certificates already, so a later layout's line loses its "Nothing was changed."."""
     for i, x in enumerate(layouts):
         try:
             line, _ = pool_apply.refusal(p, g, {**x, "model": p.svc.model, "path": "chain"},
-                                         serves_ok=i == len(layouts) - 1)
+                                         serves_ok=i == len(layouts) - 1, local=local)
         except Exception as e:
             log(f"the checks stopped: {e!r}")
             line = pool_apply.CHECKS_BROKEN
         if line:
+            line = line.removesuffix(" Nothing was changed.") if i and local else line
             return refused("apply_refused", f"{x['name']}: {line}")
     return None
 
@@ -403,13 +406,14 @@ def flagged(p, one: bool) -> tuple[int, dict] | None:
     return None
 
 
-def start(p, req) -> tuple[int, dict]:
+def start(p, req, local: bool = False) -> tuple[int, dict]:
     """POST /pool/bench: (status, body).  202 {"ok": true} once the run holds the pool (Pool.occupy: "bench", or
     "compare" for a comparison) and the flag (flagged), a comparison's layouts passed Apply's refusals (checked) and
     its BENCH_FILE is written; it runs on a thread of its own (GET /pool's "bench" follows it).  Else 404 without pool
     data, asked's refusals, the pool's busy answer, "settings_saving" during a Settings save, checked's or flagged's
-    refusals, or 500 NOT_RECORDED.  Before it the agents are only asked: nothing is started, applied or written; a
-    BENCH_FILE a cut-off comparison left is removed then."""
+    refusals, or 500 NOT_RECORDED.  Before it the agents are only asked: nothing is started, applied or written but
+    the chain neighbours' certificates a member lacks (see pool_apply.refusal); a BENCH_FILE a cut-off comparison left
+    is removed then."""
     g = p.gather()
     if g is None:
         return 404, {"error": {"message": "no pool data"}}
@@ -424,13 +428,14 @@ def start(p, req) -> tuple[int, dict]:
         answer = refused("settings_saving", pool_apply.SAVING)
     else:
         try:
-            answer = (checked(p, g, layouts) if many else None) or flagged(p, not many)
+            answer = (checked(p, g, layouts, local) if many else None) or flagged(p, not many)
         finally:
             p.svc.config_lock.release()
     if answer:
         p.free(token)
         return answer
     run, path = Run(token), p.file.parent / BENCH_FILE
+    run.local = local
     try:
         path.unlink(missing_ok=True)
         if many:
@@ -485,7 +490,8 @@ def compare(p, run: Run, layouts: list[dict]) -> None:
                 break
             p.bench_state = {**p.bench_state, "step": "apply", "pool": x["name"], "layout": i + 1, "request": 0,
                              "requests": 0}
-            result, line = pool_apply.apply(p, x["name"], x["pcs"], x["cuts"], inside=run.token, own=True)
+            result, line = pool_apply.apply(p, x["name"], x["pcs"], x["cuts"], inside=run.token, own=True,
+                                            local=run.local)
             if line == pool_apply.DRAINING:
                 return ended(p, "cut off", CUT_OFF)
             g = p.gather()
@@ -536,7 +542,8 @@ def restored(p, run: Run, kept: dict, serves: str) -> bool:
     it serves, else False with the end said: "cut off" while the server shuts down, "down" with Apply's line, or "not
     restored" (NOT_BACK, naming `serves`)."""
     p.bench_state = {**p.bench_state, "step": "restore", "pool": kept["name"], "request": 0, "requests": 0}
-    result, line = pool_apply.apply(p, kept["name"], kept["pcs"], kept["cuts"], inside=run.token, own=True)
+    result, line = pool_apply.apply(p, kept["name"], kept["pcs"], kept["cuts"], inside=run.token, own=True,
+                                    local=run.local)
     if line == pool_apply.DRAINING:
         ended(p, "cut off", CUT_OFF)
     elif result == "down":

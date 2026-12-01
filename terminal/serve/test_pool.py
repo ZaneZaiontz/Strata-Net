@@ -1684,6 +1684,47 @@ class MembersTest(unittest.TestCase):
         busy.clear()
         self.assertEqual(self.look(p)["protection"], ["tls", "control", "invite", "relay"])
 
+    def test_remove_takes_back_what_an_apply_handed_out(self):
+        self.agent("a")
+        self.agent("b")
+        p = self.pool(["a", "b"], serving=[self.id["a"]])
+        handed = Path(self.tmp, "a", "peers", f"{self.fp['b']}.pem")
+        handed.write_text(sj.canonical_pem(self.pem["b"]))
+        self.look(p)
+        status, answer = self.act(p, {"remove": self.id["b"]})
+        self.assertEqual((status, answer["still"]), (200, []))
+        self.assertFalse(handed.exists())
+        self.assertEqual(p.reports[self.id["a"]]["trust"]["peers"], [self.here])
+        by_hand = Path(self.tmp, "a", "peers", "b-by-hand.pem")
+        by_hand.write_text(self.pem["b"])
+        self.look(p)
+        self.assertTrue(by_hand.exists())
+        self.assertEqual(members.still(p, p.gather(), self.fp["b"]),
+                         ["Server 2 keeps a copy in its peers/ that this PC cannot delete: delete it there by hand."])
+        (self.main / "peers" / "b-again.pem").write_text(self.pem["b"])
+        self.assertNotIn(self.fp["b"], members.held_certs(p, p.gather()))
+
+    def test_a_bad_answer_does_not_stop_the_take_back_for_the_next_member(self):
+        for n in ("a", "b", "h"):
+            self.agent(n)
+        p = self.pool(["a", "b", "h"], serving=[self.id["a"]])
+        handed = [Path(self.tmp, n, "peers", f"{self.fp['h']}.pem") for n in ("a", "b")]
+        for f in handed:
+            f.write_text(sj.canonical_pem(self.pem["h"]))
+        self.look(p)
+        real, dropped = members.call, []
+
+        def call(keys, spec, path, body=None):
+            if path == "/trust" and (body or {}).get("peers"):
+                dropped.append(spec["fingerprint"])
+            if path == "/info" and dropped[-1:] == [self.fp["a"]] == [spec["fingerprint"]]:
+                raise ValueError("not JSON")
+            return real(keys, spec, path, body)
+        with mock.patch.object(members, "call", call):
+            status, _ = self.act(p, {"remove": self.id["h"]})
+        self.assertEqual((status, [f.exists() for f in handed]), (200, [False, False]))
+        self.assertEqual(dropped, [self.fp["a"], self.fp["b"]])
+
     def test_a_worker_started_while_a_copy_by_hand_was_there_holds_invite_back(self):
         """Server 2 keeps a copy of the removed PC 3 in its peers/ and runs no worker; a worker starts (an apply), the
         copy is deleted: that worker still accepts PC 3, so "invite" stays out until Server 2 is seen without it."""
