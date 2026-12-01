@@ -698,6 +698,15 @@ class NeighbourRouteTest(Route):
                                      "Chain: " + pool_apply.FROM_HERE.format(a="Server 2", b="PC 3"))
             self.assertEqual(bool([c for c in self.calls if c[1] == "/trust"]), handed, headers)
 
+    def test_a_later_layout_does_not_say_nothing_was_changed(self):
+        line = pool_apply.NEIGHBOURS.format(a="Server 2", b="PC 3")
+        layouts = [{"name": n, "pcs": [HERE, S2], "cuts": [30]} for n in ("One", "Two")]
+        for local, said in ((True, line.removesuffix(" Nothing was changed.")), (False, line)):
+            with mock.patch.object(pool_apply, "refusal", side_effect=[(None, {}), (line, None)]):
+                got = pool_bench.checked(self.p, self.p.gather(), layouts, local)
+            self.assertEqual(got, (409, {"error": {"type": "apply_refused", "message": f"Two: {said}"}}))
+
+
 class ShareTest(Route):
     """GET /pool/history and GET /pool/share."""
 

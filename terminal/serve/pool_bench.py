@@ -373,7 +373,8 @@ def asked(p, req, g: dict) -> tuple[int, dict] | list[dict]:
 def checked(p, g: dict, layouts: list[dict], local: bool = False) -> tuple[int, dict] | None:
     """Apply's refusals (pool_apply.refusal) asked of every layout of a comparison before anything runs, the last (the
     one that serves, put back at the end) without "already serving": the first that refuses answers 409
-    "apply_refused" with the layout's name and its line."""
+    "apply_refused" with the layout's name and its line.  Started on this PC itself (`local`), a layout before it may
+    have handed out certificates already, so a later layout's line loses its "Nothing was changed."."""
     for i, x in enumerate(layouts):
         try:
             line, _ = pool_apply.refusal(p, g, {**x, "model": p.svc.model, "path": "chain"},
@@ -382,6 +383,7 @@ def checked(p, g: dict, layouts: list[dict], local: bool = False) -> tuple[int, 
             log(f"the checks stopped: {e!r}")
             line = pool_apply.CHECKS_BROKEN
         if line:
+            line = line.removesuffix(" Nothing was changed.") if i and local else line
             return refused("apply_refused", f"{x['name']}: {line}")
     return None
 
