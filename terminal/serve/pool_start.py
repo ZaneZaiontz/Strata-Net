@@ -37,11 +37,13 @@ IN_MEMORY = ("This server was started without a run config, so the pool lives on
 
 
 def start(svc) -> tuple[int, dict]:
-    """(status, body): 200 once svc.pool is a pool of this PC alone, with "saved" (the run config keeps it) and a
-    "line" that says so, 409 when the server or its run config has a pool or the cluster file names another key
-    folder, 500 when the key, the file or the run config cannot be made or read (why, in the log)."""
+    """(status, body): 200 once svc.pool is a pool of this PC alone, built from the saved run config as a restart
+    builds it (pool_of), with "saved" (the run config keeps it) and a "line" that says so, 409 when the server or its
+    run config has a pool or the cluster file names another key folder, 500 when the key, the file or the run config
+    cannot be made or read (why, in the log)."""
     from serve.members import refused
     from serve.pool import Pool, spawn_of
+    from serve.server import pool_of
     own, _, env, _ = spawn_of(svc)
     with LOCK, svc.config_lock:
         if svc.pool is not None:
@@ -67,11 +69,13 @@ def start(svc) -> tuple[int, dict]:
                 if not CLUSTER.exists():
                     stage_join.write_json(CLUSTER, {"tls_dir": str(keys), "nodes": []})
             if run is not None:
-                runconfig.save(svc.config_path, {**run, "pool": str(CLUSTER)})
+                run = {**run, "pool": str(CLUSTER)}
+                runconfig.save(svc.config_path, run)
         except (OSError, ValueError, AttributeError, TypeError) as e:
             print(f"[strata] pool: the pool could not be started: {e}", flush=True)
             return 500, {"error": {"message": NOT_MADE}}
-        svc.pool = Pool(svc, CLUSTER, None, None, {"pool_members": []})
+        svc.pool = Pool(svc, CLUSTER, None, None, {"pool_members": []}) if run is None else \
+            pool_of(svc, run, run, svc.config_path)
     line = SAVED.format(config=svc.config_path) if run is not None else IN_MEMORY
     print(f"[strata] pool: started from the page, cluster file {CLUSTER}. {line}", flush=True)
     return 200, {"ok": True, "saved": run is not None, "line": line}

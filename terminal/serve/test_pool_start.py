@@ -146,6 +146,9 @@ class StartTest(unittest.TestCase):
         again.pool = pool_of(again, written, written, str(path))
         view = again.pool.view()
         self.assertEqual(again.pool.file, self.cluster)
+        for p in (self.svc.pool, again.pool):
+            self.assertEqual((p.file, p.run_config, p.config, p.written, p.facts, p.cuts),
+                             (self.cluster, path, written, written, {}, None))
         for v in (live, view):
             self.assertEqual((v["serving"]["pcs"], v["serving"]["cuts"], v["standby"]), ([live["self"]], [], [fp[:16]]))
         self.assertEqual(self.call("/pool/start", {}), (409, members.refused(pool_start.HAVE)))
