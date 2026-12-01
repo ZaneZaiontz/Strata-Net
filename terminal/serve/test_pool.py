@@ -1003,6 +1003,36 @@ class MeasuredTest(unittest.TestCase):
         self.g["results"]["pcs"][S3] = {"name": S3, "at": self.now, "info": {**SAVED, "gpus": []}}
         self.assertEqual(self.what_if(p, row)[1]["estimates"][0]["why"], "needs test")
 
+    def test_no_figure_is_taken_without_a_matching_single_gpu_on_an_approved_pc(self):
+        five, other = {"name": "RTX 5070", "vram_mib": 12227}, {"name": "RTX 5070 Ti", "vram_mib": 12227}
+        for pc, change in ((S3, {"gpus": [other]}), (S3, {"gpus": [{**five, "vram_mib": 16384}]}),
+                           (S3, {"gpus": [five, five]}), (S2, {"gpus": [five, five]}), (S2, None)):
+            with self.subTest(pc=pc, change=change):
+                p = self.with_server_3()
+                if change is None:
+                    self.g["pcs"][1] = (S2, "Server 2", {"agent": ""}, False)
+                    self.g["approved"].discard(S2)
+                else:
+                    entry = self.g["results"]["pcs"][pc]
+                    self.g["results"]["pcs"][pc] = {**entry, "info": {**entry["info"], **change}}
+                est = self.what_if(p, {"rows": [{"pcs": [S1, S3], "cuts": [30]}]})[1]["estimates"][0]
+                self.assertEqual((est["why"], est["assumed"]), ("needs test", []))
+
+    def test_a_pcs_own_figure_wins_and_the_serving_row_takes_none(self):
+        """Server 2 keeps its own figure beside its twin Server 3.  With Server 2's figure gone and Server 3 holding
+        one, a row at another cut takes Server 3's, while the serving layout's row still needs a test."""
+        p = self.with_server_3()
+        est = self.what_if(p, {"rows": [{"pcs": [S1, S2], "cuts": [28]}]})[1]["estimates"][0]
+        self.assertEqual((est["working"][1]["source"], "like" in est["working"][1], "same GPU" in est["assumed"]),
+                         ("measured", False, False))
+        real = p.figure_of
+        with mock.patch.object(p, "figure_of", side_effect=lambda src, *a: (None, None, "none") if src == S2
+                               else real(S2 if src == S3 else src, *a)):
+            serving, other = self.what_if(p, {"rows": [{"pcs": [S1, S2]}, {"pcs": [S1, S2], "cuts": [28]}]})[1][
+                "estimates"]
+        self.assertEqual(serving["why"], "needs test")
+        self.assertEqual((other["ok"], other["working"][1].get("like")), (True, S3))
+
     def test_a_draft_is_estimated_again_once_a_pc_with_its_gpu_has_a_figure(self):
         """The draft holding Server 3 needs a test while Server 2 has no figure, and gets one at the next refresh
         after Server 2's appears, with nothing else changed."""
