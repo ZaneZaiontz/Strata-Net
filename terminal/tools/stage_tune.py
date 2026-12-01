@@ -997,11 +997,11 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
     engine's timing lines on for the Pools page's figures, and bf16 rows when off_lan_rows says so, noted as
     "pool_rows" too, so a later call drops the bf16 it wrote itself before asking off_lan_rows again) and nodes.json's
     entries, as `tune` writes them, with the main's agreed_flags and a node entry's "model" (a model in its data folder,
-    named as /start names one).  The main config is cluster.json's "main" block, or `config` (a run config of its own, a
-    pool's main.json too: its saved facts and Settings edits, parking included, are kept).  With `cluster_file` (the file
-    `cluster` was read from), main.json also names it as "pool" and holds every cut of the chain ("pool_cuts") and the
-    ids of the nodes that serve in chain order ("pool_members", a node without a fingerprint left out), for the server's
-    GET /pool.  `node_of` makes the Node of a cluster entry (default: one with this PC's client context)."""
+    named as /start names one).  The main config is cluster.json's "main" block, or `config` (a run config of its own,
+    a pool's main.json too: its saved facts and Settings edits, parking included, are kept).  With `cluster_file` (the
+    file `cluster` was read from), main.json also names it as "pool" and holds every cut of the chain ("pool_cuts") and
+    the ids of the nodes that serve in chain order ("pool_members", a node without a fingerprint left out), for the
+    server's GET /pool.  `node_of` makes the Node of a cluster entry (default: one with this PC's client context)."""
     tls = stage_node.tls_dir(cluster.get("tls_dir"), "stage_tune")
     main = Main({"config": config} if config else cluster["main"], tls, outdir)
     if not (main.spec.get("exe") or main.base.get("exe")):
