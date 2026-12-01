@@ -1479,7 +1479,8 @@ straight back to the main; the engine has only the chain, so a ring row is a pre
   facts list exactly one GPU: it takes the figure of a PC with the same GPU, marked `same GPU`. So a layout with a
   new member has an estimate as soon as its link test passed, until it serves and its own figure replaces that one.
   With no PC of that GPU measured, as in a pool that has not served yet, it still reads "needs test". The serving
-  layout's own row is not treated this way, since it is read as `GET /pool` reads it.
+  layout's own row, and its estimate in `GET /pool`, take such a figure too, marked `same GPU` in the same way; a
+  PC's own figure wins once it has one.
 - **A typed link** (`"links"`) gives a pair's round trip in ms and its speeds a to b, then b to a, in Mbit/s. Its
   `"kind"` is `lan`, `direct` or `relayed` (`direct` when left out), which sets the band and the relayed ranges. It
   replaces a measured link of the same pair for this answer, is always untested, and a typed link between neighbours
