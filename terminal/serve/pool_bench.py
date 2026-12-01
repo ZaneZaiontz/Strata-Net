@@ -408,8 +408,9 @@ def start(p, req) -> tuple[int, dict]:
     "compare" for a comparison) and the flag (flagged), a comparison's layouts passed Apply's refusals (checked) and
     its BENCH_FILE is written; it runs on a thread of its own (GET /pool's "bench" follows it).  Else 404 without pool
     data, asked's refusals, the pool's busy answer, "settings_saving" during a Settings save, checked's or flagged's
-    refusals, or 500 NOT_RECORDED.  Before it the agents are only asked: nothing is started, applied or written; a
-    BENCH_FILE a cut-off comparison left is removed then."""
+    refusals, or 500 NOT_RECORDED.  Before it the agents are only asked: nothing is started, applied or written but
+    the chain neighbours' certificates a member lacks (see pool_apply.refusal); a BENCH_FILE a cut-off comparison left
+    is removed then."""
     g = p.gather()
     if g is None:
         return 404, {"error": {"message": "no pool data"}}

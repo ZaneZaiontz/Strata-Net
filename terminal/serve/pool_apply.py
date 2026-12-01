@@ -5,8 +5,8 @@ Retry-After: 30 (Service.reserve_inference), nothing starts the engine but the a
 request that was reserved, running or queued before that is answered on the old layout: drain waits for it.
 
 Everything that refuses an apply is asked before anything stops (refusal): the agents are only asked, nothing is
-written.  A PC goes by its name in the cluster file in every line; an agent's or the engine's own text goes only to
-the server's log.
+written but the chain neighbours' certificates a member lacks in its peers/.  A PC goes by its name in the cluster file
+in every line; an agent's or the engine's own text goes only to the server's log.
 
 The apply (run): apply.json written beside the run config, this PC's engine unloaded, every old worker stopped, the
 new workers started (the last of the chain first), this PC's engine started with only the layout flags changed; then
@@ -27,9 +27,10 @@ from pathlib import Path
 
 import pool_check
 import pool_estimate
+import pool_members
 import stage_node
 import stage_tune
-from serve.members import node as pinned_node, report
+from serve.members import held_certs, node as pinned_node, report
 from serve import pool as pools
 
 WORDS = "The pool is changing its layout. Try again in a minute or two."
@@ -70,6 +71,8 @@ SILENT = "{pc} does not answer: start its agent, then try again."
 RELEASE = "{pc} runs release {theirs}, this PC runs {mine}: update it first."
 NEIGHBOURS = ("{a} and {b} are neighbours in this layout, but their workers cannot link: copy each one's cert.pem into "
               "the other's peers/ folder where it is missing, then try again. Nothing was changed.")
+HANDED = ("{pc} did not take the certificates of its neighbours in this layout: make sure its agent runs and this PC is "
+          "in its overseers/ folder, or copy them into its peers/ folder by hand, then try again.")
 NOT_MADE = "The new run config could not be made: the server's log says why."
 OWN_MODEL = ("{pc}'s model is set in its node.json, so this server cannot see its files: name the model in the "
              "cluster file.")
@@ -142,8 +145,9 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False) -> tuple[str | None
     order, the first that holds: a ring; a first PC that is not this PC; already serving (not while the last apply's
     "down" stands, see shown: its files still name the old layout, which does not serve; never with `serves_ok`, for a
     caller that checks the layout it will put back later); a member that is not approved, does not answer /info or runs
-    another release; two neighbouring members of whom one does not hold the other in the peers/ its worker reads (its
-    /info's "trust"; an agent too old to report it is not checked); the new run config and nodes.json entries
+    another release; a member that does not take the certificates of its neighbours in the chain that it lacks; two
+    neighbouring members of whom one does not hold the other in the peers/ its worker reads (its /info's "trust"; an
+    agent too old to report it is not checked); the new run config and nodes.json entries
     (stage_tune.prepare from the run config as its file holds it) cannot be made; a member whose model is set in its
     own node.json, whose agent would refuse a flag of its new worker (its /info's "extra_allow"; an agent too old to
     list them is not checked), or that does not hold every byte of its new layers (stage_tune.check_held); a member's
@@ -155,7 +159,10 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False) -> tuple[str | None
     with a download running, or whose agent does not answer for it; no old nodes.json or a run config that is not a
     pool's; a run config whose file changed since the server started.  Returns (that line, None), or (None, what the
     apply needs, the engine's new arguments included).  The agents are only asked, each call for at most ASK_S
-    seconds; nothing is written, started or stopped."""
+    seconds; nothing is started or stopped, and nothing is written but this: a member whose report lacks a chain
+    neighbour gets that neighbour's certificate in its peers/ through its /trust, only the certificate of an approved
+    member that this PC holds in its own peers/ under the fingerprint of the member's cluster entry (held_certs), and
+    its /info is read again for the check.  One this PC holds no certificate of is left to the check."""
     names = {pid: name for pid, name, _, _ in g["pcs"]}
     specs = {pid: spec for pid, _, spec, _ in g["pcs"]}
     members = pool["pcs"][1:]
@@ -191,6 +198,22 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False) -> tuple[str | None
         trust = report(infos[pid])["trust"]
         return trust is not None and other not in trust["peers"]
 
+    try:
+        held = held_certs(p, g)
+    except (OSError, ValueError) as e:
+        log(f"the members' certificates cannot be read: {e}")
+        held = {}
+    for i, pid in enumerate(members):
+        near = [pool_members.node_fp(specs[q]) for q in members[max(i - 1, 0):i + 2] if q != pid and lacks(pid, q)]
+        add = [held[f] for f in near if f in held]
+        if not add:
+            continue
+        answer = node(specs[pid], names[pid]).call("/trust", {"add": add, "peers": True}, timeout=ASK_S)
+        info = node(specs[pid], names[pid]).call("/info", timeout=ASK_S) if answer.get("ok") else answer
+        if not info.get("ok"):
+            log(f"{names[pid]} did not take its neighbours' certificates: {info.get('error')}")
+            return HANDED.format(pc=names[pid]), None
+        infos[pid] = info
     for a, b in zip(members, members[1:]):
         if lacks(a, b) or lacks(b, a):
             return NEIGHBOURS.format(a=names[a], b=names[b]), None

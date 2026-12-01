@@ -1684,6 +1684,20 @@ class MembersTest(unittest.TestCase):
         busy.clear()
         self.assertEqual(self.look(p)["protection"], ["tls", "control", "invite", "relay"])
 
+    def test_remove_takes_back_what_an_apply_handed_out(self):
+        self.agent("a")
+        self.agent("b")
+        p = self.pool(["a", "b"], serving=[self.id["a"]])
+        handed = Path(self.tmp, "a", "peers", f"{self.fp['b']}.pem")
+        handed.write_text(sj.canonical_pem(self.pem["b"]))
+        self.look(p)
+        status, answer = self.act(p, {"remove": self.id["b"]})
+        self.assertEqual((status, answer["still"]), (200, []))
+        self.assertFalse(handed.exists())
+        self.assertEqual(p.reports[self.id["a"]]["trust"]["peers"], [self.here])
+        (self.main / "peers" / "b-again.pem").write_text(self.pem["b"])
+        self.assertNotIn(self.fp["b"], members.held_certs(p, p.gather()))
+
     def test_a_worker_started_while_a_copy_by_hand_was_there_holds_invite_back(self):
         """Server 2 keeps a copy of the removed PC 3 in its peers/ and runs no worker; a worker starts (an apply), the
         copy is deleted: that worker still accepts PC 3, so "invite" stays out until Server 2 is seen without it."""

@@ -70,6 +70,8 @@ class Agents:
             return {"ok": True, "seconds": 1}
         if path == "/stop":
             ports.pop(str(body["port"]), None)
+        if path == "/trust" and node.name in self.trust:
+            self.trust[node.name]["peers"] += [pem.split()[-1] for pem in body["add"]]
         return {"ok": True, "fetch": None}
 
 
@@ -339,6 +341,41 @@ class NeighbourTest(Setup):
         self.held([HERE], [HERE])
         for name in ("Pool B", "Pool C"):
             self.assertIsNone(pool_apply.refusal(self.p, self.p.gather(), self.named(name))[0])
+        self.assertNotIn("/trust", [c[1] for c in self.calls])
+
+    def certs(self, *ids: str) -> None:
+        """This PC holds the certificates of `ids` (held_certs), each a text that ends with its id."""
+        patch = mock.patch.object(pool_apply, "held_certs", return_value={i + "0" * 48: f"cert of {i}" for i in ids})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_each_worker_gets_its_neighbour_before_the_check(self):
+        self.certs(S2, S3, "ab" * 8)
+        self.held([HERE], [HERE, S2])
+        line, plan = pool_apply.refusal(self.p, self.p.gather(), self.named("Pool D"))
+        self.assertIsNone(line)
+        self.assertEqual([c for c in self.calls if c[1] == "/trust"],
+                         [("Server 2", "/trust", {"add": [f"cert of {S3}"], "peers": True})])
+        self.assertEqual([c[:2] for c in self.calls[:4]], [("Server 2", "/info"), ("PC 3", "/info"),
+                                                           ("Server 2", "/trust"), ("Server 2", "/info")])
+
+    def test_a_certificate_this_pc_does_not_hold_is_not_sent(self):
+        self.certs(S2, "ab" * 8)
+        self.held([HERE], [HERE])
+        line, _ = pool_apply.refusal(self.p, self.p.gather(), self.named("Pool D"))
+        self.assertEqual(line, pool_apply.NEIGHBOURS.format(a="Server 2", b="PC 3"))
+        self.assertEqual([c for c in self.calls if c[1] == "/trust"],
+                         [("PC 3", "/trust", {"add": [f"cert of {S2}"], "peers": True})])
+
+    def test_a_worker_that_does_not_take_them_stops_the_apply(self):
+        self.certs(S2, S3)
+        self.held([HERE], [HERE])
+        self.agents.say[("PC 3", "/trust")] = {"ok": False, "error": "PC 3 is not in this PC's overseers/"}
+        before = self.files()
+        self.assertEqual(pool_apply.apply(self.p, "Pool D", [HERE, S2, S3], [24, 36]),
+                         ("unchanged", pool_apply.HANDED.format(pc="PC 3")))
+        self.assertEqual({c[1] for c in self.calls}, {"/info", "/trust"})
+        self.assertEqual(self.files(), before)
 
 
 def start(name: str, port: int = 7841, begin: int = 30) -> tuple:
