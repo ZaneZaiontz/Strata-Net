@@ -118,7 +118,7 @@ const ASSUMED = {"prose counts":
                  "same GPU": "A PC that has not served yet takes its GPU time from a measured PC with the same GPU.",
                  "typed link": "A typed-in link stands in for a tested one.",
                  "near cut": "The planner searched only within 3 layers of the cut the main was measured with. A wider search was not tried."};
-const POOL_NO_ESTIMATE = "No estimate yet. Run a benchmark on the Tests and results page, or keep this page open while the pool serves requests.";
+const POOL_NO_ESTIMATE = "No estimate yet. Press Run a real benchmark on this card, or keep this page open while the pool serves requests.";
 const POOL_TEST_FIRST = "No estimate yet. Test this pool's links first, on the PCs and links page.";
 const POOL_NOT_MEASURED = "No estimate yet. This build does not measure a pool of three or more PCs while it serves, so it cannot work one out.";
 const POOL_DRAFT_WAIT = "No estimate yet. A draft's estimate is worked out while no request is being served.";
@@ -405,14 +405,14 @@ function specsHtml(pc) {
           ["CPU", cpuText(pc.cpu)]].map(([name, value]) => `<dt>${name}</dt><dd>${value}</dd>`).join("");
 }
 
-/** Returns how a PC would run one model alone: [in memory / from drive, prose speed], each with its badge. */
+/** Returns how a PC would run one model alone: [in memory / from drive, prose speed], each with its badge, the speed "Not served yet" without one since only serving measures it. */
 function soloHtml(pc, model) {
   const s = (pc.solo || []).find((x) => x.model === model.name);
-  const none = badgeHtml("n");
-  if (!s) return [none, none];
+  const none = badgeHtml("n"), unserved = `<span class="muted">Not served yet</span>`;
+  if (!s) return [none, unserved];
   const sizes = s.drive_mib == null ? `${gbText(s.memory_mib, 1)} / Unknown` : `${gb(s.memory_mib * MIB)} / ${gbText(s.drive_mib, 1)}`;
   return [s.memory_mib != null ? `${sizes} ${badgeHtml(s.state)}` : none,
-          s.prose_tok_s != null ? `${fmt(s.prose_tok_s, 1)} tok/s ${badgeHtml(s.state)}` : none];
+          s.prose_tok_s != null ? `${fmt(s.prose_tok_s, 1)} tok/s ${badgeHtml(s.state)}` : unserved];
 }
 
 /** Returns one row of the PCs table. */
@@ -616,7 +616,7 @@ function poolMapSvg(pool, pcs, links, path, models = [], protection = []) {
 /** Returns the one-line protection summary under a pool map, made only from the keys this build lists in protection. */
 function protectText(keys, pcs, links, relayed) {
   const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
-  const words = {invite: `${count(pcs, "PC")} approved`, tls: count(links, "encrypted link"),
+  const words = {invite: `${count(pcs, "PC")} approved`, tls: links ? count(links, "encrypted link") : "",
                  relay: relayed ? "the relay only passes encrypted data on" : "",
                  neighbours: "each PC takes model data only from its neighbours", control: "members take orders only from this PC and themselves",
                  pools_apart: "no links to other pools", api_key: "requests need an API key"};
@@ -631,11 +631,14 @@ function poolProtect(p, pool, path, approved) {
   return protectText(p.protection || [], approved ?? ok.length, pairs.length, relayed);
 }
 
-/** Returns what sits under a pool's switch: the map with the ring's preview note and the protection line, then the figures beside the pool's links in full. */
+/** Returns what sits under a pool's switch: the map with the ring's preview note, the protection line and, for an applied pool, Run a real benchmark or why not, then the figures beside the pool's links in full. */
 function poolDrawHtml(p, pool, path) {
   const [map, links] = poolMapParts(p, pool, path);
   const names = Object.fromEntries(p.pcs.map((pc) => [pc.id, pc.name]));
-  return `${map}
+  const why = pool.applied && benchRefusal(p, pool);
+  const bench = !pool.applied ? "" : why ? `<p class="muted small wk-note">${why}</p>`
+    : `<div><button class="st-btn st-btn--primary pool-btn-sm" type="button" data-bench aria-disabled="${poolBenching() || poolBenchSending}">Run a real benchmark</button></div>`;
+  return `<div class="pool-stack">${map}${bench}</div>
     <div class="pool-stack">${poolFiguresHtml(pool, noEstimateText(p, pool), names, benchOf(p, pool))}
       ${links}</div>`;
 }
@@ -678,39 +681,47 @@ function noEstimateText(p, pool) {
  * Returns a pool's five figures as rows, the estimate (a range when it has one) beside what the pool measured, each
  * with its badge, then why there is no estimate and what the estimate assumed. With no estimate yet, or one that
  * needs a test, the line is none (noEstimateText's); any other reason shows PC names from names instead of ids. With
- * no estimate and nothing measured only that line is left, and an applied pool with neither object gets nothing. A
- * benchmark row adds its column, each figure with its difference to the estimate, and when it ran.
+ * no estimate and nothing measured only that line is left. A
+ * benchmark row adds its column, each figure with its difference to the estimate, and when it ran. The measured column
+ * holds what the pool measured while serving unless served is false (a benchmark's figures in History).
  */
-function poolFiguresHtml(pool, none, names, bench = null) {
+function poolFiguresHtml(pool, none, names, bench = null, served = true) {
   const est = pool.estimate, seen = pool.measured;
   const known = Boolean(est && est.ok);
   const why = known ? "" : !est || !est.why || est.why === "needs test" ? none : whyText(est.why, names);
   const note = why ? `<p class="muted small wk-note">${why}</p>` : "";
-  if (!est && !seen && !bench) return pool.applied ? "" : note;
+  if (!est && !seen && !bench) return note;
   if (!known && !bench && !POOL_FIGURES.some(([key]) => seen && seen[key] != null)) return note;
   const rows = POOL_FIGURES.map(([key, name, unit, d]) => {
     const e = known && Array.isArray(est[key]) ? `${rangeText(est[key], d)} ${unit} ${badgeHtml("e")}`
       : `<span class="muted">No estimate</span>`;
     const m = seen && seen[key] != null ? `${fmt(seen[key], d)} ${unit} ${badgeHtml("m")}`
-      : `Not measured yet ${badgeHtml("n")}`;
+      : served ? `<span class="muted">None yet</span>` : `Not measured yet ${badgeHtml("n")}`;
     const b = !bench ? "" : bench.measured[key] == null ? `<td class="num">${notRunHtml(bench)}</td>`
       : `<td class="num">${fmt(bench.measured[key], d)} ${unit} ${badgeHtml("m")}${(bench.diff || {})[key] == null ? "" : `<span class="wk-sub muted small">${diffText(bench.diff[key])}</span>`}</td>`;
     return `<tr><td>${name}</td><td class="num">${e}</td><td class="num">${m}</td>${b}</tr>`;
   });
   return `<div class="table-wrap"><table class="st-table pool-figures">
-      <thead><tr><th></th><th class="num">Estimated</th><th class="num">Measured</th>${bench ? `<th class="num">Benchmark</th>` : ""}</tr></thead>
+      <thead><tr><th></th><th class="num">Estimated</th><th class="num">${served ? "While serving" : "Measured"}</th>${bench ? `<th class="num">Benchmark</th>` : ""}</tr></thead>
       <tbody>${rows.join("")}</tbody></table></div>
     ${bench ? `<p class="muted small wk-note">Benchmark: the real benchmark at ${esc(clock(bench.at))}, with its difference to the estimate.</p>` : ""}
     ${note}
-    ${assumedHtml(est)}`;
+    ${assumedHtml(est, names)}`;
 }
+
+const LEFT_OUT = "The 30K prompt is sent only when every link between neighbouring PCs is a LAN and the engine's context holds it.";
 
 /**
  * Returns what a benchmark row shows for a figure it has none of: "Left out" when every request it sent finished, since
  * only the 30K prompt is left out then, on purpose (a link that is not a LAN, or too small a context); else "Not run".
  */
 function notRunHtml(r) {
-  return r.result === "ok" ? `<span class="muted">Left out</span>` : `Not run ${badgeHtml("n")}`;
+  return r.result === "ok" ? `<span class="muted" title="${LEFT_OUT}">Left out</span>` : `Not run ${badgeHtml("n")}`;
+}
+
+/** Returns names as one list, such as "A, B and C" ("" for none). */
+function andList(names) {
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0] || "";
 }
 
 /** Returns a difference in percent with its sign, such as "+2.5%" or "-4.1%". */
@@ -723,9 +734,11 @@ function rangeText([lo, hi], d) {
   return fmt(lo, d) === fmt(hi, d) ? fmt(lo, d) : `${fmt(lo, d)} to ${fmt(hi, d)}`;
 }
 
-/** Returns what an estimate assumed as a list of sentences (an unknown word as it is), or nothing. */
-function assumedHtml(est) {
-  const items = ((est && est.assumed) || []).map((w) => `<li>${lookup(ASSUMED, w) || esc(w)}</li>`).join("");
+/** Returns what an estimate assumed as a list of sentences (an unknown word as it is), or nothing. Same GPU names each PC and the PC it takes its GPU time from when the working says ("like"), with names from names. */
+function assumedHtml(est, names = {}) {
+  const name = (id) => esc(Object.hasOwn(names, id) ? names[id] : "Unknown PC");
+  const like = ((est && est.working) || []).filter((x) => x.like).map((x) => `${name(x.pc)} has not served yet, so it takes its GPU time from ${name(x.like)} (same GPU).`);
+  const items = ((est && est.assumed) || []).map((w) => `<li>${w === "same GPU" && like.length ? like.join(" ") : lookup(ASSUMED, w) || esc(w)}</li>`).join("");
   return items ? `<ul class="pool-list">${items}</ul>` : "";
 }
 
@@ -780,15 +793,12 @@ function poolCardHtml(p, pool, i) {
   const saved = (p.pools || []).includes(pool);
   const mark = !pool.applied ? "Draft, not applied" : servesNothing(p) && saved ? POOL_OFF : workerGone(p) && saved ? POOL_NOT_SERVING : "";
   const line = pool.applied && !servesNothing(p) && p.serving && p.serving.line;
-  const why = pool.applied && benchRefusal(p, pool);
   const b = p.bench || {}, title = pool.applied && b.running && b.kind === "compare" && b.step === "bench" ? b.pool : pool.name;
-  const bench = !pool.applied ? "" : why ? `<p class="muted small wk-note">${why}</p>`
-    : `<div><button class="st-btn st-btn--primary pool-btn-sm" type="button" data-bench aria-disabled="${poolBenching() || poolBenchSending}">Run a real benchmark</button></div>`;
   return `<div class="st-card wk-card" data-pool="${i}">
     <div class="req-head"><div><span class="card-title">${esc(title)}</span>${mark ? ` <span class="pool-ex">${mark}</span>` : ""} <span class="muted small">${about}</span></div>${pick}</div>
     ${line ? `<p class="pool-est-note">${esc(line)}</p>` : ""}
     ${never.map((x) => `<p class="muted small wk-note">${x}</p>`).join("")}
-    <div class="pool-cols2" data-draw>${poolDrawHtml(p, pool, path)}</div>${pool.applied && p.pcs.length < 2 ? `<p class="muted small wk-note">${POOL_ALONE}</p>` : ""}${bench}</div>`;
+    <div class="pool-cols2" data-draw>${poolDrawHtml(p, pool, path)}</div>${pool.applied && p.pcs.length < 2 ? `<p class="muted small wk-note">${POOL_ALONE}</p>` : ""}</div>`;
 }
 
 /**
@@ -1044,12 +1054,13 @@ async function askWhatIf() {
   $("pool-est-out").innerHTML = estimates ? whatIfHtml(estimates, body, names, servingOf(p).model) : "";
 }
 
-/** Returns the line for a POST pool/estimate that gave no estimates: the pool busy, the form refused (with the server's message), no pool data, or any other status. */
+/** Returns the line for a POST pool/estimate that gave no estimates: the pool busy, the form refused (with the server's message), no pool data (with the server's reason when it gives one other than "no pool data"), or any other status. */
 function whatIfError(status, answer) {
   const e = (answer && answer.error) || {};
   if (status === 409) return lookup(WHAT_BUSY, e.type) || WHAT_BUSY.request_running;
   if (status === 400) return `The server refused the form: ${esc(e.message || "no reason given")}`;
-  return status === 404 ? WHAT_NO_POOL : `The server could not work out an estimate (status ${status}).`;
+  if (status === 404) return e.message && e.message !== "no pool data" ? `No pool data: ${esc(e.message)}` : WHAT_NO_POOL;
+  return `The server could not work out an estimate (status ${status}).`;
 }
 
 /** Returns why an estimate has no figures: the fixed "needs test" as a sentence, else the reason with PC ids replaced by names. */
@@ -1084,7 +1095,7 @@ function whatIfHtml(estimates, body, names, model) {
   const steps = work.map((x) => `<tr><td>${lookup(WHAT_PARTS, x.part) || esc(x.part)}</td><td>${x.pc == null ? "–" : name(x.pc)}</td>
     <td class="num">${x.ms == null ? "–" : `${fmt(x.ms, 1)} ${badgeHtml("e")}`}</td><td>${x.like ? `Assumed, same GPU as ${name(x.like)}` : x.source === "measured" ? "Measured" : "Assumed"}</td></tr>`);
   return `<div class="st-card wk-card"><div class="req-head"><span class="card-title">Estimate</span><span class="muted small">${head}</span></div>
-      ${figures}${assumedHtml(layout)}${untestedHtml(layout, names)}</div>
+      ${figures}${assumedHtml(layout, names)}${untestedHtml(layout, names)}</div>
     ${steps.length ? `<div class="st-card wk-card"><span class="card-title">The working: one prose token</span>
       <div class="table-wrap"><table class="st-table pool-work"><thead><tr><th>Part</th><th>PC</th><th class="num">ms</th><th>From</th></tr></thead>
         <tbody>${steps.join("")}<tr><td><b>Total</b></td><td></td><td class="num"><b>${fmt(total, 1)}</b> ${badgeHtml("e")}</td><td></td></tr></tbody></table></div></div>` : ""}
@@ -1128,7 +1139,7 @@ function aloneHtml(ids, alone, pooled, names) {
 const LAY_DELAY = 600;
 const LAY_RETRY = 5000;
 const LAY_MAX_POOLS = 8;
-const LAY_COLUMNS = ["This layout", "Planner's best", "Best PC alone"];
+const LAY_COLUMNS = ["This layout", "Planner's best"];
 const LAY_EMPTY = "Drag a PC onto this pool.";
 const LAY_NONE_APPROVED = "No PC of this pool is approved yet, so it has no estimate.";
 const LAY_NO_POOL = "Add a pool with New pool.";
@@ -1407,11 +1418,14 @@ function layoutFactsHtml(p, pool) {
 /**
  * Draws the selected pool's estimate: why it cannot be applied and who holds no layers, the line of a failed call, then
  * the reason no estimate is asked for, else the last answer (greyed while a newer one is due) and the Alone and pooled
- * card. Use planner's best is on only for a current answer whose best layout differs from the draft.
+ * card. Use planner's best is on only for a current answer whose best layout differs from the draft, and reads
+ * "Planner's best in use" when it is the draft.
  */
 function drawLayoutEstimate() {
   const w = poolLayout, p = poolState, pool = w.pools[w.selected], e = w.est;
+  const best = e.answer && !e.waiting && !e.reason && e.answer[1];
   $("pool-lay-best").disabled = !layoutBest();
+  $("pool-lay-best").textContent = pool && best && best.ok && best.layout && !layoutBest() ? "Planner's best in use" : "Use planner's best";
   if (!pool) {
     $("pool-lay-est").innerHTML = "";
     return;
@@ -1428,20 +1442,19 @@ function drawLayoutEstimate() {
 
 /**
  * Returns the selected pool's estimate from the answers to ask's rows, and the Alone and pooled card: the five figures
- * (all estimated, as the card's badge says) of this layout beside the planner's best and the best PC alone (the one
- * with the highest prose figure), why a column has none, what this layout assumed and what is untested, the planner's
- * best with each PC's layers and whom it leaves out, and which PC is best alone. One PC has this layout only.
+ * (all estimated, as the card's badge says) of this layout beside the planner's best, why a column has none, what this layout assumed and what is untested, the planner's
+ * best with each PC's layers and whom it leaves out, and which PC is best alone (the highest prose figure, each PC
+ * alone is on the Alone and pooled card). One PC has this layout only.
  */
 function layoutResultHtml(ask, answer, names) {
   const ids = ask.rows[0].pcs, [mine, best, ...alone] = answer, model = layoutModel();
   const name = (id) => esc(Object.hasOwn(names, id) ? names[id] : "Unknown PC");
   const prose = (est) => (est.ok && Array.isArray(est.prose_tok_s) ? est.prose_tok_s[0] : -1);
   const top = alone.reduce((k, est, i) => (prose(est) >= 0 && (k < 0 || prose(est) > prose(alone[k])) ? i : k), -1);
-  const cols = ids.length > 1 ? [[LAY_COLUMNS[0], mine], [LAY_COLUMNS[1], best], [LAY_COLUMNS[2], top < 0 ? null : alone[top]]] : [[LAY_COLUMNS[0], mine]];
+  const cols = ids.length > 1 ? [[LAY_COLUMNS[0], mine], [LAY_COLUMNS[1], best]] : [[LAY_COLUMNS[0], mine]];
   const cell = (est, key, unit, d) => (est && est.ok ? figureText(est, key, unit, d) : `<span class="muted">No estimate</span>`);
   const rows = POOL_FIGURES.map(([key, label, unit, d]) => `<tr><td>${label}</td>${cols.map(([, est]) => `<td class="num">${cell(est, key, unit, d)}</td>`).join("")}</tr>`);
   const whys = cols.filter(([, est]) => est && !est.ok).map(([label, est]) => `<b>${label}.</b> ${whyText(est.why, names)}`);
-  if (ids.length > 1 && top < 0) whys.push(`<b>${LAY_COLUMNS[2]}.</b> No PC has an estimate alone.`);
   const left = best && best.layout ? ids.filter((id) => !best.layout.pcs.includes(id)) : [];
   const notes = [best && best.layout ? `Planner's best: ${layersText(best.layout.pcs, best.layout.cuts, model, names)}.` : "",
                  left.length ? `It leaves out ${left.map(name).join(", ")}.` : "",
@@ -1449,7 +1462,7 @@ function layoutResultHtml(ask, answer, names) {
                  top < 0 ? "" : `Best PC alone: ${name(ids[top])}.`].filter(Boolean).join(" ");
   return [`<div class="table-wrap"><table class="st-table pool-lay-figures"><thead><tr><th></th>${cols.map(([label]) => `<th class="num">${label}</th>`).join("")}</tr></thead>
       <tbody>${rows.join("")}</tbody></table></div>
-    ${whys.map((x) => `<p class="muted small wk-note">${x}</p>`).join("")}${assumedHtml(mine)}${untestedHtml(mine, names)}
+    ${whys.map((x) => `<p class="muted small wk-note">${x}</p>`).join("")}${assumedHtml(mine, names)}${untestedHtml(mine, names)}
     ${notes ? `<p class="muted small wk-note">${notes}</p>` : ""}`, aloneHtml(ids, alone, mine, names)];
 }
 
@@ -1746,7 +1759,7 @@ function applyRefusal(w, p) {
 
 /**
  * Opens the Apply dialog for the selected pool as it is saved, or says under the buttons why the page will not apply it.
- * The dialog names the PCs whose engines stop: those that serve now and those of the pool.
+ * The dialog names the PCs whose engines start with the new layers (the pool's) and those that only stop (serving now, not in the pool).
  * Escape and Cancel close it, except while its request is out, and focus goes back to Apply.
  */
 function openApply() {
@@ -1754,11 +1767,11 @@ function openApply() {
   layoutNote(line);
   if (line) return;
   const pool = p.pools[w.selected], now = servingOf(p).pool, dialog = $("pool-apply");
-  const ids = new Set([...(now ? poolLinks(now, p.pcs, "chain").ok : []), ...poolLinks(pool, p.pcs, "chain").ok]);
-  const names = [...ids].map((id) => esc(pcOf(p.pcs, id).name));
-  const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0] || "the pool's PCs";
+  const on = poolLinks(pool, p.pcs, "chain").ok, off = (now ? poolLinks(now, p.pcs, "chain").ok : []).filter((id) => !on.includes(id));
+  const list = (ids) => andList(ids.map((id) => esc(pcOf(p.pcs, id).name)));
+  const stops = off.length ? `, and the engine${off.length > 1 ? "s" : ""} on ${list(off)} ${off.length > 1 ? "stop" : "stops"}` : "";
   $("pool-apply-title").innerHTML = `Apply ${esc(pool.name)}?`;
-  $("pool-apply-text").innerHTML = `<p>The engines on ${list} stop and start again with the new layers. For about one to two minutes
+  $("pool-apply-text").innerHTML = `<p>The engines on ${list(on) || "the pool's PCs"} start again with the new layers${stops}. For about one to two minutes
     nothing is served, and requests get "try again". A request that is running is waited for first, up to five minutes. If a
     start fails, the layout serving now is put back.</p>${pool.pcs.length > 2 ? `<p>${CHAIN_CERTS}</p>` : ""}`;
   $("pool-apply-note").innerHTML = "";
@@ -2019,7 +2032,7 @@ function historyRowHtml(p, r, i) {
   return `<tr${old}><td>${esc(clock(r.at))}</td><td>${where}</td><td>${about}</td><td>${link}</td><td>${type}</td>
       ${nums.map((x) => `<td class="num">${x}</td>`).join("")}<td>${button}</td></tr>
     ${bench && r.line ? `<tr${old}><td></td><td colspan="8">${esc(r.line)}</td></tr>` : ""}
-    ${open ? `<tr><td></td><td colspan="8"><div class="pool-stack">${poolFiguresHtml({estimate: bench ? r.estimate : null, measured: seen, applied: true}, "", names)}
+    ${open ? `<tr><td></td><td colspan="8"><div class="pool-stack">${poolFiguresHtml({estimate: bench ? r.estimate : null, measured: seen, applied: true}, "", names, null, !bench)}
       ${share ? `<div>${share}</div>` : ""}</div></td></tr>` : ""}`;
 }
 
@@ -2057,7 +2070,7 @@ async function askShare(row) {
   if (!file) return;
   const left = (file.left_out || []).map(leftText);
   $("pool-share-left").innerHTML = !left.length ? "Nothing was left out."
-    : `Left out, because it could not be proved to hold nothing personal: ${left.length > 1 ? `${left.slice(0, -1).join(", ")} and ${left.at(-1)}` : left[0]}.`;
+    : `Left out, because it could not be proved to hold nothing personal: ${andList(left)}.`;
   $("pool-share-hw").textContent = `The hardware in it is what the PCs report now, not what they had when this benchmark ran.${row.old ? " This benchmark is old, so the hardware may have changed since." : ""}`;
   $("pool-share-text").textContent = JSON.stringify(file, null, 2);
   $("pool-share-save").onclick = saveShare;
@@ -2355,6 +2368,7 @@ function compareClick(e) {
   if (b.dataset.cmp === "run") return openCompare(on);
   if (b.dataset.cmp === "add" && c.hint === CMP_ASKING) return;
   c.line = b.dataset.cmp === "add" ? addCompareCut(c, list, on.length) : "";
+  if (b.dataset.cmp === "add" && !c.line) c.hint = "";
   if (b.dataset.cmp === "remove") c.added.splice(Number(b.dataset.i), 1);
   drawCompare();
 }
@@ -2600,7 +2614,8 @@ async function sendMembers(body) {
   poolMemSending = true;
   membersNote("", true);
   memberButtons();
-  let line = MEM_NO_ANSWER, ok = false;
+  let line = MEM_NO_ANSWER, ok = false, fetchCommand = "";
+  const name = body.approve && ((poolState.waiting || []).find((w) => w.id === body.approve) || {}).name;
   try {
     const r = await fetch("pool/members", {method: "POST", headers: headers(true), body: JSON.stringify(body), signal: AbortSignal.timeout(120000)});
     const got = await r.json().catch(() => ({}));
@@ -2608,6 +2623,10 @@ async function sendMembers(body) {
     ok = r.ok && !still.length;
     line = r.ok ? esc(got.message || "") + (still.length ? `<ul class="pool-list">${still.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "")
       : membersError(r.status, got);
+    if (r.ok && typeof got.fetch === "string") {
+      fetchCommand = got.fetch;
+      line += fetchHtml(name || "the new PC", fetchCommand);
+    }
     if (r.ok && poolState && ("invite" in body || "cancel" in body)) {
       poolInvite = got.invite ? {text: String(got.invite), until: got.until} : null;
       poolState.invite = got.invite ? {until: got.until} : null;
@@ -2617,6 +2636,7 @@ async function sendMembers(body) {
   }
   poolMemAt = poolPolls;
   membersNote(line, ok);
+  if (fetchCommand) $("pool-fetch-copy").onclick = () => copyText(fetchCommand, $("pool-fetch-copied"));
   drawInvite(poolState);
   if (poolInvite && body.invite) $("pool-inv-copy").focus();
   await pollAgain();
@@ -2666,17 +2686,29 @@ function drawInvite(p) {
 
 /** Copies the shown invite to the clipboard and says whether that worked. */
 async function copyInvite() {
-  if (!poolInvite) return;
+  if (poolInvite) await copyText(poolInvite.text, $("pool-inv-copied"));
+}
+
+/** Copies text to the clipboard and says in the element status whether that worked. */
+async function copyText(text, status) {
   let line = "Copied.";
   try {
-    await navigator.clipboard.writeText(poolInvite.text);
+    await navigator.clipboard.writeText(text);
   } catch (e) {
     line = "Could not copy: select the text and copy it by hand.";
   }
-  $("pool-inv-copied").textContent = line;
+  status.textContent = line;
 }
 
-const CHAIN_CERTS = "Each other PC in the chain is also given its neighbours' certificates, so from then on those neighbours can drive its engine, until they are removed from the pool.";
+/** Returns what an approve's answer adds under its line: where to run the command that downloads the model onto the new PC, the command, and Copy. */
+function fetchHtml(name, command) {
+  return `<span class="pool-stack"><span>Next, ${esc(name)} needs the model. Run this in a terminal on this PC: it downloads the model onto ${esc(name)}.</span>
+    <code class="pool-invite" id="pool-fetch-text">${esc(command)}</code>
+    <span class="pool-lay-head"><button class="st-btn st-btn--secondary pool-btn-sm" type="button" id="pool-fetch-copy">Copy</button>
+    <span class="muted small" id="pool-fetch-copied" role="status"></span></span></span>`;
+}
+
+const CHAIN_CERTS = "When this is started on the main PC itself, the main PC gives each worker in the chain its chain neighbours' certificates. From then on those neighbours can drive that worker's engine, until they are removed from the pool.";
 const SEC_YES = {
   tls: "Every link between the pool's PCs, the engines' links and the calls to each PC's agent, uses TLS 1.3. Each end accepts only a certificate that its own trust list names, checked by its fingerprint, and the Pools tab's calls to a member accept only that member's own. No setting turns this off: an engine or an agent without its key folder does not start.",
   control: ["Only this PC, through this server, and each member itself can start, stop or load a model on a member. Whoever may use this server's pool routes uses this PC's part: see what the server's callers can do, below.",

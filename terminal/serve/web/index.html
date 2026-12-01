@@ -324,10 +324,6 @@
               <span class="muted small" id="pool-lay-keys">Drag a PC onto a pool. The first PC in a pool is its head. With the keyboard, focus a PC's handle and use the arrow keys.</span></div>
             <div class="pool-stack" id="pool-lanes"></div>
             <p class="muted small" id="pool-lay-moved" role="status"></p>
-          </div>
-          <div class="pool-stack">
-            <div class="st-card wk-card" id="pool-lay-map"></div>
-            <div class="pool-stack" id="pool-lay-est"></div>
             <div class="pool-lay-head">
               <button class="st-btn st-btn--secondary pool-btn-sm" type="button" id="pool-lay-best">Use planner's best</button>
               <button class="st-btn st-btn--secondary pool-btn-sm" type="button" id="pool-lay-reset">Reset</button>
@@ -336,6 +332,10 @@
             <p class="pool-est-note" id="pool-lay-note" role="status"></p>
             <p class="pool-banner" id="pool-apply-lay" hidden><span id="pool-apply-lay-line" role="status"></span><span id="pool-apply-lay-time"></span></p>
             <p class="muted small">A saved draft does not serve until it is applied.</p>
+          </div>
+          <div class="pool-stack">
+            <div class="st-card wk-card" id="pool-lay-map"></div>
+            <div class="pool-stack" id="pool-lay-est"></div>
           </div>
         </div>
       </div>
@@ -401,7 +401,7 @@
             </div>
             <div class="pool-lay-head" id="pool-inv-open" hidden><span class="small" id="pool-inv-until"></span>
               <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-act="cancel">Cancel invite</button></div>
-            <p class="muted small">The new PC must reach this PC at that address on the invite's port, and a firewall on this PC must let it in.</p>
+            <p class="muted small">The new PC must reach this PC at the address and port in the invite, and a firewall on this PC must let it in.</p>
           </div>
           <div class="st-card wk-card">
             <span class="card-title">Waiting to be approved</span>
