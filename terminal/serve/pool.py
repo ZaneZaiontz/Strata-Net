@@ -709,7 +709,8 @@ class Pool:
         this PC first with no entry, the serving layout, the pools, the standby list and check.json.  The serving
         layout is this PC and the run config's "pool_members" (the ids stage_tune.py start started, in chain order,
         kept even when one left the cluster file; read in lower case, each once, leaving out this PC's own id, an
-        empty one and one that is not text), or every PC without that list; the other PCs are on standby.  None
+        empty one and one that is not text), or without that list every PC while the engine has a --remote-stage
+        and this PC alone while it has none (nothing serves on another PC then); the other PCs are on standby.  None
         when the cluster file or this PC's key folder cannot be read.  A node that is not an object reads as one
         without a fingerprint."""
         _, args, env, _ = self.spawn()
@@ -735,7 +736,7 @@ class Pool:
                 pcs.append((fp[:16], name, n, fp in peers))
         members = self.config.get("pool_members")
         ids = [here, *dict.fromkeys(m.lower() for m in kept(members, str) if m and m.lower() != here)] \
-            if isinstance(members, list) else [p[0] for p in pcs]
+            if isinstance(members, list) else [p[0] for p in pcs] if "--remote-stage" in args else [here]
         serving = serving_layout(ids, args, self.cuts)
         pools, standby = read_pools(self.file.parent / "pools.json", serving, self.svc.model,
                                     [p[0] for p in pcs if p[0] not in ids])

@@ -446,8 +446,9 @@ every cut of the chain as `"pool_cuts"`, the ids of the members it started, in c
 id is the first 16 hex characters of its certificate's fingerprint), the model's facts for its estimates as
 `"pool_facts"` and the K/V copy each PC pins per layer as `"pool_node_facts"` (`{"kv_host_layer": N}`, a node fact the
 planner would refuse as a model fact). A run config without `"pool_members"` (an older one, or one written by hand)
-reads as every member of cluster.json serving. An older run config has no `"pool_node_facts"` either, and then what-if
-rows leave the K/V copies out (the server's log says so once) until `stage_tune.py start` writes it again. The cuts and
+reads as every member of cluster.json serving while the engine has a `--remote-stage`, and as this PC serving alone
+without one. An older run config has no `"pool_node_facts"` either, and then what-if rows leave the K/V copies out (the
+server's log says so once) until `stage_tune.py start` writes it again. The cuts and
 facts are read here, before the server starts, because `strata --plan-sizes` runs the engine's PCIe probe, which takes a
 CUDA context and 256 MiB of VRAM; when they cannot be read `start` says so and goes on without them. The engine args
 they were read with are saved beside them as `"pool_args"`; when the config's own `"args"` differ from them later by
@@ -1293,9 +1294,10 @@ cluster file `"name"`, else "PC n" by its place in the file, and never by its ad
 - `check.json`, the results of `stage_tune.py check`: each PC's saved facts and each pair's link.
 - `pools.json`, the pools: `{"v": 1, "pools": [{"name": "Pool A", "model": "MODEL", "pcs": [ID, ID], "cuts": [30],
   "path": "chain"}], "standby": []}`, each pool's PCs in chain order. While there is no such file, the answer has one
-  pool that mirrors what serves: this PC, then the run config's `"pool_members"` (every node of the cluster file when
-  the run config has no such list), with the run config's `"pool_cuts"` while its first cut equals the engine's last
-  `--layer-split` (the one it uses), else that `--layer-split`. The other nodes are standby members, listed in
+  pool that mirrors what serves: this PC, then the run config's `"pool_members"` (when the run config has no such
+  list, every node of the cluster file while the engine has a `--remote-stage`, else none), with the run config's
+  `"pool_cuts"` while its first cut equals the engine's last `--layer-split` (the one it uses), else that
+  `--layer-split`. The other nodes are standby members, listed in
   `"standby"`: the page draws them there, never as a stage, and says they hold no layers. The page's Layout page
   writes the file through `POST /pool/layout` (below).
 

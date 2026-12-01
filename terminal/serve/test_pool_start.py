@@ -17,9 +17,10 @@ from unittest import mock
 
 from serve.frontend import ChatTemplate
 from serve.server import ByteTokenizer, MockEngine, Service, serve
-from serve import members, pool_start
+from serve import members, pool, pool_start
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import stage_join as sj  # noqa: E402
 from test_stage_node import OPENSSL, make_keys  # noqa: E402
 
 
@@ -100,6 +101,24 @@ class StartTest(unittest.TestCase):
         self.assertEqual(self.call("/pool/start", {})[0], 200)
         self.assertEqual(self.cluster.read_bytes(), mine)
         self.assertNotEqual(before, mine)
+
+    def test_members_of_a_pool_with_no_remote_stage_are_on_standby(self):
+        """A run config that names a cluster file but no "pool_members", with an engine that has no --remote-stage
+        (the hand-made config of a pool from nothing): this PC serves alone and the members wait on standby."""
+        make_keys(self.keys, "main")
+        member = make_keys(self.tmp / "member", "member")
+        fp = sj.fingerprint((member / "cert.pem").read_text())
+        (self.keys / "peers" / "member.pem").write_bytes((member / "cert.pem").read_bytes())
+        self.cluster.parent.mkdir(parents=True)
+        self.cluster.write_text(json.dumps({"tls_dir": str(self.keys), "nodes": [
+            {"name": "Server 2", "fingerprint": fp, "agent": "https://127.0.0.1:1"}]}))
+        self.svc.pool = pool.Pool(self.svc, self.cluster)
+        view = self.call("/pool")[1]
+        self.assertEqual((view["serving"]["pcs"], view["serving"]["cuts"]), ([view["self"]], []))
+        self.assertEqual(view["standby"], [fp[:16]])
+        self.svc.engine.spawn = ("strata", ["--layer-split", "30", "--remote-stage", "127.0.0.1:7841"], None, None, {},
+                                 False, None)
+        self.assertEqual(self.call("/pool")[1]["serving"]["pcs"], [view["self"], fp[:16]])
 
     def test_no_key_and_no_engine_starts_nothing(self):
         status, answer = self.call("/pool/start", {})
