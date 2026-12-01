@@ -248,6 +248,7 @@
       </nav>
       <p class="muted small" id="pool-none" hidden>No pool data yet.</p>
       <div class="pool-page" id="pool-page-overview" role="tabpanel" aria-labelledby="pool-btn-overview">
+        <p class="pool-banner" id="pool-apply-over" hidden><span id="pool-apply-over-line" role="status"></span><span id="pool-apply-over-time"></span></p>
         <div class="pool-cards" id="pool-maps"></div>
 
         <div class="st-card wk-card">
@@ -324,9 +325,11 @@
             <div class="pool-lay-head">
               <button class="st-btn st-btn--secondary pool-btn-sm" type="button" id="pool-lay-best">Use planner's best</button>
               <button class="st-btn st-btn--secondary pool-btn-sm" type="button" id="pool-lay-reset">Reset</button>
-              <button class="st-btn st-btn--primary pool-btn-sm" type="button" id="pool-lay-save">Save draft</button></div>
+              <button class="st-btn st-btn--primary pool-btn-sm" type="button" id="pool-lay-save">Save draft</button>
+              <button class="st-btn st-btn--primary pool-btn-sm" type="button" id="pool-lay-apply">Apply</button></div>
             <p class="pool-est-note" id="pool-lay-note" role="status"></p>
-            <p class="muted small">A saved draft does not serve until it is applied. This build cannot apply a layout yet.</p>
+            <p class="pool-banner" id="pool-apply-lay" hidden><span id="pool-apply-lay-line" role="status"></span><span id="pool-apply-lay-time"></span></p>
+            <p class="muted small">A saved draft does not serve until it is applied.</p>
           </div>
         </div>
       </div>
@@ -473,6 +476,13 @@
   </div>
 </aside>
 <dialog class="pool-panel" id="pc-panel" aria-labelledby="pc-panel-name"></dialog>
+<dialog class="pool-apply" id="pool-apply" aria-labelledby="pool-apply-title" aria-describedby="pool-apply-text">
+  <span class="card-title" id="pool-apply-title"></span>
+  <div class="pool-stack muted small" id="pool-apply-text"></div>
+  <p class="pool-est-note" id="pool-apply-note" role="alert"></p>
+  <div class="pool-apply-buttons"><button class="st-btn st-btn--secondary pool-btn-sm" type="button" id="pool-apply-cancel">Cancel</button>
+    <button class="st-btn st-btn--primary pool-btn-sm" type="button" id="pool-apply-go">Apply</button></div>
+</dialog>
 <svg class="pool-defs" width="0" height="0" aria-hidden="true">
   <symbol id="pool-lock" viewBox="0 0 24 24" fill="none"><rect x="5" y="10.5" width="14" height="10" rx="2.5" fill="currentColor" opacity="0.18"/><rect x="5" y="10.5" width="14" height="10" rx="2.5" stroke="currentColor" stroke-width="2.2"/><path d="M8.5 10.5V7.5A3.5 3.5 0 0 1 15.5 7.5V10.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
   <symbol id="pool-shield" viewBox="0 0 24 24" fill="none"><path d="M12 2.5L19.5 5.5V11C19.5 15.6 16.4 19.4 12 21.5C7.6 19.4 4.5 15.6 4.5 11V5.5L12 2.5Z" fill="currentColor" opacity="0.18"/><path d="M12 2.5L19.5 5.5V11C19.5 15.6 16.4 19.4 12 21.5C7.6 19.4 4.5 15.6 4.5 11V5.5L12 2.5Z" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><path d="M8.8 11.8L11 14L15.2 9.8" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>

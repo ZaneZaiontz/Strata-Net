@@ -324,6 +324,19 @@ def step(p, name: str, pc: str | None = None, steps: int | None = None) -> None:
     p.step_at = time.time()
 
 
+def shown(p) -> dict:
+    """GET /pool's "apply": p.apply_state with the seconds spent in its step while it runs.  A "down" result (the
+    cut-off apply found at start-up included) is dropped for good once the server's engine is loaded again
+    (svc.loaded(), what /load and /unload read; a start is not loaded until READY): the old layout serves then.  Only
+    p.served_again is set, never p.apply_state, so a new apply's state is never overwritten."""
+    s = p.apply_state
+    if s["result"] == "down" and p.svc.loaded():
+        p.served_again = s
+    if s is getattr(p, "served_again", None):
+        s = pools.NO_APPLY
+    return {**s, "step_s": int(time.time() - p.step_at) if s["running"] else None}
+
+
 def ended(p, result: str, line: str) -> tuple[str, str]:
     """The apply's end in p.apply_state and the server's log: (result, line)."""
     s = p.apply_state

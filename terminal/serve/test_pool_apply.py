@@ -401,6 +401,19 @@ class ApplyTest(Setup):
         self.assertNotIn((pool_check.MAIN, "restart", "192.0.2.12:7841"), self.after_checks())
         self.assertEqual((self.svc.applying, self.p.view()["apply"]["result"]), (None, "down"))
 
+    def test_down_goes_once_the_engine_is_loaded_again(self):
+        """After "down" GET /pool says so while the engine is not loaded; once it is loaded again (the old workers
+        started by hand and a request sent) the result is gone, also when the engine is unloaded later."""
+        self.agents.say[("PC 3", "/start")] = {"ok": False, "error": "no model"}
+        self.agents.say[("Server 2", "/start")] = {"ok": False, "error": "no model"}
+        self.assertEqual(self.applied("Pool C")[0], "down")
+        seen = [self.p.view()["apply"]["result"]]
+        self.engine.up = True
+        seen.append(self.p.view()["apply"])
+        self.engine.up = False
+        seen.append(self.p.view()["apply"]["result"])
+        self.assertEqual(seen, ["down", {**pool.NO_APPLY, "step_s": None}, None])
+
     def test_a_failed_way_back_leaves_the_old_arguments(self):
         """The main fails, or the files cannot be written while the new main runs, and then the old workers do not start
         either: the engine is given its old arguments back and is not left running on the new layout."""
@@ -526,7 +539,9 @@ class ApplyTest(Setup):
         self.assertEqual(post(good), (404, {"error": {"message": "no pool data"}}))
 
     def started(self) -> tuple[pool.Pool, str]:
-        """A server started on the pool's folder: its Pool and its log."""
+        """A server started on the pool's folder, its engine not loaded yet (after a cut-off apply the next request
+        starts it): its Pool and its log."""
+        self.engine.up = False
         with contextlib.redirect_stdout(io.StringIO()) as out:
             p = pool.Pool(self.svc, self.tmp / "cluster.json", FACTS, [30], self.cfg, copy.deepcopy(self.cfg),
                           self.tmp / "main.json")

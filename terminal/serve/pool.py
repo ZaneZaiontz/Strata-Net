@@ -714,6 +714,7 @@ class Pool:
     def view(self) -> dict | None:
         """The answer of GET /pool, None when there is no pool data.  "serving" is the layout that serves now, in a
         pool's shape without a name, also when no saved pool equals it."""
+        from serve import pool_apply
         g = self.gather()
         if g is None:
             return None
@@ -732,8 +733,7 @@ class Pool:
                 "pools": [{**p, "applied": self.applied(p, g), **self.found(p, g)} for p in g["pools"]],
                 "serving": {**serving, **self.found(serving, g)},
                 "standby": g["standby"],
-                "apply": {**self.apply_state,
-                          "step_s": int(time.time() - self.step_at) if self.apply_state["running"] else None},
+                "apply": pool_apply.shown(self),
                 "protection": PROTECTION + (["api_key"] if self.svc.api_key else [])}
 
     def occupy(self, what: str) -> dict | None:
