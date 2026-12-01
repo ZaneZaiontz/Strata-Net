@@ -679,9 +679,10 @@ function noEstimateText(p, pool) {
  * with its badge, then why there is no estimate and what the estimate assumed. With no estimate yet, or one that
  * needs a test, the line is none (noEstimateText's); any other reason shows PC names from names instead of ids. With
  * no estimate and nothing measured only that line is left. A
- * benchmark row adds its column, each figure with its difference to the estimate, and when it ran.
+ * benchmark row adds its column, each figure with its difference to the estimate, and when it ran. The measured column
+ * holds what the pool measured while serving unless served is false (a benchmark's figures in History).
  */
-function poolFiguresHtml(pool, none, names, bench = null) {
+function poolFiguresHtml(pool, none, names, bench = null, served = true) {
   const est = pool.estimate, seen = pool.measured;
   const known = Boolean(est && est.ok);
   const why = known ? "" : !est || !est.why || est.why === "needs test" ? none : whyText(est.why, names);
@@ -692,13 +693,13 @@ function poolFiguresHtml(pool, none, names, bench = null) {
     const e = known && Array.isArray(est[key]) ? `${rangeText(est[key], d)} ${unit} ${badgeHtml("e")}`
       : `<span class="muted">No estimate</span>`;
     const m = seen && seen[key] != null ? `${fmt(seen[key], d)} ${unit} ${badgeHtml("m")}`
-      : `Not measured yet ${badgeHtml("n")}`;
+      : served ? `<span class="muted">None yet</span>` : `Not measured yet ${badgeHtml("n")}`;
     const b = !bench ? "" : bench.measured[key] == null ? `<td class="num">${notRunHtml(bench)}</td>`
       : `<td class="num">${fmt(bench.measured[key], d)} ${unit} ${badgeHtml("m")}${(bench.diff || {})[key] == null ? "" : `<span class="wk-sub muted small">${diffText(bench.diff[key])}</span>`}</td>`;
     return `<tr><td>${name}</td><td class="num">${e}</td><td class="num">${m}</td>${b}</tr>`;
   });
   return `<div class="table-wrap"><table class="st-table pool-figures">
-      <thead><tr><th></th><th class="num">Estimated</th><th class="num">Measured</th>${bench ? `<th class="num">Benchmark</th>` : ""}</tr></thead>
+      <thead><tr><th></th><th class="num">Estimated</th><th class="num">${served ? "While serving" : "Measured"}</th>${bench ? `<th class="num">Benchmark</th>` : ""}</tr></thead>
       <tbody>${rows.join("")}</tbody></table></div>
     ${bench ? `<p class="muted small wk-note">Benchmark: the real benchmark at ${esc(clock(bench.at))}, with its difference to the estimate.</p>` : ""}
     ${note}
@@ -2019,7 +2020,7 @@ function historyRowHtml(p, r, i) {
   return `<tr${old}><td>${esc(clock(r.at))}</td><td>${where}</td><td>${about}</td><td>${link}</td><td>${type}</td>
       ${nums.map((x) => `<td class="num">${x}</td>`).join("")}<td>${button}</td></tr>
     ${bench && r.line ? `<tr${old}><td></td><td colspan="8">${esc(r.line)}</td></tr>` : ""}
-    ${open ? `<tr><td></td><td colspan="8"><div class="pool-stack">${poolFiguresHtml({estimate: bench ? r.estimate : null, measured: seen, applied: true}, "", names)}
+    ${open ? `<tr><td></td><td colspan="8"><div class="pool-stack">${poolFiguresHtml({estimate: bench ? r.estimate : null, measured: seen, applied: true}, "", names, null, !bench)}
       ${share ? `<div>${share}</div>` : ""}</div></td></tr>` : ""}`;
 }
 
