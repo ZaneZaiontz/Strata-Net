@@ -495,18 +495,21 @@ def gpu_name(name) -> str:
     return " ".join(w for w in str(name or "").lower().split() if w not in ("nvidia", "geforce"))
 
 
-def same_gpu(gpu: str, vram_mib: int, g: dict, live: dict) -> list[str]:
-    """The approved PCs of `g` (Pool.gather's), in the cluster file's order, whose facts (`live`, else saved) list
-    exactly one GPU, of the name `gpu` (by gpu_name) and with VRAM within 10% of `vram_mib`.  Only one: check.json
-    does not say which card of a two-card PC the engine ran on."""
-    def card(pid: str) -> dict:
-        facts = live.get(pid) or (g["results"]["pcs"].get(pid) or {}).get("info") or {}
-        gpus = facts.get("gpus") if isinstance(facts.get("gpus"), list) else []
-        return gpus[0] if len(gpus) == 1 and isinstance(gpus[0], dict) else {}
+def one_gpu(pid: str, g: dict, live: dict) -> dict:
+    """The GPU of PC `pid` when its facts (`live`, else saved in `g`, Pool.gather's) list exactly one, else {}:
+    check.json does not say which card of a two-card PC the engine ran on."""
+    facts = live.get(pid) or (g["results"]["pcs"].get(pid) or {}).get("info") or {}
+    gpus = facts.get("gpus") if isinstance(facts.get("gpus"), list) else []
+    return gpus[0] if len(gpus) == 1 and isinstance(gpus[0], dict) else {}
 
+
+def same_gpu(gpu: str, vram_mib: int, g: dict, live: dict) -> list[str]:
+    """The approved PCs of `g` (Pool.gather's), in the cluster file's order, whose one GPU (one_gpu) has the name `gpu`
+    (by gpu_name) and VRAM within 10% of `vram_mib`."""
     name = gpu_name(gpu)
-    return [pid for pid, _, _, ok in g["pcs"] if ok and name and gpu_name(card(pid).get("name")) == name
-            and number(card(pid).get("vram_mib")) and abs(card(pid)["vram_mib"] - vram_mib) <= vram_mib / 10]
+    return [pid for pid, _, _, ok in g["pcs"] if ok and name and gpu_name(one_gpu(pid, g, live).get("name")) == name
+            and number(one_gpu(pid, g, live).get("vram_mib"))
+            and abs(one_gpu(pid, g, live)["vram_mib"] - vram_mib) <= vram_mib / 10]
 
 
 def reserve(info: dict, spec, node_facts: dict) -> dict:
@@ -1109,10 +1112,10 @@ class Pool:
                  exact: dict | None = None) -> dict:
         """What pool_estimate.estimate takes for `layout`: each PC's figure in the role it holds there (the first is
         the main, see figure_of, from the lines of `exact`, the layout itself when not given), and the main's counts
-        of each kind with MODEL_WINDOWS windows or more.  A PC of `like` ({ID: [IDS]}, a made-up PC and the real PCs
-        with its GPU) takes the figure of the first of those measured in that role, with "like" naming it.  Nothing
-        while self.blocked says why.  A real PC without a figure is said once, with why (a made-up one is not, so
-        made-up ids do not pile up)."""
+        of each kind with MODEL_WINDOWS windows or more.  A PC of `like` ({ID: [IDS]}, a PC and the PCs to take its
+        figure from, itself first when it is real) takes the figure of the first of those measured in that role, with
+        "like" naming it when it is another PC.  Nothing while self.blocked says why.  A real PC without a figure is
+        said once, with why (a made-up one is not, so made-up ids do not pile up)."""
         if self.blocked:
             return {}
         out: dict = {"pcs": {}}
@@ -1125,7 +1128,7 @@ class Pool:
                     break
             if fig:
                 out["pcs"][pc] = fig if src == pc else {**fig, "like": src}
-            elif pc not in (like or {}):
+            elif pc in (like or {}).get(pc, [pc]):
                 self.say(f"{names.get(pc, pc)} has no measured figure as the {role} yet: {why}")
             if line and not i and counts(line["sums"]):
                 out["counts"] = counts(line["sums"])
@@ -1237,9 +1240,10 @@ class Pool:
         (what_if_body).  Each row is pool_estimate.estimate's object for its layout, always with "assumed", from
         check.json with an entry per made-up PC and per typed link added (the newest entry of a pair wins, so a
         typed link replaces a measured one).  A made-up PC takes the figure of a real PC with its GPU (same_gpu,
-        Pool.measured): its GPU entry in "working" then reads "assumed" with "like" naming that PC, and "assumed"
-        gets SAME_GPU; a typed link between neighbours adds TYPED_LINK.  Every PC of a row holds a keep and the K/V
-        copies in its RAM (reserve), and a row with no GPU time for a PC is asked again for whether it fits
+        Pool.measured), and so does a real PC with no figure of its own in its role, such as one that never served
+        (not in the serving layout's row below): its GPU entry in "working" then reads "assumed" with "like" naming
+        that PC, and "assumed" gets SAME_GPU; a typed link between neighbours adds TYPED_LINK.  Every PC of a row
+        holds a keep and the K/V copies in its RAM (reserve), and a row with no GPU time for a PC is asked again for whether it fits
         (probed), except the serving layout with nothing made up: that row is GET /pool's estimate, the planner's
         no-fit included.  Every pair of any other row must have a link with numbers (gaps), else it reads "needs
         test".  A best row (cuts None) is searched by pool_estimate.estimate, which checks every pair itself and keeps
@@ -1296,6 +1300,10 @@ class Pool:
         results = {**g["results"], "pcs": {**g["results"]["pcs"], **made}, "links": g["results"]["links"] + typed}
         like = {p: same_gpu(e["info"]["gpus"][0]["name"], e["info"]["gpus"][0]["vram_mib"], g, self.live)
                 for p, e in made.items()}
+        for pid in g["approved"]:
+            card = one_gpu(pid, g, self.live)
+            if number(card.get("vram_mib")):
+                like[pid] = [pid, *(p for p in same_gpu(card.get("name"), card["vram_mib"], g, self.live) if p != pid)]
         specs = {pid: g.get("main") if spec is None else spec for pid, _, spec, _ in g["pcs"]}
         pairs, serving, out = {frozenset((t["a"], t["b"])) for t in typed}, layout_of(g["serving"], g["approved"]), []
         for layout in layouts:
@@ -1305,7 +1313,7 @@ class Pool:
             plain = layout == serving and not pairs & {frozenset(x) for x in itertools.combinations(pcs, 2)}
             rooms = {} if plain else {p: reserve((results["pcs"].get(p) or {}).get("info") or {}, specs.get(p),
                                                  self.node_facts) for p in pcs}
-            got = self.measured(layout, now, current, names, like,
+            got = self.measured(layout, now, current, names, {} if plain else like,
                                 {k: serving[k] for k in ("pcs", "cuts")} if best else None)
             for p, room in rooms.items():
                 got.setdefault("pcs", {}).setdefault(p, {}).update(room)

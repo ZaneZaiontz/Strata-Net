@@ -976,6 +976,27 @@ class MeasuredTest(unittest.TestCase):
         self.assertIn(f"link={S1}:{S2} up_mbit=50 down_mbit=100 delay=15.00 lan=0", calls[0])
         self.assertIn("kv_host_layer=7", calls[0])
 
+    def test_a_pc_that_never_served_takes_the_figure_of_its_gpu(self):
+        """Server 3 has Server 2's GPU and a tested relayed link but never served: its row is worked out from Server
+        2's worker figure, marked assumed.  Without the link, or with its GPU unknown, it still needs a test."""
+        p = self.server()
+        self.answer(p)
+        p.live.clear()
+        self.g["pcs"].append((S3, "Server 3", {"agent": ""}, True))
+        self.g["approved"].add(S3)
+        self.g["results"]["pcs"][S3] = {"name": S3, "at": self.now, "info": RUN_2_INFO[S2]}
+        self.g["results"]["links"].append({**RUN_2_LINK, "b": S3, "at": self.now, "kind": "relayed"})
+        row = {"rows": [{"pcs": [S1, S3], "cuts": [30]}]}
+        est = self.what_if(p, row)[1]["estimates"][0]
+        self.assertEqual((est["ok"], est["band"], est["assumed"][-1:]), (True, "relayed", ["same GPU"]))
+        self.assertEqual([(w["pc"], w["source"], w.get("like")) for w in est["working"][:2]],
+                         [(S1, "measured", None), (S3, "assumed", S2)])
+        self.g["results"]["links"].pop()
+        self.assertEqual(self.what_if(p, row)[1]["estimates"][0]["why"], "needs test")
+        self.g["results"]["links"].append({**RUN_2_LINK, "b": S3, "at": self.now, "kind": "relayed"})
+        self.g["results"]["pcs"][S3] = {"name": S3, "at": self.now, "info": {**SAVED, "gpus": []}}
+        self.assertEqual(self.what_if(p, row)[1]["estimates"][0]["why"], "needs test")
+
     def test_this_pcs_keep_comes_from_the_main_block(self):
         """The cluster file's "main" block holds this PC's ram_keep_mib."""
         p = self.server()
