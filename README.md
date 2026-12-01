@@ -150,6 +150,10 @@ What works today, in this tree:
 - **fragtion's split planner**, as a library, with link speed and delay added to its costs. It is built and tested,
   but nothing calls it yet.
 
+**Pools.** One PC invites the others and approves each one, then tests the links between them. The Pools tab of the
+server's page estimates how the layers could be split, applies a layout, benchmarks it and compares layouts. It works
+on a LAN or through a VPN such as Tailscale. To set one up: [docs/POOLS.md](docs/POOLS.md).
+
 Slow links have only been tested on a LAN with two PCs (an RTX 3080 and an RTX 5070), through a proxy that slows the
 link to 15 ms and 20 Mbit/s each way. No run between two homes has happened yet.
 
