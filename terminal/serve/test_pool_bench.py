@@ -133,6 +133,8 @@ class MeasureTest(Setup):
         self.run = types.SimpleNamespace(cancel=threading.Event(), request=None)
 
     def test_the_requests_in_order_with_their_settings(self):
+        """The second run gets new request numbers.  It runs on a later clock because two quick runs on Windows
+        can read the same time."""
         got = pool_bench.measure(self.p, self.run, True)
         asked = self.requests.asked
         self.assertEqual([m for _, m, _, _ in asked], [8, 400, 400, 400, 500, 500, 500, 200, 200, 200, 32, 32])
@@ -147,7 +149,8 @@ class MeasureTest(Setup):
                                "line": None})
         first = {x.split(".")[0] for x in texts}
         self.requests.asked.clear()
-        pool_bench.measure(self.p, self.run, True)
+        with mock.patch.object(time, "time_ns", return_value=time.time_ns() + 1000):
+            pool_bench.measure(self.p, self.run, True)
         again = {x[0].split(".")[0] for x in self.requests.asked}
         self.assertEqual((len(first), len(again), first & again), (12, 12, set()))
 
