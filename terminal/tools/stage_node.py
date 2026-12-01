@@ -157,6 +157,7 @@ RESTART_STABLE_S = 600.0   # ... back to RESTART_FIRST_S after a run at least th
 
 
 HANDSHAKE_TIMEOUT_S = 10  # a peer's TLS handshake, as a worker allows its main process
+AGENT_PER_ADDRESS = 32
 LINK_TEST_PATHS = {"/ping", "/sink", "/source"}
 LINK_DIR = "link-test"
 MAX_LINK_CERTS = 64
@@ -2164,17 +2165,35 @@ def cut(sock: socket.socket) -> None:
 
 class TlsServer(ThreadingHTTPServer):
     """The agent's HTTPS server: each connection is wrapped as it is accepted, its handshake left to its own thread
-    (the handler's handle).  With `cfg`, its contexts are made again first when its key folder changed (reload_tls)."""
+    (the handler's handle).  With `cfg`, its contexts are made again first when its key folder changed (reload_tls).
+    A connection over its limits is closed as it comes, so one address cannot hold every file descriptor."""
 
     def __init__(self, addr, handler, ctx: ssl.SSLContext, cfg: dict | None = None):
         self.ctx, self.cfg = ctx, cfg
+        self.lock, self.open = threading.Lock(), {}
         super().__init__(addr, handler)
+
+    def limits(self) -> tuple[int | None, int]:
+        """The most open connections in all (None: any number) and from one address."""
+        return None, AGENT_PER_ADDRESS
 
     def get_request(self):
         sock, addr = self.socket.accept()
         if self.cfg is not None:
             self.ctx = reload_tls(self.cfg)
-        return self.ctx.wrap_socket(sock, server_side=True, do_handshake_on_connect=False), addr
+        sock = self.ctx.wrap_socket(sock, server_side=True, do_handshake_on_connect=False)
+        most, per_address = self.limits()
+        with self.lock:
+            if most is not None and len(self.open) >= most or list(self.open.values()).count(addr[0]) >= per_address:
+                sock.close()
+                raise OSError("too many connections")
+            self.open[sock] = addr[0]
+        return sock, addr
+
+    def shutdown_request(self, request):
+        super().shutdown_request(request)
+        with self.lock:
+            self.open.pop(request, None)
 
 
 def main() -> None:

@@ -7,6 +7,7 @@ HTTPS and who it takes), the shipper's node paths (tools/stage_ship.py) and the 
 """
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
 import http.client
@@ -1295,6 +1296,32 @@ class AgentTlsTest(unittest.TestCase):
                 self.assertLess(time.time() - t0, 4)
             finally:
                 s.close()
+
+    def test_one_address_holds_at_most_agent_per_address(self):
+        """A handshake sent a byte at a time ends at HANDSHAKE_TIMEOUT_S, and a connection over AGENT_PER_ADDRESS
+        from one address is closed as it comes, long before that."""
+        with mock.patch.object(sn, "HANDSHAKE_TIMEOUT_S", 1), mock.patch.object(sn, "AGENT_PER_ADDRESS", 2):
+            slow = socket.create_connection(self.srv.server_address, timeout=0.3)
+            self.addCleanup(slow.close)
+            idle = socket.create_connection(self.srv.server_address, timeout=5)
+            self.addCleanup(idle.close)
+            t0 = time.monotonic()
+            with socket.create_connection(self.srv.server_address, timeout=5) as third:
+                with contextlib.suppress(ConnectionResetError):
+                    self.assertEqual(third.recv(1), b"")
+            self.assertLess(time.monotonic() - t0, 0.5)
+            slow.sendall(b"\x16\x03\x01\x40\x00")
+            closed = False
+            while not closed and time.monotonic() - t0 < 6:
+                try:
+                    slow.sendall(b"\0")
+                    closed = slow.recv(1) == b""
+                except TimeoutError:
+                    pass
+                except OSError:
+                    closed = True
+            self.assertTrue(closed)
+            self.assertLess(time.monotonic() - t0, 4)
 
     def test_key_folder(self):
         with mock.patch.dict(os.environ, {"STRATA_STAGE_TLS": ""}):
