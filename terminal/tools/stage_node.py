@@ -235,6 +235,21 @@ def fingerprints(pem: str) -> set[str]:
     return {hashlib.sha256(ssl.PEM_cert_to_DER_cert(m.group(0))).hexdigest() for m in PEM_CERT.finditer(pem)}
 
 
+def canonical_pem(text) -> str:
+    """The one certificate in `text`, written again from its DER with plain line ends, so the text that loads here
+    also loads from a file on any PC; ValueError when `text` holds not exactly one, or when its DER does not end where
+    the certificate's own length says (OpenSSL ignores bytes after it, but they would change its fingerprint)."""
+    certs = PEM_CERT.findall(text)
+    if len(certs) != 1:
+        raise ValueError("not one certificate")
+    der = ssl.PEM_cert_to_DER_cert(certs[0])
+    if len(der) < 2 or der[0] != 0x30:
+        raise ValueError("not a certificate")
+    n = der[1] & 0x7F if der[1] & 0x80 else 0
+    if 2 + n + (int.from_bytes(der[2:2 + n], "big") if n else der[1]) != len(der):
+        raise ValueError("a certificate with bytes after it")
+    return ssl.DER_cert_to_PEM_cert(der)
+
 def own_id(d: Path) -> str:
     """This PC's id in a pool: the first 16 hex characters of the SHA-256 of the first certificate in d/cert.pem."""
     first = PEM_CERT.search((d / "cert.pem").read_text(encoding="ascii")).group(0)
@@ -346,12 +361,11 @@ def trust_ids(d: Path) -> dict | None:
 def trust_request(d: Path, req: dict) -> tuple[int, dict]:
     """POST /trust, {"add": [PEM, ...], "drop": [FINGERPRINT, ...], "peers": true?}, on d's LINK_DIR/, or with "peers"
     on its peers/, the folder this PC's workers link with (authorized() lets only an overseer or this PC here).  Each
-    PEM must hold exactly one certificate that loads; it is written as FINGERPRINT.pem in stage_join.canonical_pem's
+    PEM must hold exactly one certificate that loads; it is written as FINGERPRINT.pem in canonical_pem's
     form, through a temporary file synced to disk.  A drop deletes LINK_DIR/'s files that hold that certificate; in
     peers/ only FINGERPRINT.pem holding that certificate alone, the file an add writes, so a file placed by hand stays.
     This PC's own and an overseer's certificate are refused, as is an add that would leave more than MAX_LINK_CERTS
     files in the folder: a refused call writes nothing."""
-    import stage_join
     add, drop, peers = req.get("add", []), req.get("drop", []), req.get("peers", False)
     if not (isinstance(add, list) and isinstance(drop, list) and all(isinstance(x, str) for x in add + drop)) \
             or len(add) > MAX_LINK_CERTS or len(drop) > MAX_LINK_CERTS or type(peers) is not bool:
@@ -364,9 +378,9 @@ def trust_request(d: Path, req: dict) -> tuple[int, dict]:
         try:
             if pem.count("-----BEGIN") != 1:
                 raise ValueError("not exactly one certificate")
-            cert = stage_join.canonical_pem(pem)
+            cert = canonical_pem(pem)
             ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=cert)
-            certs[stage_join.fingerprint(cert)] = cert.encode("ascii")
+            certs[hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert)).hexdigest()] = cert.encode("ascii")
         except (ssl.SSLError, ValueError) as e:
             return 400, {"ok": False, "error": f"add: a PEM that does not load: {e}"}
     folder = d / ("peers" if peers else LINK_DIR)
