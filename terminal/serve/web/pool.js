@@ -616,7 +616,7 @@ function poolMapSvg(pool, pcs, links, path, models = [], protection = []) {
 /** Returns the one-line protection summary under a pool map, made only from the keys this build lists in protection. */
 function protectText(keys, pcs, links, relayed) {
   const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
-  const words = {invite: `${count(pcs, "PC")} approved`, tls: count(links, "encrypted link"),
+  const words = {invite: `${count(pcs, "PC")} approved`, tls: links ? count(links, "encrypted link") : "",
                  relay: relayed ? "the relay only passes encrypted data on" : "",
                  neighbours: "each PC takes model data only from its neighbours", control: "members take orders only from this PC and themselves",
                  pools_apart: "no links to other pools", api_key: "requests need an API key"};

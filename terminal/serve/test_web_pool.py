@@ -299,6 +299,8 @@ class PoolTab(unittest.TestCase):
         self.assertIn("overseer + every layer", els["pool-body"]["innerHTML"])
         self.assertIn("100%", els["pool-body"]["innerHTML"])
         self.assertEqual(els["pool-body"]["innerHTML"].count("<tr>"), 1)
+        line = self.run_page("els.t = {textContent: protectText(['tls', 'control'], 1, 0, false)};")["t"]["textContent"]
+        self.assertEqual(line, "Members take orders only from this PC and themselves")
 
     def test_the_pcs_table_shows_specs_and_states(self):
         els = self.render_state(pool_state())
