@@ -1135,13 +1135,23 @@ class Pool:
                 out["counts"] = counts(line["sums"])
         return out
 
+    def twins(self, g: dict) -> dict:
+        """Pool.measured's `like` for the approved PCs of `g` with one GPU: each PC, then the others with its GPU."""
+        out = {}
+        for pid in g["approved"]:
+            card = one_gpu(pid, g, self.live)
+            if number(card.get("vram_mib")):
+                out[pid] = [pid, *(p for p in same_gpu(card.get("name"), card["vram_mib"], g, self.live) if p != pid)]
+        return out
+
     def make_estimates(self, g: dict) -> None:
         """The estimate of every pool of the serving model and of the serving layout whose inputs changed, and what
         each measured (the main's lines of that very layout, see seen), kept by layout_of's layout, so a renamed
         pool keeps its estimate and the pool that equals the serving layout shares its entry.  For the pool that
         serves, the planner's reason why it does not fit is logged here and reads "needs test" on the page, since it
         does run.  A draft (a pool that is not applied) is estimated as POST /pool/estimate's row of its layout
-        (what_if_rows), so the page's live estimate and this one are the same numbers; while a request is served it
+        (what_if_rows), so the page's live estimate and this one are the same numbers, and its inputs hold the figures
+        its PCs take from a PC with the same GPU (twins), so a new one is used at once; while a request is served it
         keeps the estimate it had (or none) and is tried again at the next refresh, so a served request never waits
         on a draft.  A pool without an approved PC gets none.  An estimate that fails is logged and left out, and the
         other pools still get theirs."""
@@ -1153,7 +1163,7 @@ class Pool:
             if pool["model"] != self.svc.model:
                 continue
             layout = layout_of(pool, g["approved"])
-            got = self.measured(layout, now, current, names)
+            got = self.measured(layout, now, current, names, None if self.applied(pool, g) else self.twins(g))
             key = json.dumps(layout)
             main = layout["pcs"][0] if layout["pcs"] else ""
             line, _ = gathered(self.lines, self.key(main, "main"), now, current.get(main),
@@ -1301,10 +1311,7 @@ class Pool:
         results = {**g["results"], "pcs": {**g["results"]["pcs"], **made}, "links": g["results"]["links"] + typed}
         like = {p: same_gpu(e["info"]["gpus"][0]["name"], e["info"]["gpus"][0]["vram_mib"], g, self.live)
                 for p, e in made.items()}
-        for pid in g["approved"]:
-            card = one_gpu(pid, g, self.live)
-            if number(card.get("vram_mib")):
-                like[pid] = [pid, *(p for p in same_gpu(card.get("name"), card["vram_mib"], g, self.live) if p != pid)]
+        like.update(self.twins(g))
         specs = {pid: g.get("main") if spec is None else spec for pid, _, spec, _ in g["pcs"]}
         pairs, serving, out = {frozenset((t["a"], t["b"])) for t in typed}, layout_of(g["serving"], g["approved"]), []
         for layout in layouts:

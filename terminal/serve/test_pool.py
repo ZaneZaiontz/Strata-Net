@@ -1003,6 +1003,21 @@ class MeasuredTest(unittest.TestCase):
         self.g["results"]["pcs"][S3] = {"name": S3, "at": self.now, "info": {**SAVED, "gpus": []}}
         self.assertEqual(self.what_if(p, row)[1]["estimates"][0]["why"], "needs test")
 
+    def test_a_draft_is_estimated_again_once_a_pc_with_its_gpu_has_a_figure(self):
+        """The draft holding Server 3 needs a test while Server 2 has no figure, and gets one at the next refresh
+        after Server 2's appears, with nothing else changed."""
+        p = self.with_server_3()
+        self.g["pools"].append({"name": "Draft", "model": "m", "pcs": [S1, S3], "cuts": [30], "path": "chain"})
+        real, p.asked_at = p.figure_of, 0.0
+        with mock.patch.object(p, "figure_of", side_effect=lambda src, *a: (None, None, "none")
+                               if src == S2 else real(src, *a)):
+            got, _ = self.answer(p)
+        self.assertEqual(got["pools"][1]["estimate"]["why"], "needs test")
+        p.asked_at = 0.0
+        got, _ = self.answer(p)
+        self.assertEqual((got["pools"][1]["estimate"]["ok"], got["pools"][1]["estimate"]["assumed"][-1:]),
+                         (True, ["same GPU"]))
+
     def test_the_log_gives_a_pcs_own_reason_for_no_figure(self):
         p = self.with_server_3()
         with mock.patch.object(p, "figure_of", side_effect=lambda src, *a: (None, None, f"reason of {src}")),                 contextlib.redirect_stdout(io.StringIO()) as log:
