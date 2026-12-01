@@ -236,13 +236,18 @@ def made(p, g: dict, name: str, layout: dict, est: dict | None, own: bool, run_a
          found: list[dict]) -> dict:
     """One row of ROWS_FILE: the layout `name` benchmarked (or not: `part` then holds no figures), with the estimate
     `est` taken before the run, whether it rested on that layout's own lines, and `found` (links).  A PC that its line
-    names is kept by its id (unnamed).  "main_gpus" are the cards this PC's engine runs on, numbered as nvidia-smi
+    names is kept by its id (unnamed).  "settings" is the measured lines' key (Pool.key) with STRATA_REMOTE_ROWS in
+    any form mixed in when the engine has it, since the key leaves an apply's rows out and rows measured on other row
+    formats must not share it.  "main_gpus" are the cards this PC's engine runs on, numbered as nvidia-smi
     numbers them (the run config's "gpu" or "gpu_roles"), [] when every card is off, null when it names none."""
     three = len(layout["pcs"]) > 2
     measured = part.get("measured") or dict.fromkeys(FIGURES)
+    key = p.key(layout["pcs"][0], "main")["engine"]
+    rows = {k: v for k, v in p.spawn()[2].items() if k.startswith("STRATA_REMOTE_ROWS")}
     return {"v": 1, "at": int(time.time()), "run": run_at, "pool": name,
             "model": {"name": p.svc.model, "layers": p.facts.get("layers"), "bytes": p.bytes or None},
-            "engine": stage_node.release(), "settings": p.key(layout["pcs"][0], "main")["engine"],
+            "engine": stage_node.release(),
+            "settings": pools.settings([], {"STRATA_KEY": key, **rows}) if rows else key,
             "main_gpus": [] if gpu_all_off(p.config) else gpu_list(p.config) or None,
             "layout": {"pcs": layout["pcs"], "cuts": layout["cuts"]}, "links": found, "estimate": est,
             "own_lines": own, "measured": measured, "skipped": part.get("skipped", []),

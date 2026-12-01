@@ -283,6 +283,19 @@ class BenchTest(Route):
             self.assertNotIn(private, text)
         self.assertEqual((self.collects, self.svc.applying, self.p.doing), ([(S2, 30)] * 2, None, None))
 
+    def test_rows_on_other_row_formats_differ_in_settings_and_the_key_stays(self):
+        """The key the estimate looks lines up under is the same on fp32 and bf16 rows, so lines from either still
+        match; the benchmark rows' settings differ."""
+        key = self.p.key(HERE, "main")["engine"]
+        for env in ({}, {"STRATA_REMOTE_ROWS": "bf16"}):
+            self.engine.spawn = (*self.engine.spawn[:4], {**self.engine.spawn[4], **env}, *self.engine.spawn[5:])
+            self.assertEqual(self.p.key(HERE, "main")["engine"], key)
+            self.assertEqual(self.call("/pool/bench", {}), (202, {"ok": True}))
+            self.wait()
+        fp32, bf16 = self.rows()
+        self.assertEqual(fp32["settings"], key)
+        self.assertNotEqual(bf16["settings"], key)
+
     def test_no_main_gpus_when_every_card_is_off(self):
         """With every card Off the server hides them all from the engine, even when a "gpu" was typed by hand."""
         self.p.config = {**self.p.config, "gpu_roles": {"0": "off", "1": "off"}, "gpu_none": True, "gpu": 1}
