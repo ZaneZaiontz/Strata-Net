@@ -273,6 +273,7 @@ class ListenerTest(ListenerCase):
         self.assertEqual(self.err.getvalue().count(" refused: "), 1)
         self.assertEqual((self.peers(), self.waiting()), ([], []))
 
+    @unittest.skipIf(sys.platform == "darwin", "connects from 127.0.0.2, and macOS loopback has only 127.0.0.1")
     def test_refusals_shown_are_capped(self):
         with mock.patch.object(sj, "MAX_REFUSED_SHOWN", 1):
             for source in ("127.0.0.1", "127.0.0.2"):
@@ -307,6 +308,7 @@ class ListenerTest(ListenerCase):
             time.sleep(0.5)
             self.assertEqual(self.post("x" * 43)[0], 403)
 
+    @unittest.skipIf(sys.platform == "darwin", "connects from 127.0.0.2, and macOS loopback has only 127.0.0.1")
     def test_one_address_holds_at_most_two_connections(self):
         idle = [socket.create_connection(("127.0.0.1", self.port)) for _ in range(sj.MAX_PER_ADDRESS)]
         self.addCleanup(lambda: [s.close() for s in idle])
