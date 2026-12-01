@@ -243,6 +243,7 @@
       <nav class="st-tabs pool-pages" id="pool-pages" role="tablist" aria-label="Pool pages" hidden>
         <button class="st-tab" role="tab" id="pool-btn-overview" aria-controls="pool-page-overview" aria-selected="true" data-tab="pool/overview">Overview</button>
         <button class="st-tab" role="tab" id="pool-btn-pcs" aria-controls="pool-page-pcs" aria-selected="false" data-tab="pool/pcs">PCs and links</button>
+        <button class="st-tab" role="tab" id="pool-btn-layout" aria-controls="pool-page-layout" aria-selected="false" data-tab="pool/layout">Layout</button>
         <button class="st-tab" role="tab" id="pool-btn-estimator" aria-controls="pool-page-estimator" aria-selected="false" data-tab="pool/estimator">Estimator</button>
       </nav>
       <p class="muted small" id="pool-none" hidden>No pool data yet.</p>
@@ -305,6 +306,27 @@
             <span class="card-title">The quick test</span>
             <p class="muted small">Takes seconds, loads no model and stops nothing. It checks each PC's GPU, memory and drive, and
               each link's ping, speed and loss.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="pool-page" id="pool-page-layout" role="tabpanel" aria-labelledby="pool-btn-layout" hidden>
+        <div class="pool-layout">
+          <div class="pool-stack">
+            <div class="pool-lay-head"><button class="st-btn st-btn--primary pool-btn-sm" type="button" id="pool-lay-new">New pool</button>
+              <span class="muted small" id="pool-lay-keys">Drag a PC onto a pool. The first PC in a pool is its head. With the keyboard, focus a PC's handle and use the arrow keys.</span></div>
+            <div class="pool-stack" id="pool-lanes"></div>
+            <p class="muted small" id="pool-lay-moved" role="status"></p>
+          </div>
+          <div class="pool-stack">
+            <div class="st-card wk-card" id="pool-lay-map"></div>
+            <div class="pool-stack" id="pool-lay-est"></div>
+            <div class="pool-lay-head">
+              <button class="st-btn st-btn--secondary pool-btn-sm" type="button" id="pool-lay-best">Use planner's best</button>
+              <button class="st-btn st-btn--secondary pool-btn-sm" type="button" id="pool-lay-reset">Reset</button>
+              <button class="st-btn st-btn--primary pool-btn-sm" type="button" id="pool-lay-save">Save draft</button></div>
+            <p class="pool-est-note" id="pool-lay-note" role="status"></p>
+            <p class="muted small">A saved draft does not serve until it is applied. This build cannot apply a layout yet.</p>
           </div>
         </div>
       </div>

@@ -23,6 +23,9 @@ and GET /pool's "check" shows its rounds.
 POST /pool/estimate (Pool.what_if) answers what-if rows of the serving model: layouts of real PCs and made-up ones,
 on links measured or typed in, each estimated by pool_estimate.estimate from inputs in the shapes the real pool has.
 It runs on the request's own thread, one call at a time, and writes nothing.
+
+POST /pool/layout (Pool.save_layout) saves the page's layout as pools.json, whole.  A saved pool that is not the
+serving layout is a draft: it changes nothing that serves.
 """
 from __future__ import annotations
 
@@ -37,6 +40,7 @@ import statistics
 import threading
 import time
 import types
+import unicodedata
 from pathlib import Path
 
 import pool_check
@@ -70,9 +74,17 @@ MAX_ROWS, MAX_NEW, MAX_PCS = 12, 7, 8
 BAD_ESTIMATE = ('send {"rows": [{"pcs": [IDS], "cuts": [CUTS]}], "new": [{"id", "gpu", "vram_mib", "ram_mib"}], '
                 '"links": [{"a", "b", "ping_ms", "mbit": [A_TO_B, B_TO_A], "kind"}]}: 1 to 12 rows of 1 to 8 approved '
                 'or new PCs with one cut fewer than the PCs (left out: none for one PC, the serving cuts for as many '
-                'PCs as serve) or "best" in at most one row, at most 7 new PCs, each pair typed once')
+                'PCs as serve) or "best" in at most one row, a "path" of "chain" or "ring" (a best row "chain"), at '
+                'most 7 new PCs, each pair typed once')
 ESTIMATING = "An estimate is already being worked out."
 SAME_GPU, TYPED_LINK = "same GPU", "typed link"
+MAX_POOLS, NAME_MAX = 8, 32
+DIRECTION_MARKS = {"\u200e", "\u200f", *map(chr, range(0x202A, 0x202F)), *map(chr, range(0x2066, 0x206A))}
+BAD_LAYOUT = ('send {"v": 1, "pools": [{"name", "model", "pcs": [IDS], "cuts": [CUTS], "path"}], "standby": [IDS]}: '
+              '1 to 8 pools, each named once in 1 to 32 characters, with 1 to 8 PCs, rising cuts inside the model '
+              'one fewer than its approved PCs and "chain" or "ring", and no PC twice')
+STALE = "The pool changed since this page read it. Reload the page and try again."
+NOT_SAVED = "The layout could not be saved."
 
 
 def flags(args) -> dict:
@@ -446,7 +458,8 @@ def what_if_body(req, g: dict) -> tuple[dict, list, list] | None:
     left out): at most MAX_NEW made-up PCs, each pair typed once, 1 to MAX_ROWS rows of 1 to MAX_PCS approved or
     made-up PCs (`g`, Pool.gather's) in chain order with one whole-number cut fewer than the PCs.  Cuts left out (or
     null) are none for one PC and the serving layout's for as many PCs as it has.  "cuts": "best", in one row at most,
-    gives a layout whose cuts are None: the planner picks them."""
+    gives a layout whose cuts are None: the planner picks them.  A row's "path" is "chain" (when left out) or "ring",
+    a best row's "chain" only."""
     if not isinstance(req, dict):
         return None
     new, links, rows = req.get("new", []), req.get("links", []), req.get("rows")
@@ -471,13 +484,55 @@ def what_if_body(req, g: dict) -> tuple[dict, list, list] | None:
             return None
         if cuts is None:
             cuts = [] if len(pcs) == 1 else list(serving["cuts"]) if len(pcs) == len(serving["pcs"]) else None
+        path = row.get("path", "chain")
         if cuts != "best" and (not isinstance(cuts, list) or len(cuts) != len(pcs) - 1
-                               or not all(type(c) is int for c in cuts)):
+                               or not all(type(c) is int for c in cuts)) \
+                or path not in ("chain", "ring") or cuts == "best" and path != "chain":
             return None
-        layouts.append({"pcs": pcs, "cuts": None if cuts == "best" else cuts, "path": "chain"})
+        layouts.append({"pcs": pcs, "cuts": None if cuts == "best" else cuts, "path": path})
     if sum(x["cuts"] is None for x in layouts) > 1:
         return None
     return made, typed, layouts
+
+
+def layout_body(req, g: dict, model: str, layers) -> tuple[int, dict | None]:
+    """A POST /pool/layout body as (200, pools.json's content), or (400, None) when it is not {"v": 1, "pools": [1 to
+    MAX_POOLS {"name": 1 to NAME_MAX characters once trimmed, none a control character (line breaks included) or one
+    of DIRECTION_MARKS, since a name reaches the server's log; used once; "model"; "pcs": 1 to MAX_PCS ids; "cuts": one
+    fewer than the pool's approved PCs (none without one), rising, from 1 to `layers` - 1 when `layers` is known;
+    "path": "chain" or "ring"}], "standby": [ids]} with no id twice, or (409, None) when a pool's model is not `model`
+    or an id is not a PC of `g` (Pool.gather's): the page read an older pool.  A PC that is not approved may be in a
+    pool or on standby."""
+    if not isinstance(req, dict) or req.get("v") != 1:
+        return 400, None
+    pools, standby = req.get("pools"), req.get("standby", [])
+    if not isinstance(pools, list) or not 1 <= len(pools) <= MAX_POOLS or not isinstance(standby, list) \
+            or not all(type(x) is str for x in standby):
+        return 400, None
+    out, names, top = [], set(), layers - 1 if type(layers) is int else math.inf
+    for p in pools:
+        if not isinstance(p, dict):
+            return 400, None
+        name, pcs, cuts = p.get("name"), p.get("pcs"), p.get("cuts")
+        name = name.strip() if type(name) is str else ""
+        if not 1 <= len(name) <= NAME_MAX or name in names \
+                or any(unicodedata.category(c) == "Cc" or c in DIRECTION_MARKS for c in name) \
+                or type(p.get("model")) is not str \
+                or not isinstance(pcs, list) or not 1 <= len(pcs) <= MAX_PCS or not all(type(x) is str for x in pcs) \
+                or not isinstance(cuts, list) or not all(type(c) is int for c in cuts) \
+                or p.get("path") not in ("chain", "ring"):
+            return 400, None
+        if len(cuts) != max(0, len([x for x in pcs if x in g["approved"]]) - 1) \
+                or any(not 1 <= c <= top for c in cuts) or cuts != sorted(set(cuts)):
+            return 400, None
+        names.add(name)
+        out.append({"name": name, "model": p["model"], "pcs": pcs, "cuts": cuts, "path": p["path"]})
+    ids = [x for p in out for x in p["pcs"]] + standby
+    if len(ids) != len(set(ids)):
+        return 400, None
+    if any(p["model"] != model for p in out) or not set(ids) <= {p[0] for p in g["pcs"]}:
+        return 409, None
+    return 200, {"v": 1, "pools": out, "standby": standby}
 
 
 class Pool:
@@ -589,8 +644,16 @@ class Pool:
                 latest[frozenset((e["a"], e["b"]))] = e
         return list(latest.values())
 
+    def found(self, pool: dict, g: dict) -> dict:
+        """A pool's "estimate" and "measured" as make_estimates kept them for its layout, both None for a pool of
+        another model."""
+        key, ours = json.dumps(layout_of(pool, g["approved"])), pool["model"] == self.svc.model
+        return {"estimate": self.estimates.get(key, (None, None))[1] if ours else None,
+                "measured": self.seen.get(key) if ours else None}
+
     def view(self) -> dict | None:
-        """The answer of GET /pool, None when there is no pool data."""
+        """The answer of GET /pool, None when there is no pool data.  "serving" is the layout that serves now, in a
+        pool's shape without a name, also when no saved pool equals it."""
         g = self.gather()
         if g is None:
             return None
@@ -599,15 +662,15 @@ class Pool:
             self.waited = True
             self.first.wait(FIRST_WAIT_S)
         now, live, here = int(time.time()), dict(self.live), g["here"]
+        serving = {"model": self.svc.model, **g["serving"]}
         return {"v": 1, "self": here, "check": dict(self.check),
                 "pcs": [pc_view(pid, name, g["results"]["pcs"].get(pid), live.get(pid), ok,
                                 pid == here or live.get(pid) is not None, now) for pid, name, _, ok in g["pcs"]],
                 "links": [link_view(e, self.kind_now(e, here), now) for e in self.links(g)],
                 "models": [{"name": self.svc.model, "layers": self.facts.get("layers"),
                             "bytes": self.bytes or None}],
-                "pools": [{**p, "applied": self.applied(p, g),
-                           "estimate": self.estimates.get(json.dumps(p), (None, None))[1],
-                           "measured": self.seen.get(json.dumps(p))} for p in g["pools"]],
+                "pools": [{**p, "applied": self.applied(p, g), **self.found(p, g)} for p in g["pools"]],
+                "serving": {**serving, **self.found(serving, g)},
                 "standby": g["standby"],
                 "protection": PROTECTION + (["api_key"] if self.svc.api_key else [])}
 
@@ -707,11 +770,11 @@ class Pool:
 
     def collect(self, g: dict) -> None:
         """What the serving chain measured since the last look, added to RESULTS as one line for the main and one for
-        its worker, and RESULTS read again (self.lines).  Only a chain of two PCs is gathered, and only with the
-        engine's timing lines on (STRATA_REMOTE_TIMING=1: said once per engine run when off) and the arguments the
-        model's facts were read with (said once, with the flags that differ, when not): otherwise self.blocked says
-        why and no figure is handed over.  The requests are the server's history of this engine run not counted yet,
-        the lines MainLog.take's.
+        its worker, and RESULTS read again (self.lines).  Only a chain of two PCs is gathered (a longer one is said
+        once per engine run), and only with the engine's timing lines on (STRATA_REMOTE_TIMING=1: said once per
+        engine run when off) and the arguments the model's facts were read with (said once, with the flags that
+        differ, when not): otherwise self.blocked says why and no figure is handed over.  The requests are the
+        server's history of this engine run not counted yet, the lines MainLog.take's.
 
         A line's sums: "windows", the decode windows of the requests that count (see windows); for the main "main"
         (ms: the sum over those requests of their window time less the planner's network and the worker's line at
@@ -743,6 +806,10 @@ class Pool:
             self.say(self.blocked)
             return
         serving = g["serving"]
+        if len(serving["pcs"]) > 2:
+            self.say(f"the engine (start {getattr(engine, 'gen', None)}) serves a chain of {len(serving['pcs'])} PCs, "
+                     "and this build measures a chain of two PCs only, so nothing it serves is measured for the "
+                     "estimates")
         if len(serving["pcs"]) != 2 or len(serving["cuts"]) != 1 or not self.facts.get("layers"):
             return
         with self.svc.status_lock:
@@ -847,29 +914,41 @@ class Pool:
         return out
 
     def make_estimates(self, g: dict) -> None:
-        """The estimate of every pool of the serving model whose inputs changed, and what the pool itself measured
-        (pools[].measured: the main's lines of that very layout, see seen).  For the pool that serves, the planner's
-        reason why it does not fit is logged here and reads "needs test" on the page, since it does run.  An estimate
-        that fails is logged and left out, and the other pools still get theirs."""
+        """The estimate of every pool of the serving model and of the serving layout whose inputs changed, and what
+        each measured (the main's lines of that very layout, see seen), kept by layout_of's layout, so a renamed
+        pool keeps its estimate and the pool that equals the serving layout shares its entry.  For the pool that
+        serves, the planner's reason why it does not fit is logged here and reads "needs test" on the page, since it
+        does run.  A draft (a pool that is not applied) is estimated as POST /pool/estimate's row of its layout
+        (what_if_rows), so the page's live estimate and this one are the same numbers; while a request is served it
+        keeps the estimate it had (or none) and is tried again at the next refresh, so a served request never waits
+        on a draft.  A pool without an approved PC gets none.  An estimate that fails is logged and left out, and the
+        other pools still get theirs."""
         if not self.facts:
             return
         exe, _, _, _ = self.spawn()
         now, current, names = int(time.time()), self.current(g), {p[0]: p[1] for p in g["pcs"]}
-        for pool in g["pools"]:
+        for pool in [*g["pools"], {"name": "The serving layout", "model": self.svc.model, **g["serving"]}]:
             if pool["model"] != self.svc.model:
                 continue
             layout = layout_of(pool, g["approved"])
             got = self.measured(layout, now, current, names)
-            key = json.dumps(pool)
+            key = json.dumps(layout)
             main = layout["pcs"][0] if layout["pcs"] else ""
             line, _ = gathered(self.lines, self.key(main, "main"), now, current.get(main),
                                {"pcs": layout["pcs"], "cuts": layout["cuts"]})
             self.seen[key] = seen(line["sums"]) if line else None
-            inputs = json.dumps([layout, self.facts, g["results"], got, current, now // 3600], sort_keys=True)
-            if self.estimates.get(key, (None,))[0] == inputs:
+            inputs = json.dumps([layout, self.facts, g["results"], got, current, now // 3600, self.applied(pool, g)],
+                                sort_keys=True)
+            if self.estimates.get(key, (None,))[0] == inputs or not layout["pcs"]:
                 continue
             try:
-                est = pool_estimate.estimate(exe, self.facts, layout, g["results"], got, now, current)
+                if self.applied(pool, g):
+                    est = pool_estimate.estimate(exe, self.facts, layout, g["results"], got, now, current)
+                else:
+                    status, answer = self.what_if_rows(g, {}, [], [layout])
+                    if status != 200:
+                        continue
+                    est = answer["estimates"][0]
             except Exception as e:
                 self.say(f"{pool['name']}'s estimate failed: {e!r}")
                 self.estimates[key] = (inputs, None)
@@ -955,6 +1034,27 @@ class Pool:
             return self.what_if_rows(g, *asked)
         finally:
             self.estimating.release()
+
+    def save_layout(self, req) -> tuple[int, dict]:
+        """POST /pool/layout: (status, body).  The layout layout_body makes of `req` is written as pools.json, whole,
+        and the next GET /pool starts a refresh, so the drafts get their estimates.  404 without a pool, 400 or 409 as
+        layout_body says, 500 when the file cannot be written (its reason only in the server's log).  No engine,
+        agent or cluster file is touched, and the last save wins."""
+        g = self.gather()
+        if g is None:
+            return 404, {"error": {"message": "no pool data"}}
+        status, saved = layout_body(req, g, self.svc.model, self.facts.get("layers"))
+        if status == 409:
+            return 409, {"error": {"type": "layout_stale", "message": STALE}}
+        if saved is None:
+            return 400, {"error": {"message": BAD_LAYOUT}}
+        try:
+            pool_check.write_results(self.file.parent / "pools.json", saved)
+        except OSError as e:
+            print(f"[strata] pool: the layout could not be saved: {e}", flush=True)
+            return 500, {"error": {"message": NOT_SAVED}}
+        self.asked_at = 0.0
+        return 200, {"ok": True}
 
     def what_if_rows(self, g: dict, made: dict, typed: list, layouts: list) -> tuple[int, dict]:
         """The rows of what_if, (status, body)."""

@@ -1280,7 +1280,14 @@ cluster file `"name"`, else "PC n" by its place in the file, and never by its ad
   pool that mirrors what serves: this PC, then the run config's `"pool_members"` (every node of the cluster file when
   the run config has no such list), with the run config's `"pool_cuts"` while its first cut equals the engine's last
   `--layer-split` (the one it uses), else that `--layer-split`. The other nodes are standby members, listed in
-  `"standby"`: the page draws them there, never as a stage, and says they hold no layers.
+  `"standby"`: the page draws them there, never as a stage, and says they hold no layers. The page's Layout page
+  writes the file through `POST /pool/layout` (below).
+
+A saved pool is `"applied"` when it is the layout that serves: the same model, the same approved PCs in the same order,
+the same cuts, as a chain (a PC that is not approved is left out of both sides). Any other saved pool is a draft, which
+changes nothing that serves. The answer's `"serving"` is always the layout that serves now, in a pool's shape without a
+name, also when no saved pool equals it:
+`{"model": "MODEL", "pcs": [ID, ID], "cuts": [30], "path": "chain", "estimate": {...}, "measured": {...}}`.
 
 Each PC's facts come from its agent's `/info` (this PC's are read here), asked at most every 15 s and only while the
 page asks, on threads of their own, so a slow agent never holds the answer. The first request after the server starts
@@ -1289,8 +1296,12 @@ when its certificate is in this PC's `peers/`; one whose certificate is removed 
 approved, and its pool's estimate then reads "cuts do not match the PCs" (with `"pool_facts"` in the run config; without
 them no pool has an estimate). Every PC and link says whether it needs a new test: never tested, older than 7 days, its
 hardware or release changed, or the link's kind changed (seen from here, for this PC's own links). A drive read that
-went through the file cache never shows as measured. Each pool of the serving model gets an estimate from
-`"pool_facts"` and from what the PCs measured while they served, made again only when what it rests on changes. Its
+went through the file cache never shows as measured. Each pool of the serving model, and `"serving"`, gets an estimate
+from `"pool_facts"` and from what the PCs measured while they served, made again only when what it rests on changes;
+pools with the same PCs and cuts share one, so a renamed pool keeps its estimate. A draft's estimate is the one
+`POST /pool/estimate` answers for a row of its approved PCs, cuts and path (keep included), so the page's live
+estimate and the draft's are the same numbers. It is made only while no request is served: until then a draft keeps
+the estimate it had, or has none, and a served request never waits on it. A pool without an approved PC has none. Its
 planner facts give each pair of the pool's PCs with a measured link its own speeds and delay, so a slow hop between
 two LAN pairs is priced at its own speed. No run of three or more PCs was measured, so such a pool's estimate lists
 "three or more PCs" in its `"untested"`. The protection the page shows is only what this build does: TLS 1.3 with
@@ -1303,7 +1314,8 @@ last 500) and the main engine's timing lines. That needs the timing lines on (`S
 config's `"args"`, as its file holds them, to match its `"pool_args"` apart from the layout flags. Otherwise the log
 says once why, naming the flags that differ, and every estimate reads "needs test". Requests served while the page is
 closed are gathered the next time it is open, unless the engine restarted in between. When more than 1 MiB of log came
-since the last look, only its last MiB is read line by line.
+since the last look, only its last MiB is read line by line. A serving chain of three or more PCs is not measured yet:
+the log says so once per engine run, and while such a pool has no estimate its card says that is why.
 
 What it gathers goes into `results.jsonl` beside `check.json`, one line for the main and one for the worker per look. A
 line holds sums: the decode windows of the requests that count (finished, with 32 windows or more), the main's time per
@@ -1378,7 +1390,8 @@ The answer is `{"v": 1, "estimates": [...]}`, one estimate per row in the same o
 `"estimate"` and always with `"assumed"`. A row's `"cuts"` may be left out for one PC (it has none) or for as many PCs
 as serve (it takes the serving cuts). Otherwise it needs one cut fewer than its PCs, or `"best"`. Cuts of the right
 number that do not rise, or that fall outside the model's layers, do not get a 400: that row reads "cuts do not match
-the PCs".
+the PCs". A row's `"path"` is `"chain"` (when left out) or `"ring"`, which the planner prices with the last PC sending
+straight back to the main; the engine has only the chain, so a ring row is a preview. A best row is a chain.
 
 - **A best row** (`"cuts": "best"`, at most one per call) lets the planner pick the cuts, on the 4K prose job. It may
   drop or move any PC after the main; the main stays first. Its answer adds `"layout": {"pcs": [...], "cuts": [...]}`,
@@ -1418,6 +1431,19 @@ call and up to about 10 calls a row. When the planner fails, that row and every 
 without asking it again. Nothing is written, no agent is asked, and nothing it answers can be applied. It knows no
 other model than the serving one, searches for cuts only in a best row, and has no drive term (a made-up PC has no
 drive).
+
+`POST /pool/layout` saves the Layout page's pools as `pools.json` (JSON from the server's own page, with the API key
+when there is one). Its body is the file's shape, `{"v": 1, "pools": [{"name", "model", "pcs", "cuts", "path"}],
+"standby": [ID, ...]}`: 1 to 8 pools, each with a name of 1 to 32 characters (trimmed; no control character, line break
+or direction mark) that no other pool has, 1 to 8 PCs in chain order, cuts that rise from 1 (and go no higher than the
+model's layers less one, when the layer count is known) and number one fewer than the pool's approved PCs (none when it
+has none), and a path of `chain` or `ring`; no PC may be named twice. A PC that is not approved may be in a pool or on
+standby, and it holds no layers. A body of another shape gets 400. A pool of another model than the one served, or a PC
+that is not in the cluster file, gets 409: the page read an older pool and has to load it again. The file is written
+whole, through a temporary file beside it, with only those fields; the answer is `{"ok": true}`, and the next
+`GET /pool` works out the drafts' estimates. Two saves: the last one wins. Saving never touches an engine, an agent or
+the cluster file, and nothing serves differently until a layout is applied, which this build cannot do. A pool whose
+first PC is not this PC (which holds the first layers), or a ring, can be saved but can never be applied.
 
 ## What is turned off or refused
 

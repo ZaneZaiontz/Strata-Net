@@ -161,6 +161,10 @@ class PureTest(unittest.TestCase):
         self.assertEqual((list(made), [(x["a"], x["b"]) for x in typed]), (["new-1"], [("a", "new-1")]))
         self.assertEqual([(x["pcs"], x["cuts"]) for x in layouts],
                          [(["a", "new-1"], [30]), (["b"], []), (["a", "b"], [30]), (["b", "a"], [30])])
+        ring = pool.what_if_body({"rows": [{"pcs": ["a", "b"], "cuts": [30], "path": "ring"}]}, g)[2]
+        self.assertEqual(ring, [{"pcs": ["a", "b"], "cuts": [30], "path": "ring"}])
+        self.assertIsNone(pool.what_if_body({"rows": [{"pcs": ["a", "b"], "cuts": [30], "path": "mesh"}]}, g))
+        self.assertIsNone(pool.what_if_body({"rows": [{"pcs": ["a", "b"], "cuts": "best", "path": "ring"}]}, g))
         for bad in (None, [], {}, {"rows": []}, {"rows": [{"pcs": ["a"]}] * 13}, {"rows": {"pcs": ["a"]}},
                     {"new": [{**pc, "id": f"n{i}"} for i in range(8)], "rows": rows[1:2]},
                     {"new": [{**pc, "id": "b"}], "rows": rows[1:2]}, {"new": [pc, pc], "rows": rows[1:2]},
@@ -171,6 +175,36 @@ class PureTest(unittest.TestCase):
                     {"rows": [{"pcs": ["a", "b"], "cuts": [30, 31]}]}, {"rows": [{"pcs": ["a", "b"], "cuts": ["30"]}]},
                     {"new": [pc], "rows": [{"pcs": ["a", "b", "new-1"]}]}):
             self.assertIsNone(pool.what_if_body(bad, g), bad)
+
+    def test_layout_bodies(self):
+        """A good body is saved trimmed and with its fields only; a bad shape is 400, another model or an unknown PC
+        409.  PC 3 is not approved: it may sit in a pool, and the cuts leave it out."""
+        g = {"pcs": [("a", "Main PC", None, True), ("b", "Server 2", {}, True), ("c", "PC 3", {}, False),
+                     ("d", "PC 4", {}, True)], "approved": {"a", "b", "d"}}
+        one = {"name": " Pool A ", "model": "m", "pcs": ["a", "c", "b"], "cuts": [30], "path": "chain", "x": 1}
+        two = {"name": "Pool B", "model": "m", "pcs": ["c"], "cuts": [], "path": "ring"}
+        status, saved = pool.layout_body({"v": 1, "pools": [one], "standby": []}, g, "m", 48)
+        self.assertEqual((status, saved), (200, {"v": 1, "pools": [{"name": "Pool A", "model": "m", "pcs": ["a", "c", "b"],
+                                                                  "cuts": [30], "path": "chain"}], "standby": []}))
+        self.assertEqual(pool.layout_body({"v": 1, "pools": [{**one, "pcs": ["a"], "cuts": []}, two],
+                                           "standby": ["b"]}, g, "m", None)[0], 200)
+        for name in ("Caf\u00e9", "A\u200dB", "Pool\u00a0A", "Pool\u3000A"):
+            self.assertEqual(pool.layout_body({"v": 1, "pools": [{**one, "name": name}]}, g, "m", 48)[0], 200, name)
+        for bad in (None, [], {"pools": [one]}, {"v": 2, "pools": [one]}, {"v": 1, "pools": []},
+                    {"v": 1, "pools": [{**one, "name": f"P{i}", "pcs": [str(i)]} for i in range(9)]},
+                    {"v": 1, "pools": [one], "standby": "c"}, {"v": 1, "pools": ["one"]},
+                    {"v": 1, "pools": [{**one, "name": "  "}]}, {"v": 1, "pools": [{**one, "name": "x" * 33}]},
+                    *({"v": 1, "pools": [{**one, "name": f"Pool{c}A"}]} for c in ("\n", "\x1b", "\u202e")),
+                    {"v": 1, "pools": [one, {**two, "name": "Pool A"}]}, {"v": 1, "pools": [{**one, "pcs": []}]},
+                    {"v": 1, "pools": [{**one, "pcs": ["a"] * 9}]}, {"v": 1, "pools": [{**one, "cuts": [30, 40]}]},
+                    {"v": 1, "pools": [{**one, "cuts": [48]}]}, {"v": 1, "pools": [{**one, "cuts": [0]}]},
+                    {"v": 1, "pools": [{**one, "cuts": ["30"]}]}, {"v": 1, "pools": [{**one, "path": "mesh"}]},
+                    {"v": 1, "pools": [{**one, "pcs": ["a", "b", "d"], "cuts": [20, 10]}]},
+                    {"v": 1, "pools": [{**one, "pcs": ["a", "b", "d"], "cuts": [20, 20]}]},
+                    {"v": 1, "pools": [one], "standby": ["c"]}, {"v": 1, "pools": [one, {**two, "pcs": ["a"]}]}):
+            self.assertEqual(pool.layout_body(bad, g, "m", 48), (400, None), bad)
+        for stale in ({"v": 1, "pools": [{**one, "model": "other"}]}, {"v": 1, "pools": [one], "standby": ["x"]}):
+            self.assertEqual(pool.layout_body(stale, g, "m", 48), (409, None), stale)
 
     def test_a_what_if_room_holds_a_keep_and_the_kv_copies(self):
         kv = {"kv_host_layer": 276825088}
@@ -389,6 +423,35 @@ class AnswerTest(unittest.TestCase):
             status, answer = self.post_check(url, body)
         self.assertEqual((status, answer["v"], [x["why"] for x in answer["estimates"]]), (200, 1, ["needs test"]))
 
+    def test_the_layout_route_saves_a_draft(self):
+        """The saved pools come back from GET /pool, the one equal to the serving layout applied and the other a
+        draft; the file is written whole and the answers say what they refuse."""
+        httpd = serve(self.svc, port=0)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        url = f"http://127.0.0.1:{httpd.server_address[1]}/pool/layout"
+        serving = {"name": "Pool A", "model": "m", "pcs": [self.here, self.id], "cuts": [30], "path": "chain"}
+        apart = [{**serving, "name": "Pool B", "pcs": [self.here], "cuts": []},
+                 {**serving, "name": "Pool C", "pcs": [self.id], "cuts": []}]
+        body = json.dumps({"v": 1, "pools": [serving], "standby": []}).encode()
+        self.assertEqual(self.post_check(url, body)[0], 404)
+        p = self.pool("https://127.0.0.1:1")
+        self.assertEqual(self.post_check(url, body, "text/plain")[0], 415)
+        self.assertEqual(self.post_check(url, b"[]"), (400, {"error": {"message": pool.BAD_LAYOUT}}))
+        stale = json.dumps({"v": 1, "pools": [{**serving, "model": "other"}]}).encode()
+        self.assertEqual(self.post_check(url, stale), (409, {"error": {"type": "layout_stale", "message": pool.STALE}}))
+        self.assertFalse(Path(self.tmp, "pools.json").exists())
+        p.asked_at = time.time()
+        self.assertEqual(self.post_check(url, body), (200, {"ok": True}))
+        self.assertEqual(p.asked_at, 0.0)
+        for pools, applied in (([serving], [True]), ([{**serving, "cuts": [20]}], [False]), (apart, [False, False])):
+            body = json.dumps({"v": 1, "pools": pools, "standby": []}).encode()
+            self.assertEqual(self.post_check(url, body)[0], 200, pools)
+            got = p.view()
+            self.assertEqual([(x["name"], x["applied"]) for x in got["pools"]],
+                             [(x["name"], a) for x, a in zip(pools, applied)])
+        self.assertEqual(sorted(f.name for f in Path(self.tmp).iterdir() if f.name.startswith("pools")), ["pools.json"])
+
     def checked(self, p: pool.Pool, body: dict) -> dict:
         """The check `body` asks for, started and waited for: GET /pool's "check" after it."""
         self.assertEqual(p.start_check(body)[0], 200)
@@ -487,6 +550,23 @@ class AnswerTest(unittest.TestCase):
                                         "inputs": {"window_tokens": 2.0}, "nodes": nodes})
         est = got["pools"][0]["estimate"]
         self.assertEqual((est["ok"], est["prose_tok_s"]), (True, [40.0, 40.0]))
+        self.assertEqual(len(calls), len(pool_estimate.RUNS))
+
+    def test_serving_and_a_renamed_pool_share_one_estimate(self):
+        """The saved pool that equals the serving layout and "serving" are one estimate, and renaming the pool asks
+        the planner nothing new."""
+        saved = {"name": "Pool Z", "model": "m", "pcs": [self.here, self.id], "cuts": [30], "path": "chain"}
+
+        def write(name: str) -> None:
+            Path(self.tmp, "pools.json").write_text(json.dumps({"v": 1, "pools": [{**saved, "name": name}]}))
+        write("Pool Z")
+        nodes = [{"name": self.here, "ms": 9.0}, {"name": self.id, "ms": 5.4}]
+        got, calls, _ = self.estimated({"ok": True, "decode_tok_s": 40.0, "prompt_ms": 1000.0, "window_ms": 20.0,
+                                        "inputs": {"window_tokens": 2.0}, "nodes": nodes}, between=lambda: write("Pool Y"))
+        [named] = got["pools"]
+        self.assertEqual((named["name"], named["applied"], named["estimate"]["ok"]), ("Pool Y", True, True))
+        self.assertEqual(got["serving"], {"model": "m", "pcs": [self.here, self.id], "cuts": [30], "path": "chain",
+                                          "estimate": named["estimate"], "measured": None})
         self.assertEqual(len(calls), len(pool_estimate.RUNS))
 
     def test_nothing_measured_reads_needs_test(self):
@@ -662,6 +742,17 @@ class MeasuredTest(unittest.TestCase):
                     got = p.view()
                     self.assertEqual((got["pools"][0]["pcs"], got["standby"]), ([S1, S2], [S3]))
 
+    def test_a_chain_of_three_is_not_measured_and_says_so_once(self):
+        """Three PCs serve: nothing is written to RESULTS, and the log says why once for the engine run."""
+        p = self.server()
+        self.g["serving"] = {"pcs": [S1, S2, S3], "cuts": [20, 36], "path": "chain"}
+        _, log = self.answer(p)
+        p.asked_at = 0.0
+        _, again = self.answer(p)
+        said = "serves a chain of 3 PCs, and this build measures a chain of two PCs only"
+        self.assertEqual((log.count(said), again.count(said)), (1, 0))
+        self.assertFalse(Path(self.tmp, pool.RESULTS).exists())
+
     def test_a_made_up_pc_takes_the_figure_of_a_pc_with_its_gpu(self):
         """In its role and with "like"; none when no PC of `like` was measured in that role."""
         p = self.server()
@@ -732,6 +823,41 @@ class MeasuredTest(unittest.TestCase):
         ask.assert_not_called()
         self.assertEqual({f: f.read_bytes() for f in Path(self.tmp).iterdir()}, files)
         self.assertEqual(json.dumps([p.estimates, p.lines, p.seen, p.live], sort_keys=True), state)
+
+    def test_a_draft_is_estimated_as_its_what_if_row(self):
+        """A saved pool at cut 28 is a draft: its estimate is POST /pool/estimate's row of the same PCs and cut, keep
+        included, and "serving" still holds the serving layout's own estimate.  While a request is served the draft
+        waits: it keeps what it had and is estimated at the next refresh once the server is idle."""
+        p = self.server()
+        self.g["pools"] = [{"name": "Draft", "model": "m", "pcs": [S1, S2], "cuts": [28], "path": "chain"}]
+        p.svc.status["busy"] = True
+        got, _ = self.answer(p)
+        self.assertEqual((got["pools"][0]["applied"], got["pools"][0]["estimate"]), (False, None))
+        self.assertTrue(got["serving"]["estimate"]["ok"])
+        p.svc.status["busy"], p.asked_at = False, 0.0
+        got, _ = self.answer(p)
+        status, answer, calls = self.what_if(p, {"rows": [{"pcs": [S1, S2], "cuts": [28]}]})
+        self.assertEqual((status, answer["estimates"]), (200, [got["pools"][0]["estimate"]]))
+        self.assertIn("cut", answer["estimates"][0]["assumed"])
+        self.assertIn(f"ram_room={(30623 - pool.RAM_KEEP_MIB) * 2**20}", calls[0])
+        self.assertNotEqual(got["serving"]["estimate"], got["pools"][0]["estimate"])
+
+    def test_a_draft_that_starts_serving_is_estimated_again(self):
+        """The draft at cut 28 is applied by hand (the engine restarted with that split): its estimate is worked out
+        again the serving way, without the what-if keep, not kept from when it was a draft."""
+        p = self.server()
+        self.g["pools"] = [{"name": "Draft", "model": "m", "pcs": [S1, S2], "cuts": [28], "path": "chain"}]
+        self.answer(p)
+        calls = []
+
+        def planner(exe, path, timeout=None):
+            calls.append(Path(path).read_text(encoding="utf-8"))
+            return fake_planner(exe, path)
+        self.g["serving"]["cuts"], p.cuts, p.asked_at = [28], [28], 0.0
+        got, _ = self.answer(p, planner)
+        self.assertTrue(got["pools"][0]["applied"])
+        self.assertTrue(calls)
+        self.assertTrue(all(f"ram_room={30623 * 2**20}" in text for text in calls))
 
     def test_made_up_pcs_and_typed_links(self):
         """A made-up 5070 takes Server 2's worker figure; a typed relay replaces the measured LAN link; a made-up GPU
@@ -1132,7 +1258,7 @@ class WhatIfRun3Test(unittest.TestCase):
         for name, est in zip(("serving", "made-up", "relayed", "Server 1", "Server 2", "new GPU"), answer["estimates"]):
             print(f"run 3 what-if, {name}: " + (", ".join(f"{k} {est[k]}" for k in pool_estimate.FIGURES)
                                                  if est["ok"] else est["why"]))
-        self.assertEqual((status, same), (200, p.estimates[json.dumps(serving)][1]))
+        self.assertEqual((status, same), (200, p.found(serving, g)["estimate"]))
         figures = {k: same[k][0] for k in pool_estimate.FIGURES}
         self.assertEqual(figures, {"prose_tok_s": 67.42, "code_tok_s": 81.28, "first_token_s": 0.55,
                                    "prompt_4k_s": 3.6, "prompt_30k_s": 14.64})
