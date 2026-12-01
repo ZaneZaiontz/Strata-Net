@@ -53,17 +53,22 @@ mean the PC that joined is yours and not someone else who got the invite first. 
 `stage_join.py refuse ID pool/cluster.json` and make a new invite.
 
 ```
-python tools/stage_join.py approve 0123456789abcdef pool/cluster.json
+python tools/stage_join.py approve 0123456789abcdef pool/cluster.json --config strata-MODEL.json
 ```
 
-**5. Get the model onto the other PC** (main PC). `approve` prints this command with your key folder. Fill in the
-main PC's repository (its Hugging Face owner/name) and files, add `--pack` and `--profile` as below, and `--compat-bf16` if the main PC's pack was
-built with it:
+`--config` is the run config the main PC serves the model with alone. It lets `approve` print step 5's command
+whole.
+
+**5. Get the model onto the other PC** (main PC). Run the command `approve` printed. It looks like this:
 
 ```
 python tools/stage_fetch.py start --agent https://192.0.2.11:7840 --tls-dir ~/strata-node/stage-tls \
-    --cluster pool/cluster.json REPO 'FOLDER/*.gguf' --pack PACK --profile expert-profile.bin
+    --cluster pool/cluster.json OWNER/NAME '*MODEL-*-of-00004.gguf' --pack PACK --profile expert-profile.bin
 ```
+
+The repository comes from the folder setup keeps the model in (`models/OWNER--NAME/`), `--compat-bf16` is added
+when the pack was built with it, and the rest comes from the run config. If one of them cannot be read, the line
+says what to fill in: REPO is the model's Hugging Face owner/name.
 
 When the download is done, `--cluster` writes the model into PC 2's entry in `pool/cluster.json` and prints it. If
 you stop following it with Ctrl+C, run the same command again once it is done.

@@ -351,8 +351,13 @@ runs, which prints a line for it: an approved PC whose certificate did not reach
 certificate and entry are deleted, also a copy of its certificate put back in `peers/` by hand.
 
 No `"ship": true` is written: over the internet a member downloads the model itself with `stage_fetch.py` (below)
-instead of receiving it from the main PC. `approve` prints that command for the PC. The tuner and the planner still
-need the file's `main` block and each PC's `ram_keep_mib`.
+instead of receiving it from the main PC. `approve` prints that command for the PC, with `--cluster` so the model
+lands in its entry. Given the run config this PC serves the model with (`approve ID pool/cluster.json --config
+RUN_CONFIG`, else the cluster file's `main` block's `config`), the command is whole: the repository from the folder
+setup keeps `--native` in (`models/<owner>--<name>/`), the shards as a pattern of `--native`'s name, `--pack`,
+`--compat-bf16` when the pack's `conversions.json` says it was built with it, and `--profile` from
+`--expert-profile`. What it cannot read is printed as a placeholder with what goes there. The tuner and the planner
+still need the file's `main` block and each PC's `ram_keep_mib`.
 
 **Over Tailscale.** Give the main PC's tailnet address to `invite --address`. The member's join then goes out over
 the tailnet, so its `bind`, and the address in `cluster.json`, is its own tailnet address; its stage worker listens
@@ -418,7 +423,7 @@ Five commands, run from `terminal/` (the member also starts its agent after the 
 ```
 python tools/stage_join.py invite --address main.example --cluster pool/cluster.json     # main; then on the member:
 python tools/stage_join.py join strata-net:...                                            # member
-python tools/stage_join.py approve ID pool/cluster.json                                   # main, ID as join printed it
+python tools/stage_join.py approve ID pool/cluster.json --config strata-MODEL.json        # main, ID as join printed it
 python tools/stage_fetch.py start --agent https://worker.example:7840 --cluster pool/cluster.json \
     REPO 'UD-IQ4_XS/*.gguf' --pack PACK --profile expert-profile.bin                    # main
 python tools/stage_tune.py start pool/cluster.json pool --layer-split 26 --config strata-MODEL.json   # main

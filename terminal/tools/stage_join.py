@@ -5,7 +5,8 @@
     python tools/stage_join.py join INVITE [--address HOST] [--exe ENGINE] [NODE_JSON]
                                                     a new PC: joins with it, then waits for the admin
     python tools/stage_join.py list CLUSTER         the members and the PCs waiting for approval, by name and id
-    python tools/stage_join.py approve ID CLUSTER   a waiting PC becomes a member
+    python tools/stage_join.py approve ID CLUSTER [--config RUN_CONFIG]
+                                                    a waiting PC becomes a member; prints its model's download
     python tools/stage_join.py refuse ID CLUSTER    a waiting PC is dropped
     python tools/stage_join.py remove ID CLUSTER (--config RUN_CONFIG | --not-serving)
                                                     a member is taken out, on this PC
@@ -68,6 +69,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pool_check  # noqa: E402
+import pool_estimate  # noqa: E402
 import pool_members  # noqa: E402
 import stage_node  # noqa: E402
 
@@ -565,18 +567,52 @@ def serving_ids(config: Path) -> set[str]:
     return {x.lower() for x in ids}
 
 
+def fetch_command(agent: str, d: Path, cluster: Path, run: dict) -> str:
+    """The tools/stage_fetch.py command that downloads the model of the run config `run` (this PC serving it alone)
+    onto the member at `agent` and names it in `cluster`: the repository from --native's folder (setup keeps a
+    repository's files in <owner>--<name>), the files as a pattern of --native's name, the pack, --compat-bf16 as its
+    conversions.json says, and the profile.  Without a run config that names the three files, with placeholders and
+    what to put in them."""
+    files = [pool_estimate.arg_value(run.get("args", []), f) for f in ("--native", "--pack", "--expert-profile")]
+    cmd = f"python {Path(__file__).with_name('stage_fetch.py')} start --agent https://{agent} --tls-dir {d} " \
+          f"--cluster {cluster}"
+    if None in files:
+        return (f"{cmd} REPO 'FILES' --pack PACK --profile PROFILE, with REPO the Hugging Face owner/name of the "
+                "model this PC serves and FILES its .gguf path there ('FOLDER/*.gguf'), PACK and PROFILE the names "
+                "of its run config's --pack and --expert-profile, and --compat-bf16 if setup built the pack with it "
+                "(approve --config RUN_CONFIG fills them in)")
+    native, pack, profile = (Path(run.get("cwd") or ".") / f for f in files)
+    repo = native.parent.name.replace("--", "/", 1)
+    known = stage_node.REPO.fullmatch(repo)
+    try:
+        compat = json.loads((pack / "conversions.json").read_text(encoding="utf-8")).get("compat_bf16") is True
+    except (OSError, ValueError, AttributeError):
+        compat = None
+    shards = "*" + re.sub(r"-00001-of-(\d{5})\.gguf$", r"-*-of-\1.gguf", native.name)
+    cmd += f" {repo if known else 'REPO'} '{shards}' --pack {pack.name}{' --compat-bf16' if compat else ''} " \
+           f"--profile {profile.name}"
+    if not known:
+        cmd += f", with REPO the Hugging Face owner/name {native.name} comes from"
+    return cmd + (", and --compat-bf16 if setup built the pack with it" if compat is None else "")
+
+
 def members_command(a: argparse.Namespace) -> None:
     """list, approve, refuse, remove or rename on the cluster file's pool, with its key folder (STRATA_STAGE_TLS, else
     its "tls_dir"), after recover() finished what a crash cut off."""
     cluster = a.cluster.resolve()
-    d = stage_node.tls_dir((json.loads(cluster.read_text(encoding="utf-8")) if cluster.exists() else {})
-                           .get("tls_dir"), "stage_join")
+    cl = json.loads(cluster.read_text(encoding="utf-8")) if cluster.exists() else {}
+    d = stage_node.tls_dir(cl.get("tls_dir"), "stage_join")
     for line in pool_members.recover(cluster, d):
         print(f"stage_join: {line}")
     if a.cmd == "list":
         list_members(cluster, d)
         return
     if a.cmd == "approve":
+        main = cl.get("main") or {}
+        config = a.config or (Path(main["config"]) if isinstance(main, dict) and main.get("config") else None)
+        run = json.loads(config.read_text(encoding="utf-8")) if config else {}
+        if not isinstance(run, dict):
+            raise ValueError(f"{config}: not a run config")
         w = pool_members.waiting_entry(pool_members.load(cluster), a.id)
         ok, said = pool_members.approve(cluster, d, a.id)
     elif a.cmd == "refuse":
@@ -589,9 +625,9 @@ def members_command(a: argparse.Namespace) -> None:
         sys.exit(f"stage_join: {said}")
     print(f"stage_join: {said}")
     if a.cmd == "approve":
-        print(f"stage_join: its model, downloaded on that PC: python {Path(__file__).with_name('stage_fetch.py')} "
-              f"start --agent https://{w['agent']} --tls-dir {d} REPO 'FILES'; for tools/stage_tune.py the file needs "
-              "a \"main\" block and each PC's \"ram_keep_mib\" (docs/REMOTE_STAGE.md, \"Gathering the facts\")")
+        print(f"stage_join: its model, downloaded on that PC: {fetch_command(w['agent'], d, cluster, run)}; for "
+              "tools/stage_tune.py plan the file needs a \"main\" block and each PC's \"ram_keep_mib\" "
+              "(docs/REMOTE_STAGE.md, \"Gathering the facts\")")
 
 
 def main() -> None:
@@ -618,6 +654,10 @@ def main() -> None:
         if cmd == "rename":
             p.add_argument("name")
         p.add_argument("cluster", type=Path)
+        if cmd == "approve":
+            p.add_argument("--config", type=Path, help="the run config this PC serves the model with (default: the "
+                                                        "cluster file's \"main\" block's): its download command is "
+                                                        "printed whole")
         if cmd == "remove":
             serves = p.add_mutually_exclusive_group(required=True)
             serves.add_argument("--config", type=Path, help="the run config that serves now: a member in its "

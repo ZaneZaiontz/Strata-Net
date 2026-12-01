@@ -68,6 +68,28 @@ class InviteStringTest(unittest.TestCase):
                 sj.split_address(bad)
 
 
+class FetchCommandTest(unittest.TestCase):
+    def test_whole_from_the_run_config_else_what_to_fill_in(self):
+        """setup's <owner>--<name> folder and the pack's conversions.json give the whole command; without them the
+        line says what to fill in."""
+        with tempfile.TemporaryDirectory() as t:
+            run = {"cwd": t, "args": ["--native", "models/owner--Model-GGUF/Model-Q4-00001-of-00003.gguf",
+                                      "--pack", "packs/p1", "--expert-profile", "data/expert-profile.bin"]}
+            Path(t, "packs", "p1").mkdir(parents=True)
+            Path(t, "packs", "p1", "conversions.json").write_text('{"compat_bf16": true}')
+            line = sj.fetch_command("192.0.2.12:7840", Path("keys"), Path("c.json"), run)
+            self.assertTrue(line.endswith(" start --agent https://192.0.2.12:7840 --tls-dir keys --cluster c.json "
+                                          "owner/Model-GGUF '*Model-Q4-*-of-00003.gguf' --pack p1 --compat-bf16 "
+                                          "--profile expert-profile.bin"), line)
+            run["args"][1] = "models/Model-Q4-00001-of-00003.gguf"
+            Path(t, "packs", "p1", "conversions.json").unlink()
+            line = sj.fetch_command("192.0.2.12:7840", Path("keys"), Path("c.json"), run)
+            self.assertIn(" REPO '*Model-Q4-*-of-00003.gguf' --pack p1 --profile expert-profile.bin, with REPO", line)
+            self.assertTrue(line.endswith("and --compat-bf16 if setup built the pack with it"), line)
+        self.assertIn("REPO 'FILES' --pack PACK --profile PROFILE, with REPO the Hugging Face owner/name",
+                      sj.fetch_command("192.0.2.12:7840", Path("keys"), Path("c.json"), {}))
+
+
 class ListenerCase(unittest.TestCase):
     """An admin's key folder of its own, an invite and its listener on 127.0.0.1."""
 
