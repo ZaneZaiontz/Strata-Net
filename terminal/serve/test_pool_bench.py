@@ -714,6 +714,17 @@ class ShareTest(Route):
                                "prompt_30k_s": 0.0},
             "left_out": []})
 
+    def test_a_negative_difference_is_kept(self):
+        diff = {**dict.fromkeys(pool_bench.FIGURES, 0.5), "first_token_s": -10.9, "prompt_4k_s": -2.2}
+        got = pool_bench.result_file(bench_row(diff=diff), FACTS_OF, [], "")
+        self.assertEqual((got["difference_pct"], got["left_out"]), (diff, []))
+
+    def test_a_long_shard_name_is_the_models_name(self):
+        name = "Lumen7.2-Swift-Lite-QX-IQ3_M-v12-pool-split"
+        row = bench_row(model={"name": f"models/{name}-00001-of-00004.gguf", "layers": 48, "bytes": 1})
+        got = pool_bench.result_file(row, FACTS_OF, [], "")
+        self.assertEqual((len(name), got["model"]["name"], got["left_out"]), (43, name, []))
+
     def test_nothing_personal_comes_out(self):
         import strata_bench
         key = "sk-secret-12345678"
@@ -752,6 +763,9 @@ class ShareTest(Route):
         self.assertEqual(self.call("/pool/share?at=1764288000")[1]["measured"], EXPECTED)
         (self.tmp / pool_bench.ROWS_FILE).write_text(json.dumps(refused) + "\n")
         self.assertEqual(self.call("/pool/share?at=1764288000")[1]["measured"], refused["measured"])
+        self.p.live[HERE] = {"ram_mib": 65536, "drive": {"kind": "nvme", "pcie_gen": 4}}
+        self.assertEqual(self.call("/pool/share?at=1764288000")[1]["layout"][0]["drive"],
+                         {"kind": "nvme", "pcie_gen": 4, "read_mb_s": None})
         self.svc.pool = None
         for path in ("/pool/share?at=1764288000", "/pool/history"):
             self.assertEqual(self.call(path), (404, {"error": {"message": "no pool data"}}))

@@ -177,11 +177,12 @@ strata --stage-keygen /opt/strata/stage-tls pc-b      # on the worker PC; on the
 ```
 
 The folder then holds `key.pem` (this PC's private key; it stays on this PC), `cert.pem` (its certificate, with the
-name given and a SHA-256 fingerprint, also printed) and an empty `peers/`. Copy the main PC's `cert.pem` into the
-worker's `peers/` (as `pc-a.pem`) and the worker's into the main PC's `peers/` (as `pc-b.pem`), by any route (scp, a
-USB stick): a certificate is not secret, but every certificate in a `peers/` folder may link with that PC, so put only
-your own PCs' there. Compare the fingerprint the other PC printed with the one in this PC's log when it first links
-(the log shows its first 16 hex digits).
+name given and a SHA-256 fingerprint, also printed) and an empty `peers/`. Without a name the certificate holds the
+PC's host name, and a TLS handshake shows the certificate to anyone who reaches the PC's agent's, engine's or an open
+invite's port. Copy the main PC's `cert.pem` into the worker's `peers/` (as `pc-a.pem`) and the worker's into the main
+PC's `peers/` (as `pc-b.pem`), by any route (scp, a USB stick): a certificate is not secret, but every certificate in a
+`peers/` folder may link with that PC, so put only your own PCs' there. Compare the fingerprint the other PC printed
+with the one in this PC's log when it first links (the log shows its first 16 hex digits).
 
 **2. Start the worker first** (the worker PC, here 192.0.2.11, running layers 26-47):
 
@@ -328,12 +329,13 @@ HOST`. A member behind NAT, reached through a forwarded port, passes its public 
 
 **Removing a member.** `remove` takes a member out on the main PC's side: it adds its fingerprint to `members.json`'s
 `"removed"`, then deletes its certificate from every file of `peers/` (other certificates in a shared file stay), then
-its entry in `cluster.json`. A member that serves is refused: give the run config that serves now with `--config`, and a
-member in its `"pool_members"` is not removed, or give `--not-serving` when no running layout uses it. A run config
-without `"pool_members"` does not say who serves, so `remove` stops and says so. The main PC itself cannot be removed.
-Engines that run now read `peers/` when they started, so they still accept the removed PC until they restart, and the
-other members keep their own copy of its certificate until it is deleted there by hand (a removal from the server also
-takes it out of their `link-test/`). A removed PC cannot join again with the same certificate.
+its entry in `cluster.json`, then its facts and links in the `check.json` beside it. A member that serves is refused:
+give the run config that serves now with `--config`, and a member in its `"pool_members"` is not removed, or give
+`--not-serving` when no running layout uses it. A run config without `"pool_members"` does not say who serves, so
+`remove` stops and says so. The main PC itself cannot be removed. Engines that run now read `peers/` when they started,
+so they still accept the removed PC until they restart, and the other members keep their own copy of its certificate
+until it is deleted there by hand (a removal from the server also takes it out of their `link-test/`). A removed PC
+cannot join again with the same certificate.
 
 **Names.** `rename` takes 1 to 32 letters, digits, spaces, dots, dashes or underscores, not starting or ending with a
 space, not 16 hex characters (that reads as an id), not `Main PC` and not a name another member or waiting PC has. A
@@ -1587,8 +1589,9 @@ the seconds spent in it; `done` and `steps` count the steps (on a way back `step
 that failed plus one for the way back, so a two-PC apply whose worker does not start reads "step 4 of 4" while the
 old layout is put back, and one whose Main PC does not start reads "step 5 of 5"); `result` is `applied`, `back`,
 `down` or `unchanged` (nothing was changed) with its fixed `line`, and `at` when it ended. It holds no agent's or
-engine's text. A `STRATA_REMOTE_ROWS` that `stage_tune.py start` wrote stays in the new run config, even when every
-member of the new layout is on the LAN.
+engine's text. A `down` result (the cut-off one below included) is no longer shown once the server's engine has been
+loaded again: `"apply"` then holds no result, since the old layout serves. A `STRATA_REMOTE_ROWS` that
+`stage_tune.py start` wrote stays in the new run config, even when every member of the new layout is on the LAN.
 
 **A server stopped in the middle.** A server's start never starts or stops a worker. When it finds `apply.json` beside
 its run config, it reads it against the files, and writes only files:
@@ -1752,7 +1755,7 @@ was put back since: the server says nothing and deletes the file.
 - `"type": "link"`: each link test of `check.json`, as `GET /pool`'s links, with its `"at"`.
 
 **`GET /pool/share?at=AT`** (the same guard) builds the result file of the `bench.jsonl` row whose `at` is AT, for the
-user to save and post himself; the app sends it nowhere. 400 without a whole-number AT, 404 without such a row:
+user to save and post; the app sends it nowhere. 400 without a whole-number AT, 404 without such a row:
 
 ```json
 {"strata_net_result": 1, "bench": 1, "date": "2026-11-28", "engine": "0.1.66",
@@ -1768,17 +1771,19 @@ user to save and post himself; the app sends it nowhere. 400 without a whole-num
 
 Every field comes from a fixed list: `bench` is the benchmark's version (it changes when the requests do); `date` the
 row's UTC date (no time); `engine` the release, kept only when it is 1 to 32 letters, digits and `.+-`; `model.name`
-the model file name's last part without `.gguf`, kept only when it is 1 to 40 letters, digits, spaces and `()._+-`;
-each PC by its place in the chain, never by its name or id, with its layers, its GPUs as `check.json` saved them
-("NVIDIA" and "GeForce" dropped, "unknown" for a name that is not plain text as above), its RAM to the GiB and its
+the model file name's last part without `.gguf` and a shard's `-00001-of-00004`, kept only when it is 1 to 96 letters,
+digits, spaces and `()._+-`; each PC by its place in the chain, never by its name or id, with its layers, its GPUs
+("NVIDIA" and "GeForce" dropped, "unknown" for a name that is not 1 to 40 of the
+characters above), its RAM to the GiB and its
 drive's kind (`nvme`, `sata`, `hdd`, `usb`), PCIe generation and read rate (two significant figures); no CPU; each
 link's kind, ping (to 0.1 ms) and rates in chain order (two significant figures), never its region. Then every string
 of the file is checked: the redactor of `strata_bench.py` (this PC's host and user names, home and temp folders,
 private addresses), given the API key and every PC's id, fingerprint, name, host and agent address and every saved
 pool's name, must change nothing; no string may hold `/`, `\`, `@` or `:`, nor, but the release, a dotted IPv4 form.
 A field that fails is null and named in `left_out` by its path (`engine`, `model.name`, `layout.0.gpus.1.name`), and
-so is a release or model name left out by its rule. The PCs' GPUs, RAM and drive are what `check.json` holds when the
-file is built, also for an older row: a row keeps no hardware.
+so is a release or model name left out by its rule. The PCs' GPUs, RAM and drive are taken as `GET /pool` takes them
+when the file is built (read now from a PC that answers, else what `check.json` holds), also for an older row: a row
+keeps no hardware.
 
 One PC alone is not benchmarked in this build, and nothing schedules a benchmark: it runs only when asked.
 

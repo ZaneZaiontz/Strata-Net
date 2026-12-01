@@ -621,11 +621,11 @@ function protectText(keys, pcs, links, relayed) {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-/** Returns a pool's protection line for its approved PCs and the data links between them on path. */
-function poolProtect(p, pool, path) {
+/** Returns a pool's protection line for its approved PCs (or `approved` PCs when given) and the data links between them on path. */
+function poolProtect(p, pool, path, approved) {
   const links = p.links || [], {ok, pairs} = poolLinks(pool, p.pcs, path);
   const relayed = pairs.some(([a, b]) => (linkBetween(links, a, b) || {}).kind === "relayed");
-  return protectText(p.protection || [], ok.length, pairs.length, relayed);
+  return protectText(p.protection || [], approved ?? ok.length, pairs.length, relayed);
 }
 
 /** Returns what sits under a pool's switch: the map with the ring's preview note and the protection line, then the figures beside the pool's links in full. */
@@ -1855,8 +1855,8 @@ function applyOfCompare(p) {
 
 const BENCH_STEPS = {apply: "applying it", restore: "putting it back"};
 const BENCH_TONES = {failed: "back", capped: "back", "not restored": "down", down: "down", "cut off": "down"};
-const BENCH_CANCELLING = {one: "Cancelling: the request that runs stops now.",
-                          compare: "Cancelling: a layout that is being applied is finished first, then the layout that served is put back."};
+const BENCH_CANCELLING = {apply: "a layout that is being applied is finished first", bench: "the request that runs stops now",
+                          restore: "the layout that served is already being put back"};
 let poolBenchLine = "", poolBenchWas = false, poolBenchSeen = false, poolBenchStopping = false;
 
 /** Returns a number of seconds as "45 s" or "6 min 40 s". */
@@ -1910,6 +1910,16 @@ function showPoolBench(b) {
   benchButtons();
 }
 
+/**
+ * Returns what a cancel does in the step bench is in: an apply is finished first, a request stops now, a put back goes
+ * on; then, in a comparison before its last layout (the one that served), that layout is put back.
+ */
+function cancellingText(b) {
+  const now = lookup(BENCH_CANCELLING, b.step) || "nothing has started yet, so it stops now";
+  const back = b.kind === "compare" && b.step !== "restore" && b.layout < b.layouts;
+  return `Cancelling: ${now}${back ? ", then the layout that served is put back" : ""}.`;
+}
+
 /** Sends POST pool/bench/cancel once and says beside Cancel what happens next, or the server's line when it refuses; Cancel then waits until the run ends. */
 async function cancelBench() {
   if (poolBenchStopping) return;
@@ -1920,7 +1930,7 @@ async function cancelBench() {
     const r = await fetch("pool/bench/cancel", {method: "POST", headers: headers(true), body: "{}", signal: AbortSignal.timeout(10000)});
     const got = await r.json().catch(() => ({}));
     ok = r.ok;
-    line = ok ? lookup(BENCH_CANCELLING, poolState.bench.kind) || BENCH_CANCELLING.one
+    line = ok ? cancellingText(poolState.bench)
       : esc((got.error || {}).message || `The server could not cancel it (status ${r.status}).`);
   } catch (e) {
     console.error(e);
@@ -2369,8 +2379,8 @@ function forgetInvite() {
 
 /**
  * Draws the Members page from GET pool: every PC with its place, whether it answers, and Rename and Remove for each but
- * this one; the protection line of what serves, or with nothing serving what holds without its links (every approved
- * PC counted, no encrypted links); each waiting PC with its id, when it joined, Approve, Refuse and Rename; and the
+ * this one; the protection line, every approved PC counted, of what serves (or with nothing serving, of what holds
+ * without links); each waiting PC with its id, when it joined, Approve, Refuse and Rename; and the
  * invite part. An invite the page holds is forgotten once GET pool no longer has it open. A focused button hands
  * its focus to its new copy, or to the Members page's tab when it is gone (an approved or removed PC's).
  */
@@ -2378,7 +2388,8 @@ function drawMembers() {
   const p = poolState, a = document.activeElement, page = $("pool-page-members");
   const focus = a && a.dataset && a.dataset.act && page.contains(a) ? memberSelector(a) : null;
   const pool = servingOf(p).pool, keys = (p.protection || []).filter((k) => k !== "tls");
-  const protect = pool ? poolProtect(p, pool, "chain") : protectText(keys, p.pcs.filter((pc) => pc.approved).length, 0, false);
+  const approved = p.pcs.filter((pc) => pc.approved).length;
+  const protect = pool ? poolProtect(p, pool, "chain", approved) : protectText(keys, approved, 0, false);
   const waiting = (p.waiting || []).map((w) => `<tr><td><span class="wk-name">${esc(w.name)}</span></td><td><code>${esc(w.id)}</code></td>
     <td>${esc(clock(w.at))}</td><td><div class="pool-acts">${memberButtonHtml("approve", w, "Approve", true)}${memberButtonHtml("refuse", w, "Refuse")}${memberButtonHtml("rename", w, "Rename")}</div></td></tr>`);
   $("pool-mem-body").innerHTML = p.pcs.map((pc) => memberRowHtml(p, pc)).join("");
@@ -2432,16 +2443,26 @@ function memberButtons() {
 }
 
 /**
- * Handles a click on the Members page: Refuse and Cancel invite send at once; Approve, Remove and Rename open the dialog
- * first. A disabled button, or one for a PC no longer in the lists, does nothing.
+ * Handles a click on the Members page: Refuse and Cancel invite send at once, and Refuse then gives focus back as the
+ * dialog does (focusAfter); Approve, Remove and Rename open the dialog first. A disabled button, or one for a PC no
+ * longer in the lists, does nothing.
  */
 function membersClick(e) {
   const b = e.target.closest("[data-act]"), act = b && b.dataset.act;
   if (!act || act === "invite" || memberBlocked(act)) return;
   const pc = [...poolState.pcs, ...(poolState.waiting || [])].find((x) => x.id === b.dataset.id);
   if (act === "cancel") sendMembers({cancel: true});
-  else if (act === "refuse" && pc) sendMembers({refuse: pc.id});
+  else if (act === "refuse" && pc) sendMembers({refuse: pc.id}).then(() => focusAfter(b));
   else if (pc) openMemberDialog(b, ...memberDialog(act, pc));
+}
+
+/**
+ * Gives focus back to the Members page button b, or to its copy when a redraw replaced it, else to the Members page's
+ * tab, without scrolling the answer line away.
+ */
+function focusAfter(b) {
+  const same = b.isConnected ? b : $("pool-page-members").querySelector(memberSelector(b));
+  (same || $("pool-btn-members")).focus({preventScroll: true});
 }
 
 /**
@@ -2480,10 +2501,7 @@ function openMemberDialog(opener, title, html, go, body) {
   dialog.oncancel = (e) => {
     if (poolMemSending) e.preventDefault();
   };
-  dialog.onclose = () => {
-    const same = opener.isConnected ? opener : $("pool-page-members").querySelector(memberSelector(opener));
-    (same || $("pool-btn-members")).focus();
-  };
+  dialog.onclose = () => focusAfter(opener);
   dialog.onkeydown = (e) => {
     if (e.key === "Enter" && !e.repeat && !e.isComposing && e.target.id === "pool-mem-name") $("pool-mem-go").onclick();
   };
@@ -2510,7 +2528,8 @@ function askInvite(e) {
  * Sends one POST pool/members (none while one is out) and shows its answer on the page until the next action: the
  * server's message with a removal's still lines under it, else the server's line (membersError), or a plain line when no
  * answer came. A new invite is kept in the page's memory only, and Copy takes the focus from the hidden form. Every
- * button waits until a GET pool asked after the answer was drawn, so no button of the old lists can send again.
+ * button waits until a GET pool asked after the answer was drawn, so no button of the old lists can send again. The
+ * answer is then scrolled into view, since the button pressed may sit far below it.
  */
 async function sendMembers(body) {
   if (poolMemSending) return;
@@ -2537,6 +2556,7 @@ async function sendMembers(body) {
   drawInvite(poolState);
   if (poolInvite && body.invite) $("pool-inv-copy").focus();
   await pollAgain();
+  $("pool-mem-note").scrollIntoView({block: "nearest"});
   poolMemSending = false;
   memberButtons();
 }
@@ -2617,6 +2637,7 @@ const SEC_NOT = [
   "A PC with no overseers/ folder lets every PC it trusts run its whole agent: start and stop engines, write files and read its logs.",
   "Whoever can read a PC's key folder can act as that PC, and whoever can write in it chooses whom that PC trusts. Keep it readable only by the user who runs Strata (and the administrators), as --stage-keygen makes it.",
   "The engine's, the agent's and an open invite's ports take connections from anyone who reaches them. On the engine's and the agent's ports, a caller without a certificate the PC trusts gets no further than the TLS handshake, where it sees the PC's certificate; on an open invite's port anyone gets through TLS, and every wrong code gets the same refusal. Anyone can still open connections and keep them busy, so open these ports only to the pool's PCs.",
+  "A PC's certificate holds the PC's host name, or the name given to --stage-keygen when its key was made, so whoever reaches one of these ports sees that name in the TLS handshake.",
   "The Monitor tab's Workers card reads each worker's agent with any certificate this PC trusts, not only that member's own. It only reads a worker's facts and log, from the addresses in this server's run config.",
   "An invite is a secret until it is used, cancelled or runs out after an hour: whoever holds it can join and wait for approval. It holds this PC's address, its certificate's fingerprint and a one-time code. Approve a PC only when its id matches the one it printed.",
   "This server's own page and API are plain HTTP, not TLS: from another PC, prompts, answers and the API key cross the network readable, unless that connection is encrypted some other way, such as an ssh tunnel."];

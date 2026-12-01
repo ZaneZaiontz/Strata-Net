@@ -505,10 +505,16 @@ def join_command(text: str, node_json: Path, exe: Path | None = None, address: s
         sent = True
         status = c.getresponse().status
     except OSError as e:
-        sys.exit(f"stage_join: the request went out but its answer was lost ({e}): the invite may be used, ask for "
-                 "a new one" if sent else
-                 f"stage_join: {inv['addr']} is not the PC this invite is from, no certificate was added here ({e})"
-                 if isinstance(e, ssl.SSLError) else f"stage_join: cannot reach {inv['addr']}: {e}")
+        if sent:
+            sys.exit(f"stage_join: the request went out but its answer was lost ({e}): the invite may be used, ask "
+                     "for a new one")
+        if isinstance(e, stage_node.NotPinned):
+            sys.exit(f"stage_join: {inv['addr']} is not the PC this invite is from, no certificate was added here "
+                     f"({e})")
+        if isinstance(e, (ssl.SSLError, ConnectionResetError)):
+            sys.exit(f"stage_join: {inv['addr']} did not answer as an invite does (the invite may be used, cancelled "
+                     f"or run out, or something else listens there), no certificate was added here ({e})")
+        sys.exit(f"stage_join: cannot reach {inv['addr']}: {e}")
     finally:
         c.close()
     if status == 500:

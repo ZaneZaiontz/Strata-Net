@@ -120,6 +120,8 @@ INVITE = "strata-net:bWFkZS11cCBpbnZpdGUgZm9yIHRlc3Rz"
 ONLY_HERE = "Members are managed on the main PC itself: open this page there (localhost) or through an ssh tunnel."
 NO_ANSWER = "No answer from the server. The change may still have been made: the lists below show what is true now."
 OPEN = "It cannot be shown again: if you do not have it, cancel it and make a new one."
+HOST_NAME = ("A PC's certificate holds the PC's host name, or the name given to --stage-keygen when its key was made, so "
+             "whoever reaches one of these ports sees that name in the TLS handshake.")
 LOCALHOST = "That is this same address with localhost as its host name, opened on the main PC or through an ssh tunnel to it."
 
 
@@ -189,7 +191,8 @@ class PoolTab(unittest.TestCase):
         app = (WEB / "app.js").read_text(encoding="utf-8")
         code = ("const els = {}; const $ = (id) => (els[id] ||= {id, textContent: '', innerHTML: '', hidden: false,\n"
                 "  setAttribute(k, v) { this[k] = v; }, showModal() { this.open = true; }, close() { this.open = false; },\n"
-                "  querySelectorAll() { return []; }, contains() { return false; }});\n"
+                "  querySelectorAll() { return []; }, querySelector() { return null; }, contains() { return false; },\n"
+                "  scrollIntoView() {}});\n"
                 "const fmt = (n, d = 0) => (n == null ? '–' : Number(n).toFixed(d));\n"
                 "globalThis.buttons = []; globalThis.document = {querySelectorAll: () => buttons, querySelector: () => null};\n"
                 "globalThis.CSS = {escape: (s) => s}; globalThis.handlers = {};\n"
@@ -1449,7 +1452,7 @@ class PoolTab(unittest.TestCase):
         self.assertIn(">No answer<", pc3)
         self.assertFalse(any(i in re.sub(r' data-id="[^"]*"', "", body) for i in (S1, S2, PC3)))
         self.assertEqual(els["pool-mem-protect"]["textContent"],
-                         "Protection now: 2 PCs approved · 1 encrypted link · members take orders only from this PC and themselves")
+                         "Protection now: 3 PCs approved · 1 encrypted link · members take orders only from this PC and themselves")
         self.assertIn(">PC 4<", wait)
         self.assertIn(f"<code>{W4}</code>", wait)
         self.assertIn(f">{joined}<", wait)
@@ -1540,6 +1543,17 @@ class PoolTab(unittest.TestCase):
         self.assertEqual((seen["sent"], seen["gets"], seen["busy"]), ([{"refuse": W4}], 2, False))
         self.assertIn("No PC is waiting.", seen["wait"])
         self.assertEqual(seen["note"], "PC 4 refused: nothing of it is kept here.")
+
+    def test_after_refuse_focus_goes_to_the_members_tab(self):
+        """Refuse has no dialog: once its answer is drawn and its button is gone, focus goes to the Members page's tab,
+        as after a dialog."""
+        els = self.members(f"""globalThis.fetch = async (url) => {{ if (url === 'pool') return {{ok: true, text: async () => {json.dumps(json.dumps(members_state(waiting=[])))}}};
+              return {{ok: true, status: 200, json: async () => ({{ok: true, message: 'PC 4 refused: nothing of it is kept here.'}})}}; }};
+            $('pool-btn-members').focus = () => {{ els.focused = {{innerHTML: 'tab'}}; }};
+            $('pool-page-members').onclick({{target: {{closest: () => ({{dataset: {{act: 'refuse', id: '{W4}'}}, isConnected: false}})}}}});
+            await settle(300);""")
+        self.assertEqual((els.get("focused", {}).get("innerHTML"), els["pool-mem-note"]["innerHTML"]),
+                         ("tab", "PC 4 refused: nothing of it is kept here."))
 
     def test_the_invite_is_shown_once_and_only_in_the_page(self):
         """The 200's invite shows in its box, also when a GET pool asked before it answers with no invite; it stays
@@ -1744,6 +1758,7 @@ class PoolTab(unittest.TestCase):
                 for text in ("off the links between PCs", "this PC's peers/ folder", "key folder can act as that PC",
                              "ports take connections from anyone"):
                     self.assertIn(text, " ".join(items))
+                self.assertIn(HOST_NAME, items)
 
     def test_the_protection_lines_link_to_the_security_page(self):
         """The Overview's protection line under each pool and the Members page's both link here, and the page switch
@@ -1992,10 +2007,11 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(els["pool-bench-over-line"]["innerHTML"], "Comparison: starting")
 
     def test_cancel_asks_the_server_to_stop(self):
-        """Cancel sends POST pool/bench/cancel once and says what happens next (a layout being applied is finished first),
-        and waits until the run ends; a refusal shows the server's line and Cancel is usable again."""
-        def press(kind, answer):
-            p = {**apply_state(), "bench": {**NO_BENCH, "running": True, "kind": kind, "pool": "Pool B", "seconds": 3}}
+        """Cancel sends POST pool/bench/cancel once and says what happens next in the step the run is in, and waits
+        until the run ends; a refusal shows the server's line and Cancel is usable again."""
+        def press(kind, answer, **step):
+            p = {**apply_state(), "bench": {**NO_BENCH, "running": True, "kind": kind, "pool": "Pool B", "seconds": 3,
+                                            "step": "bench", **step}}
             return self.render_state(p, f"""const sent = []; globalThis.fetch = async (url, opts) => {{ sent.push([url, opts.method]);
                   return {{ok: {json.dumps(answer[0])} === 200, status: {answer[0]}, json: async () => ({json.dumps(answer[1])})}}; }};
                 showPoolBench(poolState.bench); const first = $('pool-bench-res-stop').onclick(); await $('pool-bench-over-stop').onclick(); await first;
@@ -2004,8 +2020,15 @@ class PoolTab(unittest.TestCase):
         one = press("one", [200, {"ok": True}])
         self.assertEqual(one["innerHTML"], ["Cancelling: the request that runs stops now."] * 2 + ["true"])
         self.assertEqual(one["sent"], [["pool/bench/cancel", "POST"]])
-        many = press("compare", [200, {"ok": True}])
-        self.assertEqual(many["innerHTML"][0], "Cancelling: a layout that is being applied is finished first, then the layout that served is put back.")
+        back = ", then the layout that served is put back."
+        for step, layout, note in (("apply", 1, f"Cancelling: a layout that is being applied is finished first{back}"),
+                                   ("bench", 2, f"Cancelling: the request that runs stops now{back}"),
+                                   ("bench", 3, "Cancelling: the request that runs stops now."),
+                                   ("apply", 3, "Cancelling: a layout that is being applied is finished first."),
+                                   ("restore", 3, "Cancelling: the layout that served is already being put back."),
+                                   (None, 0, "Cancelling: nothing has started yet, so it stops now.")):
+            many = press("compare", [200, {"ok": True}], step=step, layout=layout, layouts=3 if layout else 0)
+            self.assertEqual(many["innerHTML"][0], note)
         idle = press("one", [409, {"error": {"type": "bench_idle", "message": "No benchmark is <running>."}}])
         self.assertEqual(idle["innerHTML"], ["No benchmark is &lt;running&gt;."] * 2 + ["false"])
 

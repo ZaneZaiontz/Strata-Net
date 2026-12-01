@@ -215,7 +215,8 @@ def refuse(cluster: Path, pc_id: str) -> tuple[bool, str]:
 
 def forget(cluster: Path, d: Path, fp: str) -> tuple[bool, bool]:
     """The certificate `fp` deleted from every file of d/peers/ (a file left with none is deleted), then every cluster
-    entry with that fingerprint; whether each was there."""
+    entry with that fingerprint, then its facts and links in the check.json beside the cluster file; whether the
+    first two were there."""
     changed = False
     for p, certs in peer_files(d).items():
         keep = [c for c in certs if stage_join.fingerprint(c) != fp]
@@ -234,6 +235,11 @@ def forget(cluster: Path, d: Path, fp: str) -> tuple[bool, bool]:
         cl = json.loads(cluster.read_text(encoding="utf-8"))
         cl["nodes"] = [n for n in nodes if node_fp(n) != fp]
         stage_join.write_json(cluster, cl)
+    check = cluster.parent / "check.json"
+    results = pool_check.read_results(check)
+    links = [e for e in results["links"] if fp[:16] not in (e["a"], e["b"])]
+    if results["pcs"].pop(fp[:16], None) is not None or len(links) < len(results["links"]):
+        pool_check.write_results(check, {**results, "links": links})
     return changed, entry
 
 
