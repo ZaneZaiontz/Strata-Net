@@ -30,7 +30,6 @@ import os
 import re
 import ssl
 import statistics
-import threading
 import time
 import urllib.error
 import urllib.request
