@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 from serve.frontend import ChatTemplate
-from serve.server import ByteTokenizer, MockEngine, Service, serve
+from serve.server import ByteTokenizer, MockEngine, Service, engine_args, pool_of, serve
 from serve import members, pool, pool_start
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -72,7 +72,8 @@ class StartTest(unittest.TestCase):
         make_keys(self.keys, "main")
         key = [(self.keys / f).read_bytes() for f in ("cert.pem", "key.pem")]
         self.assertEqual(self.call("/pool")[0], 404)
-        self.assertEqual(self.call("/pool/start", {}), (200, {"ok": True}))
+        self.assertEqual(self.call("/pool/start", {}),
+                         (200, {"ok": True, "saved": False, "line": pool_start.IN_MEMORY}))
         self.assertEqual(json.loads(self.cluster.read_text()), {"tls_dir": str(self.keys.resolve()), "nodes": []})
         self.assertEqual([(self.keys / f).read_bytes() for f in ("cert.pem", "key.pem")], key)
         self.assertFalse((self.keys / "overseers").exists())
@@ -111,6 +112,51 @@ class StartTest(unittest.TestCase):
         self.cluster.write_bytes(mine)
         self.assertEqual(self.call("/pool/start", {})[0], 200)
         self.assertEqual(self.cluster.read_bytes(), mine)
+
+    def run_config(self, **extra) -> tuple[Path, bytes]:
+        """A run config of a server that serves alone, set as this server's, and its bytes."""
+        path = self.tmp / "strata-m.json"
+        path.write_text(json.dumps({"exe": "strata", "args": ["--native", "m.strata", "--max-context", "8192"],
+                                    "sampling": {"temperature": 0.6}, **extra}, indent=2))
+        self.svc.config_path = str(path)
+        return path, path.read_bytes()
+
+    def test_start_saves_the_pool_and_a_restart_serves_the_same(self):
+        make_keys(self.keys, "main")
+        path, before = self.run_config()
+        self.svc.engine.spawn = ("strata", engine_args(json.loads(before), announce=False), None, None, {}, False, None)
+        self.assertEqual(self.call("/pool/start", {}),
+                         (200, {"ok": True, "saved": True, "line": pool_start.SAVED.format(config=path)}))
+        written = json.loads(path.read_text())
+        self.assertEqual(written, {**json.loads(before), "pool": str(self.cluster)})
+        self.assertEqual(path.with_name(path.name + ".bak").read_bytes(), before)
+        member = make_keys(self.tmp / "member", "member")
+        fp = sj.fingerprint((member / "cert.pem").read_text())
+        (self.keys / "peers" / "member.pem").write_bytes((member / "cert.pem").read_bytes())
+        self.cluster.write_text(json.dumps({"tls_dir": str(self.keys), "nodes": [
+            {"name": "Server 2", "fingerprint": fp, "agent": "https://127.0.0.1:1"}]}))
+        live = self.call("/pool")[1]
+        args = engine_args(written, announce=False)
+        self.assertEqual(args, self.svc.engine.spawn[1])
+        engine = MockEngine(ByteTokenizer(), "x")
+        engine.spawn = ("strata", args, None, None, {}, False, None)
+        again = Service(engine, ByteTokenizer(), ChatTemplate(Path(__file__).parent / "chat_template.jinja"),
+                        model_name="m")
+        again.pool = pool_of(again, written, written, str(path))
+        view = again.pool.view()
+        self.assertEqual(again.pool.file, self.cluster)
+        for v in (live, view):
+            self.assertEqual((v["serving"]["pcs"], v["serving"]["cuts"], v["standby"]), ([live["self"]], [], [fp[:16]]))
+        self.assertEqual(self.call("/pool/start", {}), (409, members.refused(pool_start.HAVE)))
+
+    def test_a_run_config_that_names_a_pool_is_refused(self):
+        make_keys(self.keys, "main")
+        path, before = self.run_config(pool="other/cluster.json")
+        status, answer = self.call("/pool/start", {})
+        self.assertEqual((status, answer), (409, members.refused(pool_start.NAMED.format(config=path))))
+        self.assertEqual(path.read_bytes(), before)
+        self.assertFalse(self.cluster.exists())
+        self.assertIsNone(self.svc.pool)
 
     def test_members_of_a_pool_with_no_remote_stage_are_on_standby(self):
         """A run config that names a cluster file but no "pool_members", with an engine that has no --remote-stage

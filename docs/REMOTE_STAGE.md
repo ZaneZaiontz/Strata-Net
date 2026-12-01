@@ -1328,8 +1328,10 @@ itself, JSON from the server's own page) and takes no input. It does what `stage
 key in node.json's key folder if it has none, and `terminal/pool/cluster.json` if there is none (one that names
 another key folder is refused, and an existing file is never written over). It leaves `overseers/` alone: the first
 invite makes it, as `invite` does. From then on the server has a pool of this PC alone, and the page opens its Members
-page for the first invite. The pool is kept in memory only: after a restart the card shows again and the button opens
-the same file. The members hold layers once `stage_tune.py start` wrote `pool/main.json` and the server was restarted
+page for the first invite. It also adds `"pool"`, that file's full path, to the server's run config and nothing else,
+written as the Settings page writes it (the earlier file kept as `.bak`), so a restart finds the pool again; a run
+config that names a pool already is refused. A server started without a run config keeps the pool in memory only:
+after a restart the card shows again and the button takes the same file. The members hold layers once `stage_tune.py start` wrote `pool/main.json` and the server was restarted
 with it.
 
 Its PCs are this PC and every node of the cluster file that has a `"fingerprint"`: a node without one is left out,

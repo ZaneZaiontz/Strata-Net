@@ -2759,7 +2759,8 @@ function drawSecurity(p) {
 
 /**
  * Starts a pool of this PC alone (POST pool/start), then asks for GET pool and shows the new pool's Members page,
- * where the first invite is made. A refusal's line, or a line for no answer, stays on the card.
+ * where the first invite is made, with the server's line on whether the run config keeps the pool (a warning when
+ * it does not). A refusal's line, or a line for no answer, stays on the card.
  */
 async function startPool() {
   const line = $("pool-start-line");
@@ -2776,6 +2777,7 @@ async function startPool() {
     poolPage = "members";
     poolAskedAt = 0;
     await loadPoolState();
+    membersNote(esc(answer.line || ""), answer.saved);
   } catch (e) {
     line.textContent = WHAT_NO_ANSWER;
   } finally {

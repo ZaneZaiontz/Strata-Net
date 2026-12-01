@@ -390,7 +390,8 @@ class PoolTab(unittest.TestCase):
         els = self.run_page(
             "renderPoolState(null); const sent = [];\n"
             "globalThis.fetch = async (url, opts) => { sent.push([url, opts && opts.method, opts && opts.body]);\n"
-            "  if (url === 'pool/start') return {ok: true, status: 200, json: async () => ({ok: true})};\n"
+            "  if (url === 'pool/start') return {ok: true, status: 200, json: async () => ({ok: true, saved: false,\n"
+            "    line: 'Gone after a <restart>.'})};\n"
             "  if (url === 'pool') return {ok: true, text: async () => " + json.dumps(p) + "};\n"
             "  return new Promise(() => {}); };\n"
             "await $('pool-start').onclick(); els.sent = {innerHTML: sent.slice(0, 2)};")
@@ -398,6 +399,8 @@ class PoolTab(unittest.TestCase):
         self.assertTrue(els["pool-none"]["hidden"])
         self.assertFalse(els["pool-page-members"]["hidden"])
         self.assertEqual(els["pool-start-line"]["textContent"], "")
+        self.assertEqual((els["pool-mem-note"]["innerHTML"], els["pool-mem-note"]["className"]),
+                         ("Gone after a &lt;restart&gt;.", "pool-est-note"))
         els = self.run_page(
             "renderPoolState(null);\n"
             "globalThis.fetch = async () => ({ok: false, status: 403, json: async () => ({error: {message: 'Only here.'}})});\n"

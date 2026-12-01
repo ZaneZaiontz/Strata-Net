@@ -272,7 +272,7 @@
             It starts the member's worker, writes <code>pool/main.json</code> and prints the command that serves it. It does not start the server: restart this server with that command, and this tab shows the pool.</li>
         </ol>
         <div><button class="st-btn st-btn--primary pool-btn-sm" type="button" id="pool-start">Start a pool</button></div>
-        <p class="muted small wk-note">Start a pool does step 1's setup on this PC: it makes this PC's key if it has none and <code>pool/cluster.json</code> if there is none, then opens the Members page, where you make the invite. It works only on this PC itself (localhost). The server keeps that pool in memory: after a restart the card shows again, and pressing the button opens the same file. Members hold layers only once the server runs with the command from step 5.</p>
+        <p class="muted small wk-note">Start a pool does step 1's setup on this PC: it makes this PC's key if it has none and <code>pool/cluster.json</code> if there is none, adds the pool to this server's run config so it is still there after a restart, then opens the Members page, where you make the invite. It works only on this PC itself (localhost). A server started without a run config has no file to keep the pool in, so it holds it in memory only and it is gone after a restart. Members hold layers only once the server runs with the command from step 5.</p>
         <p class="small wk-note" id="pool-start-line" role="status"></p>
       </div>
       <div class="pool-page" id="pool-page-overview" role="tabpanel" aria-labelledby="pool-btn-overview">
