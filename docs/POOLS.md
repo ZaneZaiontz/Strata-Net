@@ -94,8 +94,8 @@ Members page refuses any other address.
 nothing. Then the link shows its ping, its speed each way and "Direct, LAN".
 
 **9. Read the estimate** on the pool's card: Prose and Code in tok/s, First token, 4K prompt and 30K prompt. Until
-the pool has answered some requests with the page open, it says "No estimate yet. Keep this page open while the pool
-serves requests, so they get measured." The benchmark in step 11 counts too.
+the pool has answered some requests with the page open, it says "No estimate yet. Run a benchmark on the Tests and
+results page, or keep this page open while the pool serves requests." The benchmark in step 11 is the quickest way.
 
 **10. Pick and apply a layout.** The Layout page shows This layout, Planner's best and Best PC alone. Change a PC's
 first layer or press **Use planner's best**, then **Save draft** and **Apply**. Every check runs before anything

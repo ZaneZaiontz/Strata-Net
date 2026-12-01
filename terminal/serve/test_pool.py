@@ -976,6 +976,85 @@ class MeasuredTest(unittest.TestCase):
         self.assertIn(f"link={S1}:{S2} up_mbit=50 down_mbit=100 delay=15.00 lan=0", calls[0])
         self.assertIn("kv_host_layer=7", calls[0])
 
+    def with_server_3(self) -> pool.Pool:
+        """A Pool of run 2 after a refresh, with Server 3 added: approved, Server 2's GPU, a tested relayed link to
+        Server 1, never served."""
+        p = self.server()
+        self.answer(p)
+        p.live.clear()
+        self.g["pcs"].append((S3, "Server 3", {"agent": ""}, True))
+        self.g["approved"].add(S3)
+        self.g["results"]["pcs"][S3] = {"name": S3, "at": self.now, "info": RUN_2_INFO[S2]}
+        self.g["results"]["links"].append({**RUN_2_LINK, "b": S3, "at": self.now, "kind": "relayed"})
+        return p
+
+    def test_a_pc_that_never_served_takes_the_figure_of_its_gpu(self):
+        """Server 3's row is worked out from Server 2's worker figure, marked assumed.  Without the link, or with its
+        GPU unknown, it still needs a test."""
+        p = self.with_server_3()
+        row = {"rows": [{"pcs": [S1, S3], "cuts": [30]}]}
+        est = self.what_if(p, row)[1]["estimates"][0]
+        self.assertEqual((est["ok"], est["band"], est["assumed"][-1:]), (True, "relayed", ["same GPU"]))
+        self.assertEqual([(w["pc"], w["source"], w.get("like")) for w in est["working"][:2]],
+                         [(S1, "measured", None), (S3, "assumed", S2)])
+        self.g["results"]["links"].pop()
+        self.assertEqual(self.what_if(p, row)[1]["estimates"][0]["why"], "needs test")
+        self.g["results"]["links"].append({**RUN_2_LINK, "b": S3, "at": self.now, "kind": "relayed"})
+        self.g["results"]["pcs"][S3] = {"name": S3, "at": self.now, "info": {**SAVED, "gpus": []}}
+        self.assertEqual(self.what_if(p, row)[1]["estimates"][0]["why"], "needs test")
+
+    def test_no_figure_is_taken_without_a_matching_single_gpu_on_an_approved_pc(self):
+        five, other = {"name": "RTX 5070", "vram_mib": 12227}, {"name": "RTX 5070 Ti", "vram_mib": 12227}
+        for pc, change in ((S3, {"gpus": [other]}), (S3, {"gpus": [{**five, "vram_mib": 16384}]}),
+                           (S3, {"gpus": [five, five]}), (S2, {"gpus": [five, five]}), (S2, None)):
+            with self.subTest(pc=pc, change=change):
+                p = self.with_server_3()
+                if change is None:
+                    self.g["pcs"][1] = (S2, "Server 2", {"agent": ""}, False)
+                    self.g["approved"].discard(S2)
+                else:
+                    entry = self.g["results"]["pcs"][pc]
+                    self.g["results"]["pcs"][pc] = {**entry, "info": {**entry["info"], **change}}
+                est = self.what_if(p, {"rows": [{"pcs": [S1, S3], "cuts": [30]}]})[1]["estimates"][0]
+                self.assertEqual((est["why"], est["assumed"]), ("needs test", []))
+
+    def test_a_pcs_own_figure_wins_and_the_serving_row_takes_none(self):
+        """Server 2 keeps its own figure beside its twin Server 3.  With Server 2's figure gone and Server 3 holding
+        one, a row at another cut takes Server 3's, while the serving layout's row still needs a test."""
+        p = self.with_server_3()
+        est = self.what_if(p, {"rows": [{"pcs": [S1, S2], "cuts": [28]}]})[1]["estimates"][0]
+        self.assertEqual((est["working"][1]["source"], "like" in est["working"][1], "same GPU" in est["assumed"]),
+                         ("measured", False, False))
+        real = p.figure_of
+        with mock.patch.object(p, "figure_of", side_effect=lambda src, *a: (None, None, "none") if src == S2
+                               else real(S2 if src == S3 else src, *a)):
+            serving, other = self.what_if(p, {"rows": [{"pcs": [S1, S2]}, {"pcs": [S1, S2], "cuts": [28]}]})[1][
+                "estimates"]
+        self.assertEqual(serving["why"], "needs test")
+        self.assertEqual((other["ok"], other["working"][1].get("like")), (True, S3))
+
+    def test_a_draft_is_estimated_again_once_a_pc_with_its_gpu_has_a_figure(self):
+        """The draft holding Server 3 needs a test while Server 2 has no figure, and gets one at the next refresh
+        after Server 2's appears, with nothing else changed."""
+        p = self.with_server_3()
+        self.g["pools"].append({"name": "Draft", "model": "m", "pcs": [S1, S3], "cuts": [30], "path": "chain"})
+        real, p.asked_at = p.figure_of, 0.0
+        with mock.patch.object(p, "figure_of", side_effect=lambda src, *a: (None, None, "none")
+                               if src == S2 else real(src, *a)):
+            got, _ = self.answer(p)
+        self.assertEqual(got["pools"][1]["estimate"]["why"], "needs test")
+        p.asked_at = 0.0
+        got, _ = self.answer(p)
+        self.assertEqual((got["pools"][1]["estimate"]["ok"], got["pools"][1]["estimate"]["assumed"][-1:]),
+                         (True, ["same GPU"]))
+
+    def test_the_log_gives_a_pcs_own_reason_for_no_figure(self):
+        p = self.with_server_3()
+        with mock.patch.object(p, "figure_of", side_effect=lambda src, *a: (None, None, f"reason of {src}")),                 contextlib.redirect_stdout(io.StringIO()) as log:
+            p.measured({"pcs": [S1, S3], "cuts": [30]}, self.now, {}, {S3: "Server 3"}, {S3: [S3, S2]})
+        self.assertIn(f"Server 3 has no measured figure as the worker yet: reason of {S3}", log.getvalue())
+        self.assertNotIn(f"reason of {S2}", log.getvalue())
+
     def test_this_pcs_keep_comes_from_the_main_block(self):
         """The cluster file's "main" block holds this PC's ram_keep_mib."""
         p = self.server()

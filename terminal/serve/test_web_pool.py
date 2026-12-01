@@ -817,7 +817,8 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(card.count('<span class="muted">No estimate</span>'), 5)
         self.assertNotIn("Needs test", card)
         self.assertIn("No estimate: cuts do not match the PCs", card)
-        waiting = "No estimate yet. Keep this page open while the pool serves requests, so they get measured."
+        waiting = ("No estimate yet. Run a benchmark on the Tests and results page, or keep this page open while the "
+                   "pool serves requests.")
         for est, seen, line in ((estimate(ok=False, why="needs test", **{k: None for k in SEEN}), None, waiting),
                                 (None, {k: None for k in SEEN}, waiting),
                                 (unfit, None, "No estimate: cuts do not match the PCs")):
@@ -834,11 +835,11 @@ class PoolTab(unittest.TestCase):
         p["pools"][0].update(pcs=[S1, PC3], estimate=waiting, measured={**SEEN, "code_tok_s": None})
         card = self.render_state(p)["pool-maps"]["innerHTML"].split(">Standby<")[0]
         self.assertIn("No estimate yet. Test this pool's links first, on the PCs and links page.", card)
-        self.assertNotIn("Keep this page open", card)
-        self.assertIn("No estimate yet. Keep this page open", self.figures(waiting, None))
+        self.assertNotIn("Run a benchmark", card)
+        self.assertIn("No estimate yet. Run a benchmark", self.figures(waiting, None))
         p["pools"][0].update(pcs=[S1, S2, PC3], cuts=[20, 36])
         ring = self.run_page(f"const p = {json.dumps(p)}; els.ring = {{innerHTML: poolDrawHtml(p, p.pools[0], 'ring')}};")
-        self.assertNotIn("Keep this page open", ring["ring"]["innerHTML"])
+        self.assertNotIn("Run a benchmark", ring["ring"]["innerHTML"])
 
     def test_a_serving_pool_of_three_says_it_is_not_measured(self):
         """Three PCs serve and nothing is measured: the card says why instead of asking to keep the page open.  The
@@ -947,7 +948,7 @@ class PoolTab(unittest.TestCase):
         html = self.what_if_html([made, full, needs], [{"pcs": [S1, "new-1"], "cuts": [30]}, {"pcs": [S1]}, {"pcs": ["new-1"]}])
         for text in ("Server 1 layers 0–29, PC A layers 30–47", ">38.8 to 53.5 tok/s<", ">0.49 s<", ">61.0 to 84.0 s<",
                      "<td>GPU work</td><td>PC A</td>", "Assumed, same GPU as Server 2", "<b>26.5</b>",
-                     "A made-up PC's GPU time is taken from a measured PC with the same GPU.",
+                     "A PC that has not served yet takes its GPU time from a measured PC with the same GPU.",
                      "A typed-in link stands in for a tested one.", "<li>&lt;b&gt;odd</li>",
                      "Not tested yet: PC A · Server 1 and PC A · three or more PCs.",
                      "<td>Server 1 alone</td><td colspan=\"2\">No estimate: Server 1&#39;s RAM cannot hold the experts (56.7 GiB free)</td>",

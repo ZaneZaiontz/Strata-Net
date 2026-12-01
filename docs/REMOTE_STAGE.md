@@ -1376,7 +1376,9 @@ While the page is open, the server gathers what a serving chain of two PCs measu
 last 500) and the main engine's timing lines. That needs the timing lines on (`STRATA_REMOTE_TIMING=1`) and the run
 config's `"args"`, as its file holds them, to match its `"pool_args"` apart from the layout flags. Otherwise the log
 says once why, naming the flags that differ, and every estimate reads "needs test". Requests served while the page is
-closed are gathered the next time it is open, unless the engine restarted in between. When more than 1 MiB of log came
+closed are gathered the next time it is open, unless the engine restarted in between. A benchmark (Tests and results)
+gathers its own requests at once, page open or not, so it is the quickest way to a new pool's first estimate; until one
+runs or the pool serves enough requests, the card says so. When more than 1 MiB of log came
 since the last look, only its last MiB is read line by line. A serving chain of three or more PCs is not measured yet:
 the log says so once per engine run, and while such a pool has no estimate its card says that is why.
 
@@ -1462,8 +1464,9 @@ straight back to the main; the engine has only the chain, so a ring row is a pre
   by comparing it with the row's `"pcs"`. Two limits hold the search near what was measured: the main keeps at least
   its measured layers less 3 (the planner's own trust distance), and every PC keeps the what-if RAM keep (below). When
   the first limit is what stopped the search, `"assumed"` holds `near cut`: a pick with the main holding fewer layers
-  was not tried. A row with a PC that has no measured figure in its role reads "needs test" without a search, and so
-  does a row with a pair of PCs without a link, with that pair in `"untested"`. `GET /pool` never searches.
+  was not tried. A row with a PC that has no figure in its role, measured or taken from a PC with the same GPU (below),
+  reads "needs test" without a search, and so does a row with a pair of PCs without a link, with that pair in
+  `"untested"`. `GET /pool` never searches.
 
 - **A made-up PC** (`"new"`, at most 7) has an id of letters, digits, `.`, `_` or `-` (at most 32) that no PC of the
   cluster file has, a GPU name, and VRAM and RAM in MiB. It is always untested. It takes the measured figure, in the
@@ -1472,6 +1475,11 @@ straight back to the main; the engine has only the chain, so a ring row is a pre
   with `"like"` naming that PC, and `"assumed"` gets `same GPU`. With no such PC measured in that role it has no GPU
   time, and the row reads "needs test", or the planner's reason when the layout cannot fit even so: such a row is
   asked once more with stand-in GPU times, since with the cuts given only RAM decides whether it fits.
+- **A PC that never served** (or has no figure in the role it holds in the row) is treated the same way when its
+  facts list exactly one GPU: it takes the figure of a PC with the same GPU, marked `same GPU`. So a layout with a
+  new member has an estimate as soon as its link test passed, until it serves and its own figure replaces that one.
+  With no PC of that GPU measured, as in a pool that has not served yet, it still reads "needs test". The serving
+  layout's own row is not treated this way, since it is read as `GET /pool` reads it.
 - **A typed link** (`"links"`) gives a pair's round trip in ms and its speeds a to b, then b to a, in Mbit/s. Its
   `"kind"` is `lan`, `direct` or `relayed` (`direct` when left out), which sets the band and the relayed ranges. It
   replaces a measured link of the same pair for this answer, is always untested, and a typed link between neighbours
