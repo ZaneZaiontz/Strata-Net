@@ -52,6 +52,7 @@ REASONS = (("refused", "refused"), ("timed out", "timed out"), ("certificate", "
 REPLACE_TRIES = 10
 MAIN = "Main PC"
 MAX_ANSWER = 1 << 20
+MAX_LOG = 64 << 20
 RELEASE = re.compile(r"[0-9A-Za-z.+-]{1,32}")
 TEXT_MAX = 200
 DRIVE = ("kind", "pcie_gen", "writable", "total_mib", "free_mib")
@@ -126,7 +127,9 @@ class Node:
         return answer
 
     def log(self, lines: int = 4000) -> list[str]:
-        return self.call(f"/log?port={self.port}&lines={lines}", cap=lines << 10).get("log", [])
+        """The last `lines` lines of the worker's log, up to MAX_LOG bytes of answer: 16 KiB a line over the default
+        4000, far past the engine's own short lines."""
+        return self.call(f"/log?port={self.port}&lines={lines}", cap=MAX_LOG).get("log", [])
 
     def fetch(self, path: str, base: str, most: int | None = None, within: float | None = None) -> bytes:
         """The bytes of a GET, at most `most` of them when given, cut after `within` seconds when given."""

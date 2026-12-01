@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import socket
 import ssl
@@ -189,6 +190,16 @@ class PairTest(unittest.TestCase):
             self.assertIsNone(pc.quiet(lambda: pc.sink_mb_s(n, 1)))
             self.assertIsNone(pc.quiet(lambda: sn.burst_ms(n.agent, n.ctx, [10], False, 1.0)))
             self.assertLess(time.monotonic() - t0, 10)
+
+    def test_a_log_of_long_lines_is_read(self):
+        def long_log(h):
+            body = json.dumps({"ok": True, "log": ["x" * 2048] * 4000}).encode()
+            h.send_response(200)
+            h.send_header("Content-Length", str(len(body)))
+            h.end_headers()
+            h.wfile.write(body)
+
+        self.assertEqual(len(self.raw_node(long_log).log()), 4000)
 
     def raw_node(self, answer) -> st.Node:
         """A node on an agent that answers every GET and POST with answer(handler)."""
