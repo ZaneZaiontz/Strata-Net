@@ -131,15 +131,17 @@ def node_paths(node_json: Path, exe: Path | None = None) -> tuple[dict | None, P
     return cfg, Path(d).resolve(), Path(exe).resolve() if exe else Path((cfg or {}).get("exe") or default_exe())
 
 
-def ensure_key(d: Path, exe: Path, cfg: dict | None) -> None:
-    """This PC's key in d, made with the engine's `--stage-keygen` when it has none (Python cannot make one), with
-    node.json's "lib_dirs" as the agent starts the engine (without node.json, the engine's own folder)."""
+def ensure_key(d: Path, exe: Path, cfg: dict | None, env: dict | None = None) -> None:
+    """This PC's key in d, made with the engine's `--stage-keygen` when it has none (Python cannot make one), in
+    `env`, else with node.json's "lib_dirs" as the agent starts the engine (without node.json, the engine's own
+    folder)."""
     if (d / "cert.pem").exists() and (d / "key.pem").exists():
         return
     if not exe.exists():
         sys.exit(f"stage_join: no key in {d}, and no engine at {exe} to make one")
     d.parent.mkdir(parents=True, exist_ok=True)
-    env = stage_node.with_libs(dict(os.environ), cfg.get("lib_dirs", []) if cfg is not None else [str(exe.parent)])
+    if env is None:
+        env = stage_node.with_libs(dict(os.environ), cfg.get("lib_dirs", []) if cfg is not None else [str(exe.parent)])
     r = subprocess.run([str(exe), "--stage-keygen", str(d)], capture_output=True, text=True, env=env)
     if r.returncode != 0:
         sys.exit(f"stage_join: {exe} --stage-keygen {d}: {(r.stderr or r.stdout).strip()}")

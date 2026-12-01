@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -175,6 +176,29 @@ class StartTest(unittest.TestCase):
         self.svc.engine.spawn = ("strata", ["--layer-split", "30", "--remote-stage", "127.0.0.1:7841"], None, None, {},
                                  False, None)
         self.assertEqual(self.call("/pool")[1]["serving"]["pcs"], [view["self"], fp[:16]])
+
+    def test_the_key_is_made_by_the_engine_this_server_runs(self):
+        """node.json's "exe" is never run while the server runs an engine, and a key once made is kept."""
+        made = make_keys(self.tmp / "made", "main")
+        own = self.tmp / "bin" / "strata"
+        own.parent.mkdir()
+        own.write_bytes(b"")
+        env = {"LD_LIBRARY_PATH": str(own.parent), "PATH": str(own.parent)}
+        self.svc.engine.spawn = (str(own), ["--native", "m.strata"], None, None, env, False, None)
+        calls = []
+
+        def keygen(argv, **kw):
+            calls.append((argv, kw["env"]))
+            shutil.copytree(made, argv[2])
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with mock.patch.object(sj.subprocess, "run", keygen):
+            self.assertEqual(self.call("/pool/start", {})[0], 200)
+            key = (self.keys / "key.pem").read_bytes()
+            self.svc.pool = None
+            self.assertEqual(self.call("/pool/start", {})[0], 200)
+        self.assertEqual(calls, [([str(own), "--stage-keygen", str(self.keys.resolve())], env)])
+        self.assertEqual((self.keys / "key.pem").read_bytes(), key)
 
     def test_no_key_and_no_engine_starts_nothing(self):
         status, answer = self.call("/pool/start", {})

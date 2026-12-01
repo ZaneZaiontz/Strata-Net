@@ -652,6 +652,17 @@ def layout_body(req, g: dict, model: str, layers) -> tuple[int, dict | None]:
     return 200, {"v": 1, "pools": out, "standby": standby}
 
 
+def spawn_of(svc) -> tuple[str, list, dict, str]:
+    """The program (a path with a folder in it is read from the engine's working folder, as the engine is started),
+    arguments, environment and working folder ("" for the server's own) of the engine `svc` runs; "" as the program
+    when it runs none."""
+    s = getattr(svc.engine, "spawn", None)
+    s = s if isinstance(s, tuple) and len(s) > 4 else ("", [], None, None, None)
+    cwd = s[2] or ""
+    exe = os.path.join(cwd, s[0]) if os.path.dirname(s[0]) else s[0]
+    return exe, list(s[1] or []), s[4] if isinstance(s[4], dict) else dict(os.environ), cwd
+
+
 class Pool:
     """GET /pool for the server `svc`, whose run config names `cluster_file`.  `facts` are the model's planner facts
     that stage_tune.py start saved in the run config ("pool_facts"); without them no pool gets an estimate.  `cuts`
@@ -705,13 +716,8 @@ class Pool:
             print(f"[strata] pool: {msg}", flush=True)
 
     def spawn(self) -> tuple[str, list, dict, str]:
-        """The engine's program (a path with a folder in it is read from the engine's working folder, as the engine
-        is started), arguments, environment and working folder ("" for the server's own)."""
-        s = getattr(self.svc.engine, "spawn", None)
-        s = s if isinstance(s, tuple) and len(s) > 4 else ("", [], None, None, None)
-        cwd = s[2] or ""
-        exe = os.path.join(cwd, s[0]) if os.path.dirname(s[0]) else s[0]
-        return exe, list(s[1] or []), s[4] if isinstance(s[4], dict) else dict(os.environ), cwd
+        """spawn_of this pool's server."""
+        return spawn_of(self.svc)
 
     def model_file(self) -> Path | None:
         """The engine's --native model file (read from the engine's working folder), None without one."""
