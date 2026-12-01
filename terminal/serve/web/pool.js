@@ -631,11 +631,14 @@ function poolProtect(p, pool, path, approved) {
   return protectText(p.protection || [], approved ?? ok.length, pairs.length, relayed);
 }
 
-/** Returns what sits under a pool's switch: the map with the ring's preview note and the protection line, then the figures beside the pool's links in full. */
+/** Returns what sits under a pool's switch: the map with the ring's preview note, the protection line and, for an applied pool, Run a real benchmark or why not, then the figures beside the pool's links in full. */
 function poolDrawHtml(p, pool, path) {
   const [map, links] = poolMapParts(p, pool, path);
   const names = Object.fromEntries(p.pcs.map((pc) => [pc.id, pc.name]));
-  return `${map}
+  const why = pool.applied && benchRefusal(p, pool);
+  const bench = !pool.applied ? "" : why ? `<p class="muted small wk-note">${why}</p>`
+    : `<div><button class="st-btn st-btn--primary pool-btn-sm" type="button" data-bench aria-disabled="${poolBenching() || poolBenchSending}">Run a real benchmark</button></div>`;
+  return `<div class="pool-stack">${map}${bench}</div>
     <div class="pool-stack">${poolFiguresHtml(pool, noEstimateText(p, pool), names, benchOf(p, pool))}
       ${links}</div>`;
 }
@@ -790,15 +793,12 @@ function poolCardHtml(p, pool, i) {
   const saved = (p.pools || []).includes(pool);
   const mark = !pool.applied ? "Draft, not applied" : servesNothing(p) && saved ? POOL_OFF : workerGone(p) && saved ? POOL_NOT_SERVING : "";
   const line = pool.applied && !servesNothing(p) && p.serving && p.serving.line;
-  const why = pool.applied && benchRefusal(p, pool);
   const b = p.bench || {}, title = pool.applied && b.running && b.kind === "compare" && b.step === "bench" ? b.pool : pool.name;
-  const bench = !pool.applied ? "" : why ? `<p class="muted small wk-note">${why}</p>`
-    : `<div><button class="st-btn st-btn--primary pool-btn-sm" type="button" data-bench aria-disabled="${poolBenching() || poolBenchSending}">Run a real benchmark</button></div>`;
   return `<div class="st-card wk-card" data-pool="${i}">
     <div class="req-head"><div><span class="card-title">${esc(title)}</span>${mark ? ` <span class="pool-ex">${mark}</span>` : ""} <span class="muted small">${about}</span></div>${pick}</div>
     ${line ? `<p class="pool-est-note">${esc(line)}</p>` : ""}
     ${never.map((x) => `<p class="muted small wk-note">${x}</p>`).join("")}
-    <div class="pool-cols2" data-draw>${poolDrawHtml(p, pool, path)}</div>${pool.applied && p.pcs.length < 2 ? `<p class="muted small wk-note">${POOL_ALONE}</p>` : ""}${bench}</div>`;
+    <div class="pool-cols2" data-draw>${poolDrawHtml(p, pool, path)}</div>${pool.applied && p.pcs.length < 2 ? `<p class="muted small wk-note">${POOL_ALONE}</p>` : ""}</div>`;
 }
 
 /**
