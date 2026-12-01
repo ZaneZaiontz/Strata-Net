@@ -749,14 +749,19 @@ class Pool:
                 "standby": standby, "approved": {p[0] for p in pcs if p[3]},
                 "results": pool_check.read_results(self.file.parent / "check.json")}
 
-    def facts_for(self, layout: dict, g: dict) -> dict:
+    def facts_for(self, layout: dict, g: dict, off: dict) -> dict:
         """self.facts with the row sizes `layout` would run with once applied: the run config's env as its file holds
         it, with bf16 rows where apply would add them for the layout's PCs (stage_tune.off_lan_rows), so a format the
-        person set stays theirs and row sizes the facts were read with do not carry over to another layout."""
+        person set stays theirs and row sizes the facts were read with do not carry over to another layout.  `off`
+        keeps each host's answer (off_lan_rows asked for one host at a time may look its name up), so one estimate
+        call or refresh asks about each host once."""
         env = self.written.get("env") if isinstance(self.written.get("env"), dict) else {}
         hosts = [spec["host"] for pid, _, spec, _ in g["pcs"]
                  if pid in layout["pcs"] and isinstance(spec, dict) and spec.get("host")]
-        if stage_tune.off_lan_rows(env, hosts):
+        for host in hosts:
+            if host not in off:
+                off[host] = stage_tune.off_lan_rows(env, [host])
+        if any(off[host] for host in hosts):
             env = {**env, "STRATA_REMOTE_ROWS": "bf16"}
         return {**{k: v for k, v in self.facts.items() if k not in ROW_KEYS},
                 **pool_estimate.row_facts({**os.environ, **env})}
@@ -1172,7 +1177,7 @@ class Pool:
         if not self.facts:
             return
         exe, _, _, _ = self.spawn()
-        now, current, names = int(time.time()), self.current(g), {p[0]: p[1] for p in g["pcs"]}
+        now, current, names, off = int(time.time()), self.current(g), {p[0]: p[1] for p in g["pcs"]}, {}
         for pool in [*g["pools"], {"name": "The serving layout", "model": self.svc.model, **g["serving"]}]:
             if pool["model"] != self.svc.model:
                 continue
@@ -1183,7 +1188,7 @@ class Pool:
             line, _ = gathered(self.lines, self.key(main, "main"), now, current.get(main),
                                {"pcs": layout["pcs"], "cuts": layout["cuts"]})
             self.seen[key] = seen(line["sums"]) if line else None
-            facts = self.facts_for(layout, g)
+            facts = self.facts_for(layout, g, off)
             inputs = json.dumps([layout, facts, g["results"], got, current, now // 3600, self.applied(pool, g)],
                                 sort_keys=True)
             if self.estimates.get(key, (None,))[0] == inputs or not layout["pcs"]:
@@ -1192,7 +1197,7 @@ class Pool:
                 if self.applied(pool, g):
                     est = pool_estimate.estimate(exe, facts, layout, g["results"], got, now, current)
                 else:
-                    status, answer = self.what_if_rows(g, {}, [], [layout])
+                    status, answer = self.what_if_rows(g, {}, [], [layout], off)
                     if status != 200:
                         continue
                     est = answer["estimates"][0]
@@ -1315,8 +1320,10 @@ class Pool:
         self.asked_at = 0.0
         return 200, {"ok": True}
 
-    def what_if_rows(self, g: dict, made: dict, typed: list, layouts: list) -> tuple[int, dict]:
-        """The rows of what_if, (status, body)."""
+    def what_if_rows(self, g: dict, made: dict, typed: list, layouts: list,
+                     off: dict | None = None) -> tuple[int, dict]:
+        """The rows of what_if, (status, body); `off` as facts_for takes it, a new one when not given."""
+        off = {} if off is None else off
         if not self.node_facts:
             self.say('what-if rows leave out the K/V copies: the run config has no "pool_node_facts" until '
                      "stage_tune.py start writes it again")
@@ -1341,7 +1348,7 @@ class Pool:
             for p, room in rooms.items():
                 got.setdefault("pcs", {}).setdefault(p, {}).update(room)
             holes = [] if plain or best else gaps(pcs, results["links"])
-            facts = self.facts_for(layout, g)
+            facts = self.facts_for(layout, g, off)
             est = pool_estimate.estimate("" if holes else run, facts, layout, results, got, now, current)
             if holes:
                 est = {**est, "why": "needs test" if est["why"] == pool_estimate.FAILED else est["why"],

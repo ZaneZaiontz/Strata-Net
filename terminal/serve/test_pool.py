@@ -1072,6 +1072,29 @@ class MeasuredTest(unittest.TestCase):
                 self.assertTrue(calls)
                 self.assertEqual({"prompt_row_bytes=20480" in text for text in calls}, {bf16})
 
+    def test_each_host_name_is_looked_up_once_per_call_and_refresh(self):
+        """Three rows and then a refresh with two drafts: each PC's name is looked up once each time, and the
+        address it gives (off the LAN) prices the rows as bf16."""
+        p = self.with_server_3()
+        self.g["pcs"][1] = (S2, "Server 2", {"agent": "", "host": "pc2.example"}, True)
+        self.g["pcs"][2] = (S3, "Server 3", {"agent": "", "host": "pc3.example"}, True)
+        looked = []
+
+        def lookup(host, *a, **k):
+            looked.append(host)
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("100.64.0.2", 0))]
+        rows = [{"pcs": [S1, S2], "cuts": [28]}, {"pcs": [S1, S2], "cuts": [26]}, {"pcs": [S1, S3], "cuts": [30]}]
+        with mock.patch.object(stage_tune.socket, "getaddrinfo", lookup), mock.patch.object(p, "read_all"):
+            calls = self.what_if(p, {"rows": rows})[2]
+            self.assertEqual(sorted(looked), ["pc2.example", "pc3.example"])
+            self.assertTrue(all("prompt_row_bytes=20480" in text for text in calls))
+            looked.clear()
+            self.g["pools"] += [{"name": n, "model": "m", "pcs": r["pcs"], "cuts": r["cuts"], "path": "chain"}
+                                for n, r in zip(("A2", "A3"), rows[1:])]
+            p.asked_at = 0.0
+            self.answer(p)
+        self.assertEqual(sorted(looked), ["pc2.example", "pc3.example"])
+
     def test_this_pcs_keep_comes_from_the_main_block(self):
         """The cluster file's "main" block holds this PC's ram_keep_mib."""
         p = self.server()
