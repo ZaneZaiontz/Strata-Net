@@ -2412,7 +2412,7 @@ function memberSelector(b) {
 /** Returns one row of the Members table: the PC, its place as the details panel says it, whether it answers, and Rename and Remove unless it is this PC. */
 function memberRowHtml(p, pc) {
   const here = pc.id === p.self;
-  const answers = pc.online ? `<span class="st-badge st-badge--generating">Answers</span>` : `<span class="st-badge">No answer</span>`;
+  const answers = pc.online ? `<span class="st-badge st-badge--generating">Answers</span>` : `<span class="st-badge">No answer</span><span class="muted small wk-sub">Check that its agent runs</span>`;
   return `<tr><td><span class="wk-name">${esc(pc.name)}</span>${here ? `<span class="muted small wk-sub">This PC</span>` : ""}</td>
     <td>${placeText(p, pc.id)}</td><td>${answers}</td>
     <td><div class="pool-acts">${here ? "" : memberButtonHtml("rename", pc, "Rename") + memberButtonHtml("remove", pc, "Remove")}</div></td></tr>`;

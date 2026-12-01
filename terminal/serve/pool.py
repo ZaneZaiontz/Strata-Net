@@ -102,7 +102,8 @@ CUT_OFF = ("An apply was cut off when the server stopped: the old layout's files
            "down. Start the agent of every worker that does not answer, then start the old workers with stage_tune.py "
            "apply (the server's log gives the whole command).")
 NO_WORKER = "No worker runs on {pcs}, so requests are not answered until the pool is started again: {how}."
-NO_ANSWER = "No answer from {pcs}: the pool may not be serving."
+NO_ANSWER = ("No answer from {pcs}: the pool may not be serving. Check that the agent runs there (stage_node.py with "
+             "its node.json).")
 
 
 def flag_kind(words: str) -> tuple[str, str]:
