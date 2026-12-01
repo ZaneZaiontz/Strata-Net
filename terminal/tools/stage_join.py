@@ -5,7 +5,8 @@
     python tools/stage_join.py join INVITE [--address HOST] [--exe ENGINE] [NODE_JSON]
                                                     a new PC: joins with it, then waits for the admin
     python tools/stage_join.py list CLUSTER         the members and the PCs waiting for approval, by name and id
-    python tools/stage_join.py approve ID CLUSTER   a waiting PC becomes a member
+    python tools/stage_join.py approve ID CLUSTER [--config RUN_CONFIG]
+                                                    a waiting PC becomes a member; prints its model's download
     python tools/stage_join.py refuse ID CLUSTER    a waiting PC is dropped
     python tools/stage_join.py remove ID CLUSTER (--config RUN_CONFIG | --not-serving)
                                                     a member is taken out, on this PC
@@ -49,7 +50,6 @@ if sys.platform == "win32":
 
 import argparse
 import base64
-import contextlib
 import hashlib
 import hmac
 import http.client
@@ -58,6 +58,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import socket
 import ssl
 import subprocess
@@ -67,7 +68,9 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
 import pool_check  # noqa: E402
+import pool_estimate  # noqa: E402
 import pool_members  # noqa: E402
 import stage_node  # noqa: E402
 
@@ -140,27 +143,20 @@ def ensure_key(d: Path, exe: Path, cfg: dict | None) -> None:
     r = subprocess.run([str(exe), "--stage-keygen", str(d)], capture_output=True, text=True, env=env)
     if r.returncode != 0:
         sys.exit(f"stage_join: {exe} --stage-keygen {d}: {(r.stderr or r.stdout).strip()}")
-    print(f"stage_join: made this PC's key in {d}")
+    print(f"stage_join: made this PC's key in {d}", flush=True)
 
 
 def fingerprint(pem: str) -> str:
     return hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
 
 
-def canonical_pem(text) -> str:
-    """The one certificate in `text`, written again from its DER with plain line ends, so the text that loads here
-    also loads from a file on any PC; ValueError when `text` holds not exactly one, or when its DER does not end where
-    the certificate's own length says (OpenSSL ignores bytes after it, but they would change its fingerprint)."""
-    certs = stage_node.PEM_CERT.findall(text)
-    if len(certs) != 1:
-        raise ValueError("not one certificate")
-    der = ssl.PEM_cert_to_DER_cert(certs[0])
-    if len(der) < 2 or der[0] != 0x30:
-        raise ValueError("not a certificate")
-    n = der[1] & 0x7F if der[1] & 0x80 else 0
-    if 2 + n + (int.from_bytes(der[2:2 + n], "big") if n else der[1]) != len(der):
-        raise ValueError("a certificate with bytes after it")
-    return ssl.DER_cert_to_PEM_cert(der)
+canonical_pem = stage_node.canonical_pem
+
+
+def command_line(args: list, windows: bool = os.name == "nt") -> str:
+    """A command to paste into this PC's shell, each argument quoted as that shell needs (cmd.exe's rules on
+    Windows, POSIX sh's elsewhere)."""
+    return subprocess.list2cmdline(map(str, args)) if windows else shlex.join(map(str, args))
 
 
 def write_json(path: Path, obj) -> None:
@@ -231,29 +227,8 @@ class JoinServer(stage_node.TlsServer):
     """The join listener: at most MAX_CONNECTIONS at once and MAX_PER_ADDRESS from one address, one more is closed as
     it comes, so a flood blocks the invite but does not slow the PC, and one address cannot hold every slot."""
 
-    def __init__(self, addr, handler, ctx: ssl.SSLContext):
-        self.lock, self.open = threading.Lock(), {}
-        super().__init__(addr, handler, ctx)
-
-    def get_request(self):
-        sock, addr = super().get_request()
-        with self.lock:
-            if len(self.open) >= MAX_CONNECTIONS or list(self.open.values()).count(addr[0]) >= MAX_PER_ADDRESS:
-                sock.close()
-                raise OSError("too many connections")
-            self.open[sock] = addr[0]
-        return sock, addr
-
-    def shutdown_request(self, request):
-        super().shutdown_request(request)
-        with self.lock:
-            self.open.pop(request, None)
-
-
-def cut(sock: socket.socket) -> None:
-    """Ends a connection's reads and writes from another thread, so a read waiting on it returns at once."""
-    with contextlib.suppress(OSError):
-        socket.socket.shutdown(sock, socket.SHUT_RDWR)
+    def limits(self) -> tuple[int | None, int]:
+        return MAX_CONNECTIONS, MAX_PER_ADDRESS
 
 
 def cluster_nodes(cl) -> list:
@@ -295,7 +270,7 @@ def make_join_handler(d: Path, invite: Invite, cluster: Path, joined=None):
 
         def handle(self):
             """The request, cut off JOIN_DEADLINE_S after its accept however slowly it sends."""
-            deadline = threading.Timer(JOIN_DEADLINE_S, cut, (self.connection,))
+            deadline = threading.Timer(JOIN_DEADLINE_S, stage_node.cut, (self.connection,))
             deadline.start()
             try:
                 self.connection.settimeout(self.timeout)
@@ -372,8 +347,8 @@ def make_join_handler(d: Path, invite: Invite, cluster: Path, joined=None):
                 joined(pc_id)
             else:
                 print(f"stage_join: {said} joined and waits for approval (id {pc_id}, agent https://{agent}). "
-                      f"Check the id with its owner, then: python {Path(__file__).resolve()} approve {pc_id} "
-                      f"{cluster}", flush=True)
+                      "Check the id with its owner, then: "
+                      + command_line([sys.executable, Path(__file__).resolve(), "approve", pc_id, cluster]), flush=True)
             invite.done.set()
             self.answer(200, {"ok": True})
             return None
@@ -514,7 +489,10 @@ def join_command(text: str, node_json: Path, exe: Path | None = None, address: s
         if isinstance(e, (ssl.SSLError, ConnectionResetError)):
             sys.exit(f"stage_join: {inv['addr']} did not answer as an invite does (the invite may be used, cancelled "
                      f"or run out, or something else listens there), no certificate was added here ({e})")
-        sys.exit(f"stage_join: cannot reach {inv['addr']}: {e}")
+        sys.exit(f"stage_join: cannot reach {inv['addr']} ({e}). Either no invite waits there now (it was used, ran "
+                 f"out or was cancelled: ask for a new one), or a firewall drops TCP port "
+                 f"{split_address(inv['addr'])[1]} on the way (open it on the inviting PC, or tunnel it with ssh: "
+                 "docs/POOLS.md, \"When something does not work\")")
     finally:
         c.close()
     if status == 500:
@@ -536,7 +514,8 @@ def join_command(text: str, node_json: Path, exe: Path | None = None, address: s
         print("stage_join: restart this PC's agent to listen there: it reads node.json only when it starts")
     print(f"stage_join: joined. The inviting PC's admin must approve this PC before it is trusted there; this PC's "
           f"id, for the admin to check: {stage_node.own_id(d)}")
-    print(f"stage_join: start this PC's agent with: python {Path(__file__).with_name('stage_node.py')} {node_json}")
+    print("stage_join: start this PC's agent with: "
+          + command_line([sys.executable, Path(__file__).with_name("stage_node.py"), node_json]))
 
 
 def list_members(cluster: Path, d: Path) -> None:
@@ -565,18 +544,69 @@ def serving_ids(config: Path) -> set[str]:
     return {x.lower() for x in ids}
 
 
+def fetch_command(agent: str, d: Path, cluster: Path, run: dict) -> str:
+    """The tools/stage_fetch.py command that downloads the model of the run config `run` (this PC serving it alone)
+    onto the member at `agent` and names it in `cluster`: the repository from --native's folder (setup keeps a
+    repository's files in <owner>--<name>), the files as a pattern of --native's name, the pack, --compat-bf16 as its
+    conversions.json says, and the profile.  The repository goes with setup's pinned commit when it has one (what setup
+    installed here), else a note says to add the commit this PC's files came from.  Without a run config that names
+    the three files, with placeholders and what to put in them."""
+    import setup
+
+    files = [pool_estimate.arg_value(run.get("args", []), f) for f in ("--native", "--pack", "--expert-profile")]
+    argv = [sys.executable, Path(__file__).with_name("stage_fetch.py"), "start", "--agent", f"https://{agent}",
+            "--tls-dir", d, "--cluster", cluster]
+    if None in files:
+        return (command_line(argv + ["REPO", "FILES", "--pack", "PACK", "--profile", "PROFILE"])
+                + ", with REPO the Hugging Face owner/name of the model this PC serves (with @COMMIT, the commit its "
+                "files came from, when setup does not pin it) and FILES its .gguf path there (FOLDER/*.gguf, quoted), "
+                "PACK and PROFILE the names of its run config's --pack and --expert-profile, and --compat-bf16 if "
+                "setup built the pack with it (approve --config RUN_CONFIG fills them in)")
+    native, pack, profile = (Path(run.get("cwd") or ".") / f for f in files)
+    repo = native.parent.name.replace("--", "/", 1)
+    known = stage_node.REPO.fullmatch(repo)
+    try:
+        compat = json.loads((pack / "conversions.json").read_text(encoding="utf-8")).get("compat_bf16") is True
+    except (OSError, ValueError, AttributeError):
+        compat = None
+    shards = "*" + re.sub(r"-00001-of-(\d{5})\.gguf$", r"-?????-of-\1.gguf", native.name)
+    pin = setup.HF_REVISIONS.get(repo) if known else None
+    cmd = command_line(argv + [(repo + ("@" + pin if pin else "")) if known else "REPO", shards, "--pack", pack.name,
+                               *(["--compat-bf16"] if compat else []), "--profile", profile.name])
+    if not known:
+        cmd += f", with REPO the Hugging Face owner/name {native.name} comes from"
+    if not pin:
+        cmd += ", with @COMMIT after the repository for the commit this PC's files came from (else that PC gets the " \
+               "repository's current files)"
+    return cmd + (", and --compat-bf16 if setup built the pack with it" if compat is None else "")
+
+
+def default_run(cl: dict) -> dict:
+    """The run config the cluster file's "main" block names, {} when it names none or it cannot be read (approve then
+    prints placeholders instead of failing)."""
+    main = cl.get("main")
+    try:
+        run = json.loads(Path(main["config"]).read_text(encoding="utf-8"))
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    return run if isinstance(run, dict) else {}
+
+
 def members_command(a: argparse.Namespace) -> None:
     """list, approve, refuse, remove or rename on the cluster file's pool, with its key folder (STRATA_STAGE_TLS, else
     its "tls_dir"), after recover() finished what a crash cut off."""
     cluster = a.cluster.resolve()
-    d = stage_node.tls_dir((json.loads(cluster.read_text(encoding="utf-8")) if cluster.exists() else {})
-                           .get("tls_dir"), "stage_join")
+    cl = json.loads(cluster.read_text(encoding="utf-8")) if cluster.exists() else {}
+    d = stage_node.tls_dir(cl.get("tls_dir"), "stage_join")
     for line in pool_members.recover(cluster, d):
         print(f"stage_join: {line}")
     if a.cmd == "list":
         list_members(cluster, d)
         return
     if a.cmd == "approve":
+        run = json.loads(a.config.read_text(encoding="utf-8")) if a.config else default_run(cl)
+        if not isinstance(run, dict):
+            raise ValueError(f"{a.config}: not a run config")
         w = pool_members.waiting_entry(pool_members.load(cluster), a.id)
         ok, said = pool_members.approve(cluster, d, a.id)
     elif a.cmd == "refuse":
@@ -589,9 +619,9 @@ def members_command(a: argparse.Namespace) -> None:
         sys.exit(f"stage_join: {said}")
     print(f"stage_join: {said}")
     if a.cmd == "approve":
-        print(f"stage_join: its model, downloaded on that PC: python {Path(__file__).with_name('stage_fetch.py')} "
-              f"start --agent https://{w['agent']} --tls-dir {d} REPO 'FILES'; for tools/stage_tune.py the file needs "
-              "a \"main\" block and each PC's \"ram_keep_mib\" (docs/REMOTE_STAGE.md, \"Gathering the facts\")")
+        print(f"stage_join: its model, downloaded on that PC: {fetch_command(w['agent'], d, cluster, run)}; for "
+              "tools/stage_tune.py plan the file needs a \"main\" block and each PC's \"ram_keep_mib\" "
+              "(docs/REMOTE_STAGE.md, \"Gathering the facts\")")
 
 
 def main() -> None:
@@ -618,6 +648,10 @@ def main() -> None:
         if cmd == "rename":
             p.add_argument("name")
         p.add_argument("cluster", type=Path)
+        if cmd == "approve":
+            p.add_argument("--config", type=Path, help="the run config this PC serves the model with, to print the "
+                                                        "whole download command (default: the cluster file's "
+                                                        "\"main\" block's)")
         if cmd == "remove":
             serves = p.add_mutually_exclusive_group(required=True)
             serves.add_argument("--config", type=Path, help="the run config that serves now: a member in its "

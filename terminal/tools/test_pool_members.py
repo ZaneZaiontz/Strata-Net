@@ -160,6 +160,21 @@ class MembersTest(unittest.TestCase):
         for done in (pm.approve(self.cluster, self.d, self.ids[1]), pm.refuse(self.cluster, self.ids[0])):
             self.assertEqual(done, (False, pm.NOT_WAITING))
 
+    def test_a_model_is_written_for_an_approved_member_only(self):
+        model = {"dir": "owner--Model", "native": "m-00001-of-00002.gguf", "pack": "p1"}
+        self.wait()
+        self.wait(1)
+        pm.approve(self.cluster, self.d, self.ids[0])
+        self.assertEqual(pm.set_model(self.cluster, self.d, "http://192.0.2.12:7840/", model),
+                         (True, f"PC 2's model is in cluster.json now: {json.dumps(model)}"))
+        self.assertEqual(pm.read_nodes(self.cluster)[0]["model"], model)
+        self.assertEqual(pm.read_nodes(self.cluster)[0]["host"], "192.0.2.12")
+        refused = (False, "no approved member of cluster.json has its agent at https://192.0.2.13:7840")
+        self.assertEqual(pm.set_model(self.cluster, self.d, "https://192.0.2.13:7840", model), refused)
+        next((self.d / "peers").iterdir()).unlink()
+        self.assertFalse(pm.set_model(self.cluster, self.d, "https://192.0.2.12:7840", {})[0])
+        self.assertEqual(pm.read_nodes(self.cluster)[0]["model"], model)
+
     def test_approve_checks_the_stored_certificate_and_the_agent(self):
         self.wait()
         m = pm.load(self.cluster)
