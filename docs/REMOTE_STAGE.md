@@ -1634,8 +1634,8 @@ tokens each), three code requests (a Python LRU cache class with type hints and 
 questions (why the sky is blue, houseplants in winter, bicycle gears; 200 tokens), a 4K prompt (a log haystack of
 about 3,800 tokens with a passphrase in the middle; 32 tokens) and a 30K prompt (the same at about 30,100 tokens; 32
 tokens). The 30K prompt is sent only when every neighbour link of the layout was a LAN when tested and still is one
-where this PC sees its kind now, and the engine's context holds at least 31,161 tokens; otherwise its figure reads
-"not run" (null). Each prompt starts with "Request N." or "Batch N.", N new on every run, so nothing is read from the
+where this PC sees its kind now, and the engine's context holds at least 31,161 tokens; otherwise its figure is null
+and the page reads "Left out". Each prompt starts with "Request N." or "Batch N.", N new on every run, so nothing is read from the
 conversation cache. Each request goes through the same code a chat request takes after HTTP, so it is a served
 request like any other: it shows in the Monitor's history and totals (not in the request list) and its timings are
 gathered into `results.jsonl` under the layout it ran on, before any apply starts a new engine run. On the request

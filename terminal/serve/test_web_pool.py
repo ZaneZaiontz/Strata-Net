@@ -2242,10 +2242,11 @@ class PoolTab(unittest.TestCase):
 
     def test_the_last_comparison_side_by_side(self):
         """The rows of the newest run with more than one row, in the order they ran, each layout's figures with its
-        layers, and a layout that was refused with its line instead of figures."""
+        layers, and a layout that was refused with its line instead of figures.  A 30K prompt left out of a run that
+        finished reads "Left out", one missing from a run that stopped early "Not run"."""
         run, none = 1764200000, dict.fromkeys(SEEN)
         rows = [bench_row(at=run + 900, run=run + 800, pool="Alone"),
-                bench_row(at=run + 600, run=run, pool="Serving now"),
+                bench_row(at=run + 600, run=run, pool="Serving now", result="capped", measured={**SEEN, "prompt_30k_s": None}),
                 bench_row(at=run + 400, run=run, pool="Cut at 24", layout={"pcs": [S1, S2], "cuts": [24]},
                           measured={**SEEN, "prose_tok_s": 40.5, "prompt_30k_s": None}),
                 bench_row(at=run + 100, run=run, pool="Pool B", layout={"pcs": [S1, PC3], "cuts": [24]}, result="refused",
@@ -2258,7 +2259,8 @@ class PoolTab(unittest.TestCase):
         prose = row(html, "Prose")
         self.assertEqual(re.findall(r'<td class="num">(.*?)</td>', prose),
                          ["–", '40.5 tok/s <span class="pool-trust m">Measured</span>', '46.2 tok/s <span class="pool-trust m">Measured</span>'])
-        self.assertIn('Not run <span class="pool-trust n">Needs test</span>', row(html, "30K prompt"))
+        self.assertEqual(re.findall(r'<td class="num">(.*?)</td>', row(html, "30K prompt"))[1:],
+                         ['<span class="muted">Left out</span>', 'Not run <span class="pool-trust n">Needs test</span>'])
         self.assertIn("Server 1 layers 0–23, PC 3 layers 24–47", row(html, "Layout"))
         self.assertIn(">PC 3 does not answer: start its agent, then try again.<", row(html, "Result"))
 

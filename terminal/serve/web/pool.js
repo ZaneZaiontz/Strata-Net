@@ -690,7 +690,7 @@ function poolFiguresHtml(pool, none, names, bench = null) {
       : `<span class="muted">No estimate</span>`;
     const m = seen && seen[key] != null ? `${fmt(seen[key], d)} ${unit} ${badgeHtml("m")}`
       : `Not measured yet ${badgeHtml("n")}`;
-    const b = !bench ? "" : bench.measured[key] == null ? `<td class="num">Not run ${badgeHtml("n")}</td>`
+    const b = !bench ? "" : bench.measured[key] == null ? `<td class="num">${notRunHtml(bench)}</td>`
       : `<td class="num">${fmt(bench.measured[key], d)} ${unit} ${badgeHtml("m")}${(bench.diff || {})[key] == null ? "" : `<span class="wk-sub muted small">${diffText(bench.diff[key])}</span>`}</td>`;
     return `<tr><td>${name}</td><td class="num">${e}</td><td class="num">${m}</td>${b}</tr>`;
   });
@@ -700,6 +700,14 @@ function poolFiguresHtml(pool, none, names, bench = null) {
     ${bench ? `<p class="muted small wk-note">Benchmark: the real benchmark at ${esc(clock(bench.at))}, with its difference to the estimate.</p>` : ""}
     ${note}
     ${assumedHtml(est)}`;
+}
+
+/**
+ * Returns what a benchmark row shows for a figure it has none of: "Left out" when every request it sent finished, since
+ * only the 30K prompt is left out then, on purpose (a link that is not a LAN, or too small a context); else "Not run".
+ */
+function notRunHtml(r) {
+  return r.result === "ok" ? `<span class="muted">Left out</span>` : `Not run ${badgeHtml("n")}`;
 }
 
 /** Returns a difference in percent with its sign, such as "+2.5%" or "-4.1%". */
@@ -2398,7 +2406,7 @@ function compareRunHtml(p) {
   const some = (r) => POOL_FIGURES.some(([k]) => (r.measured || {})[k] != null);
   const cells = (f) => cols.map((r) => `<td class="num">${f(r)}</td>`).join("");
   const figures = POOL_FIGURES.map(([key, label, unit, d]) => `<tr><td>${label}</td>${cells((r) => (!some(r) ? "–"
-    : r.measured[key] == null ? `Not run ${badgeHtml("n")}` : `${fmt(r.measured[key], d)} ${unit} ${badgeHtml("m")}`))}</tr>`);
+    : r.measured[key] == null ? notRunHtml(r) : `${fmt(r.measured[key], d)} ${unit} ${badgeHtml("m")}`))}</tr>`);
   const lines = cols.some((r) => r.line) ? `<tr><td>Result</td>${cells((r) => esc(r.line || ""))}</tr>` : "";
   return `<span class="pool-cell-main">Last comparison, ${esc(clock(last.run))}</span>
     <div class="table-wrap"><table class="st-table pool-cmp-table"><thead><tr><th></th>${cols.map((r) => `<th class="num">${esc(r.pool)}</th>`).join("")}</tr></thead>
