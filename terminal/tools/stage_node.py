@@ -101,9 +101,9 @@ out, https://):
     POST /service              {"name": NAME, "action": "start"|"stop"|"status"} - runs node.json's services[NAME]
                                [action] (one /service at a time) and answers its exit code, seconds and output's tail;
                                404 without that service, 400 without that action
-    POST /trust                {"add": [PEM, ...], "drop": [FINGERPRINT, ...]} - an overseer or this PC (403
-                               without an overseers/ folder): writes or deletes certificates in tls_dir/link-test/ alone
-                               (trust_request)
+    POST /trust                {"add": [PEM, ...], "drop": [FINGERPRINT, ...], "peers": true?} - an overseer or this
+                               PC (403 without an overseers/ folder): writes or deletes certificates in
+                               tls_dir/link-test/, or with "peers" in tls_dir/peers/ (trust_request)
 The shipped model files keep every offset of the originals, so a node that holds only its layers' bytes (and
 every shard's header) loads them as from the whole file - tools/stage_ship.py sends only those.
 """
@@ -344,40 +344,46 @@ def trust_ids(d: Path) -> dict | None:
 
 
 def trust_request(d: Path, req: dict) -> tuple[int, dict]:
-    """POST /trust, {"add": [PEM, ...], "drop": [FINGERPRINT, ...]}, on d's LINK_DIR/ alone (authorized() lets only
-    an overseer or this PC here).  Each PEM must hold exactly one certificate that loads; it is written as
-    FINGERPRINT.pem through a temporary file synced to disk, byte for byte the text that was loaded (without
-    carriage returns, which reading the file back would turn into lines of their own).  A drop deletes LINK_DIR/'s
-    files that hold that certificate.  This PC's own and an overseer's certificate are refused, as is an add that
-    would leave more than MAX_LINK_CERTS files there: a refused call writes nothing."""
-    add, drop = req.get("add", []), req.get("drop", [])
+    """POST /trust, {"add": [PEM, ...], "drop": [FINGERPRINT, ...], "peers": true?}, on d's LINK_DIR/, or with "peers"
+    on its peers/, the folder this PC's workers link with (authorized() lets only an overseer or this PC here).  Each
+    PEM must hold exactly one certificate that loads; it is written as FINGERPRINT.pem in stage_join.canonical_pem's
+    form, through a temporary file synced to disk.  A drop deletes LINK_DIR/'s files that hold that certificate; in
+    peers/ only FINGERPRINT.pem holding that certificate alone, the file an add writes, so a file placed by hand stays.
+    This PC's own and an overseer's certificate are refused, as is an add that would leave more than MAX_LINK_CERTS
+    files in the folder: a refused call writes nothing."""
+    import stage_join
+    add, drop, peers = req.get("add", []), req.get("drop", []), req.get("peers", False)
     if not (isinstance(add, list) and isinstance(drop, list) and all(isinstance(x, str) for x in add + drop)) \
-            or len(add) > MAX_LINK_CERTS or len(drop) > MAX_LINK_CERTS:
-        return 400, {"ok": False, "error": f"add and drop: lists of at most {MAX_LINK_CERTS} strings each"}
+            or len(add) > MAX_LINK_CERTS or len(drop) > MAX_LINK_CERTS or type(peers) is not bool:
+        return 400, {"ok": False, "error": f"add and drop: lists of at most {MAX_LINK_CERTS} strings each, peers: "
+                                           "true or false"}
     if not all(FINGERPRINT.fullmatch(fp) for fp in drop):
         return 400, {"ok": False, "error": "drop: whole SHA-256 fingerprints, 64 lower case hex characters"}
     certs = {}
     for pem in add:
-        m = PEM_CERT.search(pem)
         try:
-            if pem.count("-----BEGIN") != 1 or not m:
+            if pem.count("-----BEGIN") != 1:
                 raise ValueError("not exactly one certificate")
-            cert = m.group(0).replace("\r", "") + "\n"
+            cert = stage_join.canonical_pem(pem)
             ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=cert)
-            certs[hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert)).hexdigest()] = cert.encode("ascii")
+            certs[stage_join.fingerprint(cert)] = cert.encode("ascii")
         except (ssl.SSLError, ValueError) as e:
             return 400, {"ok": False, "error": f"add: a PEM that does not load: {e}"}
-    folder = d / LINK_DIR
+    folder = d / ("peers" if peers else LINK_DIR)
     with TLS_LOCK:
         try:
             if (certs.keys() | set(drop)) & fingerprints(accepted_certs(d, ("overseers",))):
                 return 400, {"ok": False, "error": "this PC's own certificate and an overseer's are not taken here"}
             files = sorted(folder.iterdir()) if folder.is_dir() else []
-            gone = [p for p in files if p.suffix in (".pem", ".crt") and p.is_file() and
-                    fingerprints(p.read_text(encoding="ascii", errors="replace")) & set(drop)]
+            held = {p: fingerprints(p.read_text(encoding="ascii", errors="replace")) for p in files
+                    if p.suffix in (".pem", ".crt") and p.is_file()}
+            if peers:
+                gone = [p for p, fps in held.items() if p.suffix == ".pem" and p.stem in drop and fps == {p.stem}]
+            else:
+                gone = [p for p, fps in held.items() if fps & set(drop)]
             if certs and len({p.name for p in files} - {p.name for p in gone} | {f"{fp}.pem" for fp in certs}) \
                     > MAX_LINK_CERTS:
-                return 400, {"ok": False, "error": f"{LINK_DIR}/ holds at most {MAX_LINK_CERTS} files"}
+                return 400, {"ok": False, "error": f"{folder.name}/ holds at most {MAX_LINK_CERTS} files"}
             folder.mkdir(mode=0o700, exist_ok=True)
             for p in gone:
                 p.unlink()
