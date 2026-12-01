@@ -165,9 +165,10 @@ Add each PC as in "To add a PC later", then put them in a layout on the Layout p
 to the next one, so neighbours must trust each other, and the join only made each PC trust the main PC. So apply or
 compare a layout of three or more PCs from the Pools page **on the main PC itself** (localhost, or through an ssh
 tunnel to it): the main PC then hands each PC its neighbours' certificates. The Apply dialog says what that allows:
-"Each other PC in the chain is also given its neighbours' certificates, so from then on those neighbours can drive its
-engine, until they are removed from the pool." The Security page then drops "members take orders only from this PC
-and themselves". Started from another PC, Apply is refused with a line that says to start it on the main PC once.
+"When this is started on the main PC itself, the main PC gives each worker in the chain its chain neighbours'
+certificates. From then on those neighbours can drive that worker's engine, until they are removed from the pool."
+The Security page then drops "members take orders only from this PC and themselves". Started from another PC, Apply
+is refused with a line that says to start it on the main PC once.
 
 A first `stage_tune.py start` of three or more PCs hands out nothing: copy the certificates by hand first, as in
 [Two neighbours cannot link](#two-neighbours-cannot-link), or start with two PCs and apply the bigger layout from the

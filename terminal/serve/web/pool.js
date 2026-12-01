@@ -2702,7 +2702,7 @@ function fetchHtml(name, command) {
     <span class="muted small" id="pool-fetch-copied" role="status"></span></span></span>`;
 }
 
-const CHAIN_CERTS = "Each other PC in the chain is also given its neighbours' certificates, so from then on those neighbours can drive its engine, until they are removed from the pool.";
+const CHAIN_CERTS = "When this is started on the main PC itself, the main PC gives each worker in the chain its chain neighbours' certificates. From then on those neighbours can drive that worker's engine, until they are removed from the pool.";
 const SEC_YES = {
   tls: "Every link between the pool's PCs, the engines' links and the calls to each PC's agent, uses TLS 1.3. Each end accepts only a certificate that its own trust list names, checked by its fingerprint, and the Pools tab's calls to a member accept only that member's own. No setting turns this off: an engine or an agent without its key folder does not start.",
   control: ["Only this PC, through this server, and each member itself can start, stop or load a model on a member. Whoever may use this server's pool routes uses this PC's part: see what the server's callers can do, below.",
