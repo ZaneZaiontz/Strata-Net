@@ -107,16 +107,15 @@ nothing. Then the link shows its ping, its speed each way and "Direct, LAN".
 
 **9. Read the estimate** on the pool's card: Prose and Code in tok/s, First token, 4K prompt and 30K prompt. Before
 the link test the card says "No estimate yet. Test this pool's links first, on the PCs and links page." After it, until
-the pool has answered some requests with the page open, it says "No estimate yet. Run a benchmark on the Tests and
-results page, or keep this page open while the pool serves requests." The quickest way is the **Run a real benchmark**
-button on this same card (step 11).
+the pool has answered some requests with the page open, it says "No estimate yet. Press Run a real benchmark on this
+card, or keep this page open while the pool serves requests." That button (step 11) is the quickest way.
 
 A layout with a PC that has never served still gets an estimate once its link is tested: that PC takes the figures of
 a measured PC with the same GPU, and the estimate says so. With no such PC measured it reads "needs test" until it
 serves.
 
-**10. Pick and apply a layout.** The Layout page shows This layout, Planner's best and Best PC alone. Change a PC's
-first layer or press **Use planner's best**, then **Save draft** and **Apply**. Every check runs before anything
+**10. Pick and apply a layout.** The Layout page shows This layout beside Planner's best, and each PC alone. Change a
+PC's first layer or press **Use planner's best**, then **Save draft** and **Apply**. Every check runs before anything
 stops, and a refusal changes nothing. Then the engines restart: clients get "try again" for a minute or two.
 
 **11. Run the benchmark.** On the pool's card, press **Run a real benchmark**, then **Run benchmark**. It takes a few
@@ -134,9 +133,9 @@ The result shows the layouts side by side.
 to share**, then **Save the file**. It holds no address, host name, user name, prompt or answer, and nothing is sent
 anywhere.
 
-To add a PC later, press **Create invite** on the Members page and run steps 2 and 3 on that PC. Then approve it with
-step 4's command, which prints step 5's download command. **Approve** under "Waiting to be approved" works too, once
-the ids match, but it prints nothing: the PC still needs the model (step 5) before a layout can use it.
+To add a PC later, press **Create invite** on the Members page and run steps 2 and 3 on that PC. Once the ids match,
+press **Approve** under "Waiting to be approved", or use step 4's command. Both show step 5's download command: run it
+on the main PC before a layout uses the new PC.
 
 ## Over the internet
 
@@ -166,9 +165,10 @@ Add each PC as in "To add a PC later", then put them in a layout on the Layout p
 to the next one, so neighbours must trust each other, and the join only made each PC trust the main PC. So apply or
 compare a layout of three or more PCs from the Pools page **on the main PC itself** (localhost, or through an ssh
 tunnel to it): the main PC then hands each PC its neighbours' certificates. The Apply dialog says what that allows:
-"Each other PC in the chain is also given its neighbours' certificates, so from then on those neighbours can drive its
-engine, until they are removed from the pool." The Security page then drops "members take orders only from this PC
-and themselves". Started from another PC, Apply is refused with a line that says to start it on the main PC once.
+"When this is started on the main PC itself, the main PC gives each worker in the chain its chain neighbours'
+certificates. From then on those neighbours can drive that worker's engine, until they are removed from the pool."
+The Security page then drops "members take orders only from this PC and themselves". Started from another PC, Apply
+is refused with a line that says to start it on the main PC once.
 
 A first `stage_tune.py start` of three or more PCs hands out nothing: copy the certificates by hand first, as in
 [Two neighbours cannot link](#two-neighbours-cannot-link), or start with two PCs and apply the bigger layout from the

@@ -80,7 +80,7 @@ BAD_ESTIMATE = ('send {"rows": [{"pcs": [IDS], "cuts": [CUTS]}], "new": [{"id", 
                 'PCs as serve) or "best" in at most one row, a "path" of "chain" or "ring" (a best row "chain"), at '
                 'most 7 new PCs, each pair typed once')
 ESTIMATING = "An estimate is already being worked out."
-NO_FACTS = 'no estimate: the run config has no "pool_facts" until stage_tune.py start writes it'
+NO_FACTS = 'the run config has no "pool_facts" until stage_tune.py start writes it'
 SAME_GPU, TYPED_LINK = "same GPU", "typed link"
 MAX_POOLS, NAME_MAX = 8, 32
 DIRECTION_MARKS = {"\u200e", "\u200f", *map(chr, range(0x202A, 0x202F)), *map(chr, range(0x2066, 0x206A))}
