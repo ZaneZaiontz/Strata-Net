@@ -49,6 +49,7 @@ from pathlib import Path
 import pool_check
 import pool_estimate
 import stage_node
+import stage_tune
 from serve import members, oomd_pacer, stages
 from strata_control import speed_switches
 
@@ -73,6 +74,7 @@ LAYOUT = ("--layer-split", "--split-device", "--remote-stage")
 NEW_ID = re.compile(r"[A-Za-z0-9._-]{1,32}")
 KINDS = ("lan", "direct", "relayed")
 RAM_KEEP_MIB = 6144
+ROW_KEYS = ("row_bytes", "prompt_row_bytes", "drafter_row_bytes")
 MAX_ROWS, MAX_NEW, MAX_PCS = 12, 7, 8
 BAD_ESTIMATE = ('send {"rows": [{"pcs": [IDS], "cuts": [CUTS]}], "new": [{"id", "gpu", "vram_mib", "ram_mib"}], '
                 '"links": [{"a", "b", "ping_ms", "mbit": [A_TO_B, B_TO_A], "kind"}]}: 1 to 12 rows of 1 to 8 approved '
@@ -747,6 +749,18 @@ class Pool:
                 "standby": standby, "approved": {p[0] for p in pcs if p[3]},
                 "results": pool_check.read_results(self.file.parent / "check.json")}
 
+    def facts_for(self, layout: dict, g: dict) -> dict:
+        """self.facts with the row sizes `layout` would run with once applied: the run config's env as its file holds
+        it, with bf16 rows where apply would add them for the layout's PCs (stage_tune.off_lan_rows), so a format the
+        person set stays theirs and row sizes the facts were read with do not carry over to another layout."""
+        env = self.written.get("env") if isinstance(self.written.get("env"), dict) else {}
+        hosts = [spec["host"] for pid, _, spec, _ in g["pcs"]
+                 if pid in layout["pcs"] and isinstance(spec, dict) and spec.get("host")]
+        if stage_tune.off_lan_rows(env, hosts):
+            env = {**env, "STRATA_REMOTE_ROWS": "bf16"}
+        return {**{k: v for k, v in self.facts.items() if k not in ROW_KEYS},
+                **pool_estimate.row_facts({**os.environ, **env})}
+
     def applied(self, pool: dict, g: dict) -> bool:
         """Whether `pool` is the layout that serves."""
         return pool["model"] == self.svc.model and layout_of(pool, g["approved"]) == layout_of(g["serving"],
@@ -1169,13 +1183,14 @@ class Pool:
             line, _ = gathered(self.lines, self.key(main, "main"), now, current.get(main),
                                {"pcs": layout["pcs"], "cuts": layout["cuts"]})
             self.seen[key] = seen(line["sums"]) if line else None
-            inputs = json.dumps([layout, self.facts, g["results"], got, current, now // 3600, self.applied(pool, g)],
+            facts = self.facts_for(layout, g)
+            inputs = json.dumps([layout, facts, g["results"], got, current, now // 3600, self.applied(pool, g)],
                                 sort_keys=True)
             if self.estimates.get(key, (None,))[0] == inputs or not layout["pcs"]:
                 continue
             try:
                 if self.applied(pool, g):
-                    est = pool_estimate.estimate(exe, self.facts, layout, g["results"], got, now, current)
+                    est = pool_estimate.estimate(exe, facts, layout, g["results"], got, now, current)
                 else:
                     status, answer = self.what_if_rows(g, {}, [], [layout])
                     if status != 200:
@@ -1326,14 +1341,15 @@ class Pool:
             for p, room in rooms.items():
                 got.setdefault("pcs", {}).setdefault(p, {}).update(room)
             holes = [] if plain or best else gaps(pcs, results["links"])
-            est = pool_estimate.estimate("" if holes else run, self.facts, layout, results, got, now, current)
+            facts = self.facts_for(layout, g)
+            est = pool_estimate.estimate("" if holes else run, facts, layout, results, got, now, current)
             if holes:
                 est = {**est, "why": "needs test" if est["why"] == pool_estimate.FAILED else est["why"],
                        "untested": est["untested"] + holes}
             elif plain:
                 est = {**est, "why": "needs test"} if pool_estimate.unfit({"estimate": est}) else est
             elif not best:
-                est = probed(run, self.facts, layout, results, est, rooms, now, current)
+                est = probed(run, facts, layout, results, est, rooms, now, current)
             failed = failed or est["why"] == pool_estimate.FAILED
             kept = est.get("layout", layout)["pcs"]
             donors = {p: f["like"] for p, f in (got.get("pcs") or {}).items() if "like" in f and p in kept}
