@@ -101,6 +101,7 @@ from pool_check import LINK_TIMEOUT_S, Node  # noqa: E402
 from pool_estimate import (arg_value, engine_facts, facts_text, link_facts, model_facts, pc_facts,  # noqa: E402
                            plan_split, row_facts, say)
 import pool_members  # noqa: E402
+import stage_join  # noqa: E402
 import stage_node  # noqa: E402  (the agents' TLS)
 
 N_LAYERS_DEFAULT = 48      # Qwen3.8-Flash-Next (every variant Strata runs), when the GGUF cannot be read
@@ -112,9 +113,9 @@ SHORT_PROMPTS = ("Write a Python function that merges two sorted lists into one 
                  "Explain in two paragraphs how a refrigerator moves heat from inside to outside.",
                  "List twelve European capitals with one sentence about each.")
 SHORT_ANSWER = 256
-MODEL_HINT = ("; either name a model in its data folder as its cluster.json entry's \"model\" (the /fetch job's "
-              "\"model\" after `stage_fetch.py ... --pack PACK --profile PROFILE`, a separate change), or enter the "
-              "three in its node.json by hand")
+MODEL_HINT = ("; either name a model in its data folder as its cluster.json entry's \"model\" (`stage_fetch.py start "
+              "... --pack PACK --profile PROFILE --cluster FILE` writes it), or enter the three in its node.json by "
+              "hand")
 PROBE_MIB = 1
 LINK_TEST_S = 5.0
 
@@ -450,7 +451,7 @@ class Tuner:
                     return False, f"{n.name}: {why}"
             r = n.call("/start", self.start_req(i, lo, hi, chunk))
             if not r.get("ok"):
-                return False, f"{n.name}: " + (r.get("error") or "") + "\n" + "\n".join(r.get("log", [])[-15:])
+                return False, f"{n.name}: " + repr(r.get("error") or "") + "\n" + log_tail(r)
             say(f"  {n.name}: layers {lo}-{hi - 1} up in {r.get('seconds')} s"
                 + (f"; clocks: {r['clocks']}" if r.get("clocks") else ""))
             if "NOT locked" in str(r.get("clocks", "")):
@@ -867,12 +868,18 @@ def start_workers(ctx, nodes: list[dict], timeout: float = 900, node_of=None) ->
         if not r.get("ok"):
             hint = MODEL_HINT if "node.json names no" in str(r.get("error")) else ""
             touched = [(n, spec["port"])] if "port" in r or r.get("unanswered") else []
-            return n.name, ((r.get("error") or "") + hint + "\n" + "\n".join(r.get("log", [])[-15:])
+            return n.name, (repr(r.get("error") or "") + hint + "\n" + log_tail(r)
                             + "".join("\n" + line for line in stop_workers(started + touched, timeout)))
         started.append((n, spec["port"]))
         say(f"{n.name}: layers {spec['begin']}-{spec.get('end', 'last')} up in {r.get('seconds')} s"
             + (f"; clocks: {r['clocks']}" if r.get("clocks") else ""))
     return None
+
+
+def log_tail(r: dict) -> str:
+    """The last 15 lines of the worker log in an agent's answer `r`, one per line, every other control character (and
+    any non-ASCII one) escaped, so the agent cannot write lines of its own into a log or terminal."""
+    return "\n".join(str(x).encode("unicode_escape").decode("ascii") for x in r.get("log", [])[-15:])
 
 
 def stop_workers(workers: list, timeout: float = 900) -> list[str]:
@@ -882,7 +889,7 @@ def stop_workers(workers: list, timeout: float = 900) -> list[str]:
     for n, port in workers:
         r = n.call("/stop", {"port": port}, timeout=timeout)
         out.append(f"{n.name}: the worker on port {port} " + ("stopped" if r.get("ok") else
-                                                             f"still runs ({r.get('error')})"))
+                                                             f"still runs ({r.get('error')!r})"))
     return out
 
 
@@ -1049,8 +1056,10 @@ def start(cluster: dict, outdir: Path, split: str, config: str | None, cluster_f
     (outdir / "main.json").write_text(json.dumps(cfg, indent=1), encoding="utf-8")
     (outdir / "nodes.json").write_text(json.dumps(reqs, indent=1), encoding="utf-8")
     apply(cluster, outdir, checked=True)
-    say(f"start the server: python {Path(__file__).resolve().parents[1] / 'serve' / 'server.py'} --engine strata "
-        f"--config {(outdir / 'main.json').resolve()}")
+    server = Path(__file__).resolve().parents[1] / "serve" / "server.py"
+    say("start the server: " + stage_join.command_line([sys.executable, server, "--engine", "strata", "--config",
+                                                         (outdir / "main.json").resolve()])
+        + " (once it is up it prints the Pools page's address)")
 
 
 def stop(cluster: dict, outdir: Path) -> None:
