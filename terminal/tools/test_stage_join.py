@@ -24,6 +24,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pool_members as pm  # noqa: E402
 import stage_join as sj  # noqa: E402
 import stage_node as sn  # noqa: E402
 from test_stage_node import OPENSSL, make_keys  # noqa: E402
@@ -48,7 +49,7 @@ class InviteStringTest(unittest.TestCase):
     def test_an_ipv6_invite_is_refused(self):
         with tempfile.TemporaryDirectory() as t:
             with self.assertRaisesRegex(ValueError, "IPv4 only"):
-                sj.invite_command("[::1]:7839", Path(t) / "node" / "node.json")
+                sj.invite_command("[::1]:7839", Path(t) / "node" / "node.json", Path(t) / "c.json")
             self.assertFalse((Path(t) / "node").exists())
 
     def test_a_badly_shaped_cluster_file_is_refused(self):
@@ -56,7 +57,7 @@ class InviteStringTest(unittest.TestCase):
             for text in ("[]", '{"nodes": {}}', '{"nodes": [1]}', "not json"):
                 Path(t, "c.json").write_text(text)
                 with self.assertRaisesRegex(ValueError, "c.json"):
-                    sj.invite_command("127.0.0.1:7839", Path(t) / "node" / "node.json", cluster=Path(t, "c.json"))
+                    sj.invite_command("127.0.0.1:7839", Path(t) / "node" / "node.json", Path(t, "c.json"))
             self.assertFalse((Path(t) / "node").exists())
 
     def test_addresses(self):
@@ -76,6 +77,7 @@ class ListenerCase(unittest.TestCase):
         k = Path(cls.keydir.name)
         cls.admin_keys, cls.member = make_keys(k / "admin", "admin"), make_keys(k / "member", "member")
         cls.member_pem = (cls.member / "cert.pem").read_text()
+        cls.member_id = sj.fingerprint(cls.member_pem)[:16]
 
     @classmethod
     def tearDownClass(cls):
@@ -87,19 +89,22 @@ class ListenerCase(unittest.TestCase):
         self.admin = Path(shutil.copytree(self.admin_keys, Path(self.tmp.name) / "admin"))
         self.fp = sj.fingerprint((self.admin / "cert.pem").read_text())
         self.inv = sj.Invite()
+        self.cluster = Path(self.tmp.name) / "pool" / "cluster.json"
         self.err = io.StringIO()
         quiet = mock.patch.object(sys, "stderr", self.err)
         quiet.start()
         self.addCleanup(quiet.stop)
-        srv = sj.JoinServer(("127.0.0.1", 0), sj.make_join_handler(self.admin, self.inv), sj.server_context(self.admin))
+        srv = sj.JoinServer(("127.0.0.1", 0), sj.make_join_handler(self.admin, self.inv, self.cluster),
+                            sj.server_context(self.admin))
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
         self.port = srv.server_address[1]
 
-    def post(self, token: str, body=None, fp: str | None = None) -> tuple[int, dict]:
+    def post(self, token: str, body=None, fp: str | None = None, source: str = "127.0.0.1") -> tuple[int, dict]:
         body = body if body is not None else {"cert": self.member_pem, "name": "member", "agent": "127.0.0.1:7840"}
-        c = http.client.HTTPSConnection("127.0.0.1", self.port, timeout=10, context=sj.client_context(fp or self.fp))
+        c = http.client.HTTPSConnection("127.0.0.1", self.port, timeout=10, source_address=(source, 0),
+                                        context=sj.client_context(fp or self.fp))
         try:
             c.request("POST", "/join", body if isinstance(body, bytes) else json.dumps(body),
                       {"Authorization": f"Bearer {token}"})
@@ -111,62 +116,154 @@ class ListenerCase(unittest.TestCase):
     def peers(self, folder: Path | None = None) -> list[str]:
         return sorted(p.name for p in (folder or self.admin / "peers").iterdir())
 
+    def waiting(self) -> list[dict]:
+        return pm.load(self.cluster)["waiting"]
+
+    def pool_files(self) -> list[tuple[str, bytes]]:
+        """The cluster file's folder and peers/, except the lock file."""
+        return sorted((p.name, p.read_bytes()) for f in (self.cluster.parent, self.admin / "peers") for p in f.iterdir()
+                      if p.name != pm.LOCK)
+
 
 @unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")
 class ListenerTest(ListenerCase):
     """The join listener: one join per invite, refusals all alike, and nothing from the request in a path."""
 
-    def test_joins_once(self):
+    def test_a_join_waits_and_changes_nothing_else(self):
+        """The waiting entry is written, named "PC n" and without the name the PC sent; peers/ and the cluster file
+        are untouched, and the invite is used."""
+        self.cluster.parent.mkdir()
+        self.cluster.write_text('{"nodes": [{"name": "PC 2", "fingerprint": "' + "ab" * 32 + '"}]}')
         with contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(self.post(self.inv.token), (200, {"ok": True}))
-        name = f"member-{sj.fingerprint(self.member_pem)[:16]}.pem"
-        self.assertEqual(self.peers(), [name])
-        self.assertEqual((self.admin / "peers" / name).read_text(), self.member_pem)
-        self.assertIn("member-", out.getvalue())
+            self.assertEqual(self.post(self.inv.token, {"cert": self.member_pem, "name": "../my-host",
+                                                        "agent": "127.0.0.1:7840"}), (200, {"ok": True}))
+        [w] = self.waiting()
+        self.assertEqual({k: w[k] for k in ("fingerprint", "name", "agent", "pem")},
+                         {"fingerprint": sj.fingerprint(self.member_pem), "name": "PC 3", "agent": "127.0.0.1:7840",
+                          "pem": self.member_pem})
+        self.assertNotIn("my-host", json.dumps(w))
+        self.assertEqual(self.peers(), [])
+        self.assertEqual(json.loads(self.cluster.read_text())["nodes"], [{"name": "PC 2", "fingerprint": "ab" * 32}])
+        self.assertIn(f"PC 3 joined and waits for approval (id {self.member_id}", out.getvalue())
+        self.assertIn(f"approve {self.member_id} {self.cluster}", out.getvalue())
         self.assertTrue(self.inv.done.is_set())
         self.assertEqual(self.post(self.inv.token), (403, {"ok": False, "error": "refused"}))
 
-    def listen_with(self, cluster: Path) -> None:
-        """A second listener for the same invite, recording its join in `cluster`."""
-        srv = sj.JoinServer(("127.0.0.1", 0), sj.make_join_handler(self.admin, self.inv, cluster),
-                            sj.server_context(self.admin))
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        self.addCleanup(srv.server_close)
-        self.addCleanup(srv.shutdown)
-        self.port = srv.server_address[1]
+    def test_a_known_certificate_is_refused(self):
+        """This PC's own, one in peers/, one waiting, one removed or in the cluster file: the usual refusal, nothing
+        written and the invite still good."""
+        admin_pem = (self.admin / "cert.pem").read_text()
+        fp = sj.fingerprint(self.member_pem)
+        cases = [("own", lambda: None, admin_pem),
+                 ("in peers/", lambda: shutil.copyfile(self.member / "cert.pem", self.admin / "peers" / "m.pem"), None),
+                 ("waiting", lambda: pm.save(self.cluster, {"v": 1, "waiting": [
+                     {"fingerprint": fp, "name": "PC 2", "agent": "192.0.2.12:7840", "at": 1}], "removed": []}), None),
+                 ("removed", lambda: pm.save(self.cluster, {"v": 1, "waiting": [], "removed": [fp]}), None),
+                 ("cluster", lambda: self.cluster.write_text(json.dumps({"nodes": [{"fingerprint": fp}]})), None)]
+        self.cluster.parent.mkdir()
+        for what, setup, pem in cases:
+            setup()
+            before = self.pool_files()
+            self.assertEqual(self.post(self.inv.token, {"cert": pem or self.member_pem, "agent": "127.0.0.1:7840"}),
+                             (403, {"ok": False, "error": "refused"}), what)
+            self.assertEqual(self.pool_files(), before, what)
+            for f in [self.admin / "peers" / "m.pem", self.cluster, self.cluster.with_name(pm.MEMBERS)]:
+                f.unlink(missing_ok=True)
+        self.assertFalse(self.inv.done.is_set())
 
-    def test_a_join_is_recorded_in_the_cluster_file(self):
+    def test_odd_line_ends_cannot_break_peers_at_approve(self):
+        """A certificate sent with \\r\\r\\n or \\r\\n line ends is kept and written with plain ones, and after the
+        approve this PC's key folder still loads."""
+        for ends in ("\r\r\n", "\r\n"):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(self.post(self.inv.token, {"cert": self.member_pem.replace("\n", ends),
+                                                            "agent": "127.0.0.1:7840"})[0], 200, repr(ends))
+            self.assertEqual(self.waiting()[0]["pem"], ssl.DER_cert_to_PEM_cert(ssl.PEM_cert_to_DER_cert(
+                self.member_pem)))
+            self.assertTrue(pm.approve(self.cluster, self.admin, self.member_id)[0])
+            [name] = self.peers()
+            self.assertNotIn(b"\r", (self.admin / "peers" / name).read_bytes())
+            sn.tls_context(self.admin, False)
+            sn.tls_context(self.admin, True)
+            for f in (self.admin / "peers" / name, self.cluster, self.cluster.with_name(pm.MEMBERS)):
+                f.unlink()
+            self.inv.done.clear()
+
+    def test_a_certificate_with_bytes_after_it_is_refused(self):
+        """OpenSSL would load it as the PC's own certificate, under another fingerprint: refused like any bad join."""
+        padded = ssl.DER_cert_to_PEM_cert(ssl.PEM_cert_to_DER_cert(self.member_pem) + b"\x00junk")
+        ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=padded)
+        self.assertEqual(self.post(self.inv.token, {"cert": padded, "agent": "127.0.0.1:7840"}),
+                         (403, {"ok": False, "error": "refused"}))
+        self.assertEqual((self.waiting(), self.peers()), ([], []))
+        self.assertIn("a certificate with bytes after it", self.err.getvalue())
+        self.assertFalse(self.inv.done.is_set())
+
+    def test_a_join_that_cannot_be_saved_keeps_nothing(self):
+        with mock.patch.object(sj, "write_json", side_effect=OSError("disk full")):
+            self.assertEqual(self.post(self.inv.token)[0], 500)
+        self.assertEqual((self.waiting(), self.peers()), ([], []))
+        self.assertFalse(self.inv.done.is_set())
+        self.assertIn("nothing of it was kept: disk full", self.err.getvalue())
+
+    def test_the_members_command_line(self):
+        """list, approve, rename and remove on the cluster file's key folder; remove refuses a PC the run config
+        serves, and approve prints how the PC gets its model."""
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.post(self.inv.token)
+        self.cluster.write_text(json.dumps({"tls_dir": str(self.admin), "nodes": []}))
+        run = Path(self.tmp.name) / "run.json"
+        run.write_text(json.dumps({"pool_members": [self.member_id.upper()]}))
+
+        def cli(*args: str) -> str:
+            with mock.patch.object(sys, "argv", ["stage_join.py", *args]), \
+                    mock.patch.dict("os.environ", {"STRATA_STAGE_TLS": ""}), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                sj.main()
+            return out.getvalue()
+
+        own = sj.fingerprint((self.admin / "cert.pem").read_text())[:16]
+        listed = cli("list", str(self.cluster))
+        self.assertTrue(listed.startswith(f"Main PC  {own}  this PC\nPC 2  {self.member_id}  waiting for approval "
+                                          "since "), listed)
+        self.assertIn("stage_fetch.py start --agent https://127.0.0.1:7840", cli("approve", self.member_id,
+                                                                                 str(self.cluster)))
+        self.assertEqual(cli("list", str(self.cluster)).splitlines()[1], f"PC 2  {self.member_id}  member")
+        cli("rename", self.member_id, "Server 2", str(self.cluster))
+        with self.assertRaisesRegex(SystemExit, "Server 2 serves now"):
+            cli("remove", self.member_id, str(self.cluster), "--config", str(run))
+        for text, said in (("{}", f"^stage_join: {re.escape(str(run))} does not say which members serve \\(it has no "
+                                  "\"pool_members\"\\): give the run config that serves now, or --not-serving when no "
+                                  "running layout uses this PC$"),
+                           ('{"pool_members": "x"}', "\"pool_members\" is not a list of ids$")):
+            run.write_text(text)
+            with self.assertRaisesRegex(SystemExit, said):
+                cli("remove", self.member_id, str(self.cluster), "--config", str(run))
+        with self.assertRaises(SystemExit):
+            cli("remove", self.member_id, str(self.cluster))
+        self.assertIn("Server 2 removed", cli("remove", self.member_id, str(self.cluster), "--not-serving"))
+        self.assertEqual(cli("list", str(self.cluster)).splitlines()[1:], [])
+        with self.assertRaisesRegex(SystemExit, "^stage_join: No PC with this id is waiting.$"):
+            cli("refuse", self.member_id, str(self.cluster))
+
+    def test_record_node(self):
+        """An entry over the one with that fingerprint keeps its other keys; a new one with a taken name gets a piece
+        of its fingerprint; a new file names the key folder."""
         fp, admin_pem = sj.fingerprint(self.member_pem), (self.admin / "cert.pem").read_text()
-        cluster = Path(self.tmp.name) / "cluster.json"
-        cluster.write_text(json.dumps({"main": {}, "nodes": [{"name": "member", "fingerprint": fp,
-                                                              "host": "192.0.2.11", "cache": 8}]}))
-        self.listen_with(cluster)
-        with contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(self.post(self.inv.token)[0], 200)
-        self.assertEqual(json.loads(cluster.read_text())["nodes"], [
-            {"name": "member", "fingerprint": fp, "host": "127.0.0.1", "cache": 8, "agent": "https://127.0.0.1:7840"}])
-        self.assertIn("stage_fetch.py start --agent https://127.0.0.1:7840", out.getvalue())
         new = Path(self.tmp.name) / "new" / "cluster.json"
         self.assertEqual(sj.record_node(new, self.admin, "member", self.member_pem, "192.0.2.12:7840"),
                          ("member", None))
         self.assertEqual(sj.record_node(new, self.admin, "member", admin_pem, "192.0.2.13:7840")[0],
                          f"member-{sj.fingerprint(admin_pem)[:8]}")
         cl = json.loads(new.read_text())
+        cl["nodes"][0]["cache"] = 8
+        new.write_text(json.dumps(cl))
+        sj.record_node(new, self.admin, "other", self.member_pem, "192.0.2.14:7840")
+        cl = json.loads(new.read_text())
         self.assertEqual((cl["tls_dir"], [n["host"] for n in cl["nodes"]]),
-                         (str(self.admin), ["192.0.2.12", "192.0.2.13"]))
-        self.assertEqual(cl["nodes"][0], {"name": "member", "fingerprint": fp, "agent": "https://192.0.2.12:7840",
-                                          "host": "192.0.2.12", "port": 7841})
-
-    def test_a_join_that_cannot_be_saved_keeps_nothing(self):
-        cluster = Path(self.tmp.name) / "cluster.json"
-        cluster.write_text('{"nodes": []}')
-        self.listen_with(cluster)
-        for target in ("write_json", "write_cert"):
-            with mock.patch.object(sj, target, side_effect=OSError("disk full")):
-                self.assertEqual(self.post(self.inv.token)[0], 500)
-            self.assertEqual(cluster.read_text(), '{"nodes": []}')
-            self.assertFalse((self.admin / "peers").exists() and self.peers())
-        self.assertFalse(self.inv.done.is_set())
+                         (str(self.admin), ["192.0.2.14", "192.0.2.13"]))
+        self.assertEqual(cl["nodes"][0], {"name": "member", "fingerprint": fp, "agent": "https://192.0.2.14:7840",
+                                          "host": "192.0.2.14", "port": 7841, "cache": 8})
 
     def test_wrong_or_expired_refused_alike(self):
         answers = [self.post("x" * 43), self.post("x" * 43, b"x" * (sj.MAX_BODY + 1))]
@@ -174,42 +271,69 @@ class ListenerTest(ListenerCase):
         answers.append(self.post(self.inv.token))
         self.assertEqual(answers, [(403, {"ok": False, "error": "refused"})] * 3)
         self.assertEqual(self.err.getvalue().count(" refused: "), 1)
-        self.assertEqual(self.peers(), [])
+        self.assertEqual((self.peers(), self.waiting()), ([], []))
+
+    @unittest.skipIf(sys.platform == "darwin", "connects from 127.0.0.2, and macOS loopback has only 127.0.0.1")
+    def test_refusals_shown_are_capped(self):
+        with mock.patch.object(sj, "MAX_REFUSED_SHOWN", 1):
+            for source in ("127.0.0.1", "127.0.0.2"):
+                self.assertEqual(self.post("x" * 43, source=source)[0], 403)
+        self.assertEqual(self.err.getvalue().count(" refused: "), 1)
+        self.assertIn("other addresses' refusals are not shown either", self.err.getvalue())
 
     def test_a_bad_body_does_not_use_the_invite(self):
         for body in (b"x" * (sj.MAX_BODY + 1), b"not json", {"cert": "no certificate", "name": "m", "agent": "a:1"},
                      {"cert": self.member_pem * 2, "name": "m", "agent": "a:1"},
                      {"cert": self.member_pem, "name": "m", "agent": "a b"}):
             self.assertEqual(self.post(self.inv.token, body), (403, {"ok": False, "error": "refused"}))
-        self.assertEqual(self.peers(), [])
+        self.assertEqual(self.waiting(), [])
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(self.post(self.inv.token)[0], 200)
+            self.assertEqual(self.post(self.inv.token, {"cert": "junk\n" + self.member_pem + "more",
+                                                        "agent": "127.0.0.1:7840"})[0], 200)
+        self.assertEqual(self.waiting()[0]["pem"], self.member_pem)
 
-    def test_a_name_never_shapes_a_path(self):
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.post(self.inv.token, {"cert": "junk\n" + self.member_pem + "more", "name": "../..\\CON.x/" + "n" * 99,
-                                       "agent": "127.0.0.1:7840"})
-        [name] = self.peers()
-        self.assertRegex(name, r"^CONxn{28}-[0-9a-f]{16}\.pem$")
-        self.assertEqual((self.admin / "peers" / name).read_text(), self.member_pem)
+    def assert_closed(self, source: str = "127.0.0.1") -> None:
+        """A new connection from `source` is closed as it comes."""
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5, source_address=(source, 0)) as s:
+            with contextlib.suppress(ConnectionResetError):
+                self.assertEqual(s.recv(1), b"")
 
     def test_connections_beyond_the_cap_are_closed(self):
-        with mock.patch.object(sj, "MAX_CONNECTIONS", 2):
-            srv = sj.JoinServer(("127.0.0.1", 0), sj.make_join_handler(self.admin, self.inv),
-                                sj.server_context(self.admin))
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        self.addCleanup(srv.server_close)
-        self.addCleanup(srv.shutdown)
-        self.port = srv.server_address[1]
-        idle = [socket.create_connection(("127.0.0.1", self.port)) for _ in range(2)]
+        with mock.patch.object(sj, "MAX_CONNECTIONS", 2), mock.patch.object(sj, "MAX_PER_ADDRESS", 16):
+            idle = [socket.create_connection(("127.0.0.1", self.port)) for _ in range(2)]
+            time.sleep(0.5)
+            self.assert_closed()
+            for s in idle:
+                s.close()
+            time.sleep(0.5)
+            self.assertEqual(self.post("x" * 43)[0], 403)
+
+    @unittest.skipIf(sys.platform == "darwin", "connects from 127.0.0.2, and macOS loopback has only 127.0.0.1")
+    def test_one_address_holds_at_most_two_connections(self):
+        idle = [socket.create_connection(("127.0.0.1", self.port)) for _ in range(sj.MAX_PER_ADDRESS)]
+        self.addCleanup(lambda: [s.close() for s in idle])
         time.sleep(0.5)
-        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as third:
-            with contextlib.suppress(ConnectionResetError):
-                self.assertEqual(third.recv(1), b"")
-        for s in idle:
-            s.close()
-        time.sleep(0.5)
-        self.assertEqual(self.post("x" * 43)[0], 403)
+        self.assert_closed()
+        self.assertEqual(self.post("x" * 43, source="127.0.0.2")[0], 403)
+
+    def test_a_slow_request_is_cut_at_its_deadline(self):
+        """One header line every 0.3 s keeps each read under its timeout; the deadline from the accept still ends it."""
+        with mock.patch.object(sj, "JOIN_DEADLINE_S", 1):
+            raw = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+            with sj.client_context(self.fp).wrap_socket(raw) as s:
+                s.settimeout(0.3)
+                start = time.monotonic()
+                s.sendall(b"POST /join HTTP/1.0\r\n")
+                while time.monotonic() - start < 8:
+                    try:
+                        s.sendall(b"X-Slow: 1\r\n")
+                        if s.recv(1) == b"":
+                            break
+                    except TimeoutError:
+                        continue
+                    except OSError:
+                        break
+                self.assertLess(time.monotonic() - start, 4)
 
     def test_a_wrong_fingerprint_is_refused(self):
         with self.assertRaisesRegex(ssl.SSLError, "is not this PC's"):
@@ -229,10 +353,10 @@ class JoinCommandTest(ListenerCase):
         env.start()
         self.addCleanup(env.stop)
 
-    def join(self, fp: str | None = None, exe: Path | None = None) -> str:
+    def join(self, fp: str | None = None, exe: Path | None = None, address: str | None = None) -> str:
         with contextlib.redirect_stdout(io.StringIO()) as out:
             sj.join_command(sj.make_invite(f"127.0.0.1:{self.port}", fp or self.fp, self.inv.token), self.node_json,
-                            exe)
+                            exe, address)
         return out.getvalue()
 
     def test_joins_and_the_agent_takes_the_admin_without_a_restart(self):
@@ -249,16 +373,20 @@ class JoinCommandTest(ListenerCase):
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.tmp.name)
         self.node_json = Path("node", "node.json")
-        self.assertIn("made overseers/", self.join())
+        out = self.join()
+        self.assertIn("made overseers/", out)
+        self.assertIn(f"this PC's id, for the admin to check: {self.member_id}", out)
         admin_pem = (self.admin / "cert.pem").read_text()
         for folder in ("peers", "overseers"):
             [name] = self.peers(self.keys / folder)
             self.assertEqual((self.keys / folder / name).read_text(), admin_pem)
-        [name] = self.peers()
-        self.assertEqual((self.admin / "peers" / name).read_text(), self.member_pem)
+        self.assertEqual((self.peers(), self.waiting()[0]["pem"]), ([], self.member_pem))
         node = json.loads(self.node_json.read_text())
         self.assertEqual((node["tls_dir"], node["bind"], node["agent_port"]), (str(self.keys), "127.0.0.1", 7840))
         self.assertTrue(all(Path(node[k]).is_absolute() for k in ("exe", "log_dir", "tls_dir", "data_dir")))
+        with self.assertRaises(OSError):
+            sn.https_opener(sn.tls_context(self.admin, False)).open(url, timeout=10)
+        self.assertTrue(pm.approve(self.cluster, self.admin, self.member_id)[0])
         with sn.https_opener(sn.tls_context(self.admin, False)).open(url, timeout=10) as r:
             self.assertEqual(r.status, 200)
 
@@ -303,10 +431,12 @@ class JoinCommandTest(ListenerCase):
         self.assertNotIn("admin.pem", line)
 
     def test_a_lost_answer_says_so(self):
-        with mock.patch.object(http.client.HTTPSConnection, "getresponse", side_effect=ConnectionResetError("reset")), \
-                self.assertRaisesRegex(SystemExit, "answer was lost"):
-            self.join()
-        self.assertTrue(self.inv.done.wait(5))
+        with contextlib.redirect_stdout(io.StringIO()):
+            with mock.patch.object(http.client.HTTPSConnection, "getresponse",
+                                   side_effect=ConnectionResetError("reset")), \
+                    self.assertRaisesRegex(SystemExit, "answer was lost"):
+                self.join()
+            self.assertTrue(self.inv.done.wait(5))
 
     def test_a_used_invite_changes_nothing(self):
         self.inv.done.set()
@@ -321,6 +451,20 @@ class JoinCommandTest(ListenerCase):
         before = self.node_json.read_text()
         self.assertNotIn("restart", self.join())
         self.assertEqual(((self.keys / "cert.pem").read_bytes(), self.node_json.read_text()), (cert, before))
+
+    def test_a_join_over_loopback_with_an_address_never_binds_loopback(self):
+        """--address names a PC behind a tunnel, so node.json listens there or everywhere, never on 127.0.0.1."""
+        self.join(address="192.0.2.50")
+        self.assertEqual(json.loads(self.node_json.read_text())["bind"], "0.0.0.0")
+        self.node_json.write_text(json.dumps({"exe": "none", "tls_dir": str(self.keys), "bind": "192.0.2.11"}))
+        self.inv.done.clear()
+        shutil.rmtree(self.keys / "overseers")
+        self.cluster.with_name(pm.MEMBERS).unlink()
+        with mock.patch.object(sj.socket.socket, "bind"):
+            self.assertIn("bind: 192.0.2.11 -> 192.0.2.50", self.join(address="192.0.2.50"))
+        self.assertEqual(json.loads(self.node_json.read_text())["bind"], "192.0.2.50")
+        self.assertEqual([sj.bind_address("127.0.0.1", None), sj.bind_address("192.0.2.9", "192.0.2.50"),
+                          sj.bind_address("127.0.0.1", "nat.example")], ["127.0.0.1", "192.0.2.9", "0.0.0.0"])
 
     def test_rebind_moves_only_a_specific_address(self):
         cfg = {"bind": "192.0.2.11", "agent_bind": "0.0.0.0", "agent_port": 17840}
@@ -344,7 +488,7 @@ class InviteCommandTest(unittest.TestCase):
                 with mock.patch.object(sj, "Invite", lambda: real(hours=0)), \
                         mock.patch.dict("os.environ", {"STRATA_STAGE_TLS": ""}), \
                         contextlib.redirect_stdout(io.StringIO()) as out:
-                    sj.invite_command(f"127.0.0.1:{port}", Path(t) / "node.json")
+                    sj.invite_command(f"127.0.0.1:{port}", Path(t) / "node.json", Path(t) / "cluster.json")
                 outs.append(out.getvalue())
             self.assertIn("made overseers/", outs[0])
             self.assertNotIn("made overseers/", outs[1])
@@ -355,6 +499,59 @@ class InviteCommandTest(unittest.TestCase):
                                                         sj.fingerprint((keys / "cert.pem").read_text())))
             self.assertIn("expired", outs[0])
             self.assertTrue(re.search(r"waiting on port \d+", outs[0]))
+            cluster = Path(t) / "cluster.json"
+            self.assertEqual(json.loads(cluster.read_text()), {"tls_dir": str(keys.resolve()), "nodes": []})
+            pem = (make_keys(Path(t) / "pc2", "pc2") / "cert.pem").read_text()
+            pm.add_waiting(cluster, keys, pem, "192.0.2.12:7840")
+            with mock.patch.object(sys, "argv", ["stage_join.py", "approve", sj.fingerprint(pem)[:16], str(cluster)]), \
+                    mock.patch.dict("os.environ", {"STRATA_STAGE_TLS": ""}), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                sj.main()
+            self.assertIn("PC 2 approved", out.getvalue())
+
+    def test_the_new_cluster_file_is_written_under_the_lock(self):
+        """So an approve in another process cannot write the file between the check and the write."""
+        with tempfile.TemporaryDirectory() as t:
+            make_keys(Path(t) / "stage-tls", "admin")
+            cluster, held, writes = Path(t) / "cluster.json", [], []
+            real_lock, real_write, real_invite = pm.locked, sj.write_json, sj.Invite
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                port = s.getsockname()[1]
+
+            @contextlib.contextmanager
+            def watched(c):
+                with real_lock(c):
+                    held.append(c)
+                    yield
+                    held.pop()
+
+            def write(path, obj):
+                writes.append((path, bool(held)))
+                real_write(path, obj)
+
+            with mock.patch.object(pm, "locked", watched), mock.patch.object(sj, "write_json", write), \
+                    mock.patch.object(sj, "Invite", lambda: real_invite(hours=0)), \
+                    mock.patch.dict("os.environ", {"STRATA_STAGE_TLS": ""}), contextlib.redirect_stdout(io.StringIO()):
+                sj.invite_command(f"127.0.0.1:{port}", Path(t) / "node.json", cluster)
+            self.assertEqual(writes, [(cluster.resolve(), True)])
+
+    def test_a_cluster_file_with_another_key_folder_is_refused(self):
+        """The join checks one key folder and approve writes to the cluster file's: they must be the same one."""
+        with tempfile.TemporaryDirectory() as t:
+            keys = make_keys(Path(t) / "stage-tls", "admin").resolve()
+            cluster = Path(t) / "cluster.json"
+            for given in ({"tls_dir": str(Path(t) / "other")}, {}):
+                cluster.write_text(json.dumps({**given, "nodes": []}))
+                with mock.patch.dict("os.environ", {"STRATA_STAGE_TLS": ""}), \
+                        self.assertRaises(ValueError) as e:
+                    sj.invite_command("127.0.0.1:7839", Path(t) / "node.json", cluster)
+                self.assertEqual(str(e.exception), f"{cluster.resolve()} names the key folder "
+                                                   f"{given.get('tls_dir', '(none)')} (its \"tls_dir\"; "
+                                                   f"STRATA_STAGE_TLS wins), but this PC's is {keys}: make both the "
+                                                   "same folder, so approve trusts the PC in the folder the join "
+                                                   "checked")
+            self.assertFalse((keys / "overseers").exists())
 
 
 if __name__ == "__main__":
