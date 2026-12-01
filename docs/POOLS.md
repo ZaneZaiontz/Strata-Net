@@ -14,7 +14,7 @@ page is the short path to a first pool, on a LAN and over the internet. The deta
   invite waits.
 
 Run the commands from the `terminal/` folder. The examples use made-up addresses: 192.0.2.10 for the main PC and
-192.0.2.11 for the other PC.
+192.0.2.11 for the other PC. `~` is your home folder.
 
 ## On a LAN
 
@@ -38,8 +38,8 @@ python tools/stage_join.py join strata-net:...
 It ends with `this PC's id, for the admin to check: 0123456789abcdef` and writes `~/strata-node/node.json` if there
 is none.
 
-**3. Start the agent** (other PC) and keep it running. It is ready at `stage_node: listening on
-https://192.0.2.11:7840`. The main PC needs no agent.
+**3. Start the agent** (other PC) with the command the join printed last, and keep it running. It is ready at
+`stage_node: listening on https://192.0.2.11:7840`. The main PC needs no agent.
 
 ```
 python tools/stage_node.py ~/strata-node/node.json
@@ -54,8 +54,9 @@ mean the PC that joined is yours and not someone else who got the invite first. 
 python tools/stage_join.py approve 0123456789abcdef pool/cluster.json
 ```
 
-**5. Get the model onto the other PC** (main PC). `approve` prints this command. Fill in the main PC's repository,
-files and pack name, and add `--compat-bf16` if the main PC's pack was built with it:
+**5. Get the model onto the other PC** (main PC). `approve` prints this command with your key folder. Fill in the
+main PC's repository and files, add `--pack` and `--profile` as below, and `--compat-bf16` if the main PC's pack was
+built with it:
 
 ```
 python tools/stage_fetch.py start --agent https://192.0.2.11:7840 --tls-dir ~/strata-node/stage-tls \
