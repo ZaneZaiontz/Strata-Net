@@ -118,6 +118,10 @@ TOOLS_SUBSET = (
     "stage_node.py",       # Link: serve/stages.py (the Monitor's Workers card) loads it by path for the agents' TLS (stdlib only)
     "pool_check.py",
     "pool_estimate.py",
+    "stage_tune.py",       # serve/pool_apply.py (POST /pool/apply) starts and stops the workers through it
+    "pool_members.py",
+    "stage_ship.py",
+    "stage_join.py",
 )
 
 #: What `strata launch` and the desktop app's installer need on top of the read-only terminal: the model catalog and GPU probe

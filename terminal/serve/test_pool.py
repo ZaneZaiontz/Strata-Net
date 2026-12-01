@@ -403,9 +403,12 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual(self.post_check(url, json.dumps({"pcs": [self.id]}).encode()),
                          (409, {"error": {"type": "request_running", "message": pool.SERVING}}))
         self.svc.status["busy"] = False
-        p.check = {**pool.NO_CHECK, "running": True}
+        p.doing = {"what": "check"}
         self.assertEqual(self.post_check(url, json.dumps({"pcs": [self.id]}).encode()),
                          (409, {"error": {"type": "check_running", "message": pool.RUNNING}}))
+        p.doing = {"what": "apply"}
+        self.assertEqual(self.post_check(url, json.dumps({"pcs": [self.id]}).encode()),
+                         (409, {"error": {"type": "apply_running", "message": pool.APPLY_RUNNING}}))
 
     def test_the_estimate_route(self):
         httpd = serve(self.svc, port=0)

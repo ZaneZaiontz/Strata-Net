@@ -75,6 +75,10 @@ the numbers move a few percent between runs: the report lists every run.
 """
 from __future__ import annotations
 
+import sys
+if sys.platform == "win32":
+    sys.modules["_wmi"] = None
+
 import collections
 import ipaddress
 import itertools
@@ -84,7 +88,6 @@ import re
 import socket
 import statistics
 import subprocess
-import sys
 import time
 import types
 import urllib.error
@@ -819,11 +822,11 @@ def apply(cluster: dict, outdir: Path, checked: bool = False) -> None:
     say(f"the workers run; serve {outdir / 'main.json'} (serve/server.py --engine strata --config ...)")
 
 
-def check_held(ctx, cfg: dict, nodes: list[dict]) -> None:
+def check_held(ctx, cfg: dict, nodes: list[dict], timeout: float = 60) -> None:
     """Before any /start: every nodes.json entry that names a "model" holds all the bytes its layers need of the
-    files the main's run config `cfg` runs (stage_ship.covers, the member's /ranges), else one line (SystemExit)
-    names the member, its layers and what it lacks.  An entry without one runs the model its own node.json names,
-    which this PC cannot see: a line says so and the start goes on."""
+    files the main's run config `cfg` runs (stage_ship.covers, the member's /ranges, each asked for at most `timeout`
+    seconds), else one line (SystemExit) names the member, its layers and what it lacks.  An entry without one runs
+    the model its own node.json names, which this PC cannot see: a line says so and the start goes on."""
     import stage_ship
     if any(s.get("model") for s in nodes):
         files = [arg_value(cfg["args"], f) for f in ("--native", "--pack", "--expert-profile")]
@@ -839,41 +842,43 @@ def check_held(ctx, cfg: dict, nodes: list[dict]) -> None:
             continue
         n = Node({"name": spec["name"], "agent": spec["agent"], "host": "-"}, ctx)
         lo, hi = spec["begin"], spec.get("end") or n_layers
-        lacking = stage_ship.covers(lambda rel: n.call(f"/ranges?path={urllib.parse.quote(rel)}", timeout=60),
+        lacking = stage_ship.covers(lambda rel: n.call(f"/ranges?path={urllib.parse.quote(rel)}", timeout=timeout),
                                     native, pack, profile, spec["model"], lo, hi)
         if lacking:
             sys.exit(f"stage_tune: {n.name} not started on layers {lo}-{hi - 1}: " + "; ".join(lacking[:3])
                      + (f"; and {len(lacking) - 3} more" if len(lacking) > 3 else ""))
 
 
-def start_workers(ctx, nodes: list[dict]) -> tuple[str, str] | None:
+def start_workers(ctx, nodes: list[dict], timeout: float = 900) -> tuple[str, str] | None:
     """Each nodes.json entry's worker started through its agent, the last first (a relay connects to the next when it
-    starts), with a line for each that listens.  At the first that does not, the workers started before it are
-    stopped by agent and port, and so is its own port when the /start may have changed it: the agent's answer names
-    the port (it took the port, then the worker failed) or no answer came (Node.call's "unanswered": it may still
-    come up).  A refusal without the port left the port's old worker as it was, so that one keeps running.  Returns
-    that member's name and the line that says why (with a line for each worker stopped); None when all run."""
+    starts), with a line for each that listens, each call to an agent given at most `timeout` seconds.  At the first
+    that does not, the workers started before it are stopped by agent and port, and so is its own port when the /start
+    may have changed it: the agent's answer names the port (it took the port, then the worker failed) or no answer came
+    (Node.call's "unanswered": it may still come up).  A refusal without the port left the port's old worker as it was,
+    so that one keeps running.  Returns that member's name and the line that says why (with a line for each worker
+    stopped); None when all run."""
     started = []
     for spec in reversed(nodes):
         n = Node({"name": spec["name"], "agent": spec["agent"], "host": "-", "port": spec["port"]}, ctx)
         req = {k: spec[k] for k in ("begin", "end", "next", "port", "prefill", "cache", "extra", "model") if k in spec}
-        r = n.call("/start", req)
+        r = n.call("/start", req, timeout=timeout)
         if not r.get("ok"):
             hint = MODEL_HINT if "node.json names no" in str(r.get("error")) else ""
             touched = [(n, spec["port"])] if "port" in r or r.get("unanswered") else []
             return n.name, ((r.get("error") or "") + hint + "\n" + "\n".join(r.get("log", [])[-15:])
-                            + "".join("\n" + line for line in stop_workers(started + touched)))
+                            + "".join("\n" + line for line in stop_workers(started + touched, timeout)))
         started.append((n, spec["port"]))
         say(f"{n.name}: layers {spec['begin']}-{spec.get('end', 'last')} up in {r.get('seconds')} s"
             + (f"; clocks: {r['clocks']}" if r.get("clocks") else ""))
     return None
 
 
-def stop_workers(workers: list) -> list[str]:
-    """Stops each (node, port) worker through its agent; a line for each saying it stopped or still runs."""
+def stop_workers(workers: list, timeout: float = 900) -> list[str]:
+    """Stops each (node, port) worker through its agent, each call given at most `timeout` seconds; a line for each
+    saying it stopped or still runs."""
     out = []
     for n, port in workers:
-        r = n.call("/stop", {"port": port})
+        r = n.call("/stop", {"port": port}, timeout=timeout)
         out.append(f"{n.name}: the worker on port {port} " + ("stopped" if r.get("ok") else
                                                              f"still runs ({r.get('error')})"))
     return out
@@ -976,16 +981,16 @@ def pool_facts(cfg: dict) -> tuple[dict, dict]:
 
 
 def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster_file: Path | None = None,
-            members: str | None = None) -> tuple[dict, list[dict]]:
+            members: str | None = None, timeout: float = 30) -> tuple[dict, list[dict]]:
     """`start` without its writes: the nodes that serve (serving_members: `members`, else every node) checked to be
-    trusted (check_trusted), the split checked for them (check_splits) and each of their agents asked for /info; returns
-    main.json's config (with "stage_agents", the engine's timing lines on for the Pools page's figures, and bf16 rows
-    when off_lan_rows says so) and nodes.json's entries, as `tune` writes them, with the main's agreed_flags and a node
-    entry's "model" (a model in its data folder, named as /start names one).  The main config is cluster.json's "main"
-    block, or `config` (a run config of its own, a pool's main.json too: its saved facts and Settings edits, parking
-    included, are kept).  With `cluster_file` (the file `cluster` was read from), main.json also names it as "pool" and
-    holds every cut of the chain ("pool_cuts") and the ids of the nodes that serve in chain order ("pool_members", a
-    node without a fingerprint left out), for the server's GET /pool."""
+    trusted (check_trusted), the split checked for them (check_splits) and each of their agents asked for /info (at most
+    `timeout` seconds); returns main.json's config (with "stage_agents", the engine's timing lines on for the Pools
+    page's figures, and bf16 rows when off_lan_rows says so) and nodes.json's entries, as `tune` writes them, with the
+    main's agreed_flags and a node entry's "model" (a model in its data folder, named as /start names one).  The main
+    config is cluster.json's "main" block, or `config` (a run config of its own, a pool's main.json too: its saved facts
+    and Settings edits, parking included, are kept).  With `cluster_file` (the file `cluster` was read from), main.json
+    also names it as "pool" and holds every cut of the chain ("pool_cuts") and the ids of the nodes that serve in chain
+    order ("pool_members", a node without a fingerprint left out), for the server's GET /pool."""
     tls = stage_node.tls_dir(cluster.get("tls_dir"), "stage_tune")
     main = Main({"config": config} if config else cluster["main"], tls, outdir)
     if not (main.spec.get("exe") or main.base.get("exe")):
@@ -998,7 +1003,7 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
     ctx = stage_node.client_context(tls, "stage_tune")
     nodes = [Node(n, ctx) for n in specs]
     for n in nodes:
-        info = n.call("/info", timeout=30)
+        info = n.call("/info", timeout=timeout)
         if not info.get("ok"):
             sys.exit(f"stage_tune: {n.name} ({n.agent}) does not answer: {info.get('error')}")
         gpus = ", ".join(str(g.get("name")) for g in info.get("gpus", []))

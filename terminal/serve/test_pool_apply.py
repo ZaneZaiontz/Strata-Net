@@ -1,0 +1,774 @@
+"""serve/pool_apply.py: applying a saved pool, with stand-in agents and a stand-in engine (no hardware)."""
+from __future__ import annotations
+
+import contextlib
+import copy
+import http.client
+import io
+import json
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+from serve.frontend import ChatTemplate
+from serve.server import ByteTokenizer, MockEngine, Service, serve
+from serve import pool, pool_apply
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import pool_check  # noqa: E402
+import pool_estimate  # noqa: E402
+import pool_members  # noqa: E402
+import stage_node as sn  # noqa: E402
+import stage_ship  # noqa: E402
+
+TEMPLATE = Path(__file__).parent / "chat_template.jinja"
+HERE, S2, S3 = "9f2c41d07a3be118", "40c1e2aa90b7d355", "77aa00bb11cc22dd"
+FPS = {S2 + "0" * 48, S3 + "0" * 48}
+MODEL = {"dir": "owner--m", "native": "m.gguf", "pack": "pk", "profile": "p.bin"}
+FACTS = {"layers": 48, "experts": 256, "slot_bytes": "1", "layer_arena_bytes": "1"}
+ARGS = ["--native", "m.gguf", "--pack", "pk", "--expert-profile", "p.bin", "--prefill", "2944", "--max-context",
+        "131072", "--conversation-cache-mib", "2048", "--layer-split", "30", "--split-device", "0", "--remote-stage",
+        "192.0.2.12:7841"]
+
+
+class Agents:
+    """Stand-in node agents by PC name: /info with the release and the ports, /fetch with no job, /start and /stop
+    changing the ports, or what `say` holds for (PC, path).  Every call goes into `calls` as (PC, path, body)."""
+
+    def __init__(self, calls: list):
+        self.calls, self.say, self.timeouts = calls, {}, []
+        self.ports = {"Server 2": {"7841": {"running": True, "supervised": True, "begin": 30, "end": None}},
+                      "PC 3": {}}
+
+    def call(self, node, path, body=None, timeout=900, **kw):
+        path = path.split("?")[0]
+        self.calls.append((node.name, path, body))
+        self.timeouts.append((path, timeout))
+        said = self.say.get((node.name, path))
+        if isinstance(said, Exception):
+            raise said
+        if said is not None:
+            return said
+        ports = self.ports.setdefault(node.name, {})
+        if path == "/info":
+            return {"ok": True, "engine": sn.release(), "ports": copy.deepcopy(ports)}
+        if path == "/start":
+            ports[str(body["port"])] = {"running": True, "supervised": True, "begin": body["begin"],
+                                        "end": body.get("end")}
+            return {"ok": True, "seconds": 1}
+        if path == "/stop":
+            ports.pop(str(body["port"]), None)
+        return {"ok": True, "fetch": None}
+
+
+class Engine(MockEngine):
+    """A stand-in main engine: unload and every restart (with its args and env) go into `calls`; the next `hang`
+    restarts never say READY and end only when the engine is unloaded, the next `stuck` ones do not even end then
+    (only when `freed` is set), the next `fail` ones raise; `vram` keeps the reserves asked for."""
+
+    def __init__(self, spawn: tuple, calls: list):
+        super().__init__(ByteTokenizer(), "x")
+        self.spawn, self.calls, self.up, self.fail, self.hang, self.stuck = spawn, calls, True, 0, 0, 0
+        self.ended, self.freed, self.reserves = threading.Event(), threading.Event(), []
+
+    def vram(self, reserve_mib, **kw) -> dict:
+        self.reserves.append(reserve_mib)
+        return {}
+
+    def alive(self) -> bool:
+        return self.up
+
+    def unload(self) -> None:
+        self.up = False
+        self.calls.append((pool_check.MAIN, "unload", None))
+        self.ended.set()
+
+    def restart(self, tries: int = 3) -> None:
+        self.calls.append((pool_check.MAIN, "restart", (list(self.spawn[1]), dict(self.spawn[4]), tries)))
+        if self.stuck:
+            self.stuck -= 1
+            self.freed.wait(30)
+            raise RuntimeError("ended at last")
+        if self.hang:
+            self.hang -= 1
+            self.ended.clear()
+            self.ended.wait(30)
+            raise RuntimeError("ended before READY")
+        if self.fail:
+            self.fail -= 1
+            raise RuntimeError("the engine did not start")
+        self.up = True
+
+
+class Setup(unittest.TestCase):
+    """A serving pool of Main PC and Server 2 at cut 30 (Pool A), with PC 3 on standby, and two saved drafts: Pool B
+    (cut 32) and Pool C (Main PC and PC 3 at cut 30)."""
+
+    def setUp(self):
+        self.tmp = t = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, t, True)
+        nodes = [{"name": name, "fingerprint": pid + "0" * 48, "agent": f"https://{short}.example:7840",
+                  "host": host, "port": 7841, "model": MODEL}
+                 for name, pid, short, host in (("Server 2", S2, "s2", "192.0.2.12"), ("PC 3", S3, "pc3", "192.0.2.13"))]
+        (t / "cluster.json").write_text(json.dumps({"tls_dir": str(t), "nodes": nodes}))
+        env = {"STRATA_STAGE_TLS": str(t), "STRATA_REMOTE_TIMING": "1"}
+        self.cfg = {"exe": "strata", "cwd": str(t), "model_name": "m-stages", "args": ARGS, "env": env,
+                    "log": str(t / "main-engine.log"), "stage_agents": True, "pool": str(t / "cluster.json"),
+                    "pool_cuts": [30], "pool_members": [S2], "pool_facts": FACTS, "pool_args": ARGS}
+        (t / "main.json").write_text(json.dumps(self.cfg, indent=1))
+        self.old = [{"name": "Server 2", "agent": "https://s2.example:7840", "begin": 30, "port": 7841, "prefill": 2944,
+                     "cache": "auto", "extra": ["--max-context", "131072"], "model": MODEL}]
+        (t / "nodes.json").write_text(json.dumps(self.old, indent=1))
+        self.links = [{"a": HERE, "b": b, "at": int(time.time()), "kind": "lan",
+                       "rtt_ms": {"median": 0.4, "p90": 0.5, "loss": 0.0, "n": 20}, "mbit": {"32": [940.0, 940.0]}}
+                      for b in (S2, S3)]
+        self.facts = {pid: {"info": {"ram_mib": 65536}} for pid in (HERE, S2, S3)}
+        (t / "check.json").write_text(json.dumps({"v": 1, "pcs": self.facts, "links": self.links}))
+        self.pools = [{"name": "Pool A", "model": "m", "pcs": [HERE, S2], "cuts": [30], "path": "chain"},
+                      {"name": "Pool B", "model": "m", "pcs": [HERE, S2], "cuts": [32], "path": "chain"},
+                      {"name": "Pool C", "model": "m", "pcs": [HERE, S3], "cuts": [30], "path": "chain"}]
+        self.save_pools()
+        self.calls, self.why, self.lacking, self.trusted = [], "needs test", [], set(FPS)
+        self.agents = Agents(self.calls)
+        self.engine = Engine(("strata", ARGS + ["--draft-costs", "1"], str(t), None, dict(env), False, None),
+                             self.calls)
+        self.svc = Service(self.engine, ByteTokenizer(), ChatTemplate(TEMPLATE), model_name="m")
+        self.svc.config_path = str(t / "main.json")
+        self.p = pool.Pool(self.svc, t / "cluster.json", FACTS, [30], self.cfg, copy.deepcopy(self.cfg), t / "main.json")
+        self.svc.pool, self.p.waited = self.p, True
+        for patch in (mock.patch.object(sn, "own_id", return_value=HERE),
+                      mock.patch.object(sn, "accepted_certs", return_value=[]),
+                      mock.patch.object(sn, "fingerprints", side_effect=lambda certs: set(self.trusted)),
+                      mock.patch.object(sn, "tls_context"), mock.patch.object(sn, "client_context"),
+                      mock.patch.object(pool_members, "trusted", side_effect=lambda d: set(self.trusted)),
+                      mock.patch.object(pool_check.Node, "call", lambda node, *a, **kw: self.agents.call(node, *a, **kw)),
+                      mock.patch.object(stage_ship, "covers", side_effect=lambda ask, *a: ask("data/p.bin") and list(self.lacking)),
+                      mock.patch.object(pool, "probed", side_effect=lambda *a: {"why": self.why}),
+                      mock.patch.object(pool.Pool, "ask"),
+                      contextlib.redirect_stdout(io.StringIO())):
+            patch.__enter__()
+            self.addCleanup(patch.__exit__, None, None, None)
+
+    def save_pools(self) -> None:
+        (self.tmp / "pools.json").write_text(json.dumps({"v": 1, "pools": self.pools, "standby": []}))
+
+    def files(self) -> dict:
+        """Every file of the pool's folder and its text."""
+        return {f.name: f.read_text() for f in sorted(self.tmp.iterdir()) if f.is_file()}
+
+    def named(self, name: str) -> dict:
+        return next(x for x in self.p.gather()["pools"] if x["name"] == name)
+
+
+class RefusalTest(Setup):
+    """Each refusal, checked before anything stops: its line, no /start, /stop, unload or restart, no file written."""
+
+    def test_every_refusal(self):
+        def ring():
+            self.pools[1]["path"] = "ring"
+            self.save_pools()
+
+        def head():
+            self.pools[2]["pcs"] = [S3, HERE]
+            self.save_pools()
+
+        def answer(path, said):
+            return lambda: self.agents.say.__setitem__(("PC 3", path), said)
+
+        def own_model():
+            cluster = json.loads((self.tmp / "cluster.json").read_text())
+            del cluster["nodes"][1]["model"]
+            (self.tmp / "cluster.json").write_text(json.dumps(cluster))
+
+        def moved():
+            self.agents.ports["Server 2"]["7841"]["begin"] = 28
+
+        def relinked():
+            self.engine.spawn = (*self.engine.spawn[:1], ARGS + ["--remote-stage", "192.0.2.99:7841"],
+                                 *self.engine.spawn[2:])
+
+        def untested(entry):
+            def run():
+                links = [self.links[0]] + ([{**self.links[1], "error": "refused"}] if entry else [])
+                (self.tmp / "check.json").write_text(json.dumps({"v": 1, "pcs": self.facts, "links": links}))
+            return run
+
+        def no_ram():
+            del self.facts[S3]["info"]["ram_mib"]
+            (self.tmp / "check.json").write_text(json.dumps({"v": 1, "pcs": self.facts, "links": self.links}))
+
+        def changed():
+            (self.tmp / "main.json").write_text(json.dumps({**self.cfg, "reasoning_effort": "high"}))
+
+        def older():
+            del self.p.written["pool_members"]
+
+        rows = [
+            ("Pool B", ring, pool_apply.RING),
+            ("Pool C", head, pool_apply.HEAD),
+            ("Pool A", None, pool_apply.SERVES),
+            ("Pool C", lambda: setattr(self, "trusted", {S2 + "0" * 48}), "PC 3 is not approved yet: approve it or "
+                                                                           "move it to standby."),
+            ("Pool C", answer("/info", {"ok": False, "error": "https://pc3.example:7840: timed out",
+                                        "unanswered": True}),
+             "PC 3 does not answer: start its agent, then try again."),
+            ("Pool C", answer("/info", {"ok": True, "engine": "0.0.1", "ports": {}}),
+             f"PC 3 runs release 0.0.1, this PC runs {sn.release() or 'unknown'}: update it first."),
+            ("Pool C", lambda: (self.tmp / "main.json").write_text(json.dumps({**self.cfg, "exe": None})),
+             pool_apply.NOT_MADE),
+            ("Pool C", own_model, pool_apply.OWN_MODEL.format(pc="PC 3")),
+            ("Pool C", lambda: self.lacking.append("models/owner--m/m.gguf lacks bytes these layers need"),
+             "PC 3 does not hold layers 30 to 47 on its drive: download the model there (stage_fetch.py), then apply."),
+            ("Pool C", lambda: self.agents.ports["PC 3"].update({"7841": {"running": False, "supervised": False,
+                                                                           "next_restart_at": 5}}),
+             "PC 3 already runs a worker on its port that this pool did not start."),
+            ("Pool C", moved, pool_apply.OUTSIDE),
+            ("Pool B", relinked, pool_apply.OUTSIDE),
+            ("Pool C", lambda: setattr(self, "why", "PC 3's RAM cannot hold the experts"),
+             "This layout does not fit: PC 3's RAM cannot hold the experts."),
+            ("Pool C", lambda: setattr(self.p, "facts", {}), pool_apply.NO_FACTS),
+            ("Pool C", no_ram, "PC 3's RAM is not known yet, so the fit cannot be checked: run a link test first."),
+            ("Pool C", lambda: setattr(self, "why", pool_estimate.FAILED), pool_apply.FIT_UNKNOWN),
+            ("Pool C", lambda: setattr(self, "why", pool_estimate.BAD_CUTS),
+             f"This layout does not fit: {pool_estimate.BAD_CUTS}."),
+            ("Pool C", untested(False), "The link between Main PC and PC 3 was never tested: run a link test first."),
+            ("Pool C", untested(True), "The link between Main PC and PC 3 was never tested: run a link test first."),
+            ("Pool C", lambda: setattr(self.svc, "before_load", "free-gpu.sh"), pool_apply.HOOKS),
+            ("Pool C", answer("/fetch", {"ok": True, "fetch": {"state": "running"}}),
+             "PC 3 is downloading a model: try again when it ends."),
+            ("Pool C", answer("/fetch", {"ok": False, "error": "https://pc3.example:7840: timed out",
+                                         "unanswered": True}),
+             "PC 3 does not answer: start its agent, then try again."),
+            ("Pool C", older, pool_apply.OLD_CONFIG),
+            ("Pool C", lambda: (self.tmp / "nodes.json").unlink(), pool_apply.OLD_CONFIG),
+            ("Pool C", changed, pool_apply.CHANGED),
+        ]
+        for name, change, line in rows:
+            with self.subTest(line=line):
+                self.setUp()
+                if change:
+                    change()
+                before = self.files()
+                got = pool_apply.refusal(self.p, self.p.gather(), self.named(name))
+                self.assertEqual(got, (line, None))
+                self.assertEqual([c[1] for c in self.calls if c[1] not in ("/info", "/ranges", "/fetch")], [])
+                self.assertEqual(self.files(), before)
+                self.doCleanups()
+
+    def test_a_pool_that_can_be_applied(self):
+        for name in ("Pool B", "Pool C"):
+            line, plan = pool_apply.refusal(self.p, self.p.gather(), self.named(name))
+            self.assertIsNone(line)
+            self.assertEqual([(r["name"], r["begin"]) for r in plan["reqs"]],
+                             [("Server 2", 32)] if name == "Pool B" else [("PC 3", 30)])
+            self.assertEqual(plan["cfg"]["pool_cuts"], [32] if name == "Pool B" else [30])
+        self.assertEqual({c[1] for c in self.calls}, {"/info", "/ranges", "/fetch"})
+        self.assertEqual({t for _, t in self.agents.timeouts}, {pool_apply.ASK_S})
+
+
+def start(name: str, port: int = 7841, begin: int = 30) -> tuple:
+    """A /start call of a nodes.json entry as the stand-in agents keep it (the parts the tests compare)."""
+    return name, "/start", port, begin
+
+
+class ApplyTest(Setup):
+    """The apply itself: the calls in order, the files after it, every failure point and its way back."""
+
+    def applied(self, name: str) -> tuple[str, str]:
+        pcs = {"Pool B": [HERE, S2], "Pool C": [HERE, S3]}[name]
+        return pool_apply.apply(self.p, name, pcs, [32] if name == "Pool B" else [30])
+
+    def after_checks(self) -> list:
+        """The calls after the checks: every one but /info and /fetch, a /start as start() gives it."""
+        out = []
+        for who, path, body in self.calls:
+            if path == "/start":
+                out.append(start(who, body["port"], body["begin"]))
+            elif path not in ("/info", "/ranges", "/fetch"):
+                out.append((who, path, body["port"] if path == "/stop" else
+                            body and pool.flags(body[0])["--remote-stage"]))
+        return out
+
+    def test_a_good_apply(self):
+        old_main = (self.tmp / "main.json").read_text()
+        self.assertEqual(self.applied("Pool C"), ("applied", "Pool C serves now."))
+        self.assertEqual(self.after_checks(), [(pool_check.MAIN, "unload", None), ("Server 2", "/stop", 7841),
+                                               start("PC 3"), (pool_check.MAIN, "restart", "192.0.2.13:7841")])
+        args, env, tries = self.calls[-1][2]
+        self.assertEqual((pool.flags(args)["--layer-split"], pool.flags(args)["--remote-stage"], tries),
+                         ("30", "192.0.2.13:7841", 1))
+        layout = {"--layer-split", "--split-device", "--remote-stage"}
+        drop = lambda a: [x for i, x in enumerate(a) if x not in layout and (i == 0 or a[i - 1] not in layout)]
+        self.assertEqual(drop(args), drop(ARGS) + ["--draft-costs", "1"])
+        self.assertEqual(env, {"STRATA_STAGE_TLS": str(self.tmp), "STRATA_REMOTE_TIMING": "1"})
+        files = self.files()
+        self.assertNotIn("apply.json", files)
+        self.assertEqual([(r["name"], r["begin"]) for r in json.loads(files["nodes.json"])], [("PC 3", 30)])
+        main = json.loads(files["main.json"])
+        self.assertEqual((main["pool_members"], main["pool_cuts"], main["pool_facts"], main["pool_args"]),
+                         ([S3], [30], FACTS, ARGS))
+        self.assertEqual(pool.flags(main["args"])["--conversation-cache-mib"], "2048")
+        self.assertNotEqual(files["main.json"], old_main)
+        got = self.p.view()
+        self.assertEqual({k: got["apply"][k] for k in ("running", "pool", "done", "steps", "result", "line")},
+                         {"running": False, "pool": "Pool C", "done": 4, "steps": 4, "result": "applied",
+                          "line": "Pool C serves now."})
+        self.assertEqual((got["serving"]["pcs"], [(x["name"], x["applied"]) for x in got["pools"]]),
+                         ([HERE, S3], [("Pool A", False), ("Pool B", False), ("Pool C", True)]))
+        self.assertEqual((self.svc.applying, self.p.doing), (None, None))
+        self.calls.clear()
+        self.assertEqual(self.applied("Pool C"), ("unchanged", pool_apply.SERVES))
+
+    def test_a_new_cut_on_the_same_pcs(self):
+        self.assertEqual(self.applied("Pool B")[0], "applied")
+        self.assertEqual(self.after_checks(), [(pool_check.MAIN, "unload", None), ("Server 2", "/stop", 7841),
+                                               start("Server 2", begin=32),
+                                               (pool_check.MAIN, "restart", "192.0.2.12:7841")])
+        self.assertEqual(pool.flags(self.calls[-1][2][0])["--layer-split"], "32")
+
+    def test_every_failure_goes_back(self):
+        """Each failure point: the way back's calls, the files as they were, no apply.json, the result "back"."""
+        refused = {"ok": False, "error": "a flag outside EXTRA_ALLOWED"}
+        died = {"ok": False, "port": 7841, "exit": 1, "error": "the worker ended while loading"}
+        lost = {"ok": False, "error": "https://pc3.example:7840: timed out", "unanswered": True}
+        old_main = (pool_check.MAIN, "restart", "192.0.2.12:7841")
+        head = [(pool_check.MAIN, "unload", None), ("Server 2", "/stop", 7841)]
+        back = [start("Server 2"), old_main]
+        rows = [
+            ("PC 3", refused, None, head + [start("PC 3")] + back, "PC 3's worker did not start"),
+            ("PC 3", died, None, head + [start("PC 3"), ("PC 3", "/stop", 7841)] + back,
+             "PC 3's worker did not start"),
+            ("PC 3", lost, None, head + [start("PC 3"), ("PC 3", "/stop", 7841)] + back,
+             "PC 3's worker did not start"),
+            (None, None, "fail", head + [start("PC 3"), (pool_check.MAIN, "restart", "192.0.2.13:7841"),
+                                         ("PC 3", "/stop", 7841)] + back, "Main PC's engine did not start"),
+            (None, None, "hang", head + [start("PC 3"), (pool_check.MAIN, "restart", "192.0.2.13:7841"),
+                                         (pool_check.MAIN, "unload", None), ("PC 3", "/stop", 7841)] + back,
+             "Main PC's engine did not start"),
+            ("Server 2", {"ok": False, "error": "it still runs"}, "stop", head + back, "Server 2's worker did not stop"),
+        ]
+        for who, answer, engine, calls, why in rows:
+            with self.subTest(why=why, engine=engine, answer=answer):
+                self.setUp()
+                before = self.files()
+                if who:
+                    self.agents.say[(who, "/stop" if engine == "stop" else "/start")] = answer
+                if engine in ("fail", "hang"):
+                    setattr(self.engine, engine, 1)
+                with mock.patch.object(pool_apply, "MAIN_READY_S", 0.3):
+                    got = self.applied("Pool C")
+                self.assertEqual(got, ("back", f"Pool C could not start: {why}. The old layout serves again."))
+                self.assertEqual(self.after_checks(), calls)
+                self.assertEqual(self.files(), before)
+                self.assertEqual(self.p.view()["apply"]["result"], "back")
+                self.assertEqual((self.svc.applying, self.p.doing), (None, None))
+                self.doCleanups()
+
+    def test_an_answer_that_cannot_be_read(self):
+        """Before anything stops it refuses with one line and frees the pool; after, it goes back and stops the port
+        whose start raised."""
+        self.agents.say[("PC 3", "/info")] = ValueError("not JSON")
+        self.assertEqual(self.applied("Pool C"), ("unchanged", pool_apply.CHECKS_BROKEN))
+        self.assertEqual((self.p.doing, self.svc.applying, self.after_checks()), (None, None, []))
+        del self.agents.say[("PC 3", "/info")]
+        self.agents.say[("PC 3", "/start")] = http.client.BadStatusLine("x")
+        self.assertEqual(self.applied("Pool C"), ("back", "Pool C could not start: an agent's answer could not be "
+                                                          "read. The old layout serves again."))
+        self.assertEqual(self.after_checks(), [(pool_check.MAIN, "unload", None), ("Server 2", "/stop", 7841),
+                                               start("PC 3"), ("PC 3", "/stop", 7841), start("Server 2"),
+                                               (pool_check.MAIN, "restart", "192.0.2.12:7841")])
+
+    def test_a_way_back_that_fails_leaves_apply_json(self):
+        self.agents.say[("PC 3", "/start")] = {"ok": False, "error": "no model"}
+        self.agents.say[("Server 2", "/start")] = {"ok": False, "error": "no model"}
+        before = self.files()
+        result, line = self.applied("Pool C")
+        self.assertEqual(result, "down")
+        self.assertTrue(line.startswith("Pool C could not start, and the old layout did not come back either: PC 3's "
+                                        "worker did not start. Nothing serves now"), line)
+        files = self.files()
+        record = json.loads(files.pop("apply.json"))
+        self.assertEqual(files, before)
+        self.assertEqual((record["pool"], record["from"]["nodes"], record["to"]["nodes"][0]["name"]),
+                         ("Pool C", self.old, "PC 3"))
+        self.assertNotIn((pool_check.MAIN, "restart", "192.0.2.12:7841"), self.after_checks())
+        self.assertEqual((self.svc.applying, self.p.view()["apply"]["result"]), (None, "down"))
+
+    def test_a_failed_way_back_leaves_the_old_arguments(self):
+        """The main fails, or the files cannot be written while the new main runs, and then the old workers do not start
+        either: the engine is given its old arguments back and is not left running on the new layout."""
+        real = pool_check.write_results
+
+        def no_run_config(path, data):
+            if Path(path).name == "main.json":
+                raise OSError("disk full")
+            real(path, data)
+
+        for how in ("main", "files"):
+            with self.subTest(how=how):
+                self.setUp()
+                old = self.engine.spawn
+                self.agents.say[("Server 2", "/start")] = {"ok": False, "error": "no model"}
+                if how == "main":
+                    self.engine.fail = 1
+                with mock.patch.object(pool_check, "write_results", no_run_config) if how == "files" \
+                        else contextlib.nullcontext():
+                    self.assertEqual(self.applied("Pool C")[0], "down")
+                self.assertEqual((self.engine.spawn, self.engine.up), (old, False))
+                self.doCleanups()
+
+    def test_every_exception_ends_with_a_true_result(self):
+        """Each spot that could raise: the result says what is true, the pool is free, nothing is left running."""
+        real_write, real_unlink = pool_check.write_results, Path.unlink
+
+        def write_fails(name):
+            def write(path, data):
+                if Path(path).name == name:
+                    raise TypeError("not JSON")
+                real_write(path, data)
+            return mock.patch.object(pool_check, "write_results", write)
+
+        def unlink_fails():
+            def unlink(path, missing_ok=False):
+                if path.name == "apply.json":
+                    raise PermissionError("held open")
+                real_unlink(path, missing_ok=missing_ok)
+            return mock.patch.object(Path, "unlink", unlink)
+
+        def main_step_raises():
+            real = pool_apply.step
+            return mock.patch.object(pool_apply, "step", lambda p, name, *a, **kw: (_ for _ in ()).throw(
+                RuntimeError("boom")) if name == "main" else real(p, name, *a, **kw))
+
+        rows = [
+            (mock.patch.object(pool_apply, "respawned", side_effect=KeyError("args")), "unchanged",
+             pool_apply.CHECKS_BROKEN),
+            (write_fails("apply.json"), "unchanged", pool_apply.NOT_RECORDED),
+            (write_fails("nodes.json"), "back", "Pool C could not start: its files could not be written. The old "
+                                                "layout serves again."),
+            (unlink_fails(), "applied", "Pool C serves now."),
+            (main_step_raises(), "down", pool_apply.DOWN.format(pool="Pool C", why=pool_apply.WHY_BROKEN)),
+        ]
+        for patch, result, line in rows:
+            with self.subTest(result=result, line=line):
+                self.setUp()
+                with patch:
+                    self.assertEqual(self.applied("Pool C"), (result, line))
+                state = self.p.view()["apply"]
+                self.assertEqual((state["running"], self.svc.applying, self.p.doing), (False, None, None))
+                self.assertTrue(self.svc.fifo.acquire(blocking=False))
+                self.svc.fifo.release()
+                if result == "applied":
+                    self.assertTrue((self.tmp / "apply.json").exists())
+                    self.assertEqual(self.p.written["pool_members"], [S3])
+                    self.assertEqual(self.applied("Pool B"), ("applied", "Pool B serves now."))
+                self.doCleanups()
+
+    def test_a_drain_that_times_out_changes_nothing(self):
+        with self.svc.status_lock:
+            self.svc.status["busy"] = True
+        before = self.files()
+        with mock.patch.object(pool_apply, "WAIT_S", 0.2):
+            self.assertEqual(self.applied("Pool C"), ("unchanged", pool_apply.DRAINED))
+        self.assertEqual((self.after_checks(), self.files(), self.svc.applying), ([], before, None))
+
+    def test_who_may_apply_while_the_pool_is_busy(self):
+        token = self.p.occupy("check")
+        self.assertEqual(self.applied("Pool C"), ("unchanged", pool.RUNNING))
+        self.assertEqual(pool_apply.apply(self.p, "Pool C", [HERE, S3], [30], inside=token)[0], "applied")
+        self.assertIs(self.p.doing, token)
+        self.p.free(token)
+        with self.svc.config_lock:
+            answer, plan = pool_apply.claim(self.p, {"name": "Pool B", "pcs": [HERE, S2], "cuts": [32]})
+        self.assertEqual((answer, plan, self.p.doing),
+                         ((409, {"error": {"type": "settings_saving", "message": pool_apply.SAVING}}), None, None))
+
+    def test_the_route(self):
+        httpd = serve(self.svc, port=0)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        url = f"http://127.0.0.1:{httpd.server_address[1]}/pool/apply"
+
+        def post(body, kind: str = "application/json") -> tuple[int, dict]:
+            req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"Content-Type": kind})
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    return r.status, json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, json.loads(e.read())
+
+        good = {"name": "Pool C", "pcs": [HERE, S3], "cuts": [30]}
+        self.assertEqual(post(good, "text/plain")[0], 415)
+        for bad in ({"name": 5, "pcs": [], "cuts": []}, {"name": "Pool C", "pcs": [HERE, S3], "cuts": [True]}, []):
+            self.assertEqual(post(bad), (400, {"error": {"message": pool_apply.BAD_APPLY}}))
+        self.assertEqual(post({**good, "name": "Pool Z"}), (404, {"error": {"message": pool_apply.NO_POOL}}))
+        self.assertEqual(post({**good, "cuts": [31]}), (409, {"error": {"type": "layout_stale",
+                                                                         "message": pool.STALE}}))
+        self.assertEqual(post({"name": "Pool A", "pcs": [HERE, S2], "cuts": [30]}),
+                         (409, {"error": {"type": "apply_refused", "message": pool_apply.SERVES}}))
+        self.p.doing = {"what": "check"}
+        self.assertEqual(post(good), (409, {"error": {"type": "check_running", "message": pool.RUNNING}}))
+        self.p.doing = None
+        self.assertEqual(post(good), (202, {"ok": True}))
+        t0 = time.time()
+        while self.p.apply_state["running"] and time.time() - t0 < 20:
+            time.sleep(0.02)
+        self.assertEqual(self.p.view()["apply"]["result"], "applied")
+        self.svc.pool = None
+        self.assertEqual(post(good), (404, {"error": {"message": "no pool data"}}))
+
+    def started(self) -> tuple[pool.Pool, str]:
+        """A server started on the pool's folder: its Pool and its log."""
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            p = pool.Pool(self.svc, self.tmp / "cluster.json", FACTS, [30], self.cfg, copy.deepcopy(self.cfg),
+                          self.tmp / "main.json")
+        p.waited = True
+        return p, out.getvalue()
+
+    def test_a_start_with_apply_json_touches_no_agent(self):
+        """Cut off before the files were written: one line that names the command and the PC whose new worker may
+        still run, no agent asked, no file changed."""
+        new = [{**self.old[0], "name": "PC 3", "agent": "https://pc3.example:7840"}]
+        (self.tmp / "apply.json").write_text(json.dumps({"v": 1, "pool": "Pool C", "from": {"main": self.cfg,
+                                                         "nodes": self.old}, "to": {"main": {}, "nodes": new}}))
+        before = self.files()
+        p, out = self.started()
+        self.assertEqual(len(out.splitlines()), 1)
+        self.assertIn("an apply was cut off", out)
+        self.assertIn(f"stage_tune.py apply {self.tmp / 'cluster.json'} {self.tmp}", out)
+        got = p.view()["apply"]
+        line = pool.CUT_OFF + " Workers of the new layout may still run on PC 3."
+        self.assertEqual((got["running"], got["result"], got["line"]), (False, "down", line))
+        self.assertEqual((self.calls, self.files()), ([], before))
+
+    def test_a_start_puts_the_old_nodes_json_back(self):
+        """Cut off between the two writes: nodes.json holds the new layout, the run config the old one."""
+        new = [{**self.old[0], "name": "PC 3", "agent": "https://pc3.example:7840"}]
+        (self.tmp / "nodes.json").write_text(json.dumps(new))
+        (self.tmp / "apply.json").write_text(json.dumps({"v": 1, "pool": "Pool C", "from": {"main": self.cfg,
+                                                         "nodes": self.old}, "to": {"main": {}, "nodes": new}}))
+        p, out = self.started()
+        self.assertEqual(json.loads((self.tmp / "nodes.json").read_text()), self.old)
+        self.assertIn("the old one is written back", out)
+        self.assertEqual((p.view()["apply"]["result"], self.calls), ("down", []))
+
+    def test_a_start_removes_the_record_of_an_apply_that_ended(self):
+        """Only the delete of apply.json failed: both files hold the new layout, so nothing was cut off."""
+        (self.tmp / "apply.json").write_text(json.dumps({"v": 1, "pool": "Pool C", "from": {"main": {}, "nodes": []},
+                                                         "to": {"main": self.cfg, "nodes": self.old}}))
+        p, out = self.started()
+        self.assertFalse((self.tmp / "apply.json").exists())
+        self.assertIn("nothing was cut off", out)
+        self.assertEqual((p.view()["apply"], self.calls), ({**pool.NO_APPLY, "step_s": None}, []))
+
+    def test_the_checks_are_asked_again_after_the_wait(self):
+        """What changed while requests were waited for refuses the apply then, before anything stops; so does a pool
+        that cannot be read again."""
+        def changes(during):
+            def drained(svc, wait_s):
+                during()
+                return svc.fifo.acquire()
+            return drained
+
+        def edited():
+            self.pools[2]["cuts"] = [31]
+            self.save_pools()
+
+        for during, line in ((lambda: self.agents.say.__setitem__(("PC 3", "/fetch"),
+                                                                  {"ok": True, "fetch": {"state": "running"}}),
+                              "PC 3 is downloading a model: try again when it ends."),
+                             (edited, pool.STALE),
+                             (lambda: setattr(self.p, "gather", mock.Mock(side_effect=OSError("pools.json"))),
+                              pool_apply.CHECKS_BROKEN)):
+            with self.subTest(line=line):
+                self.setUp()
+                before = self.files()
+                with mock.patch.object(pool_apply, "drain", changes(during)):
+                    self.assertEqual(self.applied("Pool C"), ("unchanged", line))
+                after = self.files()
+                for files in (before, after):
+                    files.pop("pools.json")
+                self.assertEqual((self.after_checks(), after, self.svc.applying, self.p.doing),
+                                 ([], before, None, None))
+                self.assertTrue(self.svc.fifo.acquire(blocking=False))
+                self.svc.fifo.release()
+                self.doCleanups()
+
+    def test_a_new_worker_that_does_not_stop_is_named(self):
+        self.engine.fail = 1
+        self.agents.say[("PC 3", "/stop")] = {"ok": False, "error": "it still runs"}
+        self.assertEqual(self.applied("Pool C"),
+                         ("back", "Pool C could not start: Main PC's engine did not start. The old layout serves "
+                                  "again. A worker of the new layout may still run on PC 3."))
+
+    def test_a_start_that_cannot_be_ended_is_not_started_again(self):
+        self.engine.stuck = 1
+        self.addCleanup(self.engine.freed.set)
+        with mock.patch.object(pool_apply, "MAIN_READY_S", 0.2), mock.patch.object(pool_apply, "END_S", 0.2):
+            got = self.applied("Pool C")
+        self.assertEqual(got, ("down", "Pool C could not start, and the old layout did not come back either: Main PC's "
+                                       "engine did not stop. Nothing serves now, and the engine cannot start again "
+                                       "until this server is restarted: start the old workers with stage_tune.py "
+                                       "apply, the pool's cluster file and the run config's folder, then restart the "
+                                       "server. Its files still hold the old layout, so it comes up on it."))
+        self.assertEqual([c[1] for c in self.after_checks() if c[0] == pool_check.MAIN],
+                         ["unload", "restart", "unload"])
+        self.assertTrue((self.tmp / "apply.json").exists())
+
+    def test_the_engine_is_left_as_a_load_leaves_it(self):
+        """The VRAM reserve a client set and a saved conversation come back after the apply's start and after the way
+        back's."""
+        from serve import server
+        self.svc.vram_reserve = 2048
+        with mock.patch.object(server.images_api, "restore_session") as restore:
+            self.svc.restore_after_load = "saved"
+            self.assertEqual(self.applied("Pool B")[0], "applied")
+            self.assertEqual((self.engine.reserves, restore.call_count), ([2048], 1))
+            self.svc.restore_after_load = "saved"
+            self.engine.fail = 1
+            self.assertEqual(self.applied("Pool C")[0], "back")
+        self.assertEqual((self.engine.reserves, restore.call_count), ([2048, 2048], 2))
+
+    def test_after_load_runs_holding_the_fifo(self):
+        """After the apply's start, the way back's, and the way back's after an unload that raised."""
+        held, real = [], self.svc.after_load
+        self.svc.after_load = lambda: (held.append(self.svc.fifo.locked()), real())
+        self.assertEqual(self.applied("Pool B")[0], "applied")
+        self.engine.fail = 1
+        self.assertEqual(self.applied("Pool C")[0], "back")
+        with mock.patch.object(self.engine, "unload", side_effect=RuntimeError("no")), \
+                mock.patch.object(pool_apply, "MAIN_READY_S", 5):
+            self.assertEqual(self.applied("Pool C"), ("back", "Pool C could not start: Main PC's engine did not stop. "
+                                                              "The old layout serves again."))
+        self.assertEqual(held, [True, True, True])
+        self.assertTrue(self.svc.fifo.acquire(blocking=False))
+        self.svc.fifo.release()
+
+    def test_another_model_and_a_server_that_shuts_down_are_refused(self):
+        self.pools[2]["model"] = "other"
+        self.save_pools()
+        self.assertEqual(pool_apply.claim(self.p, {"name": "Pool C", "pcs": [HERE, S3], "cuts": [30]}),
+                         ((409, {"error": {"type": "layout_stale", "message": pool.STALE}}), None))
+        self.svc.draining = True
+        self.assertEqual(self.applied("Pool B"), ("unchanged", pool_apply.DRAINING))
+        self.assertEqual((self.svc.applying, self.p.doing, self.after_checks()), (None, None, []))
+
+    def test_the_rows_variable_follows_the_run_config(self):
+        spawn = ("strata", ARGS, None, None, {"STRATA_REMOTE_ROWS": "bf16", "A": "1"}, False, None)
+        self.assertEqual(pool_apply.respawned(spawn, self.cfg)[4], {"A": "1"})
+        cfg = {**self.cfg, "env": {"STRATA_REMOTE_ROWS": "bf16"}}
+        self.assertEqual(pool_apply.respawned(spawn[:4] + ({},) + spawn[5:], cfg)[4], {"STRATA_REMOTE_ROWS": "bf16"})
+
+
+class FlagTest(unittest.TestCase):
+    """While the pool changes: a request that came before is answered, a new one gets 503 with the apply's words."""
+
+    def setUp(self):
+        self.engine = MockEngine(ByteTokenizer(), "x" * 40, delay_s=0.02)
+        self.svc = Service(self.engine, ByteTokenizer(), ChatTemplate(TEMPLATE), model_name="m")
+        self.httpd = serve(self.svc, port=0)
+        self.addCleanup(self.httpd.server_close)
+        self.addCleanup(self.httpd.shutdown)
+
+    def ask(self, out: list) -> None:
+        """One chat request; its status, its Retry-After and its answer's message or text appended to `out`."""
+        body = json.dumps({"model": "m", "max_tokens": 40, "messages": [{"role": "user", "content": "hi"}]})
+        req = urllib.request.Request(f"http://127.0.0.1:{self.httpd.server_address[1]}/v1/chat/completions",
+                                     data=body.encode(), headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                out.append((r.status, None, json.loads(r.read())["usage"]["completion_tokens"]))
+        except urllib.error.HTTPError as e:
+            with e:
+                out.append((e.code, e.headers.get("Retry-After"), json.loads(e.read())["error"]["message"]))
+
+    def started(self, out: list) -> threading.Thread:
+        t = threading.Thread(target=self.ask, args=(out,))
+        t.start()
+        return t
+
+    def wait_for(self, test) -> None:
+        t0 = time.time()
+        while not test() and time.time() - t0 < 10:
+            time.sleep(0.01)
+
+    def test_a_request_before_the_flag_is_answered_and_one_after_gets_503(self):
+        before, after = [], []
+        with contextlib.redirect_stdout(io.StringIO()):
+            first = self.started(before)
+            self.wait_for(lambda: self.svc.status.get("busy"))
+            second = self.started(before)
+            self.wait_for(lambda: self.svc.status.get("queued"))
+            self.svc.applying = pool_apply.WORDS
+            self.ask(after)
+            got = pool_apply.drain(self.svc, 30)
+            first.join(), second.join()
+        self.assertTrue(got)
+        self.assertEqual(sorted(before), [(200, None, 40)] * 2)
+        self.assertEqual(after, [(503, "30", pool_apply.WORDS)])
+        self.svc.fifo.release()
+
+    def test_a_parallel_request_after_the_flag_gets_503(self):
+        self.engine.batch = 2
+        before, after = [], []
+        with contextlib.redirect_stdout(io.StringIO()):
+            first = self.started(before)
+            self.wait_for(lambda: self.svc.status.get("busy"))
+            self.svc.applying = pool_apply.WORDS
+            self.ask(after)
+            self.assertTrue(pool_apply.drain(self.svc, 30))
+            first.join()
+        self.svc.fifo.release()
+        self.assertEqual((before, after), ([(200, None, 40)], [(503, "30", pool_apply.WORDS)]))
+
+    def test_a_drain_that_times_out_changes_nothing(self):
+        self.svc.applying = pool_apply.WORDS
+        with self.svc.status_lock:
+            self.svc.status["busy"] = True
+        t0 = time.time()
+        self.assertFalse(pool_apply.drain(self.svc, 0.3))
+        self.assertLess(time.time() - t0, 2)
+        self.assertTrue(self.svc.fifo.acquire(blocking=False))
+        self.svc.fifo.release()
+
+    def test_nothing_running_returns_at_once(self):
+        t0 = time.time()
+        self.assertTrue(pool_apply.drain(self.svc, 30))
+        self.assertLess(time.time() - t0, 0.5)
+        self.svc.fifo.release()
+
+    def test_a_settings_save_answers_409(self):
+        with tempfile.TemporaryDirectory() as t:
+            path = Path(t, "main.json")
+            path.write_text('{"args": []}')
+            self.svc.config_path, self.svc.applying = str(path), pool_apply.WORDS
+            req = urllib.request.Request(f"http://127.0.0.1:{self.httpd.server_address[1]}/config",
+                                         data=b'{"set": {"reasoning_budget_tokens": 4096}}',
+                                         headers={"Content-Type": "application/json"})
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(req, timeout=10)
+            with e.exception:
+                self.assertEqual((e.exception.code, json.loads(e.exception.read())["error"]["type"]),
+                                 (409, "apply_running"))
+            self.assertEqual(path.read_text(), '{"args": []}')
+
+    def test_load_and_unload_wait_for_the_apply(self):
+        self.svc.applying = pool_apply.WORDS
+        self.engine.unload, self.engine.alive = (lambda: None), (lambda: True)
+        self.assertEqual(self.svc.unload(), "busy")
+        self.engine.alive = lambda: False
+        with self.assertRaises(Exception) as e:
+            self.svc.load()
+        self.assertEqual((str(e.exception), e.exception.retry_after), (pool_apply.WORDS, 30))
+
+
+if __name__ == "__main__":
+    unittest.main()

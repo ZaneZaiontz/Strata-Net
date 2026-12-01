@@ -85,6 +85,57 @@ BAD_LAYOUT = ('send {"v": 1, "pools": [{"name", "model", "pcs": [IDS], "cuts": [
               'one fewer than its approved PCs and "chain" or "ring", and no PC twice')
 STALE = "The pool changed since this page read it. Reload the page and try again."
 NOT_SAVED = "The layout could not be saved."
+APPLY_RUNNING = "A layout is being applied. Try again when it ends."
+BUSY = {"check": ("check_running", RUNNING), "apply": ("apply_running", APPLY_RUNNING)}
+NO_APPLY = {"running": False, "pool": None, "step": None, "pc": None, "done": 0, "steps": 0, "result": None,
+            "line": None, "at": None}
+APPLY_FILE = "apply.json"
+CUT_OFF = ("An apply was cut off when the server stopped: the old layout's files are whole, but its workers may be "
+           "down. Start them again with stage_tune.py apply, the pool's cluster file and the run config's folder.")
+
+
+def cut_off(run_config: Path, cluster_file: Path) -> str | None:
+    """What an apply.json beside `run_config` at the server's start says (serve/pool_apply.py writes it and deletes it
+    last), checked against the files, and only files are written: when the run config and nodes.json already hold
+    its new layout, only its delete failed, so it is removed and nothing was cut off (None); when the run config is
+    still the old one but nodes.json is not, the old nodes.json is written back from it.  Otherwise an apply was cut
+    off: one line in the log with the command that starts the old workers, and the line GET /pool shows (CUT_OFF and
+    the PCs whose workers of the new layout may still run).  No worker is started or stopped."""
+    record, nodes = run_config.parent / APPLY_FILE, run_config.parent / "nodes.json"
+    if not record.exists():
+        return None
+
+    def read(path: Path):
+        try:
+            return json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return None
+
+    saved = read(record)
+    saved = saved if isinstance(saved, dict) else {}
+    old, new = (saved.get(k) if isinstance(saved.get(k), dict) else {} for k in ("from", "to"))
+    main, held = read(run_config), read(nodes)
+    if new and main == new.get("main") and held == new.get("nodes"):
+        try:
+            record.unlink()
+            print(f"[strata] pool: {record} was left by an apply that ended, the files already hold its new layout: "
+                  "removed, nothing was cut off", flush=True)
+            return None
+        except OSError as e:
+            print(f"[strata] pool: {record} cannot be removed: {e}", flush=True)
+    if old and main == old.get("main") and isinstance(old.get("nodes"), list) and held != old["nodes"]:
+        try:
+            pool_check.write_results(nodes, old["nodes"])
+            print(f"[strata] pool: {nodes} held the cut-off apply's new layout: the old one is written back from "
+                  f"{record}", flush=True)
+        except OSError as e:
+            print(f"[strata] pool: the old {nodes} cannot be written back: {e}", flush=True)
+    pcs = [n["name"] for n in new.get("nodes") or [] if isinstance(n, dict) and isinstance(n.get("name"), str)]
+    still = f" Workers of the new layout may still run on {', '.join(pcs)}." if pcs else ""
+    print(f"[strata] pool: an apply was cut off ({record}): the old layout's files are whole, but its workers may be "
+          f"down; start them again with: python tools/stage_tune.py apply {cluster_file} {run_config.parent}."
+          f"{still}", flush=True)
+    return CUT_OFF + still
 
 
 def flags(args) -> dict:
@@ -541,13 +592,17 @@ class Pool:
     are the cuts of the chain that serves ("pool_cuts"), see serving_layout.  `config` is the run config as the server
     starts the engine with it, `written` as its file holds it (`config` when not given): when the file's "args" differ
     from its "pool_args" (the engine arguments the facts were read with) by more than the layout flags (LAYOUT), no
-    measured figure is handed over.  Its "pool_node_facts" give the model's kv_host_layer for what-if rows."""
+    measured figure is handed over.  Its "pool_node_facts" give the model's kv_host_layer for what-if rows.
+    `run_config` is that file's path (serve/pool_apply.py writes beside it): an apply.json found there at the start is
+    read by cut_off, and an apply that was cut off is said in the log and in GET /pool's "apply"; no worker is
+    touched."""
 
     def __init__(self, svc, cluster_file, facts: dict | None = None, cuts: list | None = None,
-                 config: dict | None = None, written: dict | None = None):
+                 config: dict | None = None, written: dict | None = None, run_config: Path | None = None):
         self.svc, self.file, self.facts, self.cuts = svc, Path(cluster_file), dict(facts or {}), cuts
         self.config = config or {}
         self.written = self.config if written is None else written
+        self.run_config = run_config
         self.lines: list[dict] = []
         self.counted: set = set()
         self.blocked: str | None = None
@@ -558,6 +613,11 @@ class Pool:
         self.estimates: dict[str, tuple[str, dict]] = {}
         self.busy, self.asked_at, self.waited, self.bytes = False, 0.0, False, 0
         self.check = dict(NO_CHECK)
+        self.doing: dict | None = None
+        self.apply_state, self.step_at = dict(NO_APPLY), 0.0
+        line = cut_off(run_config, self.file) if run_config else None
+        if line:
+            self.apply_state = {**NO_APPLY, "result": "down", "line": line, "at": int(time.time())}
         self.first = threading.Event()
         self.said: set[str] = set()
         self.estimating = threading.Lock()
@@ -672,7 +732,34 @@ class Pool:
                 "pools": [{**p, "applied": self.applied(p, g), **self.found(p, g)} for p in g["pools"]],
                 "serving": {**serving, **self.found(serving, g)},
                 "standby": g["standby"],
+                "apply": {**self.apply_state,
+                          "step_s": int(time.time() - self.step_at) if self.apply_state["running"] else None},
                 "protection": PROTECTION + (["api_key"] if self.svc.api_key else [])}
+
+    def occupy(self, what: str) -> dict | None:
+        """What the pool is busy with, kept here alone (a link test "check", an apply "apply"): set to `what` when it is
+        busy with nothing, and its token returned, held until free(token); None while it is busy."""
+        with self.lock:
+            if self.doing is not None:
+                return None
+            self.doing = {"what": what}
+            return self.doing
+
+    def free(self, token: dict) -> None:
+        """The pool busy with nothing again, when `token` is what it was busy with."""
+        with self.lock:
+            if self.doing is token:
+                self.doing = None
+
+    def busy_answer(self) -> tuple[int, dict]:
+        """The 409 for what the pool is busy with."""
+        kind, line = BUSY.get((self.doing or {}).get("what"), BUSY["apply"])
+        return 409, {"error": {"type": kind, "message": line}}
+
+    def start_apply(self, req) -> tuple[int, dict]:
+        """POST /pool/apply (serve/pool_apply.py's start)."""
+        from serve import pool_apply
+        return pool_apply.start(self, req)
 
     def ask(self, g: dict) -> None:
         """Every PC's facts and the estimates, on a thread, at most every stages.AGENT_EVERY_S; a call while one runs
@@ -993,12 +1080,20 @@ class Pool:
         if not wanted:
             return 200, {"ok": True, "pairs": 0}
         with self.lock:
-            if self.check["running"]:
-                return 409, {"error": {"type": "check_running", "message": RUNNING}}
+            if self.doing is not None:
+                return self.busy_answer()
             if self.serving():
                 return 409, {"error": {"type": "request_running", "message": SERVING}}
+            token = self.doing = {"what": "check"}
             self.check = {**NO_CHECK, "running": True, "pairs": len(wanted)}
-        threading.Thread(target=self.run_check, args=(g, wanted), daemon=True, name="pool-check").start()
+
+        def checked() -> None:
+            try:
+                self.run_check(g, wanted)
+            finally:
+                self.free(token)
+
+        threading.Thread(target=checked, daemon=True, name="pool-check").start()
         return 200, {"ok": True, "pairs": len(wanted)}
 
     def serving(self) -> bool:
