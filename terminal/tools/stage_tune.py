@@ -880,8 +880,10 @@ def start_workers(ctx, nodes: list[dict], timeout: float = 900, node_of=None) ->
 
 
 def out_of_memory(r: dict) -> bool:
-    """Whether the error or the last 15 log lines of an agent's answer `r` say the worker ran out of memory."""
-    return any("out of memory" in str(x).lower() for x in [r.get("error"), *r.get("log", [])[-15:]])
+    """Whether the error or the last 15 log lines of an agent's answer `r` say the worker ran out of memory; a line
+    about pinned memory does not count, as the engine only warns and goes on then."""
+    lines = [str(x).lower() for x in [r.get("error"), *r.get("log", [])[-15:]]]
+    return any("out of memory" in x and "pinned memory" not in x for x in lines)
 
 
 def log_tail(r: dict) -> str:

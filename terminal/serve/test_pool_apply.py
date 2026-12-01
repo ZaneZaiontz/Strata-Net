@@ -911,6 +911,13 @@ class ApplyTest(Setup):
             got = self.applied("Pool C")
         self.assertTrue(got[1].startswith("Pool C could not start: PC 3's worker did not start."), got)
 
+    def test_a_pinned_memory_warning_is_not_the_reason(self):
+        self.agents.say[("PC 3", "/start")] = {"ok": False, "port": 7841, "exit": 1, "log": [
+            "failed to allocate 512 MiB of pinned memory: out of memory", "bad next hop"]}
+        with contextlib.redirect_stdout(io.StringIO()):
+            got = self.applied("Pool C")
+        self.assertTrue(got[1].startswith("Pool C could not start: PC 3's worker did not start."), got)
+
     def test_a_start_that_cannot_be_ended_is_not_started_again(self):
         self.engine.stuck = 1
         self.addCleanup(self.engine.freed.set)
