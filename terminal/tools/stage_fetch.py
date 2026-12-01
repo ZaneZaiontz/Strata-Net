@@ -360,8 +360,9 @@ def main() -> None:
             answers = watch(a.agent, ctx)
         except KeyboardInterrupt:
             print("stopped following; the downloads go on (stage_fetch.py status --watch)"
-                  + ("; run this start again when they are done to write the models" if a.cmd == "start" and a.cluster
-                     else ""))
+                  + ("; the models are not written: this start run again once they are done writes them, but first "
+                     "checks every file again and rebuilds the pack, so run it before the pool uses that pack"
+                     if a.cmd == "start" and a.cluster else ""))
             return
         if a.cmd == "start" and a.cluster:
             try:

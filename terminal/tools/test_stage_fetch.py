@@ -391,6 +391,18 @@ class FetcherTest(unittest.TestCase):
             "dir": "owner--Model-GGUF", "native": "Model-Q4-00001-of-00002.gguf", "pack": "p1"})
         self.assertEqual(out.getvalue().count("did not finish there"), 3)
 
+    def test_ctrl_c_writes_no_model_and_says_what_a_rerun_does(self):
+        argv = ["stage_fetch.py", "start", "--agent", "https://a:7840", "--cluster", "c.json", REPO, "Q4/*",
+                "--pack", "p1"]
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(sf, "resolve", return_value=(REPO, REV, FILES)), \
+                mock.patch.object(sf, "call", return_value={"ok": True}), mock.patch.object(sn, "client_context"), \
+                mock.patch.object(sn, "tls_dir"), mock.patch.object(sf, "watch", side_effect=KeyboardInterrupt), \
+                mock.patch.object(sf, "record_models") as record, contextlib.redirect_stdout(io.StringIO()) as out:
+            sf.main()
+        record.assert_not_called()
+        self.assertIn("the models are not written", out.getvalue())
+        self.assertIn("checks every file again and rebuilds the pack", out.getvalue())
+
     def test_refusals_start_nothing(self):
         for req in ({**self.req, "files": ["../x.gguf"]}, {**self.req, "revision": "main"}, {"repo": REPO}, {}):
             self.assertEqual(self.f.request(req)[0], 400)

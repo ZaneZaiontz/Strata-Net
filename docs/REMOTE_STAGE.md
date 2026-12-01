@@ -404,8 +404,9 @@ as a pack mismatch when the PCs link, not as wrong answers. `--profile NAME` cop
 `data_dir/data/`. A `/start` then names `{"dir": "<owner>--<name>", "native": "<shard 1>", "pack": PACK, "profile":
 NAME}` (the job's `"model"` when it is done). With `--cluster pool/cluster.json` too, `start` writes that into the
 member's entry there as `"model"` once its download is done, under the members lock, and only for an approved member
-(one whose certificate is in `peers/`); a download that failed, or one Ctrl+C stopped following, writes nothing. The pack is built in a new folder that replaces the old one of that
-name only when it is whole. A pack that cannot be built fails the job with one line and keeps the downloaded files
+(one whose certificate is in `peers/`); a download that failed, or one Ctrl+C stopped following, writes nothing. The same `start` run again then writes
+it, after a new job that checks every file again (none is downloaded) and rebuilds the pack, which replaces the pack a
+running worker uses. The pack is built in a new folder that replaces the old one of that name only when it is whole. A pack that cannot be built fails the job with one line and keeps the downloaded files
 and the old pack.
 
 Only a PC in the agent's `overseers/` (or the PC itself) may use `/fetch`. Downloads are on by default, also on a PC

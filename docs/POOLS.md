@@ -72,7 +72,8 @@ when the pack was built with it, and the rest comes from the run config. If one 
 says what to fill in: REPO is the model's Hugging Face owner/name.
 
 When the download is done, `--cluster` writes the model into PC 2's entry in `pool/cluster.json` and prints it. If
-you stop following it with Ctrl+C, run the same command again once it is done.
+you stop following it with Ctrl+C, nothing is written. Running the same command again once the download is done
+writes it, but first checks every file again and rebuilds the pack, so do it before the pool starts.
 
 **6. Start the pool** (main PC). Stop the server first if it serves the model alone. A split at 30 keeps layers 0-29
 here and gives 30-47 to PC 2:
