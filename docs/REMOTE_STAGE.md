@@ -1330,9 +1330,10 @@ estimate and the draft's are the same numbers; the Layout page asks for its own 
 change, since both move with every new measured prompt. It is made only while no request is served: until then a draft
 keeps the estimate it had, or has none, and a served request never waits on it. A pool without an approved PC has none.
 Its planner facts give each pair of the pool's PCs with a measured link its own speeds and delay, so a slow hop between
-two LAN pairs is priced at its own speed. Each layout's rows are priced in the format it would run with once applied:
-bf16 where an apply would write `STRATA_REMOTE_ROWS=bf16` for its PCs, else what the run config's env sets. No run of
-three or more PCs was measured, so such a pool's estimate lists "three or more PCs" in its `"untested"`. The
+two LAN pairs is priced at its own speed. A layout other than the serving one has its rows priced in the format it
+would run with once applied: bf16 where an apply would write `STRATA_REMOTE_ROWS=bf16` for its PCs, else what the run
+config's env sets. The serving layout keeps the facts its engine was started with. No run of three or more PCs was
+measured, so such a pool's estimate lists "three or more PCs" in its `"untested"`. The
 protection the page shows is only what this build does: TLS 1.3 with pinned certificates on every link, a relayed
 link that carries only encrypted data, the API key when the server has one, and `control` and `invite` only while the
 members' own reports prove them (see [Members](#members-post-poolmembers)).

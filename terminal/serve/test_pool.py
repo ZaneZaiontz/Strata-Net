@@ -1095,6 +1095,26 @@ class MeasuredTest(unittest.TestCase):
             self.answer(p)
         self.assertEqual(sorted(looked), ["pc2.example", "pc3.example"])
 
+    def test_the_serving_layout_is_priced_with_the_facts_it_started_with(self):
+        """GET /pool's estimate and the serving layout's what-if row keep the saved facts' row sizes, on or off the
+        LAN."""
+        p = self.server()
+        self.answer(p)
+        p.facts = {**MODEL, "prompt_row_bytes": 12345}
+        for host in ("192.0.2.10", "100.64.0.2"):
+            with self.subTest(host=host):
+                self.g["pcs"][1] = (S2, "Server 2", {"agent": "", "host": host}, True)
+                calls, p.asked_at = [], 0.0
+
+                def planner(exe, path, timeout=None):
+                    calls.append(Path(path).read_text(encoding="utf-8"))
+                    return fake_planner(exe, path)
+                with mock.patch.object(p, "read_all"):
+                    self.answer(p, planner)
+                calls += self.what_if(p, {"rows": [{"pcs": [S1, S2]}]})[2]
+                self.assertTrue(calls)
+                self.assertTrue(all("prompt_row_bytes=12345" in text for text in calls))
+
     def test_this_pcs_keep_comes_from_the_main_block(self):
         """The cluster file's "main" block holds this PC's ram_keep_mib."""
         p = self.server()

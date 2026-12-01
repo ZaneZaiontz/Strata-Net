@@ -754,7 +754,8 @@ class Pool:
         it, with bf16 rows where apply would add them for the layout's PCs (stage_tune.off_lan_rows), so a format the
         person set stays theirs and row sizes the facts were read with do not carry over to another layout.  `off`
         keeps each host's answer (off_lan_rows asked for one host at a time may look its name up), so one estimate
-        call or refresh asks about each host once."""
+        call or refresh asks about each host once.  Not for the serving layout, which is priced with self.facts, the
+        facts its engine was started with."""
         env = self.written.get("env") if isinstance(self.written.get("env"), dict) else {}
         hosts = [spec["host"] for pid, _, spec, _ in g["pcs"]
                  if pid in layout["pcs"] and isinstance(spec, dict) and spec.get("host")]
@@ -1188,7 +1189,7 @@ class Pool:
             line, _ = gathered(self.lines, self.key(main, "main"), now, current.get(main),
                                {"pcs": layout["pcs"], "cuts": layout["cuts"]})
             self.seen[key] = seen(line["sums"]) if line else None
-            facts = self.facts_for(layout, g, off)
+            facts = self.facts if self.applied(pool, g) else self.facts_for(layout, g, off)
             inputs = json.dumps([layout, facts, g["results"], got, current, now // 3600, self.applied(pool, g)],
                                 sort_keys=True)
             if self.estimates.get(key, (None,))[0] == inputs or not layout["pcs"]:
@@ -1348,7 +1349,7 @@ class Pool:
             for p, room in rooms.items():
                 got.setdefault("pcs", {}).setdefault(p, {}).update(room)
             holes = [] if plain or best else gaps(pcs, results["links"])
-            facts = self.facts_for(layout, g, off)
+            facts = self.facts if plain else self.facts_for(layout, g, off)
             est = pool_estimate.estimate("" if holes else run, facts, layout, results, got, now, current)
             if holes:
                 est = {**est, "why": "needs test" if est["why"] == pool_estimate.FAILED else est["why"],
