@@ -290,7 +290,7 @@ def record_models(cluster: Path, answers: dict, body: dict) -> None:
     for u, answer in answers.items():
         job = answer.get("fetch") if isinstance(answer, dict) else None
         if not isinstance(job, dict) or job.get("state") != "done" or any(job.get(k) != v for k, v in body.items()):
-            print(f"{u}: its model is not written to {cluster.name}, since this download did not finish there")
+            print(f"{u}: this download did not finish there, so its model is not in {cluster.name}")
             continue
         print(f"{u}: {pool_members.set_model(cluster, d, u, model)[1]}")
 

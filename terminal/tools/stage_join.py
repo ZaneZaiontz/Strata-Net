@@ -659,9 +659,9 @@ def main() -> None:
             p.add_argument("name")
         p.add_argument("cluster", type=Path)
         if cmd == "approve":
-            p.add_argument("--config", type=Path, help="the run config this PC serves the model with (default: the "
-                                                        "cluster file's \"main\" block's): its download command is "
-                                                        "printed whole")
+            p.add_argument("--config", type=Path, help="the run config this PC serves the model with, to print the "
+                                                        "whole download command (default: the cluster file's "
+                                                        "\"main\" block's)")
         if cmd == "remove":
             serves = p.add_mutually_exclusive_group(required=True)
             serves.add_argument("--config", type=Path, help="the run config that serves now: a member in its "

@@ -1871,8 +1871,8 @@ class ReadyLineTest(unittest.TestCase):
                 p.kill()
                 p.communicate()
         port = lines[0].split("/v1")[0].rsplit(":", 1)[1]
-        self.assertEqual(lines[2].strip(), f"the Pools page: http://127.0.0.1:{port}/#pool (Members works only from "
-                                           "this PC)", lines)
+        self.assertEqual(lines[2].strip(), f"open http://127.0.0.1:{port}/#pool for the Pools page; its Members page "
+                                           "works only on this PC", lines)
 
 
 if __name__ == "__main__":

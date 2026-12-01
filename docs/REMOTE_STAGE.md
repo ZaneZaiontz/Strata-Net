@@ -437,7 +437,7 @@ an engine. Then it asks each of those members' agents for `/info`, writes `pool/
 `--config`, else cluster.json's `main` block, with `--layer-split`, `--remote-stage`, `STRATA_STAGE_TLS` and
 `"stage_agents": true`) and `pool/nodes.json`, starts each member's worker through its agent as `apply` does, and
 prints the command that serves `pool/main.json`. It does not start the server. The server, once it is up with a run
-config that names a pool, prints the Pools page's address (`the Pools page: http://127.0.0.1:8095/#pool`).
+config that names a pool, prints the Pools page's address (`open http://127.0.0.1:8095/#pool for the Pools page`).
 
 Every member of cluster.json serves unless `--members NAME[,NAME...]` names the ones that do, by their names in
 cluster.json and in chain order: `--layer-split 30 --members "PC B"` serves on this PC and PC B only. Only the named

@@ -16,8 +16,8 @@ range. This page gets you to a first pool, on a LAN or over the internet. The de
   invite waits.
 
 Run the commands from the `terminal/` folder, with `python3` instead of `python` where a PC only has that. The
-commands the tools print already name the Python that runs them. The examples use made-up addresses: 192.0.2.10 for the main PC and
-192.0.2.11 for the other PC. `~` is your home folder.
+commands the tools print already name the Python that runs them. The examples use made-up addresses: 192.0.2.10 for
+the main PC and 192.0.2.11 for the other PC. `~` is your home folder.
 
 ## On a LAN
 
@@ -83,8 +83,8 @@ python tools/stage_tune.py start pool/cluster.json pool --layer-split 30 --confi
 
 It starts PC 2's worker and ends with `start the server: python ...`. Run that command.
 
-**7. Open the Pools page** on the main PC at the address the server prints once it is up, as `the Pools page:
-http://127.0.0.1:8095/#pool`. The Overview shows "Pool A". Open it on the main PC itself: the Members page refuses
+**7. Open the Pools page** on the main PC at the address the server prints once it is up, as `open
+http://127.0.0.1:8095/#pool for the Pools page`. The Overview shows "Pool A". Open it on the main PC itself: the Members page refuses
 any other address.
 
 **8. Test the links.** On PCs and links, press **Test everything that needs a test**. It takes seconds and stops

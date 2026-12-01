@@ -235,7 +235,7 @@ class FetchTest(unittest.TestCase):
             sf.record_models(cluster, answers, body)
         written.assert_called_once_with(cluster, (self.tmp / "keys").resolve(), "https://a:7840", {
             "dir": "owner--Model-GGUF", "native": "Model-Q4-00001-of-00002.gguf", "pack": "p1"})
-        self.assertEqual(out.getvalue().count("is not written"), 3)
+        self.assertEqual(out.getvalue().count("did not finish there"), 3)
 
     def packing(self, numpy=True):
         """Patches for the pack step: a stub iq_pack.py, a data/ folder with one profile, numpy found or not."""
