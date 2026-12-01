@@ -73,7 +73,7 @@ MAX_LAYOUTS = 4
 BENCH_FILE = "bench.json"
 BAD_BENCH = ('send {} to benchmark the layout that serves, or {"layouts": [{"name", "pcs": [IDS], "cuts": [CUTS]}]} to '
              'compare 2 to 4 layouts of the serving model, each checked as a saved pool is, named once and none twice '
-             '(at most 3 when the layout that serves is not among them: it is added)')
+             '(the layout that serves is added when it is not among them)')
 ONE_PC = "A layout of one PC alone is not benchmarked in this build."
 NOT_LOADED = "The model is not loaded: send it a request, then run the benchmark."
 SWITCHING = "The model is being switched."
@@ -334,9 +334,9 @@ def refused(kind: str, line: str) -> tuple[int, dict]:
 def asked(p, req, g: dict) -> tuple[int, dict] | list[dict]:
     """The layouts a POST /pool/bench body asks for, in the order they run, each {"name", "pcs", "cuts"}, or the
     answer that refuses the body.  {} is the layout that serves, named as the saved pool equal to it, else SERVING_NOW.
-    {"layouts": [...]} is a comparison: 2 to MAX_LAYOUTS layouts, each checked as POST /pool/layout checks a pool of
-    the serving model (pool.layout_body), named once and none twice; the one that serves goes last, and is added
-    (named as above) when it is not among them.  400 BAD_BENCH for another body, 409 "layout_stale" for a layout that
+    {"layouts": [...]} is a comparison of 2 to MAX_LAYOUTS layouts, each checked as POST /pool/layout checks a pool
+    of the serving model (pool.layout_body), named once and none twice; the one that serves goes last, and is added
+    (named as above) when it is not among them, so one other layout alone is a comparison too.  400 BAD_BENCH for another body, 409 "layout_stale" for a layout that
     no longer fits the server, 409 ONE_PC for a layout of one PC."""
     serving, bad = g["serving"], (400, {"error": {"message": BAD_BENCH}})
     now = {"name": next((x["name"] for x in g["pools"] if p.applied(x, g)), SERVING_NOW), "pcs": serving["pcs"],
@@ -345,7 +345,7 @@ def asked(p, req, g: dict) -> tuple[int, dict] | list[dict]:
         layouts = [now]
     else:
         given = req.get("layouts") if isinstance(req, dict) and list(req) == ["layouts"] else None
-        if not isinstance(given, list) or not 2 <= len(given) <= MAX_LAYOUTS \
+        if not isinstance(given, list) or not 1 <= len(given) <= MAX_LAYOUTS \
                 or not all(isinstance(x, dict) and set(x) == {"name", "pcs", "cuts"} for x in given):
             return bad
         layouts = []
@@ -358,10 +358,8 @@ def asked(p, req, g: dict) -> tuple[int, dict] | list[dict]:
                 return bad
             layouts.append({k: saved["pools"][0][k] for k in ("name", "pcs", "cuts")})
         kept = next((x for x in layouts if p.applied({**x, "model": p.svc.model, "path": "chain"}, g)), None)
-        if kept is None and len(layouts) == MAX_LAYOUTS:
-            return bad
         layouts = [x for x in layouts if x is not kept] + [kept or now]
-        if len({x["name"] for x in layouts}) < len(layouts) \
+        if not 2 <= len(layouts) <= MAX_LAYOUTS or len({x["name"] for x in layouts}) < len(layouts) \
                 or len({json.dumps([x["pcs"], x["cuts"]]) for x in layouts}) < len(layouts):
             return bad
     if any(len(x["pcs"]) < 2 for x in layouts):

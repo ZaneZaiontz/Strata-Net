@@ -411,6 +411,10 @@ class CompareTest(Route):
         got = self.compared([{**SERVING, "name": "Now"}, WIDE])
         self.assertEqual((got["result"], self.ends()), ("ok", [("Wide", "ok", None), ("Now", "ok", None)]))
 
+    def test_only_the_other_layout_gets_the_serving_one_added(self):
+        got = self.compared([WIDE])
+        self.assertEqual((got["result"], self.ends()), ("ok", [("Wide", "ok", None), ("Pool A", "ok", None)]))
+
     def test_a_layout_refused_or_back_at_its_turn_gets_a_row_and_it_goes_on(self):
         """The serving layout then still serves at its turn ("already serving"), so it is benchmarked without an
         apply."""
@@ -576,7 +580,8 @@ class CompareTest(Route):
                 else "needs test"}).__enter__())
 
         rows = [
-            ({"layouts": [WIDE]}, bad, None),
+            ({"layouts": [SERVING]}, bad, None),
+            ({"layouts": []}, bad, None),
             ({"layouts": [WIDE, OTHER, {**WIDE, "name": "W2", "cuts": [36]}, {**WIDE, "name": "W3", "cuts": [38]}]},
              bad, None),
             ({"layouts": [WIDE, {**WIDE, "name": "Again"}]}, bad, None),
