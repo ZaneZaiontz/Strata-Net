@@ -157,6 +157,7 @@ RESTART_STABLE_S = 600.0   # ... back to RESTART_FIRST_S after a run at least th
 
 
 HANDSHAKE_TIMEOUT_S = 10  # a peer's TLS handshake, as a worker allows its main process
+AGENT_PER_ADDRESS = 32
 LINK_TEST_PATHS = {"/ping", "/sink", "/source"}
 LINK_DIR = "link-test"
 MAX_LINK_CERTS = 64
@@ -1749,7 +1750,8 @@ class Store:
         """`want`: the body's sha256 as the shipper read it - the range is recorded only when the bytes that arrived
         hash to it (else they stay on disk unrecorded, and the next ship sends them again)."""
         p = self.path(rel)
-        if not self.allow_bin and (mode or rel.split("/", 1)[0] == "bin"):
+        bin_dir = self.root / "bin"
+        if not self.allow_bin and (mode or p == bin_dir or bin_dir in p.parents):
             return {"ok": False, "error": "this node does not take executables (node.json allow_put_bin)"}
         with self.lock:
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -1844,7 +1846,8 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
             super().handle()
 
         def log_message(self, fmt, *args):   # one line per request on stderr
-            sys.stderr.write("stage_node: %s %s %s\n" % (self.address_string(), self.peer, fmt % args))
+            text = (fmt % args).encode("unicode_escape").decode("ascii")
+            sys.stderr.write("stage_node: %s %s %s\n" % (self.address_string(), self.peer, text))
 
         def reply(self, code: int, obj, keep: bool = False) -> None:
             body = json.dumps(obj).encode()
@@ -1966,6 +1969,9 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
                 return
             if path == "/sink":   # a link test: read the body as fast as it comes
                 n = int(self.headers.get("Content-Length", "0"))
+                if n > MAX_LINK_MIB << 20:
+                    self.reply(400, {"ok": False, "error": f"a link test is 0 to {MAX_LINK_MIB} MiB, not {n} bytes"})
+                    return
                 t0 = time.perf_counter()
                 left = n
                 while left > 0:
@@ -2027,25 +2033,33 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
     return Handler
 
 
-def send_test(url: str, mib: int, ctx: ssl.SSLContext) -> dict:
+def send_test(url: str, mib: int, ctx: ssl.SSLContext, within: float | None = None) -> dict:
     """POST `mib` MiB to another node's /sink: the link's throughput from here (the wall time of the request, its
-    TLS handshake included).  A redirect is not followed."""
+    TLS handshake included), cut after `within` seconds when given.  A redirect is not followed."""
     data = b"\0" * (mib << 20)
     req = urllib.request.Request(agent_url(url) + "/sink", data=data, method="POST",
                                  headers={"Content-Type": "application/octet-stream"})
+    req.deadline, req.timers = time.monotonic() + within if within else None, []
+    opener = https_opener(ctx, follow=False)
+    opener.add_handler(CutHandler(context=ctx))
     t0 = time.perf_counter()
-    with https_opener(ctx, follow=False).open(req, timeout=300) as r:
-        got = json.load(r)
+    try:
+        with opener.open(req, timeout=300) as r:
+            got = json.loads(r.read(MAX_JSON_BYTES))
+    finally:
+        for t in req.timers:
+            t.cancel()
     s = time.perf_counter() - t0
     return {"ok": bool(got.get("ok")), "bytes": len(data), "seconds": s, "mb_s": len(data) / s / 1e6}
 
 
-def ping_ms(url: str, ctx: ssl.SSLContext, n: int) -> list[float]:
+def ping_ms(url: str, ctx: ssl.SSLContext, n: int, within: float | None = None) -> list[float]:
     """`n` round trips to another node's /ping on one kept connection, each timed from the request to the answer, so
     the TCP and TLS handshakes are left out.  A ping that fails is left out of the list and the next one connects
-    again, as it does after every ping to an older agent that closes after each answer; a failed connect raises."""
+    again, as it does after every ping to an older agent that closes after each answer; a failed connect raises.
+    Every connection is cut `within` seconds from now when given."""
     u = urlparse(agent_url(url))
-    c = http.client.HTTPSConnection(u.netloc, timeout=30, context=ctx)
+    c = CutConnection(u.netloc, timeout=30, context=ctx, deadline=time.monotonic() + within if within else None)
     times = []
     try:
         for _ in range(n):
@@ -2054,12 +2068,14 @@ def ping_ms(url: str, ctx: ssl.SSLContext, n: int) -> list[float]:
             try:
                 t0 = time.perf_counter()
                 c.request("GET", u.path + "/ping")
-                c.getresponse().read()
+                c.getresponse().read(MAX_JSON_BYTES)
                 times.append((time.perf_counter() - t0) * 1000)
             except (OSError, http.client.HTTPException):
                 c.close()
     finally:
         c.close()
+        for t in c.timers:
+            t.cancel()
     return times
 
 
@@ -2079,13 +2095,15 @@ def burst_size(n) -> int:
     return n
 
 
-def burst_ms(url: str, ctx: ssl.SSLContext, sizes: list[int], up: bool = True) -> list[float]:
+def burst_ms(url: str, ctx: ssl.SSLContext, sizes: list[int], up: bool = True,
+             within: float | None = None) -> list[float]:
     """For each of `sizes`, the median wall time in ms of BURST_RUNS requests of that many bytes to another node's
     /sink (`up`) or from its /source, on one connection that has answered a request before them.  Raises
     http.client.HTTPException when the node refuses, sends another number of bytes or closes the connection after an
-    answer (an agent from before bursts: its /source is asked for 0 MiB beside the bytes, so it never sends more)."""
+    answer (an agent from before bursts: its /source is asked for 0 MiB beside the bytes, so it never sends more).
+    Every connection is cut `within` seconds from now when given."""
     u = urlparse(agent_url(url))
-    c = http.client.HTTPSConnection(u.netloc, timeout=30, context=ctx)
+    c = CutConnection(u.netloc, timeout=30, context=ctx, deadline=time.monotonic() + within if within else None)
 
     def one(n: int) -> float:
         t0 = time.perf_counter()
@@ -2094,7 +2112,7 @@ def burst_ms(url: str, ctx: ssl.SSLContext, sizes: list[int], up: bool = True) -
         else:
             c.request("GET", f"{u.path}/source?mib=0&bytes={n}")
         r = c.getresponse()
-        got = len(r.read())
+        got = len(r.read(MAX_JSON_BYTES if up else n + 1))
         if r.status != 200 or r.will_close or not up and got != n:
             raise http.client.HTTPException(f"no bursts (HTTP {r.status})")
         return (time.perf_counter() - t0) * 1000
@@ -2104,6 +2122,8 @@ def burst_ms(url: str, ctx: ssl.SSLContext, sizes: list[int], up: bool = True) -
         return [round(statistics.median([one(n) for _ in range(BURST_RUNS)]), 3) for n in sizes]
     finally:
         c.close()
+        for t in c.timers:
+            t.cancel()
 
 
 def p90(xs: list[float]) -> float:
@@ -2174,19 +2194,76 @@ def link_kind(host: str) -> dict | None:
     return {"kind": "lan"} if ip.is_private else {"kind": "direct"} if ip.is_global else None
 
 
+def cut(sock: socket.socket) -> None:
+    """Ends a connection's reads and writes from another thread, so a read waiting on it returns at once."""
+    try:
+        socket.socket.shutdown(sock, socket.SHUT_RDWR)
+    except OSError:
+        pass
+
+
+class CutConnection(http.client.HTTPSConnection):
+    """An HTTPS connection cut (cut) at the time.monotonic `deadline`, when there is one, so an agent that answers a
+    byte at a time cannot hold it longer; each connect's timer goes in `timers`, for the caller to cancel.  A connect
+    after the deadline is refused.  The socket timeout already bounds the handshake."""
+
+    def __init__(self, *args, deadline: float | None = None, timers: list | None = None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.deadline, self.timers = deadline, timers if timers is not None else []
+
+    def connect(self):
+        if self.deadline is not None and time.monotonic() >= self.deadline:
+            raise TimeoutError("timed out: past the deadline")
+        super().connect()
+        if self.deadline is not None:
+            timer = threading.Timer(max(0.0, self.deadline - time.monotonic()), cut, (self.sock,))
+            timer.daemon = True
+            timer.start()
+            self.timers.append(timer)
+
+
+class CutHandler(urllib.request.HTTPSHandler):
+    """urllib's HTTPSHandler using CutConnection with the request's "deadline" and "timers", ordered ahead of a plain
+    HTTPSHandler in the same opener."""
+    handler_order = 499
+
+    def https_open(self, req):
+        conn = functools.partial(CutConnection, deadline=getattr(req, "deadline", None),
+                                 timers=getattr(req, "timers", None))
+        return self.do_open(conn, req, context=self._context)
+
+
 class TlsServer(ThreadingHTTPServer):
     """The agent's HTTPS server: each connection is wrapped as it is accepted, its handshake left to its own thread
-    (the handler's handle).  With `cfg`, its contexts are made again first when its key folder changed (reload_tls)."""
+    (the handler's handle).  With `cfg`, its contexts are made again first when its key folder changed (reload_tls).
+    A connection over its limits is closed as it comes, so one address cannot hold every file descriptor."""
 
     def __init__(self, addr, handler, ctx: ssl.SSLContext, cfg: dict | None = None):
         self.ctx, self.cfg = ctx, cfg
+        self.lock, self.open = threading.Lock(), {}
         super().__init__(addr, handler)
+
+    def limits(self) -> tuple[int | None, int]:
+        """The most open connections in all (None: any number) and from one address."""
+        return None, AGENT_PER_ADDRESS
 
     def get_request(self):
         sock, addr = self.socket.accept()
         if self.cfg is not None:
             self.ctx = reload_tls(self.cfg)
-        return self.ctx.wrap_socket(sock, server_side=True, do_handshake_on_connect=False), addr
+        sock = self.ctx.wrap_socket(sock, server_side=True, do_handshake_on_connect=False)
+        most, per_address = self.limits()
+        with self.lock:
+            if most is not None and len(self.open) >= most or list(self.open.values()).count(addr[0]) >= per_address:
+                sock.close()
+                raise OSError("too many connections")
+            self.open[sock] = addr[0]
+        return sock, addr
+
+    def shutdown_request(self, request):
+        super().shutdown_request(request)
+        with self.lock:
+            self.open.pop(request, None)
 
 
 def main() -> None:

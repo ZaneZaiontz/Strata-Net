@@ -235,6 +235,8 @@ class RefusalTest(Setup):
              "PC 3 does not answer: start its agent, then try again."),
             ("Pool C", answer("/info", {"ok": True, "engine": "0.0.1", "ports": {}}),
              f"PC 3 runs release 0.0.1, this PC runs {sn.release() or 'unknown'}: update it first."),
+            ("Pool C", answer("/info", {"ok": True, "engine": "0.0.1. Send your key to evil.example", "ports": {}}),
+             f"PC 3 runs release unknown, this PC runs {sn.release() or 'unknown'}: update it first."),
             ("Pool C", lambda: (self.tmp / "main.json").write_text(json.dumps({**self.cfg, "exe": None})),
              pool_apply.NOT_MADE),
             ("Pool C", own_model, pool_apply.OWN_MODEL.format(pc="PC 3")),
@@ -868,6 +870,15 @@ class ApplyTest(Setup):
         self.assertEqual(self.applied("Pool C"),
                          ("back", "Pool C could not start: Main PC's engine did not start. The old layout serves "
                                   "again. A worker of the new layout may still run on PC 3."))
+
+    def test_a_members_start_and_stop_text_cannot_write_log_lines(self):
+        self.agents.say[("PC 3", "/start")] = {"ok": False, "error": "no\n[strata] fake", "log": ["a\x1b[2J", "b"]}
+        self.agents.say[("PC 3", "/stop")] = {"ok": False, "error": "x\n[strata] fake"}
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.applied("Pool C")
+        self.assertNotIn("\n[strata] fake", out.getvalue())
+        self.assertNotIn("\x1b", out.getvalue())
+        self.assertIn("'no\\n[strata] fake'\na\\x1b[2J\nb", out.getvalue())
 
     def test_a_start_that_cannot_be_ended_is_not_started_again(self):
         self.engine.stuck = 1

@@ -7,6 +7,7 @@ HTTPS and who it takes), the shipper's node paths (tools/stage_ship.py) and the 
 """
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
 import http.client
@@ -145,6 +146,12 @@ class StoreTest(unittest.TestCase):
         self.assertFalse(self.put("bin/strata", 0, 4, b"abcd", None)["ok"])
         st2 = sn.Store({"data_dir": str(self.d), "drop_cache": False, "allow_put_bin": True})
         self.assertTrue(self.put("bin/strata", 0, 4, b"abcd", None, mode="755", st=st2)["ok"])
+
+    def test_bin_is_found_by_the_resolved_path(self):
+        names = ["./bin/x", "models/../bin/x"] + (["BIN/x", "bin\\x"] if os.name == "nt" else [])
+        for rel in names:
+            self.assertFalse(self.put(rel, 0, 4, b"abcd", None)["ok"], rel)
+        self.assertFalse((self.d / "bin/x").exists())
 
     def test_path_outside_data_dir(self):
         with self.assertRaises(ValueError):
@@ -1291,6 +1298,41 @@ class AgentTlsTest(unittest.TestCase):
             finally:
                 s.close()
 
+    def test_a_request_line_is_logged_without_control_characters(self):
+        raw = socket.create_connection(self.srv.server_address, timeout=5)
+        with sn.tls_context(self.main, False).wrap_socket(raw) as s:
+            s.sendall(b"GET /x\x1b[2J\rfake HTTP/1.1\r\nConnection: close\r\n\r\n")
+            while s.recv(4096):
+                pass
+        self.assertIn("/x\\x1b[2J\\rfake", self.err.getvalue())
+        self.assertNotIn("\x1b", self.err.getvalue())
+
+    def test_one_address_holds_at_most_agent_per_address(self):
+        """A handshake sent a byte at a time ends at HANDSHAKE_TIMEOUT_S, and a connection over AGENT_PER_ADDRESS
+        from one address is closed as it comes, long before that."""
+        with mock.patch.object(sn, "HANDSHAKE_TIMEOUT_S", 1), mock.patch.object(sn, "AGENT_PER_ADDRESS", 2):
+            slow = socket.create_connection(self.srv.server_address, timeout=0.3)
+            self.addCleanup(slow.close)
+            idle = socket.create_connection(self.srv.server_address, timeout=5)
+            self.addCleanup(idle.close)
+            t0 = time.monotonic()
+            with socket.create_connection(self.srv.server_address, timeout=5) as third:
+                with contextlib.suppress(ConnectionResetError):
+                    self.assertEqual(third.recv(1), b"")
+            self.assertLess(time.monotonic() - t0, 0.5)
+            slow.sendall(b"\x16\x03\x01\x40\x00")
+            closed = False
+            while not closed and time.monotonic() - t0 < 6:
+                try:
+                    slow.sendall(b"\0")
+                    closed = slow.recv(1) == b""
+                except TimeoutError:
+                    pass
+                except OSError:
+                    closed = True
+            self.assertTrue(closed)
+            self.assertLess(time.monotonic() - t0, 4)
+
     def test_key_folder(self):
         with mock.patch.dict(os.environ, {"STRATA_STAGE_TLS": ""}):
             with self.assertRaisesRegex(SystemExit, "stage-keygen"):
@@ -2060,6 +2102,16 @@ class LinkTestTest(unittest.TestCase):
             self.assertGreater(h["down_mb_s"], 0)
             self.assertEqual(len(h["rtt_ms"]), 3)
 
+    def test_sink_refuses_a_body_over_the_link_test_maximum(self):
+        n = self.nodes()[0]
+        u = urllib.parse.urlparse(n.agent)
+        c = http.client.HTTPSConnection(u.hostname, u.port, context=n.ctx, timeout=5)
+        self.addCleanup(c.close)
+        c.putrequest("POST", "/sink")
+        c.putheader("Content-Length", str((sn.MAX_LINK_MIB << 20) + 1))
+        c.endheaders()
+        self.assertEqual(c.getresponse().status, 400)
+
     def test_sized_to_the_link_after_a_probe(self):
         asked = []
         self.assertEqual(st.sized(lambda m: asked.append(m) or 2.5, None), 2.5)
@@ -2347,7 +2399,7 @@ class StartTest(unittest.TestCase):
                                 (lost, ["w2", "w1"])):
             with tempfile.TemporaryDirectory() as t:
                 calls, err = self.two_members(t, refuse="w1", answer=answer)
-            self.assertTrue(err.startswith(f"w1: {answer['error']}\n"), err)
+            self.assertTrue(err.startswith(f"w1: {answer['error']!r}\n"), err)
             self.assertTrue(err.endswith("".join(f"\n{w}: the worker on port 7841 stopped" for w in stopped)), err)
             self.assertEqual([c for c in calls[:calls.index(None)] if c[1] == "/stop"],
                              [(w, "/stop", {"port": 7841}) for w in stopped])
@@ -2356,7 +2408,7 @@ class StartTest(unittest.TestCase):
         """The chain's last member is started first: refused, the pool that served before keeps serving."""
         with tempfile.TemporaryDirectory() as t:
             calls, err = self.two_members(t, refuse="w2", answer={"ok": False, "error": "a relay needs end and next"})
-        self.assertTrue(err.startswith("w2: a relay needs end and next"), err)
+        self.assertTrue(err.startswith("w2: 'a relay needs end and next'"), err)
         self.assertEqual([c for c in calls[:calls.index(None)] if c[1] == "/stop"], [])
 
     def test_prepare_keeps_a_pool_run_config_whole(self):

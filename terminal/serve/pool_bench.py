@@ -61,7 +61,7 @@ THREE = "Measured on the whole chain only: no estimate can rest on it yet."
 BENCH = 1
 SAFE = re.compile(r"[A-Za-z0-9 ()._+-]{1,40}")
 MODEL_NAME = re.compile(r"[A-Za-z0-9 ()._+-]{1,96}")
-RELEASE = re.compile(r"[0-9A-Za-z.+-]{1,32}")
+RELEASE = pool_check.RELEASE
 IPV4 = re.compile(r"\d{1,3}(\.\d{1,3}){3}")
 DRIVES = ("nvme", "sata", "hdd", "usb")
 BAD_AT = "send ?at=AT, the time of a benchmark row"

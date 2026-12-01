@@ -49,7 +49,6 @@ if sys.platform == "win32":
 
 import argparse
 import base64
-import contextlib
 import hashlib
 import hmac
 import http.client
@@ -218,29 +217,8 @@ class JoinServer(stage_node.TlsServer):
     """The join listener: at most MAX_CONNECTIONS at once and MAX_PER_ADDRESS from one address, one more is closed as
     it comes, so a flood blocks the invite but does not slow the PC, and one address cannot hold every slot."""
 
-    def __init__(self, addr, handler, ctx: ssl.SSLContext):
-        self.lock, self.open = threading.Lock(), {}
-        super().__init__(addr, handler, ctx)
-
-    def get_request(self):
-        sock, addr = super().get_request()
-        with self.lock:
-            if len(self.open) >= MAX_CONNECTIONS or list(self.open.values()).count(addr[0]) >= MAX_PER_ADDRESS:
-                sock.close()
-                raise OSError("too many connections")
-            self.open[sock] = addr[0]
-        return sock, addr
-
-    def shutdown_request(self, request):
-        super().shutdown_request(request)
-        with self.lock:
-            self.open.pop(request, None)
-
-
-def cut(sock: socket.socket) -> None:
-    """Ends a connection's reads and writes from another thread, so a read waiting on it returns at once."""
-    with contextlib.suppress(OSError):
-        socket.socket.shutdown(sock, socket.SHUT_RDWR)
+    def limits(self) -> tuple[int | None, int]:
+        return MAX_CONNECTIONS, MAX_PER_ADDRESS
 
 
 def cluster_nodes(cl) -> list:
@@ -282,7 +260,7 @@ def make_join_handler(d: Path, invite: Invite, cluster: Path, joined=None):
 
         def handle(self):
             """The request, cut off JOIN_DEADLINE_S after its accept however slowly it sends."""
-            deadline = threading.Timer(JOIN_DEADLINE_S, cut, (self.connection,))
+            deadline = threading.Timer(JOIN_DEADLINE_S, stage_node.cut, (self.connection,))
             deadline.start()
             try:
                 self.connection.settimeout(self.timeout)

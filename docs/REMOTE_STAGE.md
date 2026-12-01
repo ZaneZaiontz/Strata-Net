@@ -2047,7 +2047,9 @@ What it does not do:
   how long it is (a chunk's size), and the pace of the answer (one round trip a window).
 - **Floods.** Anyone who reaches the port can open connections. A worker serves one main process at a time and drops
   a connection that has not finished the handshake and its hello within 10 s; still bind the worker and the agent to
-  the LAN address (`--stage-bind`, `"agent_bind"`) and firewall their ports.
+  the LAN address (`--stage-bind`, `"agent_bind"`) and firewall their ports. The agent takes at most 32 open
+  connections from one address and closes the next one as it comes: keep `stage_ship.py --parallel` well under that,
+  and PCs behind one public address share the 32 when they reach the same agent.
 - **No address checks.** A PC is known by its certificate, not its address, so a worker may move to another address
   or NIC without new certificates.
 - **The PC's OpenSSL configuration does not apply to the link.** The engine sets the versions, ciphers, keys and the
