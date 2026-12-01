@@ -115,7 +115,7 @@ const ASSUMED = {"prose counts":
                  cut: "A PC holds a different number of layers than it was measured with.",
                  "first token": "The first token is priced as a prompt chunk, not measured.",
                  "long prompts": "Prompts past 15K tokens were not measured, so the 30K prompt may read about 9% low.",
-                 "same GPU": "A made-up PC's GPU time is taken from a measured PC with the same GPU.",
+                 "same GPU": "A PC that has not served yet takes its GPU time from a measured PC with the same GPU.",
                  "typed link": "A typed-in link stands in for a tested one.",
                  "near cut": "The planner searched only within 3 layers of the cut the main was measured with. A wider search was not tried."};
 const POOL_NO_ESTIMATE = "No estimate yet. Keep this page open while the pool serves requests, so they get measured.";

@@ -927,7 +927,7 @@ class PoolTab(unittest.TestCase):
         html = self.what_if_html([made, full, needs], [{"pcs": [S1, "new-1"], "cuts": [30]}, {"pcs": [S1]}, {"pcs": ["new-1"]}])
         for text in ("Server 1 layers 0–29, PC A layers 30–47", ">38.8 to 53.5 tok/s<", ">0.49 s<", ">61.0 to 84.0 s<",
                      "<td>GPU work</td><td>PC A</td>", "Assumed, same GPU as Server 2", "<b>26.5</b>",
-                     "A made-up PC's GPU time is taken from a measured PC with the same GPU.",
+                     "A PC that has not served yet takes its GPU time from a measured PC with the same GPU.",
                      "A typed-in link stands in for a tested one.", "<li>&lt;b&gt;odd</li>",
                      "Not tested yet: PC A · Server 1 and PC A · three or more PCs.",
                      "<td>Server 1 alone</td><td colspan=\"2\">No estimate: Server 1&#39;s RAM cannot hold the experts (56.7 GiB free)</td>",
