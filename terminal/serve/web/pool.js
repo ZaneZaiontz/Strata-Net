@@ -118,7 +118,7 @@ const ASSUMED = {"prose counts":
                  "same GPU": "A PC that has not served yet takes its GPU time from a measured PC with the same GPU.",
                  "typed link": "A typed-in link stands in for a tested one.",
                  "near cut": "The planner searched only within 3 layers of the cut the main was measured with. A wider search was not tried."};
-const POOL_NO_ESTIMATE = "No estimate yet. Keep this page open while the pool serves requests, so they get measured.";
+const POOL_NO_ESTIMATE = "No estimate yet. Run a benchmark on the Tests and results page, or keep this page open while the pool serves requests.";
 const POOL_TEST_FIRST = "No estimate yet. Test this pool's links first, on the PCs and links page.";
 const POOL_NOT_MEASURED = "No estimate yet. This build does not measure a pool of three or more PCs while it serves, so it cannot work one out.";
 const POOL_DRAFT_WAIT = "No estimate yet. A draft's estimate is worked out while no request is being served.";

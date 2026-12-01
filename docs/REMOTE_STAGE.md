@@ -1341,7 +1341,9 @@ While the page is open, the server gathers what a serving chain of two PCs measu
 last 500) and the main engine's timing lines. That needs the timing lines on (`STRATA_REMOTE_TIMING=1`) and the run
 config's `"args"`, as its file holds them, to match its `"pool_args"` apart from the layout flags. Otherwise the log
 says once why, naming the flags that differ, and every estimate reads "needs test". Requests served while the page is
-closed are gathered the next time it is open, unless the engine restarted in between. When more than 1 MiB of log came
+closed are gathered the next time it is open, unless the engine restarted in between. A benchmark (Tests and results)
+gathers its own requests at once, page open or not, so it is the quickest way to a new pool's first estimate; until one
+runs or the pool serves enough requests, the card says so. When more than 1 MiB of log came
 since the last look, only its last MiB is read line by line. A serving chain of three or more PCs is not measured yet:
 the log says so once per engine run, and while such a pool has no estimate its card says that is why.
 
