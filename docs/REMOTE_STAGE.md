@@ -492,9 +492,11 @@ layout change that was cut off) is removed.
 
 When a member's host, or the address its name resolves to, is not a loopback, private (RFC 1918) or link-local
 address, a tailnet address included, `start` writes `STRATA_REMOTE_ROWS=bf16` into `main.json`'s env and says so:
-the rows cross at half the bytes, and answers differ only in rounding. Only the run config decides: any
-`STRATA_REMOTE_ROWS` key in its env, even an empty one, is left as it is, so for fp32 over the internet put
-`"STRATA_REMOTE_ROWS": "fp32"` there. `--layer-split K1,K2` with two members makes the first a relay.
+the rows cross at half the bytes, and answers differ only in rounding. It also notes `"pool_rows": "bf16"`, so a
+later `start` or apply with every member on the LAN takes that bf16 out again. Only the run config decides: any
+other `STRATA_REMOTE_ROWS` key in its env, even an empty one, is left as it is, so for fp32 over the internet put
+`"STRATA_REMOTE_ROWS": "fp32"` there, and to keep bf16 on the LAN delete `"pool_rows"`. `--layer-split K1,K2` with
+two members makes the first a relay.
 `python tools/stage_tune.py stop pool/cluster.json pool` stops the workers that `start` started, each on its own
 port (from `pool/nodes.json`); other workers on those PCs keep running.
 
@@ -1603,7 +1605,8 @@ old layout is put back, and one whose Main PC does not start reads "step 5 of 5"
 `down` or `unchanged` (nothing was changed) with its fixed `line`, and `at` when it ended. It holds no agent's or
 engine's text. A `down` result (the cut-off one below included) is no longer shown once the server's engine has been
 loaded again: `"apply"` then holds no result, since the old layout serves. A `STRATA_REMOTE_ROWS` that
-`stage_tune.py start` wrote stays in the new run config, even when every member of the new layout is on the LAN.
+`stage_tune.py start` or an apply wrote by itself is taken out of the new run config when every member of the new
+layout is on the LAN; one the person wrote stays.
 
 **A server stopped in the middle.** A server's start never starts or stops a worker. When it finds `apply.json` beside
 its run config, it reads it against the files, and writes only files:
