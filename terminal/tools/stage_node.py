@@ -101,9 +101,9 @@ out, https://):
     POST /service              {"name": NAME, "action": "start"|"stop"|"status"} - runs node.json's services[NAME]
                                [action] (one /service at a time) and answers its exit code, seconds and output's tail;
                                404 without that service, 400 without that action
-    POST /trust                {"add": [PEM, ...], "drop": [FINGERPRINT, ...]} - an overseer or this PC (403
-                               without an overseers/ folder): writes or deletes certificates in tls_dir/link-test/ alone
-                               (trust_request)
+    POST /trust                {"add": [PEM, ...], "drop": [FINGERPRINT, ...], "peers": true?} - an overseer or this
+                               PC (403 without an overseers/ folder): writes or deletes certificates in
+                               tls_dir/link-test/, or with "peers" in tls_dir/peers/ (trust_request)
 The shipped model files keep every offset of the originals, so a node that holds only its layers' bytes (and
 every shard's header) loads them as from the whole file - tools/stage_ship.py sends only those.
 """
@@ -236,6 +236,22 @@ def fingerprints(pem: str) -> set[str]:
     return {hashlib.sha256(ssl.PEM_cert_to_DER_cert(m.group(0))).hexdigest() for m in PEM_CERT.finditer(pem)}
 
 
+def canonical_pem(text) -> str:
+    """The one certificate in `text`, written again from its DER with plain line ends, so the text that loads here
+    also loads from a file on any PC; ValueError when `text` holds not exactly one, or when its DER does not end where
+    the certificate's own length says (OpenSSL ignores bytes after it, but they would change its fingerprint)."""
+    certs = PEM_CERT.findall(text)
+    if len(certs) != 1:
+        raise ValueError("not one certificate")
+    der = ssl.PEM_cert_to_DER_cert(certs[0])
+    if len(der) < 2 or der[0] != 0x30:
+        raise ValueError("not a certificate")
+    n = der[1] & 0x7F if der[1] & 0x80 else 0
+    if 2 + n + (int.from_bytes(der[2:2 + n], "big") if n else der[1]) != len(der):
+        raise ValueError("a certificate with bytes after it")
+    return ssl.DER_cert_to_PEM_cert(der)
+
+
 def own_id(d: Path) -> str:
     """This PC's id in a pool: the first 16 hex characters of the SHA-256 of the first certificate in d/cert.pem."""
     first = PEM_CERT.search((d / "cert.pem").read_text(encoding="ascii")).group(0)
@@ -345,40 +361,45 @@ def trust_ids(d: Path) -> dict | None:
 
 
 def trust_request(d: Path, req: dict) -> tuple[int, dict]:
-    """POST /trust, {"add": [PEM, ...], "drop": [FINGERPRINT, ...]}, on d's LINK_DIR/ alone (authorized() lets only
-    an overseer or this PC here).  Each PEM must hold exactly one certificate that loads; it is written as
-    FINGERPRINT.pem through a temporary file synced to disk, byte for byte the text that was loaded (without
-    carriage returns, which reading the file back would turn into lines of their own).  A drop deletes LINK_DIR/'s
-    files that hold that certificate.  This PC's own and an overseer's certificate are refused, as is an add that
-    would leave more than MAX_LINK_CERTS files there: a refused call writes nothing."""
-    add, drop = req.get("add", []), req.get("drop", [])
+    """POST /trust, {"add": [PEM, ...], "drop": [FINGERPRINT, ...], "peers": true?}, on d's LINK_DIR/, or with "peers"
+    on its peers/, the folder this PC's workers link with (authorized() lets only an overseer or this PC here).  Each
+    PEM must hold exactly one certificate that loads; it is written as FINGERPRINT.pem in canonical_pem's
+    form, through a temporary file synced to disk.  A drop deletes LINK_DIR/'s files that hold that certificate; in
+    peers/ only FINGERPRINT.pem holding that certificate alone, the file an add writes, so a file placed by hand stays.
+    This PC's own and an overseer's certificate are refused, as is an add that would leave more than MAX_LINK_CERTS
+    files in the folder: a refused call writes nothing."""
+    add, drop, peers = req.get("add", []), req.get("drop", []), req.get("peers", False)
     if not (isinstance(add, list) and isinstance(drop, list) and all(isinstance(x, str) for x in add + drop)) \
-            or len(add) > MAX_LINK_CERTS or len(drop) > MAX_LINK_CERTS:
-        return 400, {"ok": False, "error": f"add and drop: lists of at most {MAX_LINK_CERTS} strings each"}
+            or len(add) > MAX_LINK_CERTS or len(drop) > MAX_LINK_CERTS or type(peers) is not bool:
+        return 400, {"ok": False, "error": f"add and drop: lists of at most {MAX_LINK_CERTS} strings each, peers: "
+                                           "true or false"}
     if not all(FINGERPRINT.fullmatch(fp) for fp in drop):
         return 400, {"ok": False, "error": "drop: whole SHA-256 fingerprints, 64 lower case hex characters"}
     certs = {}
     for pem in add:
-        m = PEM_CERT.search(pem)
         try:
-            if pem.count("-----BEGIN") != 1 or not m:
+            if pem.count("-----BEGIN") != 1:
                 raise ValueError("not exactly one certificate")
-            cert = m.group(0).replace("\r", "") + "\n"
+            cert = canonical_pem(pem)
             ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=cert)
             certs[hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert)).hexdigest()] = cert.encode("ascii")
         except (ssl.SSLError, ValueError) as e:
             return 400, {"ok": False, "error": f"add: a PEM that does not load: {e}"}
-    folder = d / LINK_DIR
+    folder = d / ("peers" if peers else LINK_DIR)
     with TLS_LOCK:
         try:
             if (certs.keys() | set(drop)) & fingerprints(accepted_certs(d, ("overseers",))):
                 return 400, {"ok": False, "error": "this PC's own certificate and an overseer's are not taken here"}
             files = sorted(folder.iterdir()) if folder.is_dir() else []
-            gone = [p for p in files if p.suffix in (".pem", ".crt") and p.is_file() and
-                    fingerprints(p.read_text(encoding="ascii", errors="replace")) & set(drop)]
+            held = {p: fingerprints(p.read_text(encoding="ascii", errors="replace")) for p in files
+                    if p.suffix in (".pem", ".crt") and p.is_file()}
+            if peers:
+                gone = [p for p, fps in held.items() if p.suffix == ".pem" and p.stem in drop and fps == {p.stem}]
+            else:
+                gone = [p for p, fps in held.items() if fps & set(drop)]
             if certs and len({p.name for p in files} - {p.name for p in gone} | {f"{fp}.pem" for fp in certs}) \
                     > MAX_LINK_CERTS:
-                return 400, {"ok": False, "error": f"{LINK_DIR}/ holds at most {MAX_LINK_CERTS} files"}
+                return 400, {"ok": False, "error": f"{folder.name}/ holds at most {MAX_LINK_CERTS} files"}
             folder.mkdir(mode=0o700, exist_ok=True)
             for p in gone:
                 p.unlink()

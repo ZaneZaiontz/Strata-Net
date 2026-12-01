@@ -334,8 +334,8 @@ give the run config that serves now with `--config`, and a member in its `"pool_
 `--not-serving` when no running layout uses it. A run config without `"pool_members"` does not say who serves, so
 `remove` stops and says so. The main PC itself cannot be removed. Engines that run now read `peers/` when they started,
 so they still accept the removed PC until they restart, and the other members keep their own copy of its certificate
-until it is deleted there by hand (a removal from the server also takes it out of their `link-test/`). A removed PC
-cannot join again with the same certificate.
+until it is deleted there by hand (a removal from the server also takes it out of their `link-test/`, and out of
+the `peers/` where an apply handed it to a neighbour). A removed PC cannot join again with the same certificate.
 
 **Names.** `rename` takes 1 to 32 letters, digits, spaces, dots, dashes or underscores, not starting or ending with a
 space, not 16 hex characters (that reads as an id), not `Main PC` and not a name another member or waiting PC has. A
@@ -524,12 +524,22 @@ clients count too: a PC that ships or tunes needs its certificate on every node)
 also fine.
 
 A PC that joined with an invite holds only the main PC's certificate in its `peers/`; the other members' certificates
-that the server hands out go into its `link-test/`, which no engine reads. So before two joined PCs serve next to each
-other, copy each one's `cert.pem` into the other's `peers/` by hand. The Pools page's Apply and a comparison refuse a
-layout until they do, before anything stops. A PC in a member's `peers/` may also drive that member's worker as its main
-process, so the Pools page then no longer shows the line that members take orders only from this PC and themselves. A
-later removal does not take such a copy out, so it has to be deleted there by hand, and the page does not show that line
-while it is there.
+that the server hands out for link tests go into its `link-test/`, which no engine reads. When the Pools page applies
+or compares a layout and every other check has passed, the server gives each worker the certificates of its neighbours
+in the chain that its `peers/` lacks, through the agent's `POST /trust` with `"peers": true`. It does this only when
+the apply or comparison was started on the main PC itself, under the same rule as managing members (a page on
+localhost, or through an ssh tunnel); started from another PC, it is refused with "Server 2 and PC 3 are neighbours in
+this layout but do not hold each other's cert.pem yet, ...: start it there once, or copy them by hand". That rule is a
+choice made for the owner, who can change it. It sends only the certificate of an approved member, from the main PC's
+own `peers/`, matched by the fingerprint of that member's cluster entry, and only to a member whose agent takes orders
+from the main PC. A member that refuses or does not answer stops the apply with "PC 3 did not take the certificates of
+its neighbours in this layout: ...", and the members before it in the chain keep what they were given. An agent too old
+to take `"peers"` writes them into its `link-test/` instead, so its neighbours still do not link: the apply is refused
+("... were sent each other's cert.pem but still cannot link: update their agents, ...") and the copy by hand is still
+needed. A PC in a member's `peers/` may also drive that member's worker as its main process, so the Pools page then no
+longer shows the line that members take orders only from this PC and themselves. A handed-out certificate stays when
+the layout changes, and is taken back when its PC is removed from the pool; a copy made by hand is not (unless it is
+named exactly as `/trust` names one), so it has to be deleted there by hand.
 
 ## Images (`--vision`)
 
@@ -1114,18 +1124,23 @@ python3 terminal/tools/stage_node.py node.json
   that a main process elsewhere switches to, for example one behind a server's `model_control`
   (DETAILS.md, "Sharing the GPU"). A command that leaves a daemon behind (`setsid nohup`) still returns: the output is
   read from a file, not a pipe. A daemon it starts runs in the agent's service, so restarting the agent's unit ends it.
-- `POST /trust` (`{"add": [PEM, ...], "drop": [FINGERPRINT, ...]}`, an overseer or this PC): hands out certificates
-  that may run the link tests and nothing more. It writes only the key folder's `link-test/`, one file per
-  certificate named from its whole SHA-256 fingerprint (`FINGERPRINT.pem`) and holding exactly the text it checked
-  (carriage returns taken out), and `drop` deletes the files there that hold that certificate; `peers/`,
-  `overseers/` and `cert.pem` are never touched. It answers `{"ok": true, "added": N, "dropped": N}`. A PC without
-  an `overseers/` folder answers **403** (`this PC has no overseers/ folder: give it certificates by hand`). It
-  answers **400** and writes nothing when any entry is refused: a PEM that does not hold exactly one certificate or
-  does not load, this PC's own certificate or an overseer's (to add or to drop), a drop that is not 64 lower case
-  hex characters, more than 64 entries in `add` or in `drop`, or an add that would leave more than 64 files in
-  `link-test/`. The agent reads the folder again on its next request, so no restart is needed. While a file in
-  `link-test/` does not load (one put there by hand, say), the agent leaves the folder out and says so in its log:
-  `peers/` and `overseers/` keep working, and the PCs only in `link-test/` are refused until it loads.
+- `POST /trust` (`{"add": [PEM, ...], "drop": [FINGERPRINT, ...], "peers": true?}`, an overseer or this PC): hands
+  out certificates. Without `"peers"` they may run the link tests and nothing more: it writes only the key folder's
+  `link-test/`, one file per certificate named from its whole SHA-256 fingerprint (`FINGERPRINT.pem`) and holding the
+  certificate written again from its DER, and `drop` deletes the files there that hold that certificate. With
+  `"peers": true` it works on `peers/` instead, the folder the workers link with, and a PC added there gets what any
+  PC in `peers/` gets: its engine may link with this PC's workers and drive them as their main process, and it may run
+  the agent's link tests (the server gives a worker its chain neighbours this way). An add is written the same way,
+  and a drop deletes only `FINGERPRINT.pem` holding that certificate alone, so a file put there by hand stays.
+  `overseers/` and `cert.pem` are never touched, and one call changes one folder. It answers `{"ok": true, "added":
+  N, "dropped": N}`. A PC without an `overseers/` folder answers **403** (`this PC has no overseers/ folder: give it
+  certificates by hand`). It answers **400** and writes nothing when any entry is refused: a PEM that does not hold
+  exactly one certificate or does not load, this PC's own certificate or an overseer's (to add or to drop), a drop
+  that is not 64 lower case hex characters, more than 64 entries in `add` or in `drop`, a `"peers"` that is not true
+  or false, or an add that would leave more than 64 files in the folder. The agent reads the folder again on its next
+  request, so no restart is needed. While a file in `link-test/` does not load (one put there by hand, say), the
+  agent leaves the folder out and says so in its log: `peers/` and `overseers/` keep working, and the PCs only in
+  `link-test/` are refused until it loads.
 - Every JSON body the agent reads is at most 256 KiB: a `Content-Length` that is not a number, is negative or is
   over that answers **400** and closes the connection. `/put` and `/sink` are not JSON and read their bodies in
   pieces, as before.
@@ -1311,9 +1326,10 @@ cluster file, no look since the last apply ended, an apply running (a comparison
 looks' time, 45 s, or, with a run config without `"pool_members"`, a PC approved after the start: only as many members
 as there are cuts held layers then). `"line"` says it in words: for a gone worker "No worker runs on Server 2, so
 requests are not answered until the pool is started again: ..." with the steps of the "nothing serves" line (and the
-server's log gets the command), for a silent agent "No answer from Server 2: the pool may not be serving."; otherwise it
-is null. The Overview then reads "Not serving now" for a gone worker and keeps "Serving now" with the warning for a
-silent agent. The server only says it: it refuses no request on it.
+server's log gets the command), for a silent agent "No answer from Server 2: the pool may not be serving. Check that
+the agent runs there (stage_node.py with its node.json)."; otherwise it is null. The Overview then reads "Not serving
+now" for a gone worker and keeps "Serving now" with the warning for a silent agent. The server only says it: it refuses
+no request on it.
 
 Each PC's facts come from its agent's `/info` (this PC's are read here), asked at most every 15 s and only while the
 page asks, on threads of their own, so a slow agent never holds the answer. The first request after the server starts
@@ -1492,8 +1508,9 @@ the old layout back when a start fails. It is guarded like `POST /pool/check` (J
   down." while it does.
 
 Everything that refuses an apply is checked before anything stops, in this order, and the first that holds is the
-answer. The agents are only asked (`/info`, `/ranges`, `/fetch`), each call for at most 10 s; nothing is written,
-started or stopped:
+answer. The agents are only asked (`/info`, `/ranges`, `/fetch`), each call for at most 10 s; nothing is started or
+stopped, and nothing is written but, at the last check, the neighbours' certificates a member lacks in its `peers/`
+(see [More than two PCs](#more-than-two-pcs-relay-workers)), after which its `/info` is read again:
 
 | What | The line |
 |---|---|
@@ -1503,7 +1520,6 @@ started or stopped:
 | A member not approved | PC 3 is not approved yet: approve it or move it to standby. |
 | A member's agent does not answer `/info` | PC 3 does not answer: start its agent, then try again. |
 | Another release (the agent's `"engine"` against this PC's; two unknown ones count as the same) | PC 3 runs release A, this PC runs B: update it first. |
-| Two neighbouring members, neither of them this PC, of whom one does not hold the other in its `peers/` (the `"peers"` of its agent's `"trust"` in `/info`; an agent too old to report it is not checked), so their workers cannot link ([More than two PCs](#more-than-two-pcs-relay-workers)) | Server 2 and PC 3 are neighbours in this layout, but their workers cannot link: copy each one's cert.pem into the other's peers/ folder where it is missing, then try again. Nothing was changed. |
 | The new run config cannot be made (`stage_tune.py`'s own checks of the split, the members and their trust) | The new run config could not be made: the server's log says why. |
 | A member's model is set in its own `node.json` | PC 3's model is set in its node.json, so this server cannot see its files: name the model in the cluster file. |
 | A member's agent would refuse a flag its new worker gets (the agent's `/info` lists what it allows in `"extra_allow"`; an agent too old to list them is not checked, and refuses at the start as before) | PC 3's agent would refuse --bad-flag: add each to extra_allow in its node.json, or take it out of the cluster file. |
@@ -1520,6 +1536,10 @@ started or stopped:
 | A member's agent does not answer whether it runs one | PC 3 does not answer: start its agent, then try again. |
 | No `nodes.json` beside the run config, or a run config without `"pool_members"` | This pool was started by an older stage_tune.py: start it once more from the command line. |
 | The run config's file changed since the server started (a Settings save, an edit by hand) | The run config changed since this server started. Restart the server, then apply. |
+| Two neighbouring members, neither of them this PC, of whom one does not hold the other in its `peers/` and this PC holds no certificate of one of them (the `"peers"` of its agent's `"trust"` in `/info`; an agent too old to report it is not checked), so their workers cannot link ([More than two PCs](#more-than-two-pcs-relay-workers)) | Server 2 and PC 3 are neighbours in this layout, but their workers cannot link without each other's cert.pem: copy Server 2's from its key folder into PC 3's peers/ folder and PC 3's into Server 2's, where it is missing, then try again. Nothing was changed. |
+| The same, when the apply or comparison was not started on the main PC itself (members.on_this_pc: a page on localhost or through an ssh tunnel) | Server 2 and PC 3 are neighbours in this layout but do not hold each other's cert.pem yet, and the main PC hands them out only when this is started on it: start it there once, or copy them by hand. Nothing was changed. |
+| A member that lacks a chain neighbour in its `peers/` does not take that neighbour's certificate (its agent refuses `/trust` or does not answer) | PC 3 did not take the certificates of its neighbours in this layout: make sure its agent runs and this PC is in its overseers/ folder, or copy them into its peers/ folder by hand, then try again. Nothing was stopped, and the members before it in the chain keep any certificates they were given. |
+| A member took them, but its agent still does not report them (an agent too old to take `"peers"`) | Server 2 and PC 3 were sent each other's cert.pem but still cannot link: update their agents, or copy Server 2's from its key folder into PC 3's peers/ folder and PC 3's into Server 2's by hand, then try again. Nothing was stopped. |
 | An agent's answer cannot be read | The checks could not be finished: the server's log says why. |
 
 Then the apply, in this order:
@@ -1863,7 +1883,8 @@ looked up for a link kind: the main PC opens no connection to the address it gav
 link tests and nothing else (the agent's `POST /trust`). At every look at the PCs (while the page asks, at most every
 15 s), and right after an approval or a removal before the answer, the server reads each approved member's `/info`
 and, where its `"trust"` differs from what it should hold, posts the difference to its `/trust`: its `link-test/`
-holds every other approved member's certificate (taken from this PC's `peers/`) and none of a removed PC's. A
+holds every other approved member's certificate (taken from this PC's `peers/`) and none of a removed PC's, and a
+removed PC's certificate that an apply put in its `peers/` is taken back (its `/info` is then read again). A
 member that does not answer is brought up to date the first time it answers again. A member whose agent is too old to
 report `"trust"` is left alone, and so is one whose agent this PC does not drive (no `overseers/` folder, or this PC
 not in it: its agent refuses `/trust`; the log names it once). The first look after the server starts also finishes
@@ -1908,9 +1929,10 @@ handout, every member that may still trust the removed PC:
   - `control`, "members take orders only from this PC and themselves": this PC's own agent takes orders from this PC
     alone (it has an `overseers/` folder with no other certificate), and every approved member reports exactly itself
     and this PC as the PCs that drive its agent, and this PC alone in its `peers/` (a PC there drives the member's
-    worker as a main process). A member that did not answer or does not report, a second overseer, and a copy made by
-    hand in a member's `peers/` each leave it out. It rests on each member's word, which is enough for a line about
-    members that tell the truth: a member that lies misstates only its own PC.
+    worker as a main process). A member that did not answer or does not report, a second overseer, and another PC's
+    certificate in a member's `peers/` (a neighbour's an apply handed out, or a copy made by hand) each leave it out.
+    It rests on each member's word, which is enough for a line about members that tell the truth: a member that lies
+    misstates only its own PC.
   - `invite`, "3 PCs approved" (the count of approved PCs): every approved member answered with its lists and has this
     PC among its drivers (so it can be told), no member and not this PC holds a removed PC's certificate in `peers/`,
     `link-test/` or `overseers/`, and after a removal every member was seen with no worker running and no removed PC in

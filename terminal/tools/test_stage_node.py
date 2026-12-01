@@ -36,6 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import pool_estimate as pp  # noqa: E402
 import stage_fetch  # noqa: E402
+import stage_join  # noqa: E402
 import stage_node as sn  # noqa: E402
 import stage_ship as ss  # noqa: E402
 import stage_tune as st  # noqa: E402
@@ -1559,6 +1560,34 @@ class TrustListsTest(unittest.TestCase):
         self.assertEqual(self.post(self.boss, "/trust", {"drop": [fp]}), (200, {"ok": True, "added": 0, "dropped": 1}))
         self.assertEqual(os.listdir(self.node / sn.LINK_DIR), [])
         self.assertTrue((self.node / "peers" / "stranger.pem").exists())
+
+    def test_an_overseer_hands_out_peer_certificates(self):
+        self.oversee(self.boss)
+        self.serve()
+        pem = (self.stranger / "cert.pem").read_text()
+        fp = min(sn.fingerprints(pem))
+        self.assertEqual(self.post(self.neighbour, "/trust", {"add": [pem], "peers": True})[0], 403)
+        self.assertEqual(self.post(self.boss, "/trust", {"add": [pem], "peers": "yes"})[0], 400)
+        self.assertFalse((self.node / "peers" / f"{fp}.pem").exists())
+        for _ in range(2):
+            self.assertEqual(self.post(self.boss, "/trust", {"add": [pem.replace("\n", "\r\n")], "peers": True}),
+                             (200, {"ok": True, "added": 1, "dropped": 0}))
+        self.assertEqual((self.node / "peers" / f"{fp}.pem").read_text(), stage_join.canonical_pem(pem))
+        self.assertFalse((self.node / sn.LINK_DIR).exists())
+        self.assertIn(fp, sn.tls_context(self.node, False).pinned)
+        self.assertEqual(self.call(self.stranger, "/ping"), 200)
+        self.assertEqual(self.call(self.stranger, "/info"), 403)
+        self.assertEqual(self.post(self.boss, "/trust", {"drop": [fp]})[1]["dropped"], 0)
+        by_hand = self.node / "peers" / "stranger.pem"
+        by_hand.write_text(pem)
+        self.assertEqual(self.post(self.boss, "/trust", {"drop": [fp], "peers": True})[1]["dropped"], 1)
+        self.assertFalse((self.node / "peers" / f"{fp}.pem").exists())
+        self.assertTrue(by_hand.exists())
+        other = (self.neighbour / "cert.pem").read_text()
+        for text in (other, pem + other):
+            (self.node / "peers" / f"{fp}.pem").write_text(text)
+            self.assertEqual(self.post(self.boss, "/trust", {"drop": [fp], "peers": True})[1]["dropped"], 0)
+            self.assertTrue((self.node / "peers" / f"{fp}.pem").exists())
 
     def test_a_pem_with_carriage_returns_keeps_the_overseer(self):
         self.oversee(self.boss)

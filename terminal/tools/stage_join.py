@@ -146,20 +146,7 @@ def fingerprint(pem: str) -> str:
     return hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
 
 
-def canonical_pem(text) -> str:
-    """The one certificate in `text`, written again from its DER with plain line ends, so the text that loads here
-    also loads from a file on any PC; ValueError when `text` holds not exactly one, or when its DER does not end where
-    the certificate's own length says (OpenSSL ignores bytes after it, but they would change its fingerprint)."""
-    certs = stage_node.PEM_CERT.findall(text)
-    if len(certs) != 1:
-        raise ValueError("not one certificate")
-    der = ssl.PEM_cert_to_DER_cert(certs[0])
-    if len(der) < 2 or der[0] != 0x30:
-        raise ValueError("not a certificate")
-    n = der[1] & 0x7F if der[1] & 0x80 else 0
-    if 2 + n + (int.from_bytes(der[2:2 + n], "big") if n else der[1]) != len(der):
-        raise ValueError("a certificate with bytes after it")
-    return ssl.DER_cert_to_PEM_cert(der)
+canonical_pem = stage_node.canonical_pem
 
 
 def write_json(path: Path, obj) -> None:

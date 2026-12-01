@@ -102,7 +102,8 @@ CUT_OFF = ("An apply was cut off when the server stopped: the old layout's files
            "down. Start the agent of every worker that does not answer, then start the old workers with stage_tune.py "
            "apply (the server's log gives the whole command).")
 NO_WORKER = "No worker runs on {pcs}, so requests are not answered until the pool is started again: {how}."
-NO_ANSWER = "No answer from {pcs}: the pool may not be serving."
+NO_ANSWER = ("No answer from {pcs}: the pool may not be serving. Check that the agent runs there (stage_node.py with "
+             "its node.json).")
 
 
 def flag_kind(words: str) -> tuple[str, str]:
@@ -855,15 +856,15 @@ class Pool:
         kind, line = BUSY.get((self.doing or {}).get("what"), BUSY["apply"])
         return 409, {"error": {"type": kind, "message": line}}
 
-    def start_apply(self, req) -> tuple[int, dict]:
-        """POST /pool/apply (serve/pool_apply.py's start)."""
+    def start_apply(self, req, local: bool = False) -> tuple[int, dict]:
+        """POST /pool/apply (serve/pool_apply.py's start); `local`: sent from this PC itself (members.on_this_pc)."""
         from serve import pool_apply
-        return pool_apply.start(self, req)
+        return pool_apply.start(self, req, local)
 
-    def start_bench(self, req) -> tuple[int, dict]:
-        """POST /pool/bench (serve/pool_bench.py's start)."""
+    def start_bench(self, req, local: bool = False) -> tuple[int, dict]:
+        """POST /pool/bench (serve/pool_bench.py's start); `local` as start_apply's."""
         from serve import pool_bench
-        return pool_bench.start(self, req)
+        return pool_bench.start(self, req, local)
 
     def cancel_bench(self, req) -> tuple[int, dict]:
         """POST /pool/bench/cancel (serve/pool_bench.py's cancel); the body is not read."""
