@@ -621,7 +621,7 @@ def forward(p, plan: dict, started: list) -> str | None:
             raise
         if failed:
             log(f"{failed[0]}: {failed[1]}")
-            return (WHY_MEMORY if "out of memory" in failed[1].lower() else WHY_START).format(pc=spec["name"])
+            return (WHY_MEMORY if failed[2] else WHY_START).format(pc=spec["name"])
         started.append(worker)
     return None
 
