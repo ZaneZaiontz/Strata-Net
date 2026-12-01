@@ -193,6 +193,12 @@ class RefusalTest(Setup):
         def moved():
             self.agents.ports["Server 2"]["7841"]["begin"] = 28
 
+        def flag():
+            cluster = json.loads((self.tmp / "cluster.json").read_text())
+            cluster["nodes"][1]["extra"] = ["--bad-flag", "1"]
+            (self.tmp / "cluster.json").write_text(json.dumps(cluster))
+            answer("/info", {"ok": True, "engine": sn.release(), "ports": {}, "extra_allow": sn.allowed_flags({})})()
+
         def relinked():
             self.engine.spawn = (*self.engine.spawn[:1], ARGS + ["--remote-stage", "192.0.2.99:7841"],
                                  *self.engine.spawn[2:])
@@ -227,6 +233,8 @@ class RefusalTest(Setup):
             ("Pool C", lambda: (self.tmp / "main.json").write_text(json.dumps({**self.cfg, "exe": None})),
              pool_apply.NOT_MADE),
             ("Pool C", own_model, pool_apply.OWN_MODEL.format(pc="PC 3")),
+            ("Pool C", flag, "PC 3's agent would refuse --bad-flag: add each to extra_allow in its node.json, or take "
+                             "it out of the cluster file."),
             ("Pool C", lambda: self.lacking.append("models/owner--m/m.gguf lacks bytes these layers need"),
              "PC 3 does not hold layers 30 to 47 on its drive: download the model there (stage_fetch.py), then apply."),
             ("Pool C", lambda: self.agents.ports["PC 3"].update({"7841": {"running": False, "supervised": False,
@@ -234,7 +242,7 @@ class RefusalTest(Setup):
              "PC 3 already runs a worker on its port that this pool did not start."),
             ("Pool C", moved, pool_apply.OUTSIDE),
             ("Pool B", relinked, pool_apply.OUTSIDE),
-            ("Pool C", lambda: setattr(self, "why", "PC 3's RAM cannot hold the experts"),
+            ("Pool C", lambda: setattr(self, "why", f"{S3}'s RAM cannot hold the experts"),
              "This layout does not fit: PC 3's RAM cannot hold the experts."),
             ("Pool C", lambda: setattr(self.p, "facts", {}), pool_apply.NO_FACTS),
             ("Pool C", no_ram, "PC 3's RAM is not known yet, so the fit cannot be checked: run a link test first."),
@@ -380,8 +388,23 @@ class ApplyTest(Setup):
                                                (pool_check.MAIN, "restart", "192.0.2.12:7841")])
         self.assertEqual(pool.flags(self.calls[-1][2][0])["--layer-split"], "32")
 
+    def test_what_serving_holds_during_an_apply(self):
+        """GET /pool's serving is the old layout until Main PC's engine is started on the new flags, then the new cut,
+        while "apply" still runs at step "main", which the page reads as not serving; after it, the new cut serves."""
+        seen, step, restart = [], pool_apply.step, self.engine.restart
+
+        def look() -> None:
+            got = self.p.view()
+            seen.append((got["apply"]["step"], got["serving"]["cuts"]))
+        self.engine.restart = lambda tries=3: (look(), restart(tries))
+        with mock.patch.object(pool_apply, "step", lambda *a, **kw: (step(*a, **kw), look())):
+            self.assertEqual(self.applied("Pool B")[0], "applied")
+        look()
+        self.assertEqual(seen, [("stopping", [30]), ("worker", [30]), ("main", [30]), ("main", [32]), (None, [32])])
+
     def test_every_failure_goes_back(self):
-        """Each failure point: the way back's calls, the files as they were, no apply.json, the result "back"."""
+        """Each failure point: the way back's calls, the files as they were, no apply.json, the result "back", and the
+        step count: the steps up to the one that failed and one for the way back."""
         refused = {"ok": False, "error": "a flag outside EXTRA_ALLOWED"}
         died = {"ok": False, "port": 7841, "exit": 1, "error": "the worker ended while loading"}
         lost = {"ok": False, "error": "https://pc3.example:7840: timed out", "unanswered": True}
@@ -414,7 +437,11 @@ class ApplyTest(Setup):
                 self.assertEqual(got, ("back", f"Pool C could not start: {why}. The old layout serves again."))
                 self.assertEqual(self.after_checks(), calls)
                 self.assertEqual(self.files(), before)
-                self.assertEqual(self.p.view()["apply"]["result"], "back")
+                shown = self.p.view()["apply"]
+                self.assertEqual(shown["result"], "back")
+                self.assertEqual((shown["done"], shown["steps"]), {"PC 3's worker did not start": (3, 4),
+                                                                   "Main PC's engine did not start": (4, 5),
+                                                                   "Server 2's worker did not stop": (2, 3)}[why])
                 self.assertEqual((self.svc.applying, self.p.doing), (None, None))
                 self.doCleanups()
 

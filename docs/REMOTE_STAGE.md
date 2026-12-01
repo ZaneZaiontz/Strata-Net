@@ -1293,7 +1293,16 @@ A saved pool is `"applied"` when it is the layout that serves: the same model, t
 the same cuts, as a chain (a PC that is not approved is left out of both sides). Any other saved pool is a draft, which
 changes nothing that serves. The answer's `"serving"` is always the layout that serves now, in a pool's shape without a
 name, also when no saved pool equals it:
-`{"model": "MODEL", "pcs": [ID, ID], "cuts": [30], "path": "chain", "estimate": {...}, "measured": {...}}`.
+`{"model": "MODEL", "pcs": [ID, ID], "cuts": [30], "path": "chain", "estimate": {...}, "measured": {...},
+"workers": {ID: "runs"}, "line": null}`. `"workers"` says, for each PC of it but this one, what that PC's agent said
+at its last `/info` about the worker on the cluster entry's port: `runs`, `gone` (the agent answers and runs none
+there), `silent` (the agent does not answer) or `unknown` (an agent too old to list its workers, a PC not in the
+cluster file, no look since the last apply ended, an apply running (a comparison's too), or a look older than three
+looks' time, 45 s). `"line"` says it in words: for a gone worker "No worker runs on Server 2, so requests are not
+answered until the pool is started again: ..." with the steps of the "nothing serves" line (and the server's log gets
+the command), for a silent agent "No answer from Server 2: the pool may not be serving."; otherwise it is null. The
+Overview then reads "Not serving now" for a gone worker and keeps "Serving now" with the warning for a silent agent.
+The server only says it: it refuses no request on it.
 
 Each PC's facts come from its agent's `/info` (this PC's are read here), asked at most every 15 s and only while the
 page asks, on threads of their own, so a slow agent never holds the answer. The first request after the server starts
@@ -1306,9 +1315,10 @@ went through the file cache never shows as measured. Each pool of the serving mo
 from `"pool_facts"` and from what the PCs measured while they served, made again only when what it rests on changes;
 pools with the same PCs and cuts share one, so a renamed pool keeps its estimate. A draft's estimate is the one
 `POST /pool/estimate` answers for a row of its approved PCs, cuts and path (keep included), so the page's live
-estimate and the draft's are the same numbers. It is made only while no request is served: until then a draft keeps
-the estimate it had, or has none, and a served request never waits on it. A pool without an approved PC has none. Its
-planner facts give each pair of the pool's PCs with a measured link its own speeds and delay, so a slow hop between
+estimate and the draft's are the same numbers; the Layout page asks for its own again whenever the server's estimates
+change, since both move with every new measured prompt. It is made only while no request is served: until then a draft
+keeps the estimate it had, or has none, and a served request never waits on it. A pool without an approved PC has none.
+Its planner facts give each pair of the pool's PCs with a measured link its own speeds and delay, so a slow hop between
 two LAN pairs is priced at its own speed. No run of three or more PCs was measured, so such a pool's estimate lists
 "three or more PCs" in its `"untested"`. The protection the page shows is only what this build does: TLS 1.3 with
 pinned certificates on every link, a relayed link that carries only encrypted data, the API key when the server has one,
@@ -1483,6 +1493,7 @@ started or stopped:
 | Another release (the agent's `"engine"` against this PC's; two unknown ones count as the same) | PC 3 runs release A, this PC runs B: update it first. |
 | The new run config cannot be made (`stage_tune.py`'s own checks of the split, the members and their trust) | The new run config could not be made: the server's log says why. |
 | A member's model is set in its own `node.json` | PC 3's model is set in its node.json, so this server cannot see its files: name the model in the cluster file. |
+| A member's agent would refuse a flag its new worker gets (the agent's `/info` lists what it allows in `"extra_allow"`; an agent too old to list them is not checked, and refuses at the start as before) | PC 3's agent would refuse --bad-flag: add each to extra_allow in its node.json, or take it out of the cluster file. |
 | A member lacks a byte of its new layers (the same check as `start`'s, above) | PC 3 does not hold layers 30 to 47 on its drive: download the model there (stage_fetch.py), then apply. |
 | A member's new port runs, supervises or is about to restart a worker the old `nodes.json` does not name | PC 3 already runs a worker on its port that this pool did not start. |
 | An old worker no longer runs the layers of the old `nodes.json`, or the engine does not link to its first worker | The pool was changed from outside since it was started: start it again by hand (stage_tune.py start), then apply. |
@@ -1514,7 +1525,9 @@ Then the apply, in this order:
 4. **Starting Main PC**: the engine starts again on its own arguments with only `--layer-split`, `--split-device`,
    `--remote-stage` and `STRATA_REMOTE_ROWS` changed, with one try. Its READY is waited for at most 300 s, whatever
    `engine_ready_s` says; then the server does what follows any load (a saved conversation comes back, the VRAM
-   reserve a client asked for is applied again). No `--plan-sizes` run happens: the saved facts are kept.
+   reserve a client asked for is applied again). No `--plan-sizes` run happens: the saved facts are kept. From this
+   start on, `GET /pool`'s `"serving"` already holds the new cuts (the engine's own split wins), while `"apply"` still
+   runs, so the page reads the pool as not serving until the apply ends.
 5. **Done**: `nodes.json` is written, then the run config (every Settings edit and the saved facts kept), then
    `apply.json` is deleted, and `GET /pool` reads the new layout as serving. When only that delete fails, the result is
    still `applied` and the log says so.
@@ -1570,7 +1583,9 @@ What is on disk:
 
 `GET /pool`'s `"apply"` says how it goes: `{"running", "pool", "step", "pc", "step_s", "done", "steps", "result",
 "line", "at"}`. `step` is `waiting`, `stopping`, `worker` (with the PC's name in `pc`), `main` or `back`, and `step_s`
-the seconds spent in it; `done` and `steps` count the steps (a way back adds one); `result` is `applied`, `back`,
+the seconds spent in it; `done` and `steps` count the steps (on a way back `steps` becomes the steps up to the one
+that failed plus one for the way back, so a two-PC apply whose worker does not start reads "step 4 of 4" while the
+old layout is put back, and one whose Main PC does not start reads "step 5 of 5"); `result` is `applied`, `back`,
 `down` or `unchanged` (nothing was changed) with its fixed `line`, and `at` when it ended. It holds no agent's or
 engine's text. A `STRATA_REMOTE_ROWS` that `stage_tune.py start` wrote stays in the new run config, even when every
 member of the new layout is on the LAN.

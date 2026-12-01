@@ -583,6 +583,39 @@ class PoolTab(unittest.TestCase):
             await loadPoolState(); body = {json.dumps(json.dumps(after))}; poolAskedAt = 0; await loadPoolState();""")
         self.assertIn("Not serving now: see the line above", els["pool-maps"]["innerHTML"])
 
+    def test_the_new_cut_does_not_read_as_serving_while_main_starts(self):
+        """GET /pool's serving holds the new cut once Main PC starts on it; the apply still runs, so it reads as not
+        serving."""
+        p = apply_state()
+        p["serving"]["cuts"] = [32]
+        p["apply"] = {**NO_APPLY, "running": True, "pool": "Pool C", "step": "main", "done": 3, "steps": 4, "step_s": 9}
+        cards = self.render_state(p)["pool-maps"]["innerHTML"]
+        self.assertEqual(re.search(r'card-title">([^<]+)<', cards).group(1), "Not serving now")
+
+    def test_the_overview_says_what_the_agents_say_of_the_workers(self):
+        """A worker known gone: the card no longer reads "Serving now" (a saved pool is marked "Not serving now") and
+        shows the server's line, escaped; an agent that does not answer: "Serving now" stays, with the server's
+        warning; an agent of an older build: "Serving now" and no line.  While an apply's line says nothing serves, the
+        worker line is left out."""
+        gone = "No worker runs on Server <2>, so requests are not answered until the pool is started again: start it."
+        silent = "No answer from Server <2>: the pool may not be serving."
+        seen = []
+        for state, line, apply in (("gone", gone, NO_APPLY), ("silent", silent, NO_APPLY), ("unknown", None, NO_APPLY),
+                                   ("gone", gone, {**NO_APPLY, "result": "down", "line": "Nothing serves now."})):
+            mirror, saved = apply_state(), pool_state()
+            for p in (mirror, saved):
+                p["serving"] = {**apply_state()["serving"], "workers": {S2: state}, "line": line}
+                p["apply"] = apply
+            cards = [self.render_state(p)["pool-maps"]["innerHTML"].split('<div class="st-card wk-card" data-pool=')[1]
+                     for p in (mirror, saved)]
+            seen.append([re.search(r'card-title">([^<]+)<', cards[0]).group(1), *[re.findall(r'pool-ex">([^<]+)<', c) for c in cards],
+                         [re.findall(r'<p class="pool-est-note">([^<]*)</p>', c) for c in cards]])
+        self.assertEqual(seen, [
+            ["Not serving now", [], ["Not serving now"], [[esc(gone)], [esc(gone)]]],
+            ["Serving now", [], [], [[esc(silent)], [esc(silent)]]],
+            ["Serving now", [], [], [[], []]],
+            ["Not serving now", [], ["Not serving now: see the line above"], [[], []]]])
+
     def test_a_draft_that_can_never_be_applied_says_so_on_its_card(self):
         """A ring and a draft headed by another PC than this one say why in the Layout page's words; a draft that can
         be applied and the pool that serves say nothing of it."""
@@ -1049,6 +1082,17 @@ class PoolTab(unittest.TestCase):
         self.assertIn("The server could not work out an estimate (status 500).", els["older"]["innerHTML"])
         self.assertTrue(els["older"]["best"])
 
+    def test_the_layout_asks_again_when_the_servers_estimates_change(self):
+        """On a real run on two PCs the Layout's 30K figure (17.0 s) was asked between two long prompts at another cut
+        and kept, while the server's estimate of the same draft moved on to 17.31 s.  An answer with the same
+        estimates asks nothing; one whose estimates changed asks the Layout's estimate again."""
+        p = pool_state()
+        changed = pool_state()
+        changed["pools"][0]["estimate"] = estimate(prompt_30k_s=[17.31, 17.31])
+        els = self.layout(f"""const n = [poolLayout.n]; renderPoolState({json.dumps(p)}); n.push(poolLayout.n);
+            renderPoolState({json.dumps(changed)}); n.push(poolLayout.n, poolLayout.est.waiting); els.n = {{innerHTML: n}};""", p)
+        self.assertEqual(els["n"]["innerHTML"], [1, 1, 2, True])
+
     def test_a_failed_first_call_says_why_and_waits_no_longer(self):
         """The first call fails: its line shows and "Working out the estimate…" goes."""
         els = self.layout("globalThis.fetch = async () => ({ok: false, status: 500, json: async () => ({})}); await askLayoutEstimate(poolLayout);")
@@ -1121,6 +1165,18 @@ class PoolTab(unittest.TestCase):
             {"name": "Pool A", "model": "Model A", "pcs": [S1, S2], "cuts": [30], "path": "chain"},
             {"name": "<i>B", "model": "Model A", "pcs": [PC3], "cuts": [], "path": "chain"}], "standby": []}])
         self.assertEqual([x[0] for x in sent], ["pool/layout"] * 3 + ["pool"])
+
+    def test_saving_the_pool_that_serves_says_so(self):
+        """Saved as it serves, the line says it is the pool that serves and nothing changes until Apply; with another
+        cut, or while nothing serves, it is a draft."""
+        p = {**pool_state(), "serving": apply_state()["serving"]}
+        els = self.layout("""globalThis.fetch = async () => ({ok: true, status: 200, json: async () => ({ok: true})}); const lines = [];
+            await saveLayout(); lines.push($('pool-lay-note').innerHTML);
+            poolLayout.pools[0].cuts = [32]; await saveLayout(); lines.push($('pool-lay-note').innerHTML); poolLayout.pools[0].cuts = [30];
+            poolState.apply = {result: 'down'}; await saveLayout(); lines.push($('pool-lay-note').innerHTML);
+            els.lines = {innerHTML: lines};""", p)
+        self.assertEqual(els["lines"]["innerHTML"], ["Saved. This is the pool that serves now: nothing changes until Apply.",
+                                                     "Saved as a draft.", "Saved as a draft."])
 
     def test_a_pool_name_is_checked_before_it_is_sent(self):
         """A control character, a direction mark or more than 32 characters after trimming get the page's own line and
@@ -1280,6 +1336,12 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(els["tick"]["innerHTML"], "kept · 13 s")
         self.assertEqual((els["seen"]["asked"], els["seen"]["posted"], els["seen"]["pcs"]), (7, 0, "kept"))
         self.assertEqual(els["seen"]["note"], "An apply is running. Try again when it ends.")
+
+    def test_the_way_back_counts_as_the_server_does(self):
+        """A two-PC apply whose worker did not start: the way back is step 4 of 4, as the server counts it."""
+        back = {**NO_APPLY, "running": True, "pool": "Pool B", "step": "back", "done": 3, "steps": 4, "step_s": 5}
+        els = self.apply_page(f"poolState.apply = {json.dumps(back)}; showPoolApply(poolState.apply);")
+        self.assertEqual(banner(els), "Applying Pool B: putting the old layout back (step 4 of 4) · 5 s")
 
     def test_each_result_stays_as_a_banner(self):
         """Applied, the old layout back, nothing serves (as an error) and nothing changed show when they ended and the

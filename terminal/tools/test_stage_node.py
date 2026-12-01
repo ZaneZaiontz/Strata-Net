@@ -254,6 +254,13 @@ class StartCheckTest(unittest.TestCase):
         self.assertIn("not allowed", w.start({"begin": 40, "extra": ["--expert-profile-save", "x"]})["error"])
         self.assertIn("both end and next", w.start({"begin": 24, "end": 40})["error"])
 
+    def test_the_flags_info_lists_are_the_ones_a_start_checks(self):
+        """/info's "extra_allow" is EXTRA_ALLOWED and node.json's own; a flag outside it is what /start refuses."""
+        allowed = sn.allowed_flags({"extra_allow": ["--own-flag"]})
+        self.assertEqual(set(allowed), sn.EXTRA_ALLOWED | {"--own-flag"})
+        self.assertEqual(sn.refused_flags(["--own-flag", "1", "--kv", "int8", "--expert-profile-save", "x"], allowed),
+                         ["--expert-profile-save"])
+
 
 class SessionDirTest(unittest.TestCase):
     """node.json "stage_session_dir" / "stage_session_keep" and a /start's "session_dir": true - the worker's
