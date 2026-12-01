@@ -1049,7 +1049,7 @@ def start(cluster: dict, outdir: Path, split: str, config: str | None, cluster_f
     (outdir / "nodes.json").write_text(json.dumps(reqs, indent=1), encoding="utf-8")
     apply(cluster, outdir, checked=True)
     say(f"start the server: python {Path(__file__).resolve().parents[1] / 'serve' / 'server.py'} --engine strata "
-        f"--config {(outdir / 'main.json').resolve()}")
+        f"--config {(outdir / 'main.json').resolve()} (once it is up it prints the Pools page's address)")
 
 
 def stop(cluster: dict, outdir: Path) -> None:

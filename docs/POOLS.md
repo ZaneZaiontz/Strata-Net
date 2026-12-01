@@ -82,8 +82,9 @@ python tools/stage_tune.py start pool/cluster.json pool --layer-split 30 --confi
 
 It starts PC 2's worker and ends with `start the server: python ...`. Run that command.
 
-**7. Open the Pools tab** on the main PC at `http://localhost:8095/`. The Overview shows "Pool A". Use localhost:
-the Members page refuses any other address.
+**7. Open the Pools page** on the main PC at the address the server prints once it is up, as `the Pools page:
+http://127.0.0.1:8095/#pool`. The Overview shows "Pool A". Open it on the main PC itself: the Members page refuses
+any other address.
 
 **8. Test the links.** On PCs and links, press **Test everything that needs a test**. It takes seconds and stops
 nothing. Then the link shows its ping, its speed each way and "Direct, LAN".

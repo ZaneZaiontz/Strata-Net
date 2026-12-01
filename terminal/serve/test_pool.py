@@ -1857,5 +1857,23 @@ class MembersTest(unittest.TestCase):
                          (409, {"error": {"type": "members_refused", "message": members.KEYS}}))
 
 
+class ReadyLineTest(unittest.TestCase):
+    def test_a_pool_server_prints_the_pools_page(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "cluster.json").write_text('{"nodes": []}')
+            Path(d, "main.json").write_text('{"pool": "cluster.json", "args": []}')
+            p = subprocess.Popen([sys.executable, "-m", "serve.server", "--engine", "mock", "--port", "0", "--config",
+                                  str(Path(d, "main.json"))], cwd=Path(__file__).resolve().parents[1],
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            try:
+                lines = [p.stdout.readline() for _ in range(3)]
+            finally:
+                p.kill()
+                p.communicate()
+        port = lines[0].split("/v1")[0].rsplit(":", 1)[1]
+        self.assertEqual(lines[2].strip(), f"the Pools page: http://127.0.0.1:{port}/#pool (Members works only from "
+                                           "this PC)", lines)
+
+
 if __name__ == "__main__":
     unittest.main()
