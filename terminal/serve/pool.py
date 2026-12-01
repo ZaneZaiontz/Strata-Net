@@ -1115,21 +1115,22 @@ class Pool:
         of each kind with MODEL_WINDOWS windows or more.  A PC of `like` ({ID: [IDS]}, a PC and the PCs to take its
         figure from, itself first when it is real) takes the figure of the first of those measured in that role, with
         "like" naming it when it is another PC.  Nothing while self.blocked says why.  A real PC without a figure is
-        said once, with why (a made-up one is not, so made-up ids do not pile up)."""
+        said once, with its own why (a made-up one is not, so made-up ids do not pile up)."""
         if self.blocked:
             return {}
         out: dict = {"pcs": {}}
         exact = exact or {"pcs": layout["pcs"], "cuts": layout.get("cuts")}
         for i, pc in enumerate(layout["pcs"]):
-            role, fig, line, why = "worker" if i else "main", None, None, "no PC with the same GPU was measured"
+            role, fig, line, whys = "worker" if i else "main", None, None, []
             for src in (like or {}).get(pc, [pc]):
                 fig, line, why = self.figure_of(src, role, now, current, exact)
                 if fig:
                     break
+                whys.append(why)
             if fig:
                 out["pcs"][pc] = fig if src == pc else {**fig, "like": src}
             elif pc in (like or {}).get(pc, [pc]):
-                self.say(f"{names.get(pc, pc)} has no measured figure as the {role} yet: {why}")
+                self.say(f"{names.get(pc, pc)} has no measured figure as the {role} yet: {whys[0]}")
             if line and not i and counts(line["sums"]):
                 out["counts"] = counts(line["sums"])
         return out

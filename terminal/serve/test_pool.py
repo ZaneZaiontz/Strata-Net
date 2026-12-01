@@ -976,9 +976,9 @@ class MeasuredTest(unittest.TestCase):
         self.assertIn(f"link={S1}:{S2} up_mbit=50 down_mbit=100 delay=15.00 lan=0", calls[0])
         self.assertIn("kv_host_layer=7", calls[0])
 
-    def test_a_pc_that_never_served_takes_the_figure_of_its_gpu(self):
-        """Server 3 has Server 2's GPU and a tested relayed link but never served: its row is worked out from Server
-        2's worker figure, marked assumed.  Without the link, or with its GPU unknown, it still needs a test."""
+    def with_server_3(self) -> pool.Pool:
+        """A Pool of run 2 after a refresh, with Server 3 added: approved, Server 2's GPU, a tested relayed link to
+        Server 1, never served."""
         p = self.server()
         self.answer(p)
         p.live.clear()
@@ -986,6 +986,12 @@ class MeasuredTest(unittest.TestCase):
         self.g["approved"].add(S3)
         self.g["results"]["pcs"][S3] = {"name": S3, "at": self.now, "info": RUN_2_INFO[S2]}
         self.g["results"]["links"].append({**RUN_2_LINK, "b": S3, "at": self.now, "kind": "relayed"})
+        return p
+
+    def test_a_pc_that_never_served_takes_the_figure_of_its_gpu(self):
+        """Server 3's row is worked out from Server 2's worker figure, marked assumed.  Without the link, or with its
+        GPU unknown, it still needs a test."""
+        p = self.with_server_3()
         row = {"rows": [{"pcs": [S1, S3], "cuts": [30]}]}
         est = self.what_if(p, row)[1]["estimates"][0]
         self.assertEqual((est["ok"], est["band"], est["assumed"][-1:]), (True, "relayed", ["same GPU"]))
@@ -996,6 +1002,13 @@ class MeasuredTest(unittest.TestCase):
         self.g["results"]["links"].append({**RUN_2_LINK, "b": S3, "at": self.now, "kind": "relayed"})
         self.g["results"]["pcs"][S3] = {"name": S3, "at": self.now, "info": {**SAVED, "gpus": []}}
         self.assertEqual(self.what_if(p, row)[1]["estimates"][0]["why"], "needs test")
+
+    def test_the_log_gives_a_pcs_own_reason_for_no_figure(self):
+        p = self.with_server_3()
+        with mock.patch.object(p, "figure_of", side_effect=lambda src, *a: (None, None, f"reason of {src}")),                 contextlib.redirect_stdout(io.StringIO()) as log:
+            p.measured({"pcs": [S1, S3], "cuts": [30]}, self.now, {}, {S3: "Server 3"}, {S3: [S3, S2]})
+        self.assertIn(f"Server 3 has no measured figure as the worker yet: reason of {S3}", log.getvalue())
+        self.assertNotIn(f"reason of {S2}", log.getvalue())
 
     def test_this_pcs_keep_comes_from_the_main_block(self):
         """The cluster file's "main" block holds this PC's ram_keep_mib."""
