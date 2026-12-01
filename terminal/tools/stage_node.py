@@ -250,6 +250,7 @@ def canonical_pem(text) -> str:
         raise ValueError("a certificate with bytes after it")
     return ssl.DER_cert_to_PEM_cert(der)
 
+
 def own_id(d: Path) -> str:
     """This PC's id in a pool: the first 16 hex characters of the SHA-256 of the first certificate in d/cert.pem."""
     first = PEM_CERT.search((d / "cert.pem").read_text(encoding="ascii")).group(0)

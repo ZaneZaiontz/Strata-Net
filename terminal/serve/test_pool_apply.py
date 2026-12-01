@@ -443,6 +443,7 @@ class NeighbourTest(Setup):
             while self.p.apply_state["running"] and time.time() - t0 < 20:
                 time.sleep(0.02)
 
+
 def start(name: str, port: int = 7841, begin: int = 30) -> tuple:
     """A /start call of a nodes.json entry as the stand-in agents keep it (the parts the tests compare)."""
     return name, "/start", port, begin
