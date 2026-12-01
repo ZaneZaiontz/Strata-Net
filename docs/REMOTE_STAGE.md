@@ -1319,20 +1319,21 @@ changes, so a PC that joined later (`tools/stage_join.py`) or a new key is picke
 ### The Pools page (`GET /pool`)
 
 The web app's Pools tab draws one answer, `GET /pool` (with the API key when the server has one). The server gives
-it only when the run config names a cluster file as `"pool"` (`stage_tune.py start` writes it; a relative path is
-read from the run config's folder), else it answers 404.
+it only when the run config names a cluster file as `"pool"` (`stage_tune.py start` writes it, and so does **Start a
+pool** below; a relative path is read from the run config's folder), else it answers 404.
 
-On a 404 the tab shows a card with the commands of [From a join to a serving pool](#from-a-join-to-a-serving-pool)
-and a **Start a pool** button, which calls `POST /pool/start`. That route is guarded like `POST /pool/members` (this PC
+On a 404 the tab shows a card with the commands of [From a join to a serving pool](#from-a-join-to-a-serving-pool) and a
+**Start a pool** button, which calls `POST /pool/start`. That route is guarded like `POST /pool/members` (this PC
 itself, JSON from the server's own page) and takes no input. It does what `stage_join.py invite` does first: this PC's
-key in node.json's key folder if it has none, and `terminal/pool/cluster.json` if there is none (one that names
-another key folder is refused, and an existing file is never written over). It leaves `overseers/` alone: the first
-invite makes it, as `invite` does. From then on the server has a pool of this PC alone, and the page opens its Members
-page for the first invite. It also adds `"pool"`, that file's full path, to the server's run config and nothing else,
-written as the Settings page writes it (the earlier file kept as `.bak`), so a restart finds the pool again; a run
-config that names a pool already is refused. A server started without a run config keeps the pool in memory only:
-after a restart the card shows again and the button takes the same file. The members hold layers once `stage_tune.py start` wrote `pool/main.json` and the server was restarted
-with it.
+key in node.json's key folder if it has none, made by the engine the server runs, in the environment the server starts
+it in (node.json's `"exe"` and `"lib_dirs"` only when the server runs no engine), and `terminal/pool/cluster.json` if
+there is none (one that names another key folder is refused, and an existing file is never written over). It leaves
+`overseers/` alone: the first invite makes it, as `invite` does. From then on the server has a pool of this PC alone,
+and the page opens its Members page for the first invite. It also adds `"pool"`, that file's full path, to the server's
+run config and nothing else, written as the Settings page writes it (the earlier file kept as `.bak`), so a restart
+finds the pool again; a run config that names a pool already is refused. A server started without a run config keeps the
+pool in memory only: after a restart the card shows again and the button takes the same file. The members hold layers
+once `stage_tune.py start` wrote `pool/main.json` and the server was restarted with it.
 
 Its PCs are this PC and every node of the cluster file that has a `"fingerprint"`: a node without one is left out,
 and the server's log says so. A PC is named by its cluster file `"name"`, else "PC n" by its place in the file, and
