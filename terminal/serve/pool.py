@@ -1243,9 +1243,9 @@ class Pool:
         Pool.measured), and so does a real PC with no figure of its own in its role, such as one that never served
         (not in the serving layout's row below): its GPU entry in "working" then reads "assumed" with "like" naming
         that PC, and "assumed" gets SAME_GPU; a typed link between neighbours adds TYPED_LINK.  Every PC of a row
-        holds a keep and the K/V copies in its RAM (reserve), and a row with no GPU time for a PC is asked again for whether it fits
-        (probed), except the serving layout with nothing made up: that row is GET /pool's estimate, the planner's
-        no-fit included.  Every pair of any other row must have a link with numbers (gaps), else it reads "needs
+        holds a keep and the K/V copies in its RAM (reserve), and a row with no GPU time for a PC is asked again for
+        whether it fits (probed), except the serving layout with nothing made up: that row is GET /pool's estimate,
+        the planner's no-fit included.  Every pair of any other row must have a link with numbers (gaps), else it reads "needs
         test".  A best row (cuts None) is searched by pool_estimate.estimate, which checks every pair itself and keeps
         "layout", the PCs it kept and their cuts; its figures come from the serving layout's lines first, it is never
         the serving layout and never probed, and SAME_GPU and TYPED_LINK count only the PCs it kept.  After the

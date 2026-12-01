@@ -797,8 +797,8 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(card.count('<span class="muted">No estimate</span>'), 5)
         self.assertNotIn("Needs test", card)
         self.assertIn("No estimate: cuts do not match the PCs", card)
-        waiting = ("No estimate yet. Run a benchmark on the Tests and results page, or keep this page open while the pool "
-                   "serves requests.")
+        waiting = ("No estimate yet. Run a benchmark on the Tests and results page, or keep this page open while the "
+                   "pool serves requests.")
         for est, seen, line in ((estimate(ok=False, why="needs test", **{k: None for k in SEEN}), None, waiting),
                                 (None, {k: None for k in SEEN}, waiting),
                                 (unfit, None, "No estimate: cuts do not match the PCs")):
