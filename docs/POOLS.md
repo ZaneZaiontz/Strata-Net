@@ -121,7 +121,9 @@ The steps are the same. What changes:
   others reach on the ports above: from a VPN such as Tailscale, or ports you forward on your router yourself.
 - **The invite** is made for the address the other PC reaches: `--address TAILNET-ADDRESS`, the main PC's tailnet
   address (the same goes in the Members page's address field). The join then goes out over the tailnet, so the other
-  PC is reached at its tailnet address too.
+  PC is reached at its tailnet address too. The join writes that address as `bind` in its `node.json`, or moves a
+  `bind` that names another address there, so its agent and worker listen on the tailnet with nothing set by hand. A
+  `bind` of `0.0.0.0` is kept as it is: use that when the PC must also stay reachable on its LAN address.
 - **The rows.** What goes between the PCs is the model's hidden state, one row of numbers per token, handed from the
   last layer on one PC to the first layer on the next. Off the LAN `stage_tune.py start` says `a member is off the
   LAN: the rows cross as bf16 (half the bytes)`: they are sent at half precision, and answers differ only in rounding.
