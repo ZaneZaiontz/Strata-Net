@@ -8116,17 +8116,25 @@ def make_handler(svc: Service):
             if path == "/config":
                 self._config_post()
                 return
-            if path in ("/pool/check", "/pool/estimate", "/pool/layout", "/pool/apply"):
+            if path in ("/pool/check", "/pool/estimate", "/pool/layout", "/pool/apply", "/pool/members"):
                 if not self._own_page("a layout can be applied" if path == "/pool/apply" else
+                                      "members can be managed" if path == "/pool/members" else
                                       "a pool check, estimate or layout can be asked for"):
                     return
+                if path == "/pool/members":
+                    from serve import members
+                    if not members.on_this_pc(self.client_address[0], self.headers):
+                        self._json(403, {"error": {"type": "forbidden", "message": members.ONLY_HERE}})
+                        return
                 try:
                     req = json.loads(self._body() or b"{}")
                 except ValueError:
                     req = None
                 run = svc.pool and {"/pool/check": svc.pool.start_check, "/pool/estimate": svc.pool.what_if,
-                                    "/pool/layout": svc.pool.save_layout, "/pool/apply": svc.pool.start_apply}[path]
-                self._json(*(run(req) if run else (404, {"error": {"message": "no pool data"}})))
+                                    "/pool/layout": svc.pool.save_layout, "/pool/apply": svc.pool.start_apply,
+                                    "/pool/members": svc.pool.manage_members}[path]
+                self._json(*(run(req) if run else (404, {"error": {"message": "no pool data"}})),
+                           {"Cache-Control": "no-store"} if path == "/pool/members" else None)
                 return
             if path == "/model-control" and svc.model_control:   # switch this port to another model (opt-in)
                 if not self._own_page("the model can be switched"):

@@ -40,7 +40,8 @@ ARGS = ["--native", "m.gguf", "--pack", "pk", "--expert-profile", "p.bin", "--pr
 
 class Agents:
     """Stand-in node agents by PC name: /info with the release and the ports, /fetch with no job, /start and /stop
-    changing the ports, or what `say` holds for (PC, path).  Every call goes into `calls` as (PC, path, body)."""
+    changing the ports, or what `say` holds for (PC, path).  Every call goes into `calls` as (PC, path, body), but one
+    of a node pinned to no certificate, which fails before any connection as members.node's does."""
 
     def __init__(self, calls: list):
         self.calls, self.say, self.timeouts = calls, {}, []
@@ -48,6 +49,8 @@ class Agents:
                       "PC 3": {}}
 
     def call(self, node, path, body=None, timeout=900, **kw):
+        if not node.id:
+            return {"ok": False, "error": f"{node.agent}: no certificate to pin", "unanswered": True}
         path = path.split("?")[0]
         self.calls.append((node.name, path, body))
         self.timeouts.append((path, timeout))
@@ -272,6 +275,14 @@ class RefusalTest(Setup):
         self.assertEqual({c[1] for c in self.calls}, {"/info", "/ranges", "/fetch"})
         self.assertEqual({t for _, t in self.agents.timeouts}, {pool_apply.ASK_S})
 
+    def test_an_old_worker_at_an_address_two_entries_give_gets_no_call(self):
+        cluster = json.loads((self.tmp / "cluster.json").read_text())
+        cluster["nodes"][1]["agent"] = cluster["nodes"][0]["agent"]
+        (self.tmp / "cluster.json").write_text(json.dumps(cluster))
+        self.assertEqual(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool C")),
+                         (pool_apply.SILENT.format(pc="Server 2"), None))
+        self.assertNotIn("Server 2", [who for who, _, _ in self.calls])
+
 
 def start(name: str, port: int = 7841, begin: int = 30) -> tuple:
     """A /start call of a nodes.json entry as the stand-in agents keep it (the parts the tests compare)."""
@@ -325,6 +336,26 @@ class ApplyTest(Setup):
         self.assertEqual((self.svc.applying, self.p.doing), (None, None))
         self.calls.clear()
         self.assertEqual(self.applied("Pool C"), ("unchanged", pool_apply.SERVES))
+
+    def test_a_renamed_member_and_one_without_a_name(self):
+        """nodes.json keeps the name Server 2 was started under (its host when the cluster file gave none): renamed,
+        or without a name now, its old worker is still asked and stopped, under the name the cluster file gives."""
+        for now in ("Big PC", "PC 1"):
+            with self.subTest(now=now):
+                self.setUp()
+                cluster = json.loads((self.tmp / "cluster.json").read_text())
+                if now == "PC 1":
+                    del cluster["nodes"][0]["name"]
+                    self.old[0]["name"] = "192.0.2.12"
+                    (self.tmp / "nodes.json").write_text(json.dumps(self.old))
+                else:
+                    cluster["nodes"][0]["name"] = now
+                (self.tmp / "cluster.json").write_text(json.dumps(cluster))
+                self.agents.ports[now] = self.agents.ports.pop("Server 2")
+                self.assertEqual(self.applied("Pool C"), ("applied", "Pool C serves now."))
+                self.assertEqual(self.after_checks(), [(pool_check.MAIN, "unload", None), (now, "/stop", 7841),
+                                                       start("PC 3"), (pool_check.MAIN, "restart", "192.0.2.13:7841")])
+                self.doCleanups()
 
     def test_a_new_cut_on_the_same_pcs(self):
         self.assertEqual(self.applied("Pool B")[0], "applied")

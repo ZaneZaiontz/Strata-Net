@@ -46,11 +46,10 @@ from pathlib import Path
 import pool_check
 import pool_estimate
 import stage_node
-from serve import oomd_pacer, stages
+from serve import members, oomd_pacer, stages
 from strata_control import speed_switches
 
 FIRST_WAIT_S = 2.0
-PROTECTION = ["tls", "relay"]
 NO_CHECK = {"running": False, "round": 0, "rounds": 0, "error": None, "failed": 0, "pairs": 0}
 BAD_CHECK = 'send {}, {"pcs": [IDS]} or {"pair": [A, B]}, every id an approved PC of the pool'
 RUNNING = "A check is already running."
@@ -86,7 +85,9 @@ BAD_LAYOUT = ('send {"v": 1, "pools": [{"name", "model", "pcs": [IDS], "cuts": [
 STALE = "The pool changed since this page read it. Reload the page and try again."
 NOT_SAVED = "The layout could not be saved."
 APPLY_RUNNING = "A layout is being applied. Try again when it ends."
-BUSY = {"check": ("check_running", RUNNING), "apply": ("apply_running", APPLY_RUNNING)}
+MEMBERS_RUNNING = "The members are being changed. Try again in a moment."
+BUSY = {"check": ("check_running", RUNNING), "apply": ("apply_running", APPLY_RUNNING),
+        "members": ("members_running", MEMBERS_RUNNING)}
 NO_APPLY = {"running": False, "pool": None, "step": None, "pc": None, "done": 0, "steps": 0, "result": None,
             "line": None, "at": None}
 APPLY_FILE = "apply.json"
@@ -614,6 +615,11 @@ class Pool:
         self.busy, self.asked_at, self.waited, self.bytes = False, 0.0, False, 0
         self.check = dict(NO_CHECK)
         self.doing: dict | None = None
+        self.invite: dict | None = None
+        self.reports: dict[str, dict | None] = {}
+        self.clean: set[str] = set()
+        self.removed_seen: tuple | None = None
+        self.recovered = False
         self.apply_state, self.step_at = dict(NO_APPLY), 0.0
         line = cut_off(run_config, self.file) if run_config else None
         if line:
@@ -722,7 +728,7 @@ class Pool:
         if not self.waited:
             self.waited = True
             self.first.wait(FIRST_WAIT_S)
-        now, live, here = int(time.time()), dict(self.live), g["here"]
+        now, live, here, invite = int(time.time()), dict(self.live), g["here"], self.invite
         serving = {"model": self.svc.model, **g["serving"]}
         return {"v": 1, "self": here, "check": dict(self.check),
                 "pcs": [pc_view(pid, name, g["results"]["pcs"].get(pid), live.get(pid), ok,
@@ -734,11 +740,14 @@ class Pool:
                 "serving": {**serving, **self.found(serving, g)},
                 "standby": g["standby"],
                 "apply": pool_apply.shown(self),
-                "protection": PROTECTION + (["api_key"] if self.svc.api_key else [])}
+                "waiting": members.waiting(self),
+                "invite": {"until": invite["until"]} if invite else None,
+                "protection": ["tls", *members.proven(self, g), "relay", *(["api_key"] if self.svc.api_key else [])]}
 
     def occupy(self, what: str) -> dict | None:
-        """What the pool is busy with, kept here alone (a link test "check", an apply "apply"): set to `what` when it is
-        busy with nothing, and its token returned, held until free(token); None while it is busy."""
+        """What the pool is busy with, kept here alone (a link test "check", an apply "apply", a members action
+        "members"): set to `what` when it is busy with nothing, and its token returned, held until free(token); None
+        while it is busy."""
         with self.lock:
             if self.doing is not None:
                 return None
@@ -761,6 +770,10 @@ class Pool:
         from serve import pool_apply
         return pool_apply.start(self, req)
 
+    def manage_members(self, req) -> tuple[int, dict]:
+        """POST /pool/members (serve/members.py's act)."""
+        return members.act(self, req)
+
     def ask(self, g: dict) -> None:
         """Every PC's facts and the estimates, on a thread, at most every stages.AGENT_EVERY_S; a call while one runs
         does nothing."""
@@ -772,17 +785,19 @@ class Pool:
         threading.Thread(target=self.refresh, args=(g,), daemon=True, name="pool-agents").start()
 
     def refresh(self, g: dict) -> None:
-        """Sums the model's files (the --native file and the other parts of its split), asks every PC at once, gathers
-        what the serving chain measured, then makes the estimates."""
+        """Sums the model's files (the --native file and the other parts of its split), asks every PC at once, hands
+        the members' certificates out (members.after_reads), gathers what the serving chain measured, then makes the
+        estimates."""
         try:
             model = self.model_file()
             self.bytes = sum(size(p) for p in oomd_pacer._gguf_split_siblings(model)) if model else 0
-            threads = [threading.Thread(target=self.read_pc, args=(pid, spec, g), daemon=True)
-                       for pid, _, spec, _ in g["pcs"]]
-            for t in threads:
-                t.start()
-            for t in threads:
-                t.join()
+            members.recover_once(self, g)
+            before = members.removed_fps(self)
+            self.read_all(g)
+            try:
+                members.after_reads(self, g, before)
+            except Exception as e:
+                self.say(f"the members' certificates could not be handed out: {e!r}")
             try:
                 self.collect(g)
             except Exception as e:
@@ -793,8 +808,19 @@ class Pool:
                 self.busy = False
             self.first.set()
 
+    def read_all(self, g: dict) -> None:
+        """Every PC of `g` read at once (read_pc)."""
+        threads = [threading.Thread(target=self.read_pc, args=(pid, spec, g), daemon=True)
+                   for pid, _, spec, _ in g["pcs"]]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
     def read_pc(self, pid: str, spec: dict | None, g: dict) -> None:
-        """One PC's facts now (None when its agent did not answer), and for a node the kind of its link from here."""
+        """One PC's facts now (None when its agent did not answer), and for a node the kind of its link from here and
+        its own report of what it trusts and runs (self.reports: its /info's "trust" and "workers", None when it did
+        not answer), the call pinned to its own certificate (members.call)."""
         now = int(time.time())
         try:
             if spec is None:
@@ -803,7 +829,10 @@ class Pool:
             else:
                 if spec.get("host"):
                     self.kinds[pid] = stage_node.link_kind(str(spec["host"]))
-                info = stages.Agent(str(spec.get("agent") or ""), None).get("/info", g["keys"])
+                self.reports[pid] = None
+                info = members.call(g["keys"], spec, "/info")
+                if info.get("ok", True):
+                    self.reports[pid] = members.report(info)
             self.live[pid] = pool_check.pc_entry(info, now)["info"] if info.get("ok", True) else None
         except Exception:
             self.live[pid] = None
@@ -1200,20 +1229,20 @@ class Pool:
         (pool_check.pc_reading), then the pairs tested in rounds (pool_check.check_links), this PC's straight from
         here and the others through a PC's /send.  check.json is written after every round with the entries of those
         PCs and of the pairs tested so far put in (pool_check.merge: a failed test keeps a measured result), so a check
-        that stops loses no other result.  "failed" counts the pairs that ended with an error.  A failure of the whole
-        check leaves a fixed reason in "error" and its own text in the server's log."""
+        that stops loses no other result.  Each node is reached pinned to its own certificate (members.node).
+        "failed" counts the pairs that ended with an error.  A failure of the whole check leaves a fixed reason in
+        "error" and its own text in the server's log."""
         path = self.file.parent / "check.json"
         try:
-            ctx = stage_node.tls_context(Path(g["keys"]), False)
+            stage_node.tls_context(Path(g["keys"]), False)
         except (OSError, ssl.SSLError, ValueError) as e:
             print(f"[strata] pool: the check cannot start: {e}", flush=True)
             self.check = {**self.check, "running": False, "error": NO_KEYS}
             return
         try:
             ids = {x for p in wanted for x in p}
-            nodes = [types.SimpleNamespace(id=pid, name=name, agent=None) if spec is None else pool_check.Node(
-                {"host": "", "agent": "", **spec, "name": name, "fingerprint": pid}, ctx)
-                for pid, name, spec, _ in g["pcs"] if pid in ids]
+            nodes = [types.SimpleNamespace(id=pid, name=name, agent=None) if spec is None else
+                     members.node(g["keys"], {**spec, "name": name}) for pid, name, spec, _ in g["pcs"] if pid in ids]
             now = int(time.time())
             pcs = {n.id: pool_check.pc_reading(n, now)[1] for n in nodes}
             gone, failed = pool_check.unreachable(nodes, pcs, now, wanted)

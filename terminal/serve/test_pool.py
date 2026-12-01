@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import contextlib
+import email.message
+import http.client
 import io
 import json
 import os
@@ -16,17 +18,21 @@ import types
 import unittest
 import urllib.error
 import urllib.request
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest import mock
 
 from serve.frontend import ChatTemplate
 from serve.server import ByteTokenizer, MockEngine, Service, serve
-from serve import pool, stages
+from serve import members, pool, pool_apply, stages
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import pool_check  # noqa: E402
 import pool_estimate  # noqa: E402
+import pool_members  # noqa: E402
+import stage_join as sj  # noqa: E402
 import stage_node as sn  # noqa: E402
+import stage_tune  # noqa: E402
 from test_stage_node import OPENSSL, make_keys  # noqa: E402
 
 GPUS = [{"name": "RTX 3080", "vram_mib": 10240, "free_mib": 9000, "used_mib": 1240, "pcie_gen": "4",
@@ -1276,6 +1282,505 @@ class WhatIfRun3Test(unittest.TestCase):
                                                           "layers 0-47 (56.2 + 3.1 GiB, 23.9 GiB free)"))
         self.assertEqual((unknown["ok"], unknown["why"]), (False, "needs test"))
         self.assertIn("new-2", unknown["untested"])
+
+
+def headers(**given) -> email.message.Message:
+    """Request headers as the server's handler holds them, a name's "_" read as "-"."""
+    m = email.message.Message()
+    for k, v in given.items():
+        m[k.replace("_", "-")] = v
+    return m
+
+
+class InviteEndTest(unittest.TestCase):
+    def test_a_cancelled_invite_admits_nobody(self):
+        """A join that is let through after the cancel finds the invite closed."""
+        inv, stop = sj.Invite(), threading.Event()
+        p = types.SimpleNamespace(lock=threading.Lock(), invite={"stop": stop})
+        srv = mock.Mock()
+        self.assertTrue(inv.admits(f"Bearer {inv.token}"))
+        stop.set()
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            members.listen(p, srv, inv, stop)
+        self.assertFalse(inv.admits(f"Bearer {inv.token}"))
+        self.assertEqual((p.invite, srv.server_close.called, log.getvalue()),
+                         (None, True, "[strata] pool: the invite was cancelled\n"))
+
+
+class GuardTest(unittest.TestCase):
+    def test_only_this_pc_itself_manages_members(self):
+        h = {"Host": "127.0.0.1:8080"}
+        for peer in ("127.0.0.1", "::1", "::ffff:127.0.0.1", "127.3.4.5"):
+            self.assertTrue(members.on_this_pc(peer, headers(**h)), peer)
+        for host in ("localhost", "localhost:1", "[::1]:8080", "127.0.0.1"):
+            self.assertTrue(members.on_this_pc("127.0.0.1", headers(Host=host, Origin=f"http://{host}")), host)
+        self.assertTrue(members.on_this_pc("127.0.0.1", headers(**h, Origin="https://127.0.0.1:8080/")))
+        for peer in ("192.0.2.5", "::ffff:192.0.2.5", "fe80::1", "not an address", ""):
+            self.assertFalse(members.on_this_pc(peer, headers(**h)), peer)
+        for bad in ({"Host": "evil.example"}, {"Host": "evil.example:8080"}, {"Host": "127.0.0.1.evil.example"},
+                    {"Host": "localhost.:80"}, {}, {**h, "Origin": "http://evil.example"}, {**h, "Origin": "null"},
+                    {**h, "Origin": "http://localhost:8080"}, {**h, "X-Forwarded-For": "127.0.0.1"},
+                    {**h, "Forwarded": "for=127.0.0.1"}, {**h, "CF-Connecting-IP": ""}, {**h, "X-Real-IP": "x"}):
+            self.assertFalse(members.on_this_pc("127.0.0.1", headers(**bad)), bad)
+        two = headers(**h)
+        two["Host"] = "evil.example"
+        self.assertFalse(members.on_this_pc("127.0.0.1", two))
+
+
+class LookTest(unittest.TestCase):
+    """What a look at the PCs leaves behind, with the members' files and agents stood in for."""
+
+    def test_a_member_without_a_trust_report_is_never_clean(self):
+        p = types.SimpleNamespace(removed_seen=None, clean=set(), reports={"a": {"trust": None, "workers": []}})
+        g = {"pcs": [("a", "Server 2", {}, True)]}
+        with mock.patch.object(members, "hand_out"), mock.patch.object(members, "removed_fps", return_value=("f",)):
+            members.after_reads(p, g, ("f",))
+            self.assertEqual(p.clean, set())
+            p.reports["a"]["trust"] = {"peers": [], "link_test": [], "drivers": None}
+            members.after_reads(p, g, ("f",))
+        self.assertEqual(p.clean, {"a"})
+
+    def test_recover_is_tried_at_each_look_until_it_ran(self):
+        """A key folder that is not the cluster file's, then a lock held elsewhere: the third look recovers, the fourth
+        asks nothing."""
+        p = types.SimpleNamespace(recovered=False, file=Path("cluster.json"), say=lambda msg: None)
+        with mock.patch.object(members, "keys_of", side_effect=[None, Path("k"), Path("k")]), \
+                mock.patch.object(pool_members, "recover", side_effect=[TimeoutError("held"), []]) as recover:
+            for _ in range(4):
+                members.recover_once(p, {})
+        self.assertEqual((recover.call_count, p.recovered), (2, True))
+
+
+@unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")
+class MembersTest(unittest.TestCase):
+    """POST /pool/members and the handout, with this PC's key folder, members' key folders as a join leaves them (this
+    PC in their peers/ and overseers/) and stand-in agents on 127.0.0.1."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        t = Path(self.tmp)
+        self.main = make_keys(t / "main", "main")
+        (self.main / "overseers").mkdir()
+        self.here = sn.own_id(self.main)
+        self.pem = {}
+        for name in ("a", "b", "c", "h"):
+            d = make_keys(t / name, name)
+            for folder in ("peers", "overseers"):
+                (d / folder).mkdir(exist_ok=True)
+                (d / folder / "main.pem").write_bytes((self.main / "cert.pem").read_bytes())
+            self.pem[name] = (d / "cert.pem").read_text()
+        self.fp = {k: sj.fingerprint(v) for k, v in self.pem.items()}
+        self.id = {k: v[:16] for k, v in self.fp.items()}
+        self.cluster = t / "pool" / "cluster.json"
+        self.cluster.parent.mkdir()
+        self.engine = MockEngine(ByteTokenizer(), "x")
+        self.engine.spawn = ("strata", [], None, None, {"STRATA_STAGE_TLS": str(self.main)}, False, None)
+        self.svc = Service(self.engine, ByteTokenizer(), ChatTemplate(Path(__file__).parent / "chat_template.jinja"),
+                           model_name="m")
+        self.err = io.StringIO()
+        for p in (mock.patch.object(sn, "gpu_info", return_value=GPUS), mock.patch.object(sys, "stderr", self.err),
+                  mock.patch.object(pool, "FIRST_WAIT_S", 10.0)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.urls, self.seen = {}, {}
+
+    def agent(self, name: str, port: int = 0, running: list | None = None) -> str:
+        """`name`'s stand-in agent (its workers running on the ports `running`, each request's path kept in
+        self.seen[name]), its address."""
+        d = Path(self.tmp, name)
+        cfg = {"_tls": d, "bind": "127.0.0.1", "data_dir": self.tmp, "drop_cache": False, "_stamp": sn.trust_stamp(d)}
+        cfg["_server_ctx"], cfg["_client_ctx"] = sn.agent_contexts(d)
+        workers = sn.Workers(cfg)
+        workers.running = lambda: list(running or [])
+        seen = self.seen.setdefault(name, [])
+
+        class Handler(sn.make_handler(cfg, workers, sn.Store(cfg))):
+            def log_message(self, fmt, *args):
+                seen.append(self.path)
+        srv = sn.TlsServer(("127.0.0.1", port), Handler, cfg["_server_ctx"], cfg)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        self.urls[name] = f"https://127.0.0.1:{srv.server_address[1]}"
+        return self.urls[name]
+
+    def pool(self, names: list[str], agents: dict | None = None, serving: list | None = None) -> pool.Pool:
+        """A pool of this PC and the members `names` (approved: in this PC's peers/), each at its stand-in's address
+        unless `agents` gives another; `serving` the ids of the run config's "pool_members"."""
+        nodes = []
+        for n in names:
+            (self.main / "peers" / f"{n}.pem").write_text(self.pem[n])
+            nodes.append({"name": {"a": "Server 2", "b": "PC 3", "h": "PC 5"}[n], "fingerprint": self.fp[n],
+                          "agent": (agents or {}).get(n) or self.urls.get(n) or "https://127.0.0.1:1"})
+        self.cluster.write_text(json.dumps({"tls_dir": str(self.main), "nodes": nodes}))
+        config = {"pool_members": serving} if serving is not None else {}
+        self.svc.pool = pool.Pool(self.svc, self.cluster, None, None, config)
+        return self.svc.pool
+
+    def link_test(self, name: str) -> set[str]:
+        """The ids in `name`'s link-test/ folder."""
+        d = Path(self.tmp, name, sn.LINK_DIR)
+        return {sj.fingerprint(p.read_text())[:16] for p in d.iterdir()} if d.is_dir() else set()
+
+    def look(self, p: pool.Pool) -> dict:
+        """GET /pool after a fresh look at every PC."""
+        p.asked_at = 0.0
+        with contextlib.redirect_stdout(io.StringIO()):
+            p.view()
+            wait_idle(p)
+            return p.view()
+
+    def act(self, p: pool.Pool, body) -> tuple[int, dict]:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return p.manage_members(body)
+
+    def post(self, body: bytes, kind: str = "application/json", **extra) -> tuple[int, dict, dict]:
+        """POST /pool/members through the server: the status, the answer and its headers."""
+        if not hasattr(self, "url"):
+            httpd = serve(self.svc, port=0)
+            self.addCleanup(httpd.server_close)
+            self.addCleanup(httpd.shutdown)
+            self.url = f"http://127.0.0.1:{httpd.server_address[1]}/pool/members"
+        req = urllib.request.Request(self.url, data=body, method="POST",
+                                     headers={"Content-Type": kind, **{k.replace("_", "-"): v for k, v in extra.items()}})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, json.loads(r.read()), dict(r.headers)
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read()), dict(e.headers)
+
+    def join(self, invite: str, name: str = "c", agent: str = "127.0.0.1:7840") -> int:
+        """`name` joins with `invite`, as stage_join.py join sends it: the listener's status."""
+        got = sj.parse_invite(invite)
+        host, port = sj.split_address(got["addr"])
+        c = http.client.HTTPSConnection(host, port, timeout=10, context=sj.client_context(got["fp"]))
+        try:
+            c.request("POST", "/join", json.dumps({"cert": self.pem[name], "agent": agent}),
+                      {"Authorization": f"Bearer {got['token']}"})
+            return c.getresponse().status
+        finally:
+            c.close()
+
+    def free_port(self) -> int:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            return s.getsockname()[1]
+
+    def test_the_route_refuses_any_other_caller_and_changes_nothing(self):
+        p = self.pool([])
+        before = sorted(f.name for f in Path(self.tmp, "pool").iterdir())
+        body = json.dumps({"invite": {"address": f"127.0.0.1:{self.free_port()}"}}).encode()
+        self.svc.allowed_hosts = ["*"]
+        for extra in ({"X_Forwarded_For": "192.0.2.5"}, {"Forwarded": "for=192.0.2.5"}, {"CF_Connecting_IP": "x"},
+                      {"X_Real_IP": "192.0.2.5"},
+                      {"Host": "evil.example"}, {"Origin": "http://evil.example"}):
+            status, answer, _ = self.post(body, **extra)
+            self.assertEqual(status, 403, extra)
+            if "Origin" not in extra:
+                self.assertEqual(answer["error"]["message"], members.ONLY_HERE)
+        self.assertEqual(self.post(body, "text/plain")[0], 415)
+        self.svc.api_key = "k"
+        self.assertEqual(self.post(body)[0], 401)
+        self.assertEqual(self.post(body, Authorization="Bearer k", Host="evil.example")[0], 403)
+        self.assertEqual((p.invite, sorted(f.name for f in Path(self.tmp, "pool").iterdir())), (None, before))
+        self.assertEqual(self.post(json.dumps({"cancel": True}).encode(), Authorization="Bearer k")[:2],
+                         (409, {"error": {"type": "members_refused", "message": members.NO_INVITE}}))
+        self.assertEqual(self.post(b"[]", Authorization="Bearer k")[:2], (400, {"error": {"message": members.BAD_BODY}}))
+
+    def test_an_invite_is_shown_once_and_a_join_waits(self):
+        p, port = self.pool(["a"]), self.free_port()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            status, answer, sent = self.post(json.dumps({"invite": {"address": f"127.0.0.1:{port}"}}).encode())
+            self.assertEqual((status, sent.get("Cache-Control")), (200, "no-store"))
+            token = sj.parse_invite(answer["invite"])["token"]
+            got = p.view()
+            self.assertEqual((got["invite"], got["waiting"]), ({"until": answer["until"]}, []))
+            self.assertEqual(p.manage_members({"invite": {"address": f"127.0.0.1:{self.free_port()}"}}),
+                             (409, {"error": {"type": "members_refused", "message": members.OPEN}}))
+            self.assertEqual(self.join(answer["invite"]), 200)
+            t0 = time.time()
+            while p.invite is not None and time.time() - t0 < 10:
+                time.sleep(0.05)
+            got = p.view()
+        self.assertEqual((got["invite"], got["waiting"]), (None, [{"id": self.id["c"], "name": "PC 3",
+                                                                   "at": got["waiting"][0]["at"]}]))
+        self.assertNotIn(self.id["c"], [x["id"] for x in got["pcs"]])
+        self.assertTrue((self.main / "overseers").is_dir())
+        self.assertFalse((self.main / "peers" / f"PC3-{self.id['c']}.pem").exists())
+        for text in (out.getvalue(), self.err.getvalue(), json.dumps(got)):
+            self.assertNotIn(token, text)
+            self.assertNotIn(answer["invite"], text)
+        self.assertIn("an invite is open until", out.getvalue())
+        self.assertIn(f"[strata] pool: a PC joined and waits for approval: {self.id['c']}\n", out.getvalue())
+        self.assertNotIn("approve", out.getvalue())
+        with self.assertRaises(OSError):
+            socket.create_connection(("127.0.0.1", port), timeout=2).close()
+
+    def test_cancel_closes_the_listener(self):
+        p, port = self.pool([]), self.free_port()
+        status, answer = self.act(p, {"invite": {"address": f"127.0.0.1:{port}"}})
+        self.assertEqual(status, 200)
+        socket.create_connection(("127.0.0.1", port), timeout=2).close()
+        self.assertEqual(self.act(p, {"cancel": True}), (200, {"ok": True, "message": members.CANCELLED}))
+        self.assertIsNone(p.invite)
+        with self.assertRaises(OSError):
+            socket.create_connection(("127.0.0.1", port), timeout=2).close()
+        self.assertEqual(self.act(p, {"invite": {"address": "[::1]:7839"}}),
+                         (400, {"error": {"message": members.BAD_ADDRESS}}))
+
+    def test_a_waiting_pc_gets_no_call(self):
+        quiet = socket.socket()
+        quiet.bind(("127.0.0.1", 0))
+        quiet.listen(4)
+        quiet.settimeout(1.0)
+        self.addCleanup(quiet.close)
+        self.agent("a")
+        p = self.pool(["a"])
+        pool_members.add_waiting(self.cluster, self.main, self.pem["c"], f"127.0.0.1:{quiet.getsockname()[1]}")
+        got = self.look(p)
+        self.assertEqual([x["id"] for x in got["waiting"]], [self.id["c"]])
+        self.assertEqual([x["id"] for x in got["pcs"]], [self.here, self.id["a"]])
+        self.assertEqual(self.link_test("a"), set())
+        with self.assertRaises(socket.timeout):
+            quiet.accept()
+
+    def test_approve_hands_the_certificates_out(self):
+        self.agent("a")
+        p = self.pool(["a"])
+        pool_members.add_waiting(self.cluster, self.main, self.pem["c"], self.agent("c")[len("https://"):])
+        status, answer = self.act(p, {"approve": self.id["c"]})
+        self.assertEqual((status, answer["message"]), (200, "PC 3 approved: its certificate is in peers/ and its entry "
+                                                            "in cluster.json."))
+        self.assertEqual((self.link_test("a"), self.link_test("c")), ({self.id["c"]}, {self.id["a"]}))
+        got = self.look(p)
+        self.assertEqual((got["waiting"], got["protection"]), ([], ["tls", "control", "invite", "relay"]))
+        self.assertEqual(self.act(p, {"refuse": self.id["c"]}),
+                         (409, {"error": {"type": "members_refused", "message": pool_members.NOT_WAITING}}))
+
+    def test_an_entry_at_another_members_address_reaches_nobody(self):
+        """PC 5's entry gives Server 2's agent address: every call meant for PC 5 fails, so Server 2 never reads as PC
+        5, and its list holds only what its own handout gives it."""
+        p = self.pool(["a", "h"], {"h": self.agent("a")})
+        got = self.look(p)
+        self.assertEqual([(x["id"], x["online"]) for x in got["pcs"]],
+                         [(self.here, True), (self.id["a"], True), (self.id["h"], False)])
+        self.assertEqual((self.link_test("a"), p.reports[self.id["h"]]), ({self.id["h"]}, None))
+        self.assertEqual(got["protection"], ["tls", "relay"])
+
+    def test_an_offline_member_is_told_when_it_answers(self):
+        self.agent("a")
+        port = self.free_port()
+        p = self.pool(["a", "b"], {"b": f"https://127.0.0.1:{port}"})
+        self.look(p)
+        self.assertEqual((self.link_test("a"), self.link_test("b")), ({self.id["b"]}, set()))
+        self.agent("b", port)
+        got = self.look(p)
+        self.assertEqual(self.link_test("b"), {self.id["a"]})
+        self.assertEqual(got["protection"], ["tls", "control", "invite", "relay"])
+
+    def test_remove(self):
+        """Refused for a PC that serves, for this PC and while a link test runs; then gone from every list, with the
+        copy by hand named, and "invite" back only once that copy is gone and Server 2 was seen with no worker that
+        may have started before the removal."""
+        busy = [7841]
+        self.agent("a", running=busy)
+        self.agent("b")
+        p = self.pool(["a", "b"], serving=[self.id["a"]])
+        self.look(p)
+        self.assertEqual(self.act(p, {"remove": self.id["a"]})[1]["error"]["message"],
+                         "Server 2 serves now. Apply a layout without it first, then remove it.")
+        self.assertEqual(self.act(p, {"remove": self.here})[1]["error"]["message"], "The main PC cannot be removed.")
+        p.doing = {"what": "check"}
+        self.assertEqual(self.act(p, {"remove": self.id["b"]}), p.busy_answer())
+        p.doing = None
+        (Path(self.tmp, "a", "peers") / "b-by-hand.pem").write_text(self.pem["b"])
+        status, answer = self.act(p, {"remove": self.id["b"]})
+        self.assertEqual((status, answer["message"]), (200, members.REMOVED.format("PC 3")))
+        self.assertEqual(answer["still"], ["Server 2 keeps a copy in its peers/ that this PC cannot delete: delete it "
+                                           "there by hand."])
+        self.assertEqual(self.link_test("a"), set())
+        self.assertNotIn(self.fp["b"], pool_members.trusted(self.main))
+        self.assertEqual([n["name"] for n in pool_members.read_nodes(self.cluster)], ["Server 2"])
+        self.assertEqual(self.look(p)["protection"], ["tls", "relay"])
+        (Path(self.tmp, "a", "peers") / "b-by-hand.pem").unlink()
+        self.assertEqual(self.look(p)["protection"], ["tls", "control", "relay"])
+        busy.clear()
+        self.assertEqual(self.look(p)["protection"], ["tls", "control", "invite", "relay"])
+
+    def test_a_worker_started_while_a_copy_by_hand_was_there_holds_invite_back(self):
+        """Server 2 keeps a copy of the removed PC 3 in its peers/ and runs no worker; a worker starts (an apply), the
+        copy is deleted: that worker still accepts PC 3, so "invite" stays out until Server 2 is seen without it."""
+        busy = []
+        self.agent("a", running=busy)
+        self.agent("b")
+        p = self.pool(["a", "b"], serving=[self.id["a"]])
+        self.look(p)
+        (Path(self.tmp, "a", "peers") / "b-by-hand.pem").write_text(self.pem["b"])
+        self.assertEqual(self.act(p, {"remove": self.id["b"]})[0], 200)
+        self.assertNotIn("invite", self.look(p)["protection"])
+        busy.append(7841)
+        (Path(self.tmp, "a", "peers") / "b-by-hand.pem").unlink()
+        self.assertNotIn("invite", self.look(p)["protection"])
+        busy.clear()
+        self.assertIn("invite", self.look(p)["protection"])
+
+    def test_a_removed_pc_left_as_a_driver_or_in_this_pcs_folders_holds_invite_back(self):
+        self.agent("a")
+        self.agent("b")
+        p = self.pool(["a", "b"], serving=[self.id["a"]])
+        self.look(p)
+        self.assertEqual(self.act(p, {"remove": self.id["b"]})[0], 200)
+        self.assertIn("invite", self.look(p)["protection"])
+        for folder in (Path(self.tmp, "a", "overseers"), self.main / sn.LINK_DIR, self.main / "overseers"):
+            folder.mkdir(exist_ok=True)
+            (folder / "b.pem").write_text(self.pem["b"])
+            self.assertNotIn("invite", self.look(p)["protection"], folder)
+            (folder / "b.pem").unlink()
+        self.assertIn("invite", self.look(p)["protection"])
+
+    def test_a_cut_off_removal_is_never_handed_out(self):
+        """PC 3's removal stopped after members.json: the handout leaves it out even before the first look's recover(),
+        and that look finishes the removal."""
+        self.agent("a")
+        p = self.pool(["a", "b"])
+        pool_members.save(self.cluster, {"v": 1, "waiting": [], "removed": [self.fp["b"]]})
+        p.recovered = True
+        self.look(p)
+        self.assertEqual(self.link_test("a"), set())
+        p.recovered = False
+        self.look(p)
+        self.assertEqual(([n["name"] for n in pool_members.read_nodes(self.cluster)], self.link_test("a")),
+                         (["Server 2"], set()))
+        self.assertNotIn(self.fp["b"], pool_members.trusted(self.main))
+
+    def test_link_tests_and_applies_reach_no_other_member(self):
+        """PC 5's entry gives Server 2's agent address: a link test of PC 5 and an apply with it send Server 2 nothing,
+        the apply is refused as PC 5 not answering, and a worker entry at that address reaches nobody, Server 2's own
+        name included, nor does one without a cluster entry."""
+        url = self.agent("a")
+        p = self.pool(["a", "h"], {"h": url})
+        Path(self.cluster.parent, "check.json").write_text(json.dumps({"v": 1, "pcs": {}, "links": []}))
+        g = p.gather()
+        self.seen["a"].clear()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(p.start_check({"pair": [self.here, self.id["h"]]})[0], 200)
+            t0 = time.time()
+            while p.check["running"] and time.time() - t0 < 60:
+                time.sleep(0.05)
+            self.assertEqual(pool_apply.refusal(p, g, {"name": "Pool B", "model": "m", "pcs": [self.here, self.id["h"]],
+                                                       "cuts": [30], "path": "chain"}),
+                             (pool_apply.SILENT.format(pc="PC 5"), None))
+            stopped = stage_tune.stop_workers([(pool_apply.member_node(g, {"name": name, "agent": agent}), 7841)
+                                               for name, agent in (("PC 5", url), ("Server 2", url), ("Server 9", url),
+                                                                   ("Server 9", "https://127.0.0.1:1"))], 5)
+        self.assertEqual(self.seen["a"], [])
+        self.assertTrue(all(" still runs " in line for line in stopped), stopped)
+        saved = pool_check.read_results(Path(self.cluster.parent, "check.json"))
+        self.assertNotIn("info", saved["pcs"].get(self.id["h"], {}))
+
+    def test_a_redirect_is_not_followed(self):
+        """Server 2's agent sends its /info, and the link test's transfer to it, to another address with its own key:
+        the call stops there."""
+        other = self.agent("a")
+        self.pool(["a"])
+        d = Path(self.tmp, "a")
+
+        class Moved(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header("Location", other + "/info")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            do_POST = do_GET
+
+            def log_message(self, fmt, *args):
+                pass
+        srv = sn.TlsServer(("127.0.0.1", 0), Moved, sn.tls_context(d, True))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        self.assertEqual(members.call(str(self.main), {"fingerprint": self.fp["a"], "agent": other}, "/info")["ok"],
+                         True)
+        moved = members.call(str(self.main), {"fingerprint": self.fp["a"],
+                                              "agent": f"https://127.0.0.1:{srv.server_address[1]}"}, "/info")
+        self.assertEqual((moved["ok"], moved["error"][:8]), (False, "HTTP 302"))
+        moved = members.node(str(self.main), {"fingerprint": self.fp["a"],
+                                              "agent": f"https://127.0.0.1:{srv.server_address[1]}"})
+        with self.assertRaises(urllib.error.HTTPError):
+            pool_check.sink_mb_s(moved, 0)
+        nothing = members.call(str(self.main), {"agent": other}, "/info")
+        self.assertEqual((nothing["ok"], nothing.get("unanswered")), (False, True))
+
+    def test_a_members_words_never_reach_the_log(self):
+        """A /trust refusal is logged as a fixed line, and a removed PC left in the link-test/ of a member this PC does
+        not drive is named as a copy to delete by hand."""
+        p = self.pool(["a", "b"], serving=[])
+        report = {"peers": [self.here], "link_test": [self.id["b"]], "drivers": [self.id["a"], self.here]}
+        answers = {"/info": {"ok": True, "trust": report, "workers": []},
+                   "/trust": {"ok": False, "error": "evil\x1b[31m words\nnext line"}}
+        with mock.patch.object(members, "call", side_effect=lambda keys, spec, path, body=None: answers[path]), \
+                contextlib.redirect_stdout(io.StringIO()) as log:
+            p.view()
+            wait_idle(p)
+            answers["/info"] = {"ok": True, "trust": {**report, "drivers": None}, "workers": []}
+            status, answer = p.manage_members({"remove": self.id["b"]})
+        self.assertIn("PC 3 did not take the other members' certificates: its agent refused or did not answer.",
+                      log.getvalue())
+        self.assertNotIn("evil", log.getvalue())
+        self.assertEqual((status, answer["still"]), (200, ["Server 2 keeps a copy in its link-test/ that this PC cannot "
+                                                           "delete: delete it there by hand."]))
+
+    def test_an_action_reads_the_pool_only_once_it_holds_it(self):
+        p = self.pool(["a"])
+        p.doing = {"what": "apply"}
+        with mock.patch.object(p, "gather", wraps=p.gather) as read:
+            self.assertEqual(self.act(p, {"remove": self.id["a"]}), p.busy_answer())
+        read.assert_not_called()
+
+    def test_a_members_odd_answers_break_nothing(self):
+        """A "trust" of the wrong inner shape is kept as unknown, and a /trust answer that is not an object reads as
+        refused: GET /pool and the approve's answer still come."""
+        p = self.pool(["a"])
+        odd = {"ok": True, "trust": {"peers": [{}], "link_test": [[]], "drivers": [1]}, "workers": "x"}
+        fine = {"ok": True, "trust": {"peers": [self.here], "link_test": [], "drivers": [self.id["a"], self.here]},
+                "workers": []}
+        answers = {"/info": odd, "/trust": ["not", "an object"]}
+        with mock.patch.object(members, "call", side_effect=lambda keys, spec, path, body=None: answers[path]):
+            got = self.look(p)
+            self.assertEqual((p.reports[self.id["a"]], got["protection"]), ({"trust": None, "workers": None},
+                                                                            ["tls", "relay"]))
+            answers["/info"] = fine
+            pool_members.add_waiting(self.cluster, self.main, self.pem["c"], "127.0.0.1:7840")
+            status, answer = self.act(p, {"approve": self.id["c"]})
+            self.assertEqual(status, 200)
+            self.look(p)
+
+    def test_control_needs_every_member_driven_by_this_pc_alone(self):
+        self.agent("a")
+        p = self.pool(["a"])
+        self.assertEqual(self.look(p)["protection"], ["tls", "control", "invite", "relay"])
+        (Path(self.tmp, "a", "peers") / "c-by-hand.pem").write_text(self.pem["c"])
+        self.assertEqual(self.look(p)["protection"], ["tls", "invite", "relay"])
+        (Path(self.tmp, "a", "peers") / "c-by-hand.pem").unlink()
+        (Path(self.tmp, "a", "overseers") / "c.pem").write_text(self.pem["c"])
+        self.assertEqual(self.look(p)["protection"], ["tls", "invite", "relay"])
+        shutil.rmtree(Path(self.tmp, "a", "overseers"))
+        self.assertEqual(self.look(p)["protection"], ["tls", "relay"])
+
+    def test_rename_refuse_and_a_key_folder_that_is_not_the_cluster_files(self):
+        p = self.pool(["a"])
+        pool_members.add_waiting(self.cluster, self.main, self.pem["c"], "127.0.0.1:7840")
+        self.assertEqual(self.act(p, {"rename": self.id["a"], "name": "Big PC"})[0], 200)
+        self.assertEqual(self.act(p, {"refuse": self.id["c"]})[0], 200)
+        got = self.look(p)
+        self.assertEqual(([x["name"] for x in got["pcs"]], got["waiting"]), (["Main PC", "Big PC"], []))
+        self.engine.spawn = ("strata", [], None, None, {"STRATA_STAGE_TLS": str(Path(self.tmp, "a"))}, False, None)
+        self.assertEqual(self.act(p, {"refuse": self.id["c"]}),
+                         (409, {"error": {"type": "members_refused", "message": members.KEYS}}))
 
 
 if __name__ == "__main__":
