@@ -78,6 +78,7 @@ class FetchCommandTest(unittest.TestCase):
             Path(t, "packs", "p1").mkdir(parents=True)
             Path(t, "packs", "p1", "conversions.json").write_text('{"compat_bf16": true}')
             line = sj.fetch_command("192.0.2.12:7840", Path("keys"), Path("c.json"), run)
+            self.assertTrue(line.startswith(f"{sys.executable} "), line)
             self.assertTrue(line.endswith(" start --agent https://192.0.2.12:7840 --tls-dir keys --cluster c.json "
                                           "owner/Model-GGUF '*Model-Q4-*-of-00003.gguf' --pack p1 --compat-bf16 "
                                           "--profile expert-profile.bin"), line)
@@ -398,6 +399,7 @@ class JoinCommandTest(ListenerCase):
         out = self.join()
         self.assertIn("made overseers/", out)
         self.assertIn(f"this PC's id, for the admin to check: {self.member_id}", out)
+        self.assertIn(f"start this PC's agent with: {sys.executable} ", out)
         admin_pem = (self.admin / "cert.pem").read_text()
         for folder in ("peers", "overseers"):
             [name] = self.peers(self.keys / folder)

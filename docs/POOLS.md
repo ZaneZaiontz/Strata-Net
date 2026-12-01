@@ -15,7 +15,8 @@ range. This page gets you to a first pool, on a LAN or over the internet. The de
 - Open ports: TCP 7840 (the agent) and 7841 (the worker) on each other PC, and TCP 7839 on the main PC while an
   invite waits.
 
-Run the commands from the `terminal/` folder. The examples use made-up addresses: 192.0.2.10 for the main PC and
+Run the commands from the `terminal/` folder, with `python3` instead of `python` where a PC only has that. The
+commands the tools print already name the Python that runs them. The examples use made-up addresses: 192.0.2.10 for the main PC and
 192.0.2.11 for the other PC. `~` is your home folder.
 
 ## On a LAN

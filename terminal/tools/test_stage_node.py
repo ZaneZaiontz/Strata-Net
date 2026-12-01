@@ -2204,7 +2204,7 @@ class StartTest(unittest.TestCase):
                 self.assertEqual([c.args[0] for c in say.call_args_list], [
                     "w: w, GPU", "w: layers 2-last up in 1 s",
                     f"the workers run; serve {out / 'main.json'} (serve/server.py --engine strata --config ...)",
-                    f"start the server: python {ROOT / 'serve' / 'server.py'} --engine strata --config "
+                    f"start the server: {sys.executable} {ROOT / 'serve' / 'server.py'} --engine strata --config "
                     f"{(out / 'main.json').resolve()} (once it is up it prints the Pools page's address)"])
                 self.assertFalse(Path(out, "apply.json").exists())
                 answer = {"ok": False, "error": "node.json names no pack, native, expert_profile"}

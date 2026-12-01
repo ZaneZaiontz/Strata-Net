@@ -374,7 +374,7 @@ def make_join_handler(d: Path, invite: Invite, cluster: Path, joined=None):
                 joined(pc_id)
             else:
                 print(f"stage_join: {said} joined and waits for approval (id {pc_id}, agent https://{agent}). "
-                      f"Check the id with its owner, then: python {Path(__file__).resolve()} approve {pc_id} "
+                      f"Check the id with its owner, then: {sys.executable} {Path(__file__).resolve()} approve {pc_id} "
                       f"{cluster}", flush=True)
             invite.done.set()
             self.answer(200, {"ok": True})
@@ -541,7 +541,8 @@ def join_command(text: str, node_json: Path, exe: Path | None = None, address: s
         print("stage_join: restart this PC's agent to listen there: it reads node.json only when it starts")
     print(f"stage_join: joined. The inviting PC's admin must approve this PC before it is trusted there; this PC's "
           f"id, for the admin to check: {stage_node.own_id(d)}")
-    print(f"stage_join: start this PC's agent with: python {Path(__file__).with_name('stage_node.py')} {node_json}")
+    print(f"stage_join: start this PC's agent with: {sys.executable} {Path(__file__).with_name('stage_node.py')} "
+          f"{node_json}")
 
 
 def list_members(cluster: Path, d: Path) -> None:
@@ -577,8 +578,8 @@ def fetch_command(agent: str, d: Path, cluster: Path, run: dict) -> str:
     conversions.json says, and the profile.  Without a run config that names the three files, with placeholders and
     what to put in them."""
     files = [pool_estimate.arg_value(run.get("args", []), f) for f in ("--native", "--pack", "--expert-profile")]
-    cmd = f"python {Path(__file__).with_name('stage_fetch.py')} start --agent https://{agent} --tls-dir {d} " \
-          f"--cluster {cluster}"
+    cmd = f"{sys.executable} {Path(__file__).with_name('stage_fetch.py')} start --agent https://{agent} " \
+          f"--tls-dir {d} --cluster {cluster}"
     if None in files:
         return (f"{cmd} REPO 'FILES' --pack PACK --profile PROFILE, with REPO the Hugging Face owner/name of the "
                 "model this PC serves and FILES its .gguf path there ('FOLDER/*.gguf'), PACK and PROFILE the names "
