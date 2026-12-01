@@ -710,6 +710,18 @@ class PoolTab(unittest.TestCase):
             self.assertIn("19.2 ms · not measured / 934 Mbit/s", html)
             self.assertNotIn("null", html)
 
+    def test_a_comparison_names_the_card_of_the_layout_it_benchmarks(self):
+        """The applied pool's card takes the name of the comparison's layout while that layout is benchmarked, and its
+        own name otherwise."""
+        p = apply_state()
+        p["pools"] = [{**p["serving"], "name": "Pool A", "applied": True}]
+        running = {**NO_BENCH, "running": True, "kind": "compare", "pool": "PC 3, cut at 20", "step": "bench", "layout": 1,
+                   "layouts": 2, "request": 3, "requests": 12, "seconds": 40}
+        for bench, name in ((running, "PC 3, cut at 20"), ({**running, "step": "apply"}, "Pool A"), (dict(NO_BENCH), "Pool A")):
+            with self.subTest(step=bench["step"]):
+                cards = self.render_state({**p, "bench": bench})["pool-maps"]["innerHTML"]
+                self.assertEqual(re.findall(r'<span class="card-title">(.*?)</span>', cards)[0], name)
+
     def test_three_pcs_as_a_ring_draw_three_links_and_as_a_chain_two(self):
         p = pool_state()
         p["pools"][0]["pcs"] = [S1, S2, PC3]

@@ -763,8 +763,8 @@ function workerGone(p) {
 }
 
 /**
- * Returns the Overview's card of one pool: its name (marked when it is a draft, or when it is the applied saved pool
- * while nothing serves or a worker of it is gone) and model, the chain / ring switch for three or more PCs, the
+ * Returns the Overview's card of one pool: its name (the layout's name in the comparison while a comparison benchmarks
+ * it; marked when it is a draft, or when it is the applied saved pool while nothing serves or a worker of it is gone) and model, the chain / ring switch for three or more PCs, the
  * server's line about the workers of what serves (unless an apply's line says it already), why a draft can never be
  * applied in the Layout page's words, and its map.
  */
@@ -778,10 +778,11 @@ function poolCardHtml(p, pool, i) {
   const mark = !pool.applied ? "Draft, not applied" : servesNothing(p) && saved ? POOL_OFF : workerGone(p) && saved ? POOL_NOT_SERVING : "";
   const line = pool.applied && !servesNothing(p) && p.serving && p.serving.line;
   const why = pool.applied && benchRefusal(p, pool);
+  const b = p.bench || {}, title = pool.applied && b.running && b.kind === "compare" && b.step === "bench" ? b.pool : pool.name;
   const bench = !pool.applied ? "" : why ? `<p class="muted small wk-note">${why}</p>`
     : `<div><button class="st-btn st-btn--primary pool-btn-sm" type="button" data-bench aria-disabled="${poolBenching() || poolBenchSending}">Run a real benchmark</button></div>`;
   return `<div class="st-card wk-card" data-pool="${i}">
-    <div class="req-head"><div><span class="card-title">${esc(pool.name)}</span>${mark ? ` <span class="pool-ex">${mark}</span>` : ""} <span class="muted small">${about}</span></div>${pick}</div>
+    <div class="req-head"><div><span class="card-title">${esc(title)}</span>${mark ? ` <span class="pool-ex">${mark}</span>` : ""} <span class="muted small">${about}</span></div>${pick}</div>
     ${line ? `<p class="pool-est-note">${esc(line)}</p>` : ""}
     ${never.map((x) => `<p class="muted small wk-note">${x}</p>`).join("")}
     <div class="pool-cols2" data-draw>${poolDrawHtml(p, pool, path)}</div>${bench}</div>`;
