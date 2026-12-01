@@ -1695,6 +1695,12 @@ class MembersTest(unittest.TestCase):
         self.assertEqual((status, answer["still"]), (200, []))
         self.assertFalse(handed.exists())
         self.assertEqual(p.reports[self.id["a"]]["trust"]["peers"], [self.here])
+        by_hand = Path(self.tmp, "a", "peers", "b-by-hand.pem")
+        by_hand.write_text(self.pem["b"])
+        self.look(p)
+        self.assertTrue(by_hand.exists())
+        self.assertEqual(members.still(p, p.gather(), self.fp["b"]),
+                         ["Server 2 keeps a copy in its peers/ that this PC cannot delete: delete it there by hand."])
         (self.main / "peers" / "b-again.pem").write_text(self.pem["b"])
         self.assertNotIn(self.fp["b"], members.held_certs(p, p.gather()))
 

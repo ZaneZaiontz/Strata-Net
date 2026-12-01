@@ -1541,6 +1541,11 @@ class TrustListsTest(unittest.TestCase):
         self.assertEqual(self.post(self.boss, "/trust", {"drop": [fp], "peers": True})[1]["dropped"], 1)
         self.assertFalse((self.node / "peers" / f"{fp}.pem").exists())
         self.assertTrue(by_hand.exists())
+        other = (self.neighbour / "cert.pem").read_text()
+        for text in (other, pem + other):
+            (self.node / "peers" / f"{fp}.pem").write_text(text)
+            self.assertEqual(self.post(self.boss, "/trust", {"drop": [fp], "peers": True})[1]["dropped"], 0)
+            self.assertTrue((self.node / "peers" / f"{fp}.pem").exists())
 
     def test_a_pem_with_carriage_returns_keeps_the_overseer(self):
         self.oversee(self.boss)
