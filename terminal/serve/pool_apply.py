@@ -59,6 +59,7 @@ STUCK = ("{pool} could not start, and the old layout did not come back either: {
 WHY_UNLOAD = f"{pool_check.MAIN}'s engine did not stop"
 WHY_STOP = "{pc}'s worker did not stop"
 WHY_START = "{pc}'s worker did not start"
+WHY_MEMORY = "{pc}'s card cannot hold the layers this layout gives it (its worker ran out of memory)"
 WHY_MAIN = f"{pool_check.MAIN}'s engine did not start"
 WHY_FILES = "its files could not be written"
 LEFT = " A worker of the new layout may still run on {pcs}."
@@ -620,7 +621,7 @@ def forward(p, plan: dict, started: list) -> str | None:
             raise
         if failed:
             log(f"{failed[0]}: {failed[1]}")
-            return WHY_START.format(pc=spec["name"])
+            return (WHY_MEMORY if "out of memory" in failed[1].lower() else WHY_START).format(pc=spec["name"])
         started.append(worker)
     return None
 

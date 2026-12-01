@@ -868,7 +868,8 @@ def start_workers(ctx, nodes: list[dict], timeout: float = 900, node_of=None) ->
         if not r.get("ok"):
             hint = MODEL_HINT if "node.json names no" in str(r.get("error")) else ""
             touched = [(n, spec["port"])] if "port" in r or r.get("unanswered") else []
-            return n.name, (repr(r.get("error") or "") + hint + "\n" + log_tail(r)
+            error = r.get("error") or f"the worker exited with code {r.get('exit')}"
+            return n.name, (repr(error) + hint + "\n" + log_tail(r)
                             + "".join("\n" + line for line in stop_workers(started + touched, timeout)))
         started.append((n, spec["port"]))
         say(f"{n.name}: layers {spec['begin']}-{spec.get('end', 'last')} up in {r.get('seconds')} s"
