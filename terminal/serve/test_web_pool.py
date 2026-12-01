@@ -987,7 +987,8 @@ class PoolTab(unittest.TestCase):
     def test_each_failed_estimate_says_why_and_keeps_the_form(self):
         answers = [[409, {"error": {"type": "request_running", "message": "x"}}],
                    [409, {"error": {"type": "estimate_running", "message": "x"}}],
-                   [400, {"error": {"message": "send <rows>"}}], [404, {"error": {"message": "the run config has no <pool_facts>"}}], [500, {}], "down",
+                   [400, {"error": {"message": "send <rows>"}}], [404, {"error": {"message": "no pool data"}}],
+                   [404, {"error": {"message": "a made-up <reason>"}}], [500, {}], "down",
                    [200, {"v": 1, "estimates": [estimate(), estimate(), estimate()]}]]
         els = self.what_if(
             f"const answers = {json.dumps(answers)}; const sent = []; const lines = [];\n"
@@ -995,13 +996,14 @@ class PoolTab(unittest.TestCase):
             "  if (a === 'down') throw new TypeError('network');\n"
             "  return {ok: a[0] === 200, status: a[0], json: async () => a[1]}; };\n"
             "const form = $('pool-est-form').innerHTML, w = poolWhat;\n"
-            "for (let i = 0; i < 6; i++) { await askWhatIf(); lines.push($('pool-est-note').innerHTML); }\n"
+            "for (let i = 0; i < 7; i++) { await askWhatIf(); lines.push($('pool-est-note').innerHTML); }\n"
             "els.kept = {innerHTML: [form === $('pool-est-form').innerHTML, w === poolWhat, $('pool-est-go').disabled, $('pool-est-go').textContent]};\n"
             "await askWhatIf(); els.lines = {innerHTML: lines}; els.sent = {innerHTML: sent[0]};")
         self.assertEqual(els["lines"]["innerHTML"], ["The pool is serving a request. Try again when it is idle.",
                                                      "Another estimate is running. Try again in a moment.",
                                                      "The server refused the form: send &lt;rows&gt;",
-                                                     "No pool data: the run config has no &lt;pool_facts&gt;",
+                                                     "No pool data: the server has no pool to estimate for.",
+                                                     "No pool data: a made-up &lt;reason&gt;",
                                                      "The server could not work out an estimate (status 500).",
                                                      "No answer from the server."])
         self.assertEqual(els["kept"]["innerHTML"], [True, True, False, "Estimate"])
