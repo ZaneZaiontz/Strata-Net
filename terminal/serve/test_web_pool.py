@@ -1270,7 +1270,7 @@ class PoolTab(unittest.TestCase):
         self.assertNotIn("neighbours' certificates", text)
         chain = apply_state()
         chain["pools"][0].update(pcs=[S1, S2, PC3], cuts=[16, 32])
-        self.assertIn("<p>Each PC in the chain is also given its neighbours' certificates, so from then on those neighbours "
+        self.assertIn("<p>Each other PC in the chain is also given its neighbours' certificates, so from then on those neighbours "
                       "can drive its engine, until they are removed from the pool.</p>",
                       self.apply_page("openApply();", chain)["pool-apply-text"]["innerHTML"])
         self.assertEqual(els["closed"]["innerHTML"], [False, False])
@@ -2156,7 +2156,7 @@ class PoolTab(unittest.TestCase):
         for words in ("Usually an apply takes a minute or two and a benchmark a few minutes.",
                       "A PC that is slow to start, one that loads the model from a USB drive say, can stretch that:",
                       "longer still if a PC is slow to stop or a start fails and the layout before it is started again.",
-                      "Each PC in the chain is also given its neighbours' certificates, so from then on those neighbours can "
+                      "Each other PC in the chain is also given its neighbours' certificates, so from then on those neighbours can "
                       "drive its engine, until they are removed from the pool."):
             self.assertIn(words, text)
 
