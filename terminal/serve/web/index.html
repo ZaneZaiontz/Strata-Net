@@ -249,7 +249,32 @@
         <button class="st-tab" role="tab" id="pool-btn-members" aria-controls="pool-page-members" aria-selected="false" data-tab="pool/members">Members</button>
         <button class="st-tab" role="tab" id="pool-btn-security" aria-controls="pool-page-security" aria-selected="false" data-tab="pool/security">Security</button>
       </nav>
-      <p class="muted small" id="pool-none" hidden>No pool data yet.</p>
+      <div class="st-card wk-card pool-stack" id="pool-none" hidden>
+        <span class="card-title">No pool yet</span>
+        <p class="wk-note">A pool runs one model across this PC and other PCs: each holds part of the model's layers, and this PC, the main PC, answers the requests. A PC joins with an invite and becomes a member only once you approve it here.</p>
+        <p class="muted small wk-note">To start one, run these from this install's <code>terminal</code> folder:</p>
+        <ol class="pool-list pool-steps">
+          <li>On this PC, with HOST the address the other PC reaches this one at:
+            <code class="pool-invite">python tools/stage_join.py invite --address HOST --cluster pool/cluster.json</code>
+            It prints one line that starts with <code>strata-net:</code> and waits up to an hour for one PC to join. Send that line to the other PC. The join comes in on port 7839 (or the port given as HOST:PORT), so open that port on this PC.</li>
+          <li>On the other PC:
+            <code class="pool-invite">python tools/stage_join.py join strata-net:...</code>
+            <code class="pool-invite">python tools/stage_node.py ~/strata-node/node.json</code>
+            The join ends with that PC's id, 16 hex characters. This PC prints the same id, with the name it gave the PC (PC 2, PC 3 and so on).</li>
+          <li>On this PC, once the two ids match:
+            <code class="pool-invite">python tools/stage_join.py approve ID pool/cluster.json</code>
+            The PC is now a member. The command also prints the download command for it, with its address and this PC's key folder filled in.</li>
+          <li>On this PC, the command approve printed:
+            <code class="pool-invite">python tools/stage_fetch.py start --agent https://ADDRESS:7840 --tls-dir KEYS REPO 'FILES'</code>
+            The member downloads the model itself and checks each file. The command follows the download until it is done.</li>
+          <li>On this PC, with K the first layer the member holds and RUN_CONFIG this server's run config:
+            <code class="pool-invite">python tools/stage_tune.py start pool/cluster.json pool --layer-split K --config RUN_CONFIG</code>
+            It starts the member's worker, writes <code>pool/main.json</code> and prints the command that serves it. It does not start the server: restart this server with that command, and this tab shows the pool.</li>
+        </ol>
+        <div><button class="st-btn st-btn--primary pool-btn-sm" type="button" id="pool-start">Start a pool</button></div>
+        <p class="muted small wk-note">Start a pool does step 1's setup on this PC: it makes this PC's key if it has none and <code>pool/cluster.json</code> if there is none, then opens the Members page, where you make the invite. It works only on this PC itself (localhost). The page keeps the pool until this server restarts; after a restart, press it again and it opens the same file. Members hold layers only after step 5.</p>
+        <p class="small wk-note" id="pool-start-line" role="status"></p>
+      </div>
       <div class="pool-page" id="pool-page-overview" role="tabpanel" aria-labelledby="pool-btn-overview">
         <p class="pool-banner" id="pool-apply-over" hidden><span id="pool-apply-over-line" role="status"></span><span id="pool-apply-over-time"></span></p>
         <div class="pool-banner" id="pool-bench-over" hidden><span id="pool-bench-over-line" role="status"></span><span id="pool-bench-over-time"></span>
