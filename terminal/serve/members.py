@@ -330,9 +330,6 @@ def act(p, req) -> tuple[int, dict]:
         if kind == "approve":
             w = pool_members.waiting_entry(pool_members.load(p.file), arg)
             ok, said = pool_members.approve(p.file, keys, arg)
-            if ok:
-                cl = json.loads(p.file.read_text(encoding="utf-8"))
-                fetch = stage_join.fetch_command(w["agent"], keys, p.file, stage_join.default_run(cl))
         elif kind == "refuse":
             ok, said = pool_members.refuse(p.file, arg)
         elif kind == "remove":
@@ -349,7 +346,7 @@ def act(p, req) -> tuple[int, dict]:
     print(f"[strata] pool: {said}", flush=True)
     if kind not in ("approve", "remove"):
         return 200, {"ok": True, "message": said}
-    answer = {"ok": True, "message": said, **({"fetch": fetch} if kind == "approve" else {})}
+    answer = {"ok": True, "message": said, **({"fetch": fetch_of(p, keys, w)} if kind == "approve" else {})}
     now = p.gather()
     if now is None:
         return 200, answer
@@ -362,6 +359,17 @@ def act(p, req) -> tuple[int, dict]:
         return 200, answer
     pc = next((x for x in g["pcs"] if x[0] == arg.lower()), (arg, arg, {}))
     return 200, {"ok": True, "message": REMOVED.format(pc[1]), "still": still(p, now, pool_members.node_fp(pc[2]))}
+
+
+def fetch_of(p, keys: Path, w: dict) -> str:
+    """The download command for the approved waiting entry `w` (stage_join.fetch_command) with the run config the
+    cluster file's "main" block names, or with placeholders when that cannot be read or used, so an approve that
+    succeeded always answers as one."""
+    try:
+        run = stage_join.default_run(json.loads(p.file.read_text(encoding="utf-8")))
+        return stage_join.fetch_command(w["agent"], keys, p.file, run)
+    except Exception:
+        return stage_join.fetch_command(w["agent"], keys, p.file, {})
 
 
 def invite(p, keys: Path, address: str | None) -> tuple[int, dict]:

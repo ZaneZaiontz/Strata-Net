@@ -1714,6 +1714,20 @@ class MembersTest(unittest.TestCase):
         self.assertEqual(self.act(p, {"refuse": self.id["c"]}),
                          (409, {"error": {"type": "members_refused", "message": pool_members.NOT_WAITING}}))
 
+    def test_approve_with_a_bad_run_config_still_answers_with_placeholders(self):
+        """A run config of wrong types does not stop an approve that succeeded: the hand-out runs and the download
+        command has placeholders."""
+        self.agent("a")
+        p = self.pool(["a"])
+        bad = Path(self.tmp, "bad.json")
+        bad.write_text(json.dumps({"args": 5, "cwd": 3}))
+        self.cluster.write_text(json.dumps({**json.loads(self.cluster.read_text()), "main": {"config": str(bad)}}))
+        pool_members.add_waiting(self.cluster, self.main, self.pem["c"], self.agent("c")[len("https://"):])
+        status, answer = self.act(p, {"approve": self.id["c"]})
+        self.assertEqual(status, 200)
+        self.assertIn("REPO FILES --pack PACK --profile PROFILE", answer["fetch"])
+        self.assertEqual(self.link_test("c"), {self.id["a"]})
+
     def test_an_entry_at_another_members_address_reaches_nobody(self):
         """PC 5's entry gives Server 2's agent address: every call meant for PC 5 fails, so Server 2 never reads as PC
         5, and its list holds only what its own handout gives it."""
