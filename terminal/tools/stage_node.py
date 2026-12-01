@@ -1947,6 +1947,9 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
                 return
             if path == "/sink":   # a link test: read the body as fast as it comes
                 n = int(self.headers.get("Content-Length", "0"))
+                if n > MAX_LINK_MIB << 20:
+                    self.reply(400, {"ok": False, "error": f"a link test is 0 to {MAX_LINK_MIB} MiB, not {n} bytes"})
+                    return
                 t0 = time.perf_counter()
                 left = n
                 while left > 0:

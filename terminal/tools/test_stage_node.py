@@ -2064,6 +2064,16 @@ class LinkTestTest(unittest.TestCase):
             self.assertGreater(h["down_mb_s"], 0)
             self.assertEqual(len(h["rtt_ms"]), 3)
 
+    def test_sink_refuses_a_body_over_the_link_test_maximum(self):
+        n = self.nodes()[0]
+        u = urllib.parse.urlparse(n.agent)
+        c = http.client.HTTPSConnection(u.hostname, u.port, context=n.ctx, timeout=5)
+        self.addCleanup(c.close)
+        c.putrequest("POST", "/sink")
+        c.putheader("Content-Length", str((sn.MAX_LINK_MIB << 20) + 1))
+        c.endheaders()
+        self.assertEqual(c.getresponse().status, 400)
+
     def test_sized_to_the_link_after_a_probe(self):
         asked = []
         self.assertEqual(st.sized(lambda m: asked.append(m) or 2.5, None), 2.5)
