@@ -35,8 +35,11 @@ import json
 import math
 import os
 import re
+import shlex
 import ssl
 import statistics
+import subprocess
+import sys
 import threading
 import time
 import types
@@ -86,13 +89,31 @@ STALE = "The pool changed since this page read it. Reload the page and try again
 NOT_SAVED = "The layout could not be saved."
 APPLY_RUNNING = "A layout is being applied. Try again when it ends."
 MEMBERS_RUNNING = "The members are being changed. Try again in a moment."
+BENCH_RUNNING = "A benchmark is running. Try again when it ends."
+BENCH_WORDS = "The pool is running a benchmark. Try again in a few minutes."
 BUSY = {"check": ("check_running", RUNNING), "apply": ("apply_running", APPLY_RUNNING),
-        "members": ("members_running", MEMBERS_RUNNING)}
+        "members": ("members_running", MEMBERS_RUNNING), "bench": ("bench_running", BENCH_RUNNING),
+        "compare": ("bench_running", BENCH_RUNNING)}
 NO_APPLY = {"running": False, "pool": None, "step": None, "pc": None, "done": 0, "steps": 0, "result": None,
             "line": None, "at": None}
 APPLY_FILE = "apply.json"
 CUT_OFF = ("An apply was cut off when the server stopped: the old layout's files are whole, but its workers may be "
-           "down. Start them again with stage_tune.py apply, the pool's cluster file and the run config's folder.")
+           "down. Start the agent of every worker that does not answer, then start the old workers with stage_tune.py "
+           "apply (the server's log gives the whole command).")
+
+
+def flag_kind(words: str) -> tuple[str, str]:
+    """The code of the 503 and the type of the 409 for the words the server's `applying` holds: a benchmark's
+    (BENCH_WORDS, serve/pool_bench.py) or an apply's."""
+    return ("pool_benchmarking", "bench_running") if words == BENCH_WORDS else ("pool_applying", "apply_running")
+
+
+def restart_command(cluster_file: Path, folder: Path) -> str:
+    """The command that starts the old workers again from any folder: the Python this server runs under and
+    stage_tune.py's full path, quoted for this system's shell."""
+    parts = [sys.executable, str(Path(pool_check.__file__).resolve().with_name("stage_tune.py")), "apply",
+             str(cluster_file), str(folder)]
+    return subprocess.list2cmdline(parts) if os.name == "nt" else shlex.join(parts)
 
 
 def cut_off(run_config: Path, cluster_file: Path) -> str | None:
@@ -134,8 +155,8 @@ def cut_off(run_config: Path, cluster_file: Path) -> str | None:
     pcs = [n["name"] for n in new.get("nodes") or [] if isinstance(n, dict) and isinstance(n.get("name"), str)]
     still = f" Workers of the new layout may still run on {', '.join(pcs)}." if pcs else ""
     print(f"[strata] pool: an apply was cut off ({record}): the old layout's files are whole, but its workers may be "
-          f"down; start them again with: python tools/stage_tune.py apply {cluster_file} {run_config.parent}."
-          f"{still}", flush=True)
+          "down; start the agent of every worker that does not answer, then start them again with: "
+          f"{restart_command(cluster_file, run_config.parent)}.{still}", flush=True)
     return CUT_OFF + still
 
 
@@ -182,6 +203,23 @@ def prompt_kind(r: dict) -> str | None:
     return next((f for f, size in (("prompt_4k_s", pool_estimate.REQUESTS["4k"]),
                                    ("prompt_30k_s", pool_estimate.REQUESTS["30k"]))
                  if abs(read - size) <= NEAR * size), None)
+
+
+def sums(rows: list[dict]) -> dict:
+    """What a main's line sums from the server's history rows `rows`: "counts" per kind of the requests that count (see
+    windows; a request is "code" at CODE tokens a window or more: n, w, o the drafts offered, ms) and "prompts" (each
+    prompt figure's times in ms, see prompt_kind)."""
+    own: dict = {"counts": {}, "prompts": {}}
+    for r in rows:
+        w = windows(r)
+        if w:
+            c = own["counts"].setdefault("code" if r["output_tokens"] / w >= CODE else "prose",
+                                         {"n": 0, "w": 0, "o": 0, "ms": 0.0})
+            c.update(n=c["n"] + r["output_tokens"], w=c["w"] + w, o=c["o"] + r["drafts_offered"],
+                     ms=c["ms"] + r["decode_ms"])
+        if prompt_kind(r):
+            own["prompts"].setdefault(prompt_kind(r), []).append(r["prompt_ms"])
+    return own
 
 
 def merged(a, b, key: str = ""):
@@ -245,15 +283,16 @@ def trimmed(lines: list[str], now: int) -> list[str]:
     return out[::-1]
 
 
-def write_lines(path: Path, new: list[dict]) -> None:
-    """`new` added to RESULTS, the file written whole through a temporary file beside it, so it is never left half
-    written; past LINES_MAX lines it is trimmed (see trimmed)."""
+def write_lines(path: Path, new: list[dict], keep: int | None = None) -> None:
+    """`new` added to RESULTS (or another file of lines), the file written whole through a temporary file beside it,
+    so it is never left half written; past LINES_MAX lines it is trimmed (see trimmed), or to its newest `keep` lines
+    when given."""
     try:
         old = path.read_text(encoding="utf-8").splitlines()
     except OSError:
         old = []
     lines = old + [json.dumps(x, sort_keys=True) for x in new]
-    lines = trimmed(lines, int(time.time())) if len(lines) > LINES_MAX else lines
+    lines = lines[-keep:] if keep else trimmed(lines, int(time.time())) if len(lines) > LINES_MAX else lines
     tmp = path.with_name(f"{path.name}.{os.urandom(4).hex()}.tmp")
     try:
         tmp.write_text("".join(x + "\n" for x in lines), encoding="utf-8")
@@ -621,6 +660,8 @@ class Pool:
         self.removed_seen: tuple | None = None
         self.recovered = False
         self.apply_state, self.step_at = dict(NO_APPLY), 0.0
+        from serve import pool_bench
+        self.bench_state, self.bench_run = pool_bench.cut_off(self), None
         line = cut_off(run_config, self.file) if run_config else None
         if line:
             self.apply_state = {**NO_APPLY, "result": "down", "line": line, "at": int(time.time())}
@@ -720,7 +761,7 @@ class Pool:
     def view(self) -> dict | None:
         """The answer of GET /pool, None when there is no pool data.  "serving" is the layout that serves now, in a
         pool's shape without a name, also when no saved pool equals it."""
-        from serve import pool_apply
+        from serve import pool_apply, pool_bench
         g = self.gather()
         if g is None:
             return None
@@ -740,14 +781,15 @@ class Pool:
                 "serving": {**serving, **self.found(serving, g)},
                 "standby": g["standby"],
                 "apply": pool_apply.shown(self),
+                "bench": pool_bench.shown(self),
                 "waiting": members.waiting(self),
                 "invite": {"until": invite["until"]} if invite else None,
                 "protection": ["tls", *members.proven(self, g), "relay", *(["api_key"] if self.svc.api_key else [])]}
 
     def occupy(self, what: str) -> dict | None:
         """What the pool is busy with, kept here alone (a link test "check", an apply "apply", a members action
-        "members"): set to `what` when it is busy with nothing, and its token returned, held until free(token); None
-        while it is busy."""
+        "members", a benchmark "bench", a comparison "compare"): set to `what` when it is busy with nothing, and its
+        token returned, held until free(token); None while it is busy."""
         with self.lock:
             if self.doing is not None:
                 return None
@@ -769,6 +811,26 @@ class Pool:
         """POST /pool/apply (serve/pool_apply.py's start)."""
         from serve import pool_apply
         return pool_apply.start(self, req)
+
+    def start_bench(self, req) -> tuple[int, dict]:
+        """POST /pool/bench (serve/pool_bench.py's start)."""
+        from serve import pool_bench
+        return pool_bench.start(self, req)
+
+    def cancel_bench(self, req) -> tuple[int, dict]:
+        """POST /pool/bench/cancel (serve/pool_bench.py's cancel); the body is not read."""
+        from serve import pool_bench
+        return pool_bench.cancel(self)
+
+    def bench_history(self) -> tuple[int, dict]:
+        """GET /pool/history (serve/pool_bench.py's history)."""
+        from serve import pool_bench
+        return pool_bench.history(self)
+
+    def bench_share(self, at) -> tuple[int, dict]:
+        """GET /pool/share?at=AT (serve/pool_bench.py's share)."""
+        from serve import pool_bench
+        return pool_bench.share(self, at)
 
     def manage_members(self, req) -> tuple[int, dict]:
         """POST /pool/members (serve/members.py's act)."""
@@ -895,8 +957,7 @@ class Pool:
         A line's sums: "windows", the decode windows of the requests that count (see windows); for the main "main"
         (ms: the sum over those requests of their window time less the planner's network and the worker's line at
         their rows, times their windows; rows: the sum of rows times windows; w; the lowest and highest rows),
-        "counts" per kind (a request is "code" at CODE tokens a window or more: n, w, o the drafts offered, ms),
-        "prompts" (each prompt figure's times in ms, see prompt_kind), "short_prompts" (the prompts without pictures
+        "counts" and "prompts" (see sums), "short_prompts" (the prompts without pictures
         that read MainLog.SHORT_CHUNK tokens) and "short_chunks" (the main's chunk lines of that size: figure says
         such prompts were read as windows when there were fewer of them than prompts; neither is counted from a look
         that scanned lines past); for the worker "samples"; for both "chunks" and "deepest".  The main's part needs
@@ -939,15 +1000,7 @@ class Pool:
         (main, worker), cut, current = serving["pcs"], serving["cuts"][0], self.current(g)
         use = [(r, windows(r)) for r in new if windows(r)]
         part = {"windows": sum(w for _, w in use)}
-        own: dict = {"counts": {}, "prompts": {}}
-        for r, w in use:
-            c = own["counts"].setdefault("code" if r["output_tokens"] / w >= CODE else "prose",
-                                         {"n": 0, "w": 0, "o": 0, "ms": 0.0})
-            c.update(n=c["n"] + r["output_tokens"], w=c["w"] + w, o=c["o"] + r["drafts_offered"],
-                     ms=c["ms"] + r["decode_ms"])
-        for r in new:
-            if prompt_kind(r):
-                own["prompts"].setdefault(prompt_kind(r), []).append(r["prompt_ms"])
+        own = sums(new)
         lo, hi = stages.MainLog.SHORT_CHUNK
         if not t["skipped"]:
             own["short_prompts"] = sum(r.get("pictures") == 0 and type(r.get("prompt_read")) is int
@@ -1162,11 +1215,14 @@ class Pool:
     def save_layout(self, req) -> tuple[int, dict]:
         """POST /pool/layout: (status, body).  The layout layout_body makes of `req` is written as pools.json, whole,
         and the next GET /pool starts a refresh, so the drafts get their estimates.  404 without a pool, 400 or 409 as
-        layout_body says, 500 when the file cannot be written (its reason only in the server's log).  No engine,
-        agent or cluster file is touched, and the last save wins."""
+        layout_body says, the pool's busy answer while an apply or a comparison runs, 500 when the file cannot be
+        written (its reason only in the server's log).  No engine, agent or cluster file is touched, and the last save
+        wins."""
         g = self.gather()
         if g is None:
             return 404, {"error": {"message": "no pool data"}}
+        if (self.doing or {}).get("what") in ("apply", "compare"):
+            return self.busy_answer()
         status, saved = layout_body(req, g, self.svc.model, self.facts.get("layers"))
         if status == 409:
             return 409, {"error": {"type": "layout_stale", "message": STALE}}
