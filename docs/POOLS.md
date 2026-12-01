@@ -8,7 +8,9 @@ range. This page gets you to a first pool, on a LAN or over the internet. The de
 
 - Two or more PCs with an NVIDIA card and the same Strata-Net release.
 - A model of the Qwen3.8-Flash-Next family that the main PC already serves alone, from a native pack read from its
-  GGUF. The other PCs get the same files in step 5.
+  GGUF. That is the pack setup builds with `tools/iq_pack.py`: it has no `experts.bin`, so the engine reads the
+  experts straight from the GGUF shards
+  ([REMOTE_STAGE.md, What you need](REMOTE_STAGE.md#what-you-need)). The other PCs get the same files in step 5.
 - A network path where each PC can open a TCP connection to the others: the same LAN, or a VPN such as Tailscale.
 - Open ports: TCP 7840 (the agent) and 7841 (the worker) on each other PC, and TCP 7839 on the main PC while an
   invite waits.
@@ -55,7 +57,7 @@ python tools/stage_join.py approve 0123456789abcdef pool/cluster.json
 ```
 
 **5. Get the model onto the other PC** (main PC). `approve` prints this command with your key folder. Fill in the
-main PC's repository and files, add `--pack` and `--profile` as below, and `--compat-bf16` if the main PC's pack was
+main PC's repository (its Hugging Face owner/name) and files, add `--pack` and `--profile` as below, and `--compat-bf16` if the main PC's pack was
 built with it:
 
 ```
@@ -117,7 +119,9 @@ The steps are the same. What changes:
 - **The invite** is made for the address the other PC reaches: `--address TAILNET-ADDRESS`, the main PC's tailnet
   address (the same goes in the Members page's address field). The join then goes out over the tailnet, so the other
   PC is reached at its tailnet address too.
-- **The rows.** `stage_tune.py start` says `a member is off the LAN: the rows cross as bf16 (half the bytes)`.
+- **The rows.** What goes between the PCs is the model's hidden state, one row of numbers per token, handed from the
+  last layer on one PC to the first layer on the next. Off the LAN `stage_tune.py start` says `a member is off the
+  LAN: the rows cross as bf16 (half the bytes)`: they are sent at half precision, and answers differ only in rounding.
 - **The link kind** on PCs and links reads "Direct, internet" when Tailscale links the PCs directly, and "Relayed"
   when it passes the traffic through its relay servers. A relayed link works, but it is slow.
 - **The benchmark** sends the 30K prompt only when every link between neighbouring PCs is a LAN. Otherwise that
