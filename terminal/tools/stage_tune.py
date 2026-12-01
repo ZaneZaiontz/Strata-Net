@@ -857,8 +857,9 @@ def start_workers(ctx, nodes: list[dict], timeout: float = 900, node_of=None) ->
     that does not, the workers started before it are stopped by agent and port, and so is its own port when the /start
     may have changed it: the agent's answer names the port (it took the port, then the worker failed) or no answer came
     (Node.call's "unanswered": it may still come up).  A refusal without the port left the port's old worker as it was,
-    so that one keeps running.  Returns that member's name and the line that says why (with a line for each worker
-    stopped); None when all run.  `node_of` makes the Node of an entry (default: one with `ctx`)."""
+    so that one keeps running.  Returns that member's name, the line that says why (with a line for each worker
+    stopped) and whether its own answer says it ran out of memory (out_of_memory); None when all run.  `node_of` makes the Node of an
+    entry (default: one with `ctx`)."""
     started = []
     for spec in reversed(nodes):
         n = (node_of or (lambda s: Node(s, ctx)))({"name": spec["name"], "agent": spec["agent"], "host": "-",
@@ -868,12 +869,21 @@ def start_workers(ctx, nodes: list[dict], timeout: float = 900, node_of=None) ->
         if not r.get("ok"):
             hint = MODEL_HINT if "node.json names no" in str(r.get("error")) else ""
             touched = [(n, spec["port"])] if "port" in r or r.get("unanswered") else []
-            return n.name, (repr(r.get("error") or "") + hint + "\n" + log_tail(r)
-                            + "".join("\n" + line for line in stop_workers(started + touched, timeout)))
+            error = r.get("error") or f"the worker exited with code {r.get('exit')}"
+            return n.name, (repr(error) + hint + "\n" + log_tail(r)
+                            + "".join("\n" + line for line in stop_workers(started + touched, timeout))), \
+                out_of_memory(r)
         started.append((n, spec["port"]))
         say(f"{n.name}: layers {spec['begin']}-{spec.get('end', 'last')} up in {r.get('seconds')} s"
             + (f"; clocks: {r['clocks']}" if r.get("clocks") else ""))
     return None
+
+
+def out_of_memory(r: dict) -> bool:
+    """Whether the error or the last 15 log lines of an agent's answer `r` say the worker ran out of memory; a line
+    about pinned memory does not count, as the engine only warns and goes on then."""
+    lines = [str(x).lower() for x in [r.get("error"), *r.get("log", [])[-15:]]]
+    return any("out of memory" in x and "pinned memory" not in x for x in lines)
 
 
 def log_tail(r: dict) -> str:

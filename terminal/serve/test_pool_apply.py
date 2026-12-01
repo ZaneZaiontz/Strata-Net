@@ -894,6 +894,30 @@ class ApplyTest(Setup):
         self.assertNotIn("\x1b", out.getvalue())
         self.assertIn("'no\\n[strata] fake'\na\\x1b[2J\nb", out.getvalue())
 
+    def test_a_worker_out_of_memory_is_named(self):
+        """The log has the exit code and the worker's last lines, the line the likely reason in the server's words."""
+        self.agents.say[("PC 3", "/start")] = {"ok": False, "port": 7841, "exit": 1,
+                                               "log": ["load", "upload blk.37.attn_qkv.weight: out of memory"]}
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            got = self.applied("Pool C")
+        self.assertEqual(got, ("back", "Pool C could not start: PC 3's card cannot hold the layers this layout gives "
+                                       "it (its worker ran out of memory). The old layout serves again."))
+        self.assertIn("PC 3: 'the worker exited with code 1'\nload\nupload blk.37", out.getvalue())
+
+    def test_out_of_memory_in_a_stop_line_is_not_the_reason(self):
+        self.agents.say[("PC 3", "/start")] = {"ok": False, "port": 7841, "exit": 1, "log": ["bad next hop"]}
+        self.agents.say[("PC 3", "/stop")] = {"ok": False, "error": "out of memory"}
+        with contextlib.redirect_stdout(io.StringIO()):
+            got = self.applied("Pool C")
+        self.assertTrue(got[1].startswith("Pool C could not start: PC 3's worker did not start."), got)
+
+    def test_a_pinned_memory_warning_is_not_the_reason(self):
+        self.agents.say[("PC 3", "/start")] = {"ok": False, "port": 7841, "exit": 1, "log": [
+            "failed to allocate 512 MiB of pinned memory: out of memory", "bad next hop"]}
+        with contextlib.redirect_stdout(io.StringIO()):
+            got = self.applied("Pool C")
+        self.assertTrue(got[1].startswith("Pool C could not start: PC 3's worker did not start."), got)
+
     def test_a_start_that_cannot_be_ended_is_not_started_again(self):
         self.engine.stuck = 1
         self.addCleanup(self.engine.freed.set)

@@ -617,7 +617,7 @@ def members_command(a: argparse.Namespace) -> None:
         ok, said = pool_members.remove(cluster, d, a.id, set() if a.not_serving else serving_ids(a.config))
     if not ok:
         sys.exit(f"stage_join: {said}")
-    print(f"stage_join: {said}")
+    print(f"stage_join: {said}" + (" Other members keep their copy of it." if a.cmd == "remove" else ""))
     if a.cmd == "approve":
         print(f"stage_join: its model, downloaded on that PC: {fetch_command(w['agent'], d, cluster, run)}; for "
               "tools/stage_tune.py plan the file needs a \"main\" block and each PC's \"ram_keep_mib\" "

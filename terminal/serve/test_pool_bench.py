@@ -205,6 +205,12 @@ class MeasureTest(Setup):
                          (dict.fromkeys(pool_bench.FIGURES), pool_bench.THREE, EXPECTED, layout))
         self.assertEqual([(x["a"], x["b"], x["kind"]) for x in row["links"]], [(HERE, S2, "lan"), (S2, S3, None)])
 
+    def test_a_row_against_a_same_gpu_estimate_has_no_difference(self):
+        layout, g = {"pcs": [HERE, S2], "cuts": [30]}, self.p.gather()
+        row = pool_bench.made(self.p, g, "Pool A", layout, {**EST, "assumed": [pool.SAME_GPU]}, False, 5,
+                              {"measured": EXPECTED, "result": "ok"}, [])
+        self.assertEqual(row["diff"], dict.fromkeys(pool_bench.FIGURES))
+
 
 EST = {"ok": True, "why": None, "prose_tok_s": [60.0, 70.0], "code_tok_s": [70.0, 80.0], "first_token_s": [0.5, 0.5],
        "prompt_4k_s": [3.0, 3.2], "prompt_30k_s": [15.0, 16.0], "band": "lan", "working": [], "untested": []}

@@ -80,6 +80,7 @@ BAD_ESTIMATE = ('send {"rows": [{"pcs": [IDS], "cuts": [CUTS]}], "new": [{"id", 
                 'PCs as serve) or "best" in at most one row, a "path" of "chain" or "ring" (a best row "chain"), at '
                 'most 7 new PCs, each pair typed once')
 ESTIMATING = "An estimate is already being worked out."
+NO_FACTS = 'the run config has no "pool_facts" until stage_tune.py start writes it'
 SAME_GPU, TYPED_LINK = "same GPU", "typed link"
 MAX_POOLS, NAME_MAX = 8, 32
 DIRECTION_MARKS = {"\u200e", "\u200f", *map(chr, range(0x202A, 0x202F)), *map(chr, range(0x2066, 0x206A))}
@@ -544,6 +545,16 @@ def with_names(why, names: dict[str, str]):
     if not isinstance(why, str) or not names:
         return why
     return re.sub("|".join(map(re.escape, sorted(names, key=len, reverse=True))), lambda m: names[m.group()], why)
+
+
+def assumed_gpus(est: dict, got: dict, kept: list[str]) -> dict:
+    """The PCs of `kept` that took another PC's figure in `got` (Pool.measured's "like"), each with that PC; their GPU
+    entries in est's "working" are marked "assumed" with "like" naming it."""
+    donors = {p: f["like"] for p, f in (got.get("pcs") or {}).items() if "like" in f and p in kept}
+    for w in est["working"]:
+        if w["part"] == "gpu" and w["pc"] in donors:
+            w.update(source="assumed", like=donors[w["pc"]])
+    return donors
 
 
 def gaps(pcs: list[str], links: list[dict]) -> list[str]:
@@ -1151,11 +1162,11 @@ class Pool:
         pool keeps its estimate and the pool that equals the serving layout shares its entry.  For the pool that
         serves, the planner's reason why it does not fit is logged here and reads "needs test" on the page, since it
         does run.  A draft (a pool that is not applied) is estimated as POST /pool/estimate's row of its layout
-        (what_if_rows), so the page's live estimate and this one are the same numbers, and its inputs hold the figures
-        its PCs take from a PC with the same GPU (twins), so a new one is used at once; while a request is served it
-        keeps the estimate it had (or none) and is tried again at the next refresh, so a served request never waits
-        on a draft.  A pool without an approved PC gets none.  An estimate that fails is logged and left out, and the
-        other pools still get theirs."""
+        (what_if_rows), so the page's live estimate and this one are the same numbers.  Every pool's inputs hold the
+        figures its PCs take from a PC with the same GPU (twins), so a new one is used at once, and the pool that
+        serves marks them as a draft does.  While a request is served a draft keeps the estimate it had (or none) and
+        is tried again at the next refresh, so a served request never waits on a draft.  A pool without an approved
+        PC gets none.  An estimate that fails is logged and left out, and the other pools still get theirs."""
         if not self.facts:
             return
         exe, _, _, _ = self.spawn()
@@ -1164,7 +1175,7 @@ class Pool:
             if pool["model"] != self.svc.model:
                 continue
             layout = layout_of(pool, g["approved"])
-            got = self.measured(layout, now, current, names, None if self.applied(pool, g) else self.twins(g))
+            got = self.measured(layout, now, current, names, self.twins(g))
             key = json.dumps(layout)
             main = layout["pcs"][0] if layout["pcs"] else ""
             line, _ = gathered(self.lines, self.key(main, "main"), now, current.get(main),
@@ -1177,6 +1188,8 @@ class Pool:
             try:
                 if self.applied(pool, g):
                     est = pool_estimate.estimate(exe, self.facts, layout, g["results"], got, now, current)
+                    if assumed_gpus(est, got, layout["pcs"]) and est["ok"]:
+                        est = {**est, "assumed": est.get("assumed", []) + [SAME_GPU]}
                 else:
                     status, answer = self.what_if_rows(g, {}, [], [layout])
                     if status != 200:
@@ -1253,7 +1266,7 @@ class Pool:
         check.json with an entry per made-up PC and per typed link added (the newest entry of a pair wins, so a
         typed link replaces a measured one).  A made-up PC takes the figure of a real PC with its GPU (same_gpu,
         Pool.measured), and so does a real PC with no figure of its own in its role, such as one that never served
-        (not in the serving layout's row below): its GPU entry in "working" then reads "assumed" with "like" naming
+        (the serving layout's row too): its GPU entry in "working" then reads "assumed" with "like" naming
         that PC, and "assumed" gets SAME_GPU; a typed link between neighbours adds TYPED_LINK.  Every PC of a row
         holds a keep and the K/V copies in its RAM (reserve), and a row with no GPU time for a PC is asked again for
         whether it fits (probed), except the serving layout with nothing made up: that row is GET /pool's estimate,
@@ -1261,12 +1274,12 @@ class Pool:
         test".  A best row (cuts None) is searched by pool_estimate.estimate, which checks every pair itself and keeps
         "layout", the PCs it kept and their cuts; its figures come from the serving layout's lines first, it is never
         the serving layout and never probed, and SAME_GPU and TYPED_LINK count only the PCs it kept.  After the
-        planner fails, the later rows read FAILED without asking it.  404 without a pool or the model's facts, 400 for
-        a body what_if_body refuses, 409 while a request is served or queued (asked before each row) or another
-        estimate runs.  Nothing is written and no agent is asked."""
+        planner fails, the later rows read FAILED without asking it.  404 without a pool or the model's facts
+        (NO_FACTS), 400 for a body what_if_body refuses, 409 while a request is served or queued (asked before each
+        row) or another estimate runs.  Nothing is written and no agent is asked."""
         g = self.gather()
         if g is None or not self.facts:
-            return 404, {"error": {"message": "no pool data"}}
+            return 404, {"error": {"message": "no pool data" if g is None else NO_FACTS}}
         asked = what_if_body(req, g)
         if asked is None:
             return 400, {"error": {"message": BAD_ESTIMATE}}
@@ -1322,7 +1335,7 @@ class Pool:
             plain = layout == serving and not pairs & {frozenset(x) for x in itertools.combinations(pcs, 2)}
             rooms = {} if plain else {p: reserve((results["pcs"].get(p) or {}).get("info") or {}, specs.get(p),
                                                  self.node_facts) for p in pcs}
-            got = self.measured(layout, now, current, names, {} if plain else like,
+            got = self.measured(layout, now, current, names, like,
                                 {k: serving[k] for k in ("pcs", "cuts")} if best else None)
             for p, room in rooms.items():
                 got.setdefault("pcs", {}).setdefault(p, {}).update(room)
@@ -1337,10 +1350,7 @@ class Pool:
                 est = probed(run, self.facts, layout, results, est, rooms, now, current)
             failed = failed or est["why"] == pool_estimate.FAILED
             kept = est.get("layout", layout)["pcs"]
-            donors = {p: f["like"] for p, f in (got.get("pcs") or {}).items() if "like" in f and p in kept}
-            for w in est["working"]:
-                if w["part"] == "gpu" and w["pc"] in donors:
-                    w.update(source="assumed", like=donors[w["pc"]])
+            donors = assumed_gpus(est, got, kept)
             neighbours = pairs & set(map(frozenset, zip(kept, kept[1:])))
             words = [w for w, why in ((SAME_GPU, donors), (TYPED_LINK, neighbours)) if why and est["ok"]]
             out.append({**est, "why": with_names(est["why"], {p[0]: p[1] for p in g["pcs"]}),

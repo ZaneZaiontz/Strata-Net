@@ -358,7 +358,10 @@ def act(p, req) -> tuple[int, dict]:
     if kind == "approve":
         return 200, answer
     pc = next((x for x in g["pcs"] if x[0] == arg.lower()), (arg, arg, {}))
-    return 200, {"ok": True, "message": REMOVED.format(pc[1]), "still": still(p, now, pool_members.node_fp(pc[2]))}
+    left = still(p, now, pool_members.node_fp(pc[2]))
+    print(f"[strata] pool: after removing {pc[1]}: "
+          + (" ".join(left) or "no other member keeps a copy of its certificate."), flush=True)
+    return 200, {"ok": True, "message": REMOVED.format(pc[1]), "still": left}
 
 
 def fetch_of(p, keys: Path, w: dict) -> str:
