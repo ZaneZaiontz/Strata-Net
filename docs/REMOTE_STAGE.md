@@ -423,7 +423,7 @@ python tools/stage_tune.py start pool/cluster.json pool --layer-split 26 --confi
 each above the one before, inside the model's layers, one for each member that serves) and that the run config names
 an engine. Then it asks each of those members' agents for `/info`, writes `pool/main.json` (the run config given with
 `--config`, else cluster.json's `main` block, with `--layer-split`, `--remote-stage`, `STRATA_STAGE_TLS` and
-`"stage_agents": true`) and `pool/nodes.json`, starts each member's worker through its agent as `apply` does, and
+`"stage_agents"` naming each member's own agent address) and `pool/nodes.json`, starts each member's worker through its agent as `apply` does, and
 prints the command that serves `pool/main.json`. It does not start the server.
 
 Every member of cluster.json serves unless `--members NAME[,NAME...]` names the ones that do, by their names in

@@ -2215,7 +2215,7 @@ class StartTest(unittest.TestCase):
                                           "extra": ["--max-context", "65536", "--kv", "int8", "--spec", "4",
                                                     "--vision"]})
             cfg = json.loads(Path(out, "main.json").read_text())
-            self.assertTrue(cfg["stage_agents"])
+            self.assertEqual(cfg["stage_agents"], {"192.0.2.12:7841": "https://192.0.2.12:7840"})
             self.assertNotIn("STRATA_REMOTE_ROWS", cfg["env"])
             self.assertEqual(cfg["env"]["STRATA_REMOTE_TIMING"], "1")
             self.assertEqual((st.arg_value(cfg["args"], "--layer-split"), st.arg_value(cfg["args"], "--remote-stage"),

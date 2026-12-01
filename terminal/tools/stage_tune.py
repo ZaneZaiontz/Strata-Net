@@ -986,14 +986,14 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
             members: str | None = None, timeout: float = 30, node_of=None) -> tuple[dict, list[dict]]:
     """`start` without its writes: the nodes that serve (serving_members: `members`, else every node) checked to be
     trusted (check_trusted), the split checked for them (check_splits) and each of their agents asked for /info (at most
-    `timeout` seconds); returns main.json's config (with "stage_agents", the engine's timing lines on for the Pools
-    page's figures, and bf16 rows when off_lan_rows says so) and nodes.json's entries, as `tune` writes them, with the
-    main's agreed_flags and a node entry's "model" (a model in its data folder, named as /start names one).  The main
-    config is cluster.json's "main" block, or `config` (a run config of its own, a pool's main.json too: its saved facts
-    and Settings edits, parking included, are kept).  With `cluster_file` (the file `cluster` was read from), main.json
-    also names it as "pool" and holds every cut of the chain ("pool_cuts") and the ids of the nodes that serve in chain
-    order ("pool_members", a node without a fingerprint left out), for the server's GET /pool.  `node_of` makes the Node
-    of a cluster entry (default: one with this PC's client context)."""
+    `timeout` seconds); returns main.json's config (with "stage_agents" naming each node's own agent address, the
+    engine's timing lines on for the Pools page's figures, and bf16 rows when off_lan_rows says so) and nodes.json's
+    entries, as `tune` writes them, with the main's agreed_flags and a node entry's "model" (a model in its data folder,
+    named as /start names one).  The main config is cluster.json's "main" block, or `config` (a run config of its own, a
+    pool's main.json too: its saved facts and Settings edits, parking included, are kept).  With `cluster_file` (the file
+    `cluster` was read from), main.json also names it as "pool" and holds every cut of the chain ("pool_cuts") and the
+    ids of the nodes that serve in chain order ("pool_members", a node without a fingerprint left out), for the server's
+    GET /pool.  `node_of` makes the Node of a cluster entry (default: one with this PC's client context)."""
     tls = stage_node.tls_dir(cluster.get("tls_dir"), "stage_tune")
     main = Main({"config": config} if config else cluster["main"], tls, outdir)
     if not (main.spec.get("exe") or main.base.get("exe")):
@@ -1013,7 +1013,8 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
         say(f"{n.name}: {info.get('host')}, {gpus or 'no GPU'}")
     chunk = int(arg_value(main.base["args"], "--prefill") or 2048)
     max_context = int(arg_value(main.base["args"], "--max-context") or 131072)
-    cfg = {**main.config(splits, chunk, nodes[0], True, max_context, park=True), "stage_agents": True}
+    cfg = {**main.config(splits, chunk, nodes[0], True, max_context, park=True),
+           "stage_agents": {n.stage_addr: n.agent for n in nodes}}
     if off_lan_rows(cfg["env"], [n.host for n in nodes]):
         cfg["env"]["STRATA_REMOTE_ROWS"] = "bf16"
         say("a member is off the LAN: the rows cross as bf16 (half the bytes); \"STRATA_REMOTE_ROWS\": \"fp32\" in the "
