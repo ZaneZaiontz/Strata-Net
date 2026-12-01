@@ -85,6 +85,8 @@ class Node:
 
     def call(self, path: str, body: dict | None = None, timeout: float = 900, data: bytes | None = None,
              base: str | None = None) -> dict:
+        """The agent's JSON answer; {"ok": false, "error"} for an HTTP error, and with "unanswered": true as well when
+        no answer came (the request may still have reached the agent)."""
         headers = {}
         if data is None and body is not None:
             data = json.dumps(body).encode()
@@ -97,7 +99,7 @@ class Node:
         except urllib.error.HTTPError as e:
             return {"ok": False, "error": f"HTTP {e.code}: {e.read().decode(errors='replace')[:300]}"}
         except (urllib.error.URLError, OSError) as e:
-            return {"ok": False, "error": f"{base or self.agent}: {e}"}
+            return {"ok": False, "error": f"{base or self.agent}: {e}", "unanswered": True}
 
     def log(self, lines: int = 4000) -> list[str]:
         return self.call(f"/log?port={self.port}&lines={lines}").get("log", [])

@@ -88,6 +88,7 @@ import sys
 import time
 import types
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -124,19 +125,20 @@ def with_arg(args: list, flag: str, value: str) -> list:
 
 
 def model_layers(native: str | None) -> tuple[int, list[int]]:
-    """The layer count and each layer's tensor bytes, from the GGUF shards next to --native (uniform without)."""
+    """The layer count, from --native's own metadata (shard 1 carries it; another GGUF beside it, an mmproj say, has a
+    block count of its own), and each layer's tensor bytes, from the GGUF shards next to it (uniform without)."""
     if not native or not Path(native).exists():
         return N_LAYERS_DEFAULT, [1] * N_LAYERS_DEFAULT
     from gguf_reader import GGUFFile
     by: collections.Counter = collections.Counter()
     blocks = nextn = None
+    for k, v in GGUFFile(Path(native)).metadata.items():
+        if k.endswith(".block_count") and isinstance(v, int):
+            blocks = v
+        elif k.endswith(".nextn_predict_layers") and isinstance(v, int):
+            nextn = v
     for p in sorted(Path(native).parent.glob("*.gguf")):
         g = GGUFFile(p)
-        for k, v in g.metadata.items():
-            if k.endswith(".block_count") and isinstance(v, int):
-                blocks = v
-            elif k.endswith(".nextn_predict_layers") and isinstance(v, int):
-                nextn = v
         for t in g.tensors:
             m = re.match(r"blk\.(\d+)\.", t.name)
             if m:
@@ -229,11 +231,17 @@ class Main:
         self.proc: subprocess.Popen | None = None
         self.log_path = outdir / "main-engine.log"
 
-    def config(self, splits: list[int], chunk: int, first: Node, timing: bool, max_context: int, extra=()) -> dict:
+    def config(self, splits: list[int], chunk: int, first: Node, timing: bool, max_context: int, extra=(),
+               park: bool = False) -> dict:
+        """The base config run on this split: every copy of its layout flags dropped before the new ones are added (a
+        base that already is a pool's) and "-stages" added to its model name once.  Parking
+        (--conversation-cache-mib, docs/remote-stage/PARKING.md) is not what is tuned, so it is off unless `park`."""
         args = list(self.base["args"])
-        if "--conversation-cache-mib" in args:   # parking (docs/remote-stage/PARKING.md) is not what is tuned: off
-            i = args.index("--conversation-cache-mib")
-            del args[i:i + 2]
+        drop = ["--layer-split", "--split-device", "--remote-stage"] + ([] if park else ["--conversation-cache-mib"])
+        for flag in drop:
+            while flag in args:
+                i = args.index(flag)
+                del args[i:i + 2]
         args = with_arg(args, "--prefill", str(chunk))
         args = with_arg(args, "--max-context", str(max_context))
         args += ["--layer-split", str(splits[0]), "--split-device", "0", "--remote-stage", first.stage_addr]
@@ -244,9 +252,10 @@ class Main:
         env["STRATA_STAGE_TLS"] = str(self.tls)
         if timing:
             env["STRATA_REMOTE_TIMING"] = "1"
+        name = self.base.get("model_name", "strata")
         cfg.update(exe=self.spec.get("exe", cfg.get("exe")), cwd=self.spec.get("cwd", cfg.get("cwd")), args=args,
                    env=env,
-                   log=str(self.log_path), model_name=self.base.get("model_name", "strata") + "-stages")
+                   log=str(self.log_path), model_name=name if name.endswith("-stages") else name + "-stages")
         return cfg
 
     def start(self, cfg: dict) -> tuple[bool, str]:
@@ -792,22 +801,71 @@ def plan(cluster: dict, out: Path, facts_only: bool) -> None:
     sys.exit(r.returncode)
 
 
-def apply(cluster: dict, outdir: Path) -> None:
+def apply(cluster: dict, outdir: Path, checked: bool = False) -> None:
+    """The workers OUTDIR/nodes.json names started (start_workers) once check_held passed on them and OUTDIR/main.json
+    (with `checked`, start ran it before writing them); the first that does not start ends the run with its
+    member's name and line.  When all run, a leftover OUTDIR/apply.json (the server's record of an apply that was cut
+    off) is removed: a start by hand is the way back from one."""
     ctx = stage_node.client_context(stage_node.tls_dir(cluster.get("tls_dir"), "stage_tune"), "stage_tune")
     nodes = json.loads((outdir / "nodes.json").read_text(encoding="utf-8"))
+    if not checked:
+        named = any(s.get("model") for s in nodes)
+        check_held(ctx, json.loads((outdir / "main.json").read_text(encoding="utf-8")) if named else {}, nodes)
+    failed = start_workers(ctx, nodes)
+    if failed:
+        sys.exit(f"{failed[0]}: {failed[1]}")
+    (outdir / "apply.json").unlink(missing_ok=True)
+    say(f"the workers run; serve {outdir / 'main.json'} (serve/server.py --engine strata --config ...)")
+
+
+def check_held(ctx, cfg: dict, nodes: list[dict]) -> None:
+    """Before any /start: every nodes.json entry that names a "model" holds all the bytes its layers need of the
+    files the main's run config `cfg` runs (stage_ship.covers, the member's /ranges), else one line (SystemExit)
+    names the member, its layers and what it lacks.  An entry without one runs the model its own node.json names,
+    which this PC cannot see: a line says so and the start goes on."""
+    import stage_ship
+    if any(s.get("model") for s in nodes):
+        files = [arg_value(cfg["args"], f) for f in ("--native", "--pack", "--expert-profile")]
+        if None in files:
+            sys.exit("stage_tune: the main's run config names no --native, --pack or --expert-profile, so the "
+                     "members' files cannot be checked")
+        native, pack, profile = (Path(cfg.get("cwd") or ".") / f for f in files)
+        n_layers = model_layers(str(native))[0]
+    for spec in nodes:
+        if not spec.get("model"):
+            say(f"{spec['name']}: its model is set in its own node.json, so this PC cannot check that its drive "
+                "holds its layers")
+            continue
+        n = Node({"name": spec["name"], "agent": spec["agent"], "host": "-"}, ctx)
+        lo, hi = spec["begin"], spec.get("end") or n_layers
+        lacking = stage_ship.covers(lambda rel: n.call(f"/ranges?path={urllib.parse.quote(rel)}", timeout=60),
+                                    native, pack, profile, spec["model"], lo, hi)
+        if lacking:
+            sys.exit(f"stage_tune: {n.name} not started on layers {lo}-{hi - 1}: " + "; ".join(lacking[:3])
+                     + (f"; and {len(lacking) - 3} more" if len(lacking) > 3 else ""))
+
+
+def start_workers(ctx, nodes: list[dict]) -> tuple[str, str] | None:
+    """Each nodes.json entry's worker started through its agent, the last first (a relay connects to the next when it
+    starts), with a line for each that listens.  At the first that does not, the workers started before it are
+    stopped by agent and port, and so is its own port when the /start may have changed it: the agent's answer names
+    the port (it took the port, then the worker failed) or no answer came (Node.call's "unanswered": it may still
+    come up).  A refusal without the port left the port's old worker as it was, so that one keeps running.  Returns
+    that member's name and the line that says why (with a line for each worker stopped); None when all run."""
     started = []
-    for spec in reversed(nodes):   # the last first: a relay connects to the next when it starts
+    for spec in reversed(nodes):
         n = Node({"name": spec["name"], "agent": spec["agent"], "host": "-", "port": spec["port"]}, ctx)
         req = {k: spec[k] for k in ("begin", "end", "next", "port", "prefill", "cache", "extra", "model") if k in spec}
         r = n.call("/start", req)
         if not r.get("ok"):
             hint = MODEL_HINT if "node.json names no" in str(r.get("error")) else ""
-            sys.exit(f"{n.name}: " + (r.get("error") or "") + hint + "\n" + "\n".join(r.get("log", [])[-15:])
-                     + "".join("\n" + line for line in stop_workers(started)))
+            touched = [(n, spec["port"])] if "port" in r or r.get("unanswered") else []
+            return n.name, ((r.get("error") or "") + hint + "\n" + "\n".join(r.get("log", [])[-15:])
+                            + "".join("\n" + line for line in stop_workers(started + touched)))
         started.append((n, spec["port"]))
         say(f"{n.name}: layers {spec['begin']}-{spec.get('end', 'last')} up in {r.get('seconds')} s"
             + (f"; clocks: {r['clocks']}" if r.get("clocks") else ""))
-    say(f"the workers run; serve {outdir / 'main.json'} (serve/server.py --engine strata --config ...)")
+    return None
 
 
 def stop_workers(workers: list) -> list[str]:
@@ -905,18 +963,17 @@ def pool_facts(cfg: dict) -> tuple[dict, dict]:
         return {}, {}
 
 
-def start(cluster: dict, outdir: Path, split: str, config: str | None, cluster_file: Path | None = None,
-          members: str | None = None) -> None:
-    """A split given by hand, without tuning, for the nodes that serve (serving_members: `members`, else every node):
-    the split checked (check_splits) and each of those nodes' agent asked for /info, then OUTDIR/main.json (with
+def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster_file: Path | None = None,
+            members: str | None = None) -> tuple[dict, list[dict]]:
+    """`start` without its writes: the split checked (check_splits) for the nodes that serve (serving_members:
+    `members`, else every node) and each of those nodes' agent asked for /info; returns main.json's config (with
     "stage_agents", the engine's timing lines on for the Pools page's figures, and bf16 rows when off_lan_rows says
-    so) and OUTDIR/nodes.json written as `tune` writes them, and the workers started by `apply` with the main's
-    agreed_flags and a node entry's "model" (a model in its data folder, named as /start names one).  The main config
-    is cluster.json's "main" block, or `config` (a run config of its own).  With `cluster_file` (the file `cluster`
-    was read from), main.json also names it as "pool" and holds every cut of the chain ("pool_cuts"), the ids of the
-    nodes that serve in chain order ("pool_members", a node without a fingerprint left out), the model's
-    "pool_facts" and its "pool_node_facts" (pool_facts) and the engine args they were read with ("pool_args"), for
-    the server's GET /pool."""
+    so) and nodes.json's entries, as `tune` writes them, with the main's agreed_flags and a node entry's "model" (a
+    model in its data folder, named as /start names one).  The main config is cluster.json's "main" block, or
+    `config` (a run config of its own, a pool's main.json too: its saved facts and Settings edits, parking included,
+    are kept).  With `cluster_file` (the file `cluster` was read from), main.json also names it as "pool" and holds
+    every cut of the chain ("pool_cuts") and the ids of the nodes that serve in chain order ("pool_members", a node
+    without a fingerprint left out), for the server's GET /pool."""
     tls = stage_node.tls_dir(cluster.get("tls_dir"), "stage_tune")
     main = Main({"config": config} if config else cluster["main"], tls, outdir)
     if not (main.spec.get("exe") or main.base.get("exe")):
@@ -933,10 +990,9 @@ def start(cluster: dict, outdir: Path, split: str, config: str | None, cluster_f
             sys.exit(f"stage_tune: {n.name} ({n.agent}) does not answer: {info.get('error')}")
         gpus = ", ".join(str(g.get("name")) for g in info.get("gpus", []))
         say(f"{n.name}: {info.get('host')}, {gpus or 'no GPU'}")
-    outdir.mkdir(parents=True, exist_ok=True)
     chunk = int(arg_value(main.base["args"], "--prefill") or 2048)
     max_context = int(arg_value(main.base["args"], "--max-context") or 131072)
-    cfg = {**main.config(splits, chunk, nodes[0], True, max_context), "stage_agents": True}
+    cfg = {**main.config(splits, chunk, nodes[0], True, max_context, park=True), "stage_agents": True}
     if off_lan_rows(cfg["env"], [n.host for n in nodes]):
         cfg["env"]["STRATA_REMOTE_ROWS"] = "bf16"
         say("a member is off the LAN: the rows cross as bf16 (half the bytes); \"STRATA_REMOTE_ROWS\": \"fp32\" in the "
@@ -945,9 +1001,6 @@ def start(cluster: dict, outdir: Path, split: str, config: str | None, cluster_f
         cfg["pool"] = str(cluster_file.resolve())
         cfg["pool_cuts"] = splits
         cfg["pool_members"] = [n.id.lower() for n in nodes if n.id]
-        cfg["pool_facts"], cfg["pool_node_facts"] = pool_facts(cfg)
-        cfg["pool_args"] = list(cfg["args"])
-    (outdir / "main.json").write_text(json.dumps(cfg, indent=1), encoding="utf-8")
     reqs = []
     for i, (n, spec, lo) in enumerate(zip(nodes, specs, splits)):
         req = {"name": n.name, "agent": n.agent, "begin": lo, "port": n.port, "prefill": chunk, "cache": n.cache,
@@ -955,8 +1008,25 @@ def start(cluster: dict, outdir: Path, split: str, config: str | None, cluster_f
         if spec.get("model"):
             req["model"] = spec["model"]
         reqs.append({**req, "end": splits[i + 1], "next": nodes[i + 1].stage_addr} if i + 1 < len(nodes) else req)
+    return cfg, reqs
+
+
+def start(cluster: dict, outdir: Path, split: str, config: str | None, cluster_file: Path | None = None,
+          members: str | None = None) -> None:
+    """A split given by hand, without tuning: prepare's config and entries checked (check_held; a refusal leaves
+    OUTDIR as it was), then with `cluster_file` main.json's "pool_facts" and "pool_node_facts" read anew (pool_facts)
+    with the engine args they were read with ("pool_args"), OUTDIR/main.json and OUTDIR/nodes.json written and the
+    workers started by `apply`."""
+    cfg, reqs = prepare(cluster, outdir, split, config, cluster_file, members)
+    check_held(stage_node.client_context(stage_node.tls_dir(cluster.get("tls_dir"), "stage_tune"), "stage_tune"),
+               cfg, reqs)
+    if cluster_file is not None:
+        cfg["pool_facts"], cfg["pool_node_facts"] = pool_facts(cfg)
+        cfg["pool_args"] = list(cfg["args"])
+    outdir.mkdir(parents=True, exist_ok=True)
+    (outdir / "main.json").write_text(json.dumps(cfg, indent=1), encoding="utf-8")
     (outdir / "nodes.json").write_text(json.dumps(reqs, indent=1), encoding="utf-8")
-    apply(cluster, outdir)
+    apply(cluster, outdir, checked=True)
     say(f"start the server: python {Path(__file__).resolve().parents[1] / 'serve' / 'server.py'} --engine strata "
         f"--config {(outdir / 'main.json').resolve()}")
 

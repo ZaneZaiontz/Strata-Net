@@ -385,8 +385,40 @@ more than the layout flags (`--layer-split`, `--split-device`, `--remote-stage`)
 the estimates. The member's worker runs the model its cluster.json entry names as `"model"` (a model in its data folder,
 written as a `/start` names one: the `"model"` of its `/fetch` job), else the one its `node.json` names (`pack`,
 `native`, `expert_profile`); with neither, its agent refuses and `start` stops with a line that says both ways. When any
-start is refused, the workers this run already started for other members are stopped again, and `start` names each one
-it stopped (or that still runs, when its agent did not stop it).
+start fails, `start` stops the workers this run already started, by agent and port. It also stops the failing member's
+port when that start may have changed it: the agent's answer names the port (it took the port, then the worker did not
+come up), or no answer came at all (a timeout, say, and the worker can still come up). A start the agent refused without
+taking the port leaves the old worker there running, so a pool that served before keeps serving when the first start is
+refused. `start` names each worker it stopped (or that still runs, when its agent did not stop it). A pool's `main.json`
+can be given as the run config with `--config`: its `--conversation-cache-mib` and other settings are kept and its
+layout flags replaced, not repeated, and `start` reads the model's facts again.
+
+Before any worker starts, `start` (and `apply`) checks that each member holds every byte its new layers need. A member's
+files can be a shipped part (`stage_ship.py`): sparse files holding only some layers. A hole reads as zeros, so a worker
+started on layers it was not sent would load zeros and answer wrong without an error. For each member whose entry names
+a `"model"`, `start` reads the headers of the model files `main.json` runs (`--native` and the shards beside it,
+`--pack`, `--expert-profile`, relative to its `cwd`; no model data) and asks the member's agent for `/ranges` of each
+file it needs: every shard, every pack file and the profile. The profile is `data/expert-profile.bin` when the entry
+names no `"profile"`, whatever the member's own `node.json` sets, so an entry with a `"model"` should name its
+`"profile"`. A file passes when its size is the main's and it is whole, or when it is a shipped part of the same file
+whose ranges cover the header, the tensors of those layers and the non-layer tensors (all of a pack or profile file).
+Nothing is copied. If a file does not pass, `start` stops with one line and writes nothing, so the output folder stays
+as it was:
+
+```
+stage_tune: PC B not started on layers 30-47: models/owner--name/m-00002-of-00004.gguf lacks bytes these layers need
+```
+
+Each file it lacks says why: `is not there`, `has another size`, `is part of another copy` or `lacks bytes these layers
+need` (at most three, then `and N more`); ship the layers (`stage_ship.py`) and run `start` again. An answer from the
+agent that cannot be read stops it with one line, and so does a `"model"` whose `"native"` is not the main's `--native`
+file name, or that has no `"dir"` or `"pack"`, and a run config without `--native`, `--pack` or `--expert-profile`. An
+agent from before this check does not answer `"recorded"`, so `start` refuses that member whenever its entry names a
+`"model"`, with `its agent is too old to say which parts of its files it holds: update it to this PC's release`: update
+the member's release. A member whose entry names no `"model"` runs the model its own `node.json` names, which the main
+cannot see: `start` prints `NAME: its model is set in its own node.json, so this PC cannot check that its drive holds
+its layers` and goes on as before. When every worker runs, a leftover `apply.json` in the output folder (the record of a
+layout change that was cut off) is removed.
 
 When a member's host, or the address its name resolves to, is not a loopback, private (RFC 1918) or link-local
 address, a tailnet address included, `start` writes `STRATA_REMOTE_ROWS=bf16` into `main.json`'s env and says so:
@@ -938,7 +970,8 @@ python3 terminal/tools/stage_node.py node.json
   last run that listened before the current one (`GET /log?port=P&prev=1`): a start moves the log there only when
   its run listened, so a stall report survives restarts that fail before they listen. `GET /info` has `"ports"`: per
   port, whether it runs, the restarts so far, the last exit
-  (code, time) and the next start's time while one is pending (epoch seconds).
+  (code, time), the next start's time while one is pending (epoch seconds), and `"begin"` and `"end"`, the layers of
+  the last `/start` that listened there (null when none is remembered; `"end"` null for the last worker).
 - Other endpoints: `GET /ping`, `GET /info` (GPU with its SMs and highest clock, RAM, `"cpu"` with the CPU's model and
   physical cores, `"engine"`: the release the agent's files come from (a packaged Terminal's `VERSION`, else the source
   tree's `LINK_VERSION`), with data_dir `"drive"`: `"kind"` (`nvme`, `sata`, `usb`, `hdd` or null), `"pcie_gen"` (NVMe
@@ -971,6 +1004,12 @@ python3 terminal/tools/stage_node.py node.json
 - Shipped files are sparse: on Windows they are marked sparse and grown with `SetEndOfFile` (NTFS and ReFS would
   otherwise write the gaps as zeros), so 84.77 GiB of shards holding 8 layers took 11.94 GiB of disk. A drive that
   cannot hold sparse files (FAT32, exFAT) is refused with that reason.
+- `GET /ranges?path=P` answers `{"ok": true, "path", "size", "ranges", "fp", "recorded"}`: the file's size (null when it
+  is missing), the byte ranges written so far, the fingerprint of the file they came from, and `"recorded"`, true when
+  `P.ranges.json` is there. A recorded file is a shipped part, holes everywhere but its ranges, even with no range yet
+  (a `/put` writes the record before its first byte); a file without one, a finished download say, is whole. A hole
+  reads as zeros, so the agent's `/start` would run on it without an error: `stage_tune.py start` reads `"recorded"`
+  before it starts a worker.
 
 **`terminal/tools/stage_ship.py`: send a node only its layers.** From the PC that holds the whole model it sends, to a node
 agent's `data_dir`: every GGUF shard's header and the tensors of the node's layers at their own offsets, in files of
