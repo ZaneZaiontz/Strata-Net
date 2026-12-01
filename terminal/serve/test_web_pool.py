@@ -1089,6 +1089,12 @@ class PoolTab(unittest.TestCase):
                                                                      {"pcs": [S1, S2], "cuts": "best"}, {"pcs": [S1]}, {"pcs": [S2]}]}]])
         self.assertIn("pool-lay-wait", els["used"]["wait"])
 
+    def test_the_best_button_says_when_the_draft_is_the_planners_best(self):
+        same = estimate(layout={"pcs": [S1, S2], "cuts": [30]})
+        els = self.layout(f"""globalThis.fetch = async () => ({{ok: true, status: 200, json: async () => ({{v: 1, estimates: {json.dumps([estimate(), same, estimate(), estimate()])}}})}});
+            await askLayoutEstimate(poolLayout); els.b = {{textContent: $('pool-lay-best').textContent, disabled: $('pool-lay-best').disabled}};""")
+        self.assertEqual((els["b"]["textContent"], els["b"]["disabled"]), ("Planner's best in use", True))
+
     def test_each_case_without_an_estimate_says_why(self):
         """An empty pool, a pool of a PC waiting for approval, cuts that do not rise, a head that is not this PC, a
         ring, and a busy pool (the last answer kept and asked again later)."""

@@ -1417,11 +1417,14 @@ function layoutFactsHtml(p, pool) {
 /**
  * Draws the selected pool's estimate: why it cannot be applied and who holds no layers, the line of a failed call, then
  * the reason no estimate is asked for, else the last answer (greyed while a newer one is due) and the Alone and pooled
- * card. Use planner's best is on only for a current answer whose best layout differs from the draft.
+ * card. Use planner's best is on only for a current answer whose best layout differs from the draft, and reads
+ * "Planner's best in use" when it is the draft.
  */
 function drawLayoutEstimate() {
   const w = poolLayout, p = poolState, pool = w.pools[w.selected], e = w.est;
+  const best = e.answer && !e.waiting && !e.reason && e.answer[1];
   $("pool-lay-best").disabled = !layoutBest();
+  $("pool-lay-best").textContent = pool && best && best.ok && best.layout && !layoutBest() ? "Planner's best in use" : "Use planner's best";
   if (!pool) {
     $("pool-lay-est").innerHTML = "";
     return;
