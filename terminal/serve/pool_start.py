@@ -6,10 +6,10 @@ environment the server starts it in (node.json's "exe" and "lib_dirs" only for a
 from the request decides what runs.  The cluster file is CLUSTER, the place the docs' commands use from terminal/.
 Neither is ever written over: an existing cluster file is taken as it is when its "tls_dir" is this PC's key folder,
 and refused when it names another.  overseers/ is left to the first invite (serve/members.py), so a PC in peers/
-keeps driving this PC's agent until then.  The server's run
-config gets "pool" (CLUSTER) and nothing else, written as the Settings page writes it, so a restart finds the pool
-again; a run config that names a pool already is refused, and a server started without one keeps the pool in memory
-until it stops.  It serves on other PCs only once `stage_tune.py start` wrote a run config that names them.
+keeps driving this PC's agent until then.  The server's run config gets "pool" (CLUSTER) and nothing else, written as
+the Settings page writes it, so a restart finds the pool again; a run config that names a pool already is refused, and
+a server started without one keeps the pool in memory until it stops.  It serves on other PCs only once
+`stage_tune.py start` wrote a run config that names them.
 """
 from __future__ import annotations
 
