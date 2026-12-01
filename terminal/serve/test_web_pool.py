@@ -821,8 +821,8 @@ class PoolTab(unittest.TestCase):
         self.assertNotIn("Keep this page open", ring["ring"]["innerHTML"])
 
     def test_a_serving_pool_of_three_says_it_is_not_measured(self):
-        """The shape of the real run of three PCs on 2026-11-28: three PCs serve, nothing is measured, and the card
-        says why instead of asking to keep the page open.  The same three PCs as a draft wait as drafts do."""
+        """Three PCs serve and nothing is measured: the card says why instead of asking to keep the page open.  The
+        same three PCs as a draft wait as drafts do."""
         waiting = estimate(ok=False, why="needs test", **{k: None for k in SEEN})
         p = pool_state()
         p["links"].append({**p["links"][0], "a": S1, "b": PC3})

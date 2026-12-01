@@ -486,6 +486,19 @@ class OverHttp(unittest.TestCase):
         self.assertEqual(self.svc.images.totals["images"], 2)
         self.assertEqual([p.name for p in Path(self.svc.images.dir).iterdir()], [])   # nothing left behind
 
+    def test_an_apply_or_a_benchmark_holds_the_job_off(self):
+        """While the pool changes its layout or runs a benchmark (svc.applying), a job gets the 503 that a start of
+        the engine gets then, with its words and Retry-After, and never takes the GPU's turn."""
+        self.svc.applying = "The pool is changing its layout. Try again in a minute or two."
+        req = urllib.request.Request(self.base + "/v1/images/generations", data=json.dumps({"prompt": "a fox"}).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with self.assertRaises(urllib.error.HTTPError) as got:
+            urllib.request.urlopen(req, timeout=60)
+        with got.exception as e:
+            self.assertEqual((e.code, e.headers["Retry-After"], json.loads(e.read())),
+                             (503, "30", {"error": {"type": "server_error", "message": self.svc.applying}}))
+        self.assertEqual((self.svc.images.totals["images"], self.svc.status["queued"]), (0, 0))
+
     def test_the_prompt_reaches_sd_cli_in_a_file_and_not_in_its_arguments(self):
         """#4202 with a canary: the stand-in records its argument list; the prompt is in the picture, not in the list."""
         canary = "canary-7f3a91 private fox"

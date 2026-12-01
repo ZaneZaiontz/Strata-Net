@@ -774,19 +774,22 @@ class Pool:
         its agent's /info said at the last look about the worker on its cluster entry's port: "runs", "gone" (it
         answered and runs none there), "silent" (it did not answer) or "unknown" (an agent too old to list its
         workers, a PC not in the cluster file, no look since the last apply ended, an apply running, which stops
-        workers on purpose, or a look older than LOOK_KEPT_S, three looks' time).  "line": NO_WORKER with what to do
-        (the "nothing serves" line's, pool_apply.RESTART) for the PCs whose worker is gone, then NO_ANSWER for the
-        silent ones, else None; a gone worker also puts the command that starts the workers in the server's log.
+        workers on purpose, a look older than LOOK_KEPT_S, three looks' time, or, with a run config from before
+        "pool_members", a PC past the members its cuts are for, which holds no layers).  "line": NO_WORKER with what
+        to do (the "nothing serves" line's, pool_apply.RESTART) for the PCs whose worker is gone, then NO_ANSWER for
+        the silent ones, else None; a gone worker also puts the command that starts the workers in the server's log.
         Nothing is refused or cut on this."""
         from serve import pool_apply
         specs, names = {p[0]: p[2] for p in g["pcs"]}, {p[0]: p[1] for p in g["pcs"]}
         s = self.apply_state
         fresh = not s["running"] and self.read_at >= (s["at"] or 0) and time.time() - self.read_at < LOOK_KEPT_S
-        out = {}
+        out, held = {}, g["serving"]["pcs"][1:]
+        if "pool_members" not in self.config:
+            held = held[:len(g["serving"]["cuts"])]
         for pid in g["serving"]["pcs"][1:]:
             spec, report = specs.get(pid), self.reports.get(pid, {})
             ports = (report or {}).get("workers")
-            if not fresh or spec is None:
+            if not fresh or spec is None or pid not in held:
                 out[pid] = "unknown"
             elif report is None:
                 out[pid] = "silent"

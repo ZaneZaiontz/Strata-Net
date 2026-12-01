@@ -45,6 +45,7 @@ import time
 from pathlib import Path
 
 from strata_control.childenv import quiet_crash_env
+from serve.server_parts.engines import GpuBusy
 
 # Qwen-Image-2.1-Turbo's own schedule (model_index.json "sample_sigmas") plus the terminal 0, as Unsloth's card passes
 # it to sd-cli; it is an 8-step schedule, so another step count leaves the schedule to sd.cpp
@@ -607,8 +608,11 @@ def _client_gone(svc) -> Exception:
 @contextlib.contextmanager
 def gpu_turn(svc, gen: ImageGen, job: dict, cancel: threading.Event | None = None):
     """The image job's turn on the GPU: the service's FIFO (and, with parallel requests, the engine's control lines
-    once no slot is generating), and the text engine made room for it per the policy.  Yields the policy used."""
+    once no slot is generating), and the text engine made room for it per the policy.  Yields the policy used.
+    While the pool applies a layout or runs a benchmark it raises GpuBusy with svc.applying's words instead."""
     with svc.status_lock:
+        if svc.applying:
+            raise GpuBusy(svc.applying, retry_after=30)
         svc.status["queued"] += 1
     queued = True
     try:

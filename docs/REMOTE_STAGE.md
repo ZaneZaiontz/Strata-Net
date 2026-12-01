@@ -523,6 +523,14 @@ Each PC needs the certificates of the PCs it links with: here B holds A's and C'
 clients count too: a PC that ships or tunes needs its certificate on every node). Holding every PC's on every PC is
 also fine.
 
+A PC that joined with an invite holds only the main PC's certificate in its `peers/`; the other members' certificates
+that the server hands out go into its `link-test/`, which no engine reads. So before two joined PCs serve next to each
+other, copy each one's `cert.pem` into the other's `peers/` by hand. The Pools page's Apply and a comparison refuse a
+layout until they do, before anything stops. A PC in a member's `peers/` may also drive that member's worker as its main
+process, so the Pools page then no longer shows the line that members take orders only from this PC and themselves. A
+later removal does not take such a copy out, so it has to be deleted there by hand, and the page does not show that line
+while it is there.
+
 ## Images (`--vision`)
 
 Pictures work on a split as on one card ([DETAILS.md](DETAILS.md#images-vision)): the main PC's server config has its
@@ -1299,12 +1307,13 @@ name, also when no saved pool equals it:
 "workers": {ID: "runs"}, "line": null}`. `"workers"` says, for each PC of it but this one, what that PC's agent said
 at its last `/info` about the worker on the cluster entry's port: `runs`, `gone` (the agent answers and runs none
 there), `silent` (the agent does not answer) or `unknown` (an agent too old to list its workers, a PC not in the
-cluster file, no look since the last apply ended, an apply running (a comparison's too), or a look older than three
-looks' time, 45 s). `"line"` says it in words: for a gone worker "No worker runs on Server 2, so requests are not
-answered until the pool is started again: ..." with the steps of the "nothing serves" line (and the server's log gets
-the command), for a silent agent "No answer from Server 2: the pool may not be serving."; otherwise it is null. The
-Overview then reads "Not serving now" for a gone worker and keeps "Serving now" with the warning for a silent agent.
-The server only says it: it refuses no request on it.
+cluster file, no look since the last apply ended, an apply running (a comparison's too), a look older than three
+looks' time, 45 s, or, with a run config without `"pool_members"`, a PC approved after the start: only as many members
+as there are cuts held layers then). `"line"` says it in words: for a gone worker "No worker runs on Server 2, so
+requests are not answered until the pool is started again: ..." with the steps of the "nothing serves" line (and the
+server's log gets the command), for a silent agent "No answer from Server 2: the pool may not be serving."; otherwise it
+is null. The Overview then reads "Not serving now" for a gone worker and keeps "Serving now" with the warning for a
+silent agent. The server only says it: it refuses no request on it.
 
 Each PC's facts come from its agent's `/info` (this PC's are read here), asked at most every 15 s and only while the
 page asks, on threads of their own, so a slow agent never holds the answer. The first request after the server starts
@@ -1478,8 +1487,9 @@ the old layout back when a start fails. It is guarded like `POST /pool/check` (J
 - **400** for a body of another shape; **404** without a pool, or without a saved pool of that name.
 - **409** `layout_stale` when the body is not that pool as `pools.json` holds it (the page read an older file) or the
   pool is of another model than the one served; `check_running` while a link test runs, `apply_running` while another
-  apply runs; `settings_saving` while the Settings view saves the run config; `apply_refused` with one of the lines
-  below, or "The server is shutting down." while it does.
+  apply runs, `members_running` while a members action runs, `bench_running` while a benchmark runs; `settings_saving`
+  while the Settings view saves the run config; `apply_refused` with one of the lines below, or "The server is shutting
+  down." while it does.
 
 Everything that refuses an apply is checked before anything stops, in this order, and the first that holds is the
 answer. The agents are only asked (`/info`, `/ranges`, `/fetch`), each call for at most 10 s; nothing is written,
@@ -1493,6 +1503,7 @@ started or stopped:
 | A member not approved | PC 3 is not approved yet: approve it or move it to standby. |
 | A member's agent does not answer `/info` | PC 3 does not answer: start its agent, then try again. |
 | Another release (the agent's `"engine"` against this PC's; two unknown ones count as the same) | PC 3 runs release A, this PC runs B: update it first. |
+| Two neighbouring members, neither of them this PC, of whom one does not hold the other in its `peers/` (the `"peers"` of its agent's `"trust"` in `/info`; an agent too old to report it is not checked), so their workers cannot link ([More than two PCs](#more-than-two-pcs-relay-workers)) | Server 2 and PC 3 are neighbours in this layout, but their workers cannot link: copy each one's cert.pem into the other's peers/ folder where it is missing, then try again. Nothing was changed. |
 | The new run config cannot be made (`stage_tune.py`'s own checks of the split, the members and their trust) | The new run config could not be made: the server's log says why. |
 | A member's model is set in its own `node.json` | PC 3's model is set in its node.json, so this server cannot see its files: name the model in the cluster file. |
 | A member's agent would refuse a flag its new worker gets (the agent's `/info` lists what it allows in `"extra_allow"`; an agent too old to list them is not checked, and refuses at the start as before) | PC 3's agent would refuse --bad-flag: add each to extra_allow in its node.json, or take it out of the cluster file. |
@@ -1515,11 +1526,12 @@ Then the apply, in this order:
 
 1. **Waiting for requests.** From here a new request to `/v1/chat/completions`, `/v1/messages` or `/v1/responses` gets
    503 with `Retry-After: 30` and "The pool is changing its layout. Try again in a minute or two." (code
-   `pool_applying`), and so does `POST /load`. `POST /unload` and the idle unload answer busy while the engine runs and
-   "not loaded" once it is down. A request that was running or queued before is answered on the old layout: the apply
-   waits for it, at most 300 s. Past that nothing is changed, requests are served again, and the result says so. Then
-   every check above is asked once more, since the wait can be long: one that refuses now changes nothing either, and
-   the result is `unchanged` with its line (the pool's own line when `pools.json` changed meanwhile).
+   `pool_applying`), and so do `POST /load` and `POST /v1/images/generations` (the words without the code).
+   `POST /unload` and the idle unload answer busy while the engine runs and "not loaded" once it is down. A request that
+   was running or queued before is answered on the old layout: the apply waits for it, at most 300 s. Past that nothing
+   is changed, requests are served again, and the result says so. Then every check above is asked once more, since the
+   wait can be long: one that refuses now changes nothing either, and the result is `unchanged` with its line (the
+   pool's own line when `pools.json` changed meanwhile).
 2. **Stopping.** `apply.json` is written beside the run config, this PC's engine stops, and every worker of the old
    `nodes.json` is stopped, each on its own port. One that does not stop counts as a failed start: no new worker starts.
 3. **Starting a worker**, one step for each, the last of the chain first, through its agent as `stage_tune.py start`
@@ -1662,12 +1674,13 @@ Before the 202 the agents are only asked: nothing is started, applied or written
 
 **While it runs** the server holds the same flag an apply holds: a request to `/v1/chat/completions`, `/v1/messages` or
 `/v1/responses` gets 503 with `Retry-After: 30`, code `pool_benchmarking` and "The pool is running a benchmark. Try
-again in a few minutes.", also while a comparison applies a layout; `POST /load` gets 503 with those words,
-`POST /unload` and the idle unload answer busy, and a link test, an apply, a members action, a model switch and a
-Settings save get 409 (`bench_running` for the last two, with the same words). On the test PCs one benchmark took about
-67 s with the 30K prompt and 52 s without; a comparison of two layouts about 5 minutes of 503, the engine down about 3
-of them. The worst case from the caps: 900 s for each benchmark, and for each apply what the apply section above gives
-(about 67 minutes with one worker on each side), so two layouts can keep clients at 503 for over two hours.
+again in a few minutes.", also while a comparison applies a layout; `POST /load` and `POST /v1/images/generations` get
+503 with those words, `POST /unload` and the idle unload answer busy, and a link test, an apply, a members action, a
+model switch and a Settings save get 409 (`bench_running` for the last two, with the same words). On the test PCs
+one benchmark took about 67 s with the 30K prompt and 52 s without; a comparison of two layouts about 5 minutes of
+503, the engine down about 3 of them. The worst case from the caps: 900 s for each benchmark, and for each apply
+what the apply section above gives (about 67 minutes with one worker on each side), so two layouts can keep clients
+at 503 for over two hours.
 
 **A comparison**, step by step: the estimate of every layout is taken first (as `POST /pool/estimate` answers it,
 with what was served so far gathered), then for each layout: its apply (the apply above, run inside the benchmark's
@@ -1689,7 +1702,8 @@ is Pool B). The page shows it as an error that stays.
 
 An error the comparison does not expect, while another layout serves, puts the layout that served back the same way:
 the result is `failed` ("The comparison stopped on an error: the server's log says why. Pool A serves again."), or
-`not restored` or `down` as above.
+`not restored` or `down` as above. When putting it back itself stops on an error, the result is `not restored`: "The
+comparison stopped on an error and Pool A could not be put back: the server's log says why. Pool B serves now."
 
 **Cancel.** `POST /pool/bench/cancel` (the same guard, any body): the request that runs is cancelled at once; an apply
 that runs is never cut, the comparison stops after it. Then, when another layout serves, the layout that served is
@@ -1777,7 +1791,7 @@ digits, spaces and `()._+-`; each PC by its place in the chain, never by its nam
 characters above), its RAM to the GiB and its
 drive's kind (`nvme`, `sata`, `hdd`, `usb`), PCIe generation and read rate (two significant figures); no CPU; each
 link's kind, ping (to 0.1 ms) and rates in chain order (two significant figures), never its region. Then every string
-of the file is checked: the redactor of `strata_bench.py` (this PC's host and user names, home and temp folders,
+of the file is checked: the redactor of `bench_redaction.py` (this PC's host and user names, home and temp folders,
 private addresses), given the API key and every PC's id, fingerprint, name, host and agent address and every saved
 pool's name, must change nothing; no string may hold `/`, `\`, `@` or `:`, nor, but the release, a dotted IPv4 form.
 A field that fails is null and named in `left_out` by its path (`engine`, `model.name`, `layout.0.gpus.1.name`), and
@@ -1825,10 +1839,10 @@ and the log names both folders.
 **The answers.** 200 `{"ok": true, "message": LINE}` (an invite and a removal answer more, below); 400 for another
 body; 404 without a pool; 409 `{"error": {"type": "members_refused", "message": LINE}}` with the command line's own
 line ("No PC with this id is waiting.", "PC 3 serves now. Apply a layout without it first, then remove it.", "The main
-PC cannot be removed.", "That name is taken." and the others), or `check_running`, `apply_running` or
-`members_running` ("The members are being changed. Try again in a moment.") while a link test, an apply or another
-action runs, since every action but `cancel` waits for none to run; 500 when a file cannot be written (why, in the
-log only). The route's own answers are sent with `Cache-Control: no-store` (the guard's refusals hold nothing to
+PC cannot be removed.", "That name is taken." and the others), or `check_running`, `apply_running`, `bench_running` or
+`members_running` ("The members are being changed. Try again in a moment.") while a link test, an apply, a benchmark or
+another action runs, since every action but `cancel` waits for none to run; 500 when a file cannot be written (why, in
+the log only). The route's own answers are sent with `Cache-Control: no-store` (the guard's refusals hold nothing to
 keep).
 
 **An invite** runs `stage_join.py`'s listener inside the server, with its limits, on the port of `address` (7839 when
@@ -1871,13 +1885,13 @@ folder accepts, not pinned to each member: it only reads (`GET /info` and `GET /
 the main's own run config ([The Monitor's Workers card](#the-monitors-workers-card)).
 
 **A removal** is refused for a PC of the serving layout (this PC and the run config's `"pool_members"`), for this PC,
-and while a link test or an apply runs. A run config without `"pool_members"` (one an older `stage_tune.py start` wrote)
-does not say which members serve, so every member counts as serving and every removal is refused: start the pool once
-more with `stage_tune.py start`, or remove the PC on the command line with `--not-serving` when no running layout uses
-it. It writes in the command line's order (`"removed"`, `peers/`, the cluster entry), then the handout drops the PC from
-every member. Running workers are not restarted. The message is "PC 3 removed. Engines started before now still accept
-it until they restart.", and `"still"` lists, from each member's own report after the handout, every member that may
-still trust the removed PC:
+and while a link test, an apply or a benchmark runs. A run config without `"pool_members"` (one an older
+`stage_tune.py start` wrote) does not say which members serve, so every member counts as serving and every removal is
+refused: start the pool once more with `stage_tune.py start`, or remove the PC on the command line with `--not-serving`
+when no running layout uses it. It writes in the command line's order (`"removed"`, `peers/`, the cluster entry), then
+the handout drops the PC from every member. Running workers are not restarted. The message is "PC 3 removed. Engines
+started before now still accept it until they restart.", and `"still"` lists, from each member's own report after the
+handout, every member that may still trust the removed PC:
 
 - "PC 2 did not answer and may still trust it: it is told when it answers."
 - "PC 2's agent is too old to say what it trusts: look in its peers/ and link-test/ by hand."
@@ -1891,19 +1905,18 @@ still trust the removed PC:
 - `"invite"`: `{"until": EPOCH}` while an invite is open, else `null`. Never the invite.
 - Two lines of `"protection"`, each only while its proof holds, from each approved member's own `/info` (pinned, as
   above) at the last look, after `tls` and before `relay`:
-  - `control`, "a PC takes control only from the overseer": this PC's own agent takes orders from this PC alone (it
-    has an `overseers/` folder with no other certificate), and every approved member reports exactly itself and this
-    PC as the PCs that drive its agent, and this PC alone in its `peers/` (a PC there drives the member's worker as a
-    main process). A member that did not answer or does not report, a second overseer, and a copy made by hand in a
-    member's `peers/` each leave it out. It rests on each member's word, which is enough for a line about members
-    that tell the truth: a member that lies misstates only its own PC.
-  - `invite`, "removing a member removes its certificate from every PC": every approved member answered with its lists
-    and has this PC among its drivers (so it can be told), no member and not this PC holds a removed PC's certificate in
-    `peers/`, `link-test/` or `overseers/`, and after a removal every member was seen with no worker running and no
-    removed PC in its `peers/` since then (a worker reads `peers/` when it starts, so one started before, or while a
-    copy by hand was there, may still accept the removed PC). That last part is known only to the running server: after
-    its restart, once any PC was ever removed, a member that runs a worker leaves the line out until it is seen without
-    one.
+  - `control`, "members take orders only from this PC and themselves": this PC's own agent takes orders from this PC
+    alone (it has an `overseers/` folder with no other certificate), and every approved member reports exactly itself
+    and this PC as the PCs that drive its agent, and this PC alone in its `peers/` (a PC there drives the member's
+    worker as a main process). A member that did not answer or does not report, a second overseer, and a copy made by
+    hand in a member's `peers/` each leave it out. It rests on each member's word, which is enough for a line about
+    members that tell the truth: a member that lies misstates only its own PC.
+  - `invite`, "3 PCs approved" (the count of approved PCs): every approved member answered with its lists and has this
+    PC among its drivers (so it can be told), no member and not this PC holds a removed PC's certificate in `peers/`,
+    `link-test/` or `overseers/`, and after a removal every member was seen with no worker running and no removed PC in
+    its `peers/` since then (a worker reads `peers/` when it starts, so one started before, or while a copy by hand was
+    there, may still accept the removed PC). That last part is known only to the running server: after its restart,
+    once any PC was ever removed, a member that runs a worker leaves the line out until it is seen without one.
   - `neighbours` is never listed: every member gets every other member's certificate, not only its neighbours'.
 
 ## What is turned off or refused

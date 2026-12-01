@@ -85,7 +85,8 @@ class BundleImports(unittest.TestCase):
             self.assertEqual(missing, [], f"tools/{module}.py imports tools/ modules the bundle does not carry")
 
     def test_the_server_imports_no_tools_module_the_bundle_lacks(self):
-        in_bundle = {p.stem for p in (self.root / "tools").glob("*.py")}
+        """Against the read-only tools alone: a package made with --no-installer carries no others."""
+        in_bundle = {Path(item).stem for item in pt.TOOLS_SUBSET}
         in_source = {p.stem for p in (ROOT / "tools").glob("*.py")}
         for path in sorted((self.root / "serve").glob("*.py")):
             if not path.name.startswith("test_"):

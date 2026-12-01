@@ -122,6 +122,7 @@ TOOLS_SUBSET = (
     "pool_members.py",
     "stage_ship.py",
     "stage_join.py",
+    "bench_redaction.py",  # serve/pool_bench.py (GET /pool/share) proves the result file with it (stdlib only)
 )
 
 #: What `strata launch` and the desktop app's installer need on top of the read-only terminal: the model catalog and GPU probe
