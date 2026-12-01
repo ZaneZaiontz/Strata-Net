@@ -1923,7 +1923,7 @@ class PoolTab(unittest.TestCase):
 
     def test_one_pc_alone_or_a_pool_that_does_not_serve_gets_a_line(self):
         """A serving pool of one PC alone gets the line of this build and no button; so does a pool the Overview reads as
-        not serving, with its own line.  Compare says the same instead of its form."""
+        not serving, with its own line.  Compare says the same instead of its form.  Only the one-PC card points to Members."""
         gone = {**apply_state(), "bench": dict(NO_BENCH)}
         gone["serving"]["workers"] = {S2: "gone"}
         for p, line in ((chain_state(1), "One PC alone is not benchmarked in this build."),
@@ -1933,6 +1933,7 @@ class PoolTab(unittest.TestCase):
                 for html in (els["maps"]["innerHTML"], els["pool-cmp"]["innerHTML"]):
                     self.assertIn(f'<p class="muted small wk-note">{line}</p>', html)
                     self.assertNotIn("data-bench", html)
+                self.assertEqual('href="#pool/members"' in els["maps"]["innerHTML"], p is not gone)
 
     def test_the_card_shows_the_newest_current_benchmark_of_its_layout(self):
         """The serving card's figures get a Benchmark column from the newest row of its layout that is not old, with the

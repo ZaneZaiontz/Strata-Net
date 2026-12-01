@@ -125,6 +125,7 @@ const POOL_DRAFT_WAIT = "No estimate yet. A draft's estimate is worked out while
 const POOL_SERVING = "Serving now";
 const POOL_NOT_SERVING = "Not serving now";
 const POOL_OFF = "Not serving now: see the line above";
+const POOL_ALONE = `This pool is only this PC. To add one, open <a href="#pool/members">Members</a> and create an invite.`;
 const POOL_MAP_MAX = 8;
 const BENCH_BUSY = "A benchmark is running. Try again when it ends.";
 const POOL_BUSY = {check_running: "A check is already running.", request_running: "A request is being served. Try again in a moment.",
@@ -758,7 +759,7 @@ function workerGone(p) {
  * Returns the Overview's card of one pool: its name (marked when it is a draft, or when it is the applied saved pool
  * while nothing serves or a worker of it is gone) and model, the chain / ring switch for three or more PCs, the
  * server's line about the workers of what serves (unless an apply's line says it already), why a draft can never be
- * applied in the Layout page's words, and its map.
+ * applied in the Layout page's words, its map, and where to add a PC when it is only this PC.
  */
 function poolCardHtml(p, pool, i) {
   const model = (p.models || []).find((m) => m.name === pool.model);
@@ -776,7 +777,7 @@ function poolCardHtml(p, pool, i) {
     <div class="req-head"><div><span class="card-title">${esc(pool.name)}</span>${mark ? ` <span class="pool-ex">${mark}</span>` : ""} <span class="muted small">${about}</span></div>${pick}</div>
     ${line ? `<p class="pool-est-note">${esc(line)}</p>` : ""}
     ${never.map((x) => `<p class="muted small wk-note">${x}</p>`).join("")}
-    <div class="pool-cols2" data-draw>${poolDrawHtml(p, pool, path)}</div>${bench}</div>`;
+    <div class="pool-cols2" data-draw>${poolDrawHtml(p, pool, path)}</div>${pool.applied && p.pcs.length < 2 ? `<p class="muted small wk-note">${POOL_ALONE}</p>` : ""}${bench}</div>`;
 }
 
 /**
