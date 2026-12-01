@@ -2370,7 +2370,7 @@ class StartTest(unittest.TestCase):
                                 (lost, ["w2", "w1"])):
             with tempfile.TemporaryDirectory() as t:
                 calls, err = self.two_members(t, refuse="w1", answer=answer)
-            self.assertTrue(err.startswith(f"w1: {answer['error']}\n"), err)
+            self.assertTrue(err.startswith(f"w1: {answer['error']!r}\n"), err)
             self.assertTrue(err.endswith("".join(f"\n{w}: the worker on port 7841 stopped" for w in stopped)), err)
             self.assertEqual([c for c in calls[:calls.index(None)] if c[1] == "/stop"],
                              [(w, "/stop", {"port": 7841}) for w in stopped])
@@ -2379,7 +2379,7 @@ class StartTest(unittest.TestCase):
         """The chain's last member is started first: refused, the pool that served before keeps serving."""
         with tempfile.TemporaryDirectory() as t:
             calls, err = self.two_members(t, refuse="w2", answer={"ok": False, "error": "a relay needs end and next"})
-        self.assertTrue(err.startswith("w2: a relay needs end and next"), err)
+        self.assertTrue(err.startswith("w2: 'a relay needs end and next'"), err)
         self.assertEqual([c for c in calls[:calls.index(None)] if c[1] == "/stop"], [])
 
     def test_prepare_keeps_a_pool_run_config_whole(self):

@@ -768,6 +768,15 @@ class ApplyTest(Setup):
                          ("back", "Pool C could not start: Main PC's engine did not start. The old layout serves "
                                   "again. A worker of the new layout may still run on PC 3."))
 
+    def test_a_members_start_and_stop_text_cannot_write_log_lines(self):
+        self.agents.say[("PC 3", "/start")] = {"ok": False, "error": "no\n[strata] fake", "log": ["a\x1b[2J", "b"]}
+        self.agents.say[("PC 3", "/stop")] = {"ok": False, "error": "x\n[strata] fake"}
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.applied("Pool C")
+        self.assertNotIn("\n[strata] fake", out.getvalue())
+        self.assertNotIn("\x1b", out.getvalue())
+        self.assertIn("'no\\n[strata] fake'\na\\x1b[2J\nb", out.getvalue())
+
     def test_a_start_that_cannot_be_ended_is_not_started_again(self):
         self.engine.stuck = 1
         self.addCleanup(self.engine.freed.set)
