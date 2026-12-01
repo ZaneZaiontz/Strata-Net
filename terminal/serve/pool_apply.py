@@ -474,7 +474,7 @@ def run(p, plan: dict) -> tuple[str, str]:
     workers stopped (one that does not stop counts as a failed start), the new ones started through
     stage_tune.start_workers, the last first, the engine started on the new layout flags (main_started), then
     nodes.json, the run config (under the Settings' lock) and apply.json deleted, and the pool's cuts, members and run
-    config follow.  Any failure takes the way back (back); an exception nothing else catches ends it as "down".
+    config follow, and so do the agents the Workers card asks (svc.stages.agents_cfg).  Any failure takes the way back (back); an exception nothing else catches ends it as "down".
     svc.applying is cleared and the pool freed at the end, unless it ran inside a caller's hold (see claim).  Returns
     (result, line), as ended."""
     svc, engine, name, cfg, reqs = p.svc, p.svc.engine, plan["pool"]["name"], plan["cfg"], plan["reqs"]
@@ -530,6 +530,7 @@ def run(p, plan: dict) -> tuple[str, str]:
             return back(p, plan, started, old_spawn, why, restart=why != WHY_UNLOAD)
         p.cuts, p.written, p.asked_at = cfg["pool_cuts"], cfg, 0.0
         p.config = {**p.config, "pool_cuts": cfg["pool_cuts"], "pool_members": cfg["pool_members"]}
+        svc.stages.agents_cfg = cfg["stage_agents"]
         unrecord(outdir)
         return ended(p, "applied", APPLIED.format(pool=name))
     except Exception as e:
