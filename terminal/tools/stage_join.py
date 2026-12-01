@@ -50,7 +50,6 @@ if sys.platform == "win32":
 
 import argparse
 import base64
-import contextlib
 import hashlib
 import hmac
 import http.client
@@ -151,20 +150,7 @@ def fingerprint(pem: str) -> str:
     return hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
 
 
-def canonical_pem(text) -> str:
-    """The one certificate in `text`, written again from its DER with plain line ends, so the text that loads here
-    also loads from a file on any PC; ValueError when `text` holds not exactly one, or when its DER does not end where
-    the certificate's own length says (OpenSSL ignores bytes after it, but they would change its fingerprint)."""
-    certs = stage_node.PEM_CERT.findall(text)
-    if len(certs) != 1:
-        raise ValueError("not one certificate")
-    der = ssl.PEM_cert_to_DER_cert(certs[0])
-    if len(der) < 2 or der[0] != 0x30:
-        raise ValueError("not a certificate")
-    n = der[1] & 0x7F if der[1] & 0x80 else 0
-    if 2 + n + (int.from_bytes(der[2:2 + n], "big") if n else der[1]) != len(der):
-        raise ValueError("a certificate with bytes after it")
-    return ssl.DER_cert_to_PEM_cert(der)
+canonical_pem = stage_node.canonical_pem
 
 
 def command_line(args: list, windows: bool = os.name == "nt") -> str:
@@ -241,29 +227,8 @@ class JoinServer(stage_node.TlsServer):
     """The join listener: at most MAX_CONNECTIONS at once and MAX_PER_ADDRESS from one address, one more is closed as
     it comes, so a flood blocks the invite but does not slow the PC, and one address cannot hold every slot."""
 
-    def __init__(self, addr, handler, ctx: ssl.SSLContext):
-        self.lock, self.open = threading.Lock(), {}
-        super().__init__(addr, handler, ctx)
-
-    def get_request(self):
-        sock, addr = super().get_request()
-        with self.lock:
-            if len(self.open) >= MAX_CONNECTIONS or list(self.open.values()).count(addr[0]) >= MAX_PER_ADDRESS:
-                sock.close()
-                raise OSError("too many connections")
-            self.open[sock] = addr[0]
-        return sock, addr
-
-    def shutdown_request(self, request):
-        super().shutdown_request(request)
-        with self.lock:
-            self.open.pop(request, None)
-
-
-def cut(sock: socket.socket) -> None:
-    """Ends a connection's reads and writes from another thread, so a read waiting on it returns at once."""
-    with contextlib.suppress(OSError):
-        socket.socket.shutdown(sock, socket.SHUT_RDWR)
+    def limits(self) -> tuple[int | None, int]:
+        return MAX_CONNECTIONS, MAX_PER_ADDRESS
 
 
 def cluster_nodes(cl) -> list:
@@ -305,7 +270,7 @@ def make_join_handler(d: Path, invite: Invite, cluster: Path, joined=None):
 
         def handle(self):
             """The request, cut off JOIN_DEADLINE_S after its accept however slowly it sends."""
-            deadline = threading.Timer(JOIN_DEADLINE_S, cut, (self.connection,))
+            deadline = threading.Timer(JOIN_DEADLINE_S, stage_node.cut, (self.connection,))
             deadline.start()
             try:
                 self.connection.settimeout(self.timeout)

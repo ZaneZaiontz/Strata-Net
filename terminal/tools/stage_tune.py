@@ -451,7 +451,7 @@ class Tuner:
                     return False, f"{n.name}: {why}"
             r = n.call("/start", self.start_req(i, lo, hi, chunk))
             if not r.get("ok"):
-                return False, f"{n.name}: " + (r.get("error") or "") + "\n" + "\n".join(r.get("log", [])[-15:])
+                return False, f"{n.name}: " + repr(r.get("error") or "") + "\n" + log_tail(r)
             say(f"  {n.name}: layers {lo}-{hi - 1} up in {r.get('seconds')} s"
                 + (f"; clocks: {r['clocks']}" if r.get("clocks") else ""))
             if "NOT locked" in str(r.get("clocks", "")):
@@ -868,12 +868,18 @@ def start_workers(ctx, nodes: list[dict], timeout: float = 900, node_of=None) ->
         if not r.get("ok"):
             hint = MODEL_HINT if "node.json names no" in str(r.get("error")) else ""
             touched = [(n, spec["port"])] if "port" in r or r.get("unanswered") else []
-            return n.name, ((r.get("error") or "") + hint + "\n" + "\n".join(r.get("log", [])[-15:])
+            return n.name, (repr(r.get("error") or "") + hint + "\n" + log_tail(r)
                             + "".join("\n" + line for line in stop_workers(started + touched, timeout)))
         started.append((n, spec["port"]))
         say(f"{n.name}: layers {spec['begin']}-{spec.get('end', 'last')} up in {r.get('seconds')} s"
             + (f"; clocks: {r['clocks']}" if r.get("clocks") else ""))
     return None
+
+
+def log_tail(r: dict) -> str:
+    """The last 15 lines of the worker log in an agent's answer `r`, one per line, every other control character (and
+    any non-ASCII one) escaped, so the agent cannot write lines of its own into a log or terminal."""
+    return "\n".join(str(x).encode("unicode_escape").decode("ascii") for x in r.get("log", [])[-15:])
 
 
 def stop_workers(workers: list, timeout: float = 900) -> list[str]:
@@ -883,7 +889,7 @@ def stop_workers(workers: list, timeout: float = 900) -> list[str]:
     for n, port in workers:
         r = n.call("/stop", {"port": port}, timeout=timeout)
         out.append(f"{n.name}: the worker on port {port} " + ("stopped" if r.get("ok") else
-                                                             f"still runs ({r.get('error')})"))
+                                                             f"still runs ({r.get('error')!r})"))
     return out
 
 

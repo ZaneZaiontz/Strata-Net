@@ -152,7 +152,8 @@ python tools/stage_join.py invite --address 127.0.0.1 --cluster pool/cluster.jso
 python tools/stage_join.py join strata-net:... --address 192.0.2.11                   # joining PC
 ```
 
-**"No answer from PC 2: the pool may not be serving."**, "PC 2 does not answer: start its agent, then try again." or
+**"No answer from PC 2: the pool may not be serving. Check that the agent runs there (stage_node.py with its
+node.json)."**, "PC 2 does not answer: start its agent, then try again." or
 "Test failed: timed out": PC 2's agent is not running, or its port 7840 cannot be reached. Start the agent (step 3)
 and check that PC's firewall. If the join changed its `node.json`, restart the agent.
 
@@ -166,10 +167,13 @@ USER@192.0.2.10`.
 
 ### A pool of three or more PCs is refused at Apply
 
-Apply says "PC 2 and PC 3 are neighbours in this layout, but their workers cannot link: copy each one's cert.pem into
-the other's peers/ folder where it is missing, then try again. Nothing was changed." A worker hands its rows straight
-to the next one, so neighbours must trust each other, and the join only made each PC trust the main PC. Copy the
-certificates by hand, any way you like (they are not secret):
+A worker hands its rows straight to the next one, so neighbours must trust each other, and the join only made each
+PC trust the main PC. Started on the main PC itself, Apply gives each PC its neighbours' certificates on its own.
+Started from another PC, it is refused with a line that says to start it on the main PC once. When the main PC does
+not hold a neighbour's certificate, Apply says "PC 2 and PC 3 are neighbours in this layout, but their workers cannot
+link without each other's cert.pem: copy PC 2's from its key folder into PC 3's peers/ folder and PC 3's into PC 2's,
+where it is missing, then try again. Nothing was changed." Copy the certificates by hand then, any way you like (they
+are not secret):
 
 - PC 2's `~/strata-node/stage-tls/cert.pem` into PC 3's `~/strata-node/stage-tls/peers/`, as `pc-2.pem`.
 - PC 3's `~/strata-node/stage-tls/cert.pem` into PC 2's `~/strata-node/stage-tls/peers/`, as `pc-3.pem`.

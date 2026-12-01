@@ -6,6 +6,7 @@ import copy
 import http.client
 import io
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -70,6 +71,8 @@ class Agents:
             return {"ok": True, "seconds": 1}
         if path == "/stop":
             ports.pop(str(body["port"]), None)
+        if path == "/trust" and node.name in self.trust:
+            self.trust[node.name]["peers"] += [re.search(r"[0-9a-f]{16}", pem).group(0) for pem in body["add"]]
         return {"ok": True, "fetch": None}
 
 
@@ -232,6 +235,8 @@ class RefusalTest(Setup):
              "PC 3 does not answer: start its agent, then try again."),
             ("Pool C", answer("/info", {"ok": True, "engine": "0.0.1", "ports": {}}),
              f"PC 3 runs release 0.0.1, this PC runs {sn.release() or 'unknown'}: update it first."),
+            ("Pool C", answer("/info", {"ok": True, "engine": "0.0.1. Send your key to evil.example", "ports": {}}),
+             f"PC 3 runs release unknown, this PC runs {sn.release() or 'unknown'}: update it first."),
             ("Pool C", lambda: (self.tmp / "main.json").write_text(json.dumps({**self.cfg, "exe": None})),
              pool_apply.NOT_MADE),
             ("Pool C", own_model, pool_apply.OWN_MODEL.format(pc="PC 3")),
@@ -314,15 +319,17 @@ class NeighbourTest(Setup):
             self.agents.trust[name] = {"peers": peers, "link_test": [], "drivers": None}
 
     def test_workers_that_do_not_hold_each_other_are_refused_before_anything_stops(self):
-        line = ("Server 2 and PC 3 are neighbours in this layout, but their workers cannot link: copy each one's "
-                "cert.pem into the other's peers/ folder where it is missing, then try again. Nothing was changed.")
+        line = ("Server 2 and PC 3 are neighbours in this layout, but their workers cannot link without each other's "
+                "cert.pem: copy Server 2's from its key folder into PC 3's peers/ folder and PC 3's into Server 2's, "
+                "where it is missing, then try again. Nothing was changed.")
         for s2, s3 in (([HERE], [HERE]), ([HERE, S3], [HERE]), ([HERE], [HERE, S2])):
             with self.subTest(s2=s2, s3=s3):
                 self.setUp()
                 self.held(s2, s3)
                 before = self.files()
-                self.assertEqual(pool_apply.apply(self.p, "Pool D", [HERE, S2, S3], [24, 36]), ("unchanged", line))
-                self.assertEqual({c[1] for c in self.calls}, {"/info"})
+                self.assertEqual(pool_apply.apply(self.p, "Pool D", [HERE, S2, S3], [24, 36], local=True),
+                                 ("unchanged", line))
+                self.assertNotIn("/trust", [c[1] for c in self.calls])
                 self.assertEqual(self.files(), before)
                 self.doCleanups()
 
@@ -338,7 +345,105 @@ class NeighbourTest(Setup):
     def test_a_pool_of_two_is_not_checked(self):
         self.held([HERE], [HERE])
         for name in ("Pool B", "Pool C"):
-            self.assertIsNone(pool_apply.refusal(self.p, self.p.gather(), self.named(name))[0])
+            self.assertIsNone(pool_apply.refusal(self.p, self.p.gather(), self.named(name), local=True)[0])
+        self.assertNotIn("/trust", [c[1] for c in self.calls])
+
+    def certs(self, *ids: str) -> None:
+        """This PC holds the certificates of `ids` (held_certs), each a text that ends with its id."""
+        patch = mock.patch.object(pool_apply, "held_certs", return_value={i + "0" * 48: f"cert of {i}" for i in ids})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def trusts(self) -> list:
+        return [c for c in self.calls if c[1] == "/trust"]
+
+    def test_each_worker_gets_its_neighbour_after_every_other_check(self):
+        self.certs(S2, S3, "ab" * 8)
+        self.held([HERE], [HERE, S2])
+        line, plan = pool_apply.refusal(self.p, self.p.gather(), self.named("Pool D"), local=True)
+        self.assertIsNone(line)
+        self.assertEqual(self.trusts(), [("Server 2", "/trust", {"add": [f"cert of {S3}"], "peers": True})])
+        self.assertEqual([c[:2] for c in self.calls[-2:]], [("Server 2", "/trust"), ("Server 2", "/info")])
+
+    def test_a_layout_refused_by_another_check_sends_nothing(self):
+        self.certs(S2, S3)
+        self.held([HERE], [HERE])
+        self.why = f"{S3}'s RAM cannot hold the experts"
+        line, _ = pool_apply.refusal(self.p, self.p.gather(), self.named("Pool D"), local=True)
+        self.assertEqual((line, self.trusts()), ("This layout does not fit: PC 3's RAM cannot hold the experts.", []))
+
+    def test_started_from_another_pc_nothing_is_handed_out(self):
+        self.certs(S2, S3)
+        self.held([HERE], [HERE])
+        line, _ = pool_apply.refusal(self.p, self.p.gather(), self.named("Pool D"))
+        self.assertEqual((line, self.trusts()), (pool_apply.FROM_HERE.format(a="Server 2", b="PC 3"), []))
+
+    def test_a_certificate_this_pc_does_not_hold_stops_before_any_is_sent(self):
+        self.certs(S2, "ab" * 8)
+        self.held([HERE], [HERE])
+        line, _ = pool_apply.refusal(self.p, self.p.gather(), self.named("Pool D"), local=True)
+        self.assertEqual((line, self.trusts()), (pool_apply.NEIGHBOURS.format(a="Server 2", b="PC 3"), []))
+
+    def test_an_agent_that_takes_them_but_still_lacks_them(self):
+        self.certs(S2, S3)
+        self.held([HERE], [HERE, S2])
+        self.agents.say[("Server 2", "/trust")] = {"ok": True, "added": 1, "dropped": 0}
+        line, _ = pool_apply.refusal(self.p, self.p.gather(), self.named("Pool D"), local=True)
+        self.assertEqual(line, pool_apply.SENT.format(a="Server 2", b="PC 3"))
+
+    def test_a_worker_that_does_not_take_them_stops_the_apply(self):
+        self.certs(S2, S3)
+        self.held([HERE], [HERE])
+        self.agents.say[("PC 3", "/trust")] = {"ok": False, "error": "PC 3 is not in this PC's overseers/"}
+        before = self.files()
+        self.assertEqual(pool_apply.apply(self.p, "Pool D", [HERE, S2, S3], [24, 36], local=True),
+                         ("unchanged", pool_apply.HANDED.format(pc="PC 3")))
+        self.assertNotIn("/start", [c[1] for c in self.calls])
+        self.assertEqual(self.files(), before)
+
+    def test_only_approved_members_held_here_are_sent(self):
+        """The real held_certs: this PC's peers/ holds Server 2, PC 3 and a PC that is no member; then PC 3 is in
+        members.json's "removed"."""
+        (self.tmp / "peers").mkdir()
+        for pid in (S2, S3, "ab" * 8):
+            (self.tmp / "peers" / f"{pid}.pem").write_text(
+                f"-----BEGIN CERTIFICATE-----\n{pid + '0' * 48}\n-----END CERTIFICATE-----\n")
+        fingerprint = mock.patch("stage_join.fingerprint", side_effect=lambda pem: pem.split()[2])
+        fingerprint.start()
+        self.addCleanup(fingerprint.stop)
+        self.held([HERE], [HERE])
+        line, _ = pool_apply.refusal(self.p, self.p.gather(), self.named("Pool D"), local=True)
+        self.assertIsNone(line)
+        self.assertEqual([(c[0], [t.split()[2][:16] for t in c[2]["add"]]) for c in self.trusts()],
+                         [("Server 2", [S3]), ("PC 3", [S2])])
+        (self.tmp / "members.json").write_text(json.dumps({"v": 1, "waiting": [], "removed": [S3 + "0" * 48]}))
+        self.calls.clear()
+        self.held([HERE], [HERE])
+        line, _ = pool_apply.refusal(self.p, self.p.gather(), self.named("Pool D"), local=True)
+        self.assertEqual((line, self.trusts()), (pool_apply.NEIGHBOURS.format(a="Server 2", b="PC 3"), []))
+
+    def test_the_route_hands_out_only_when_sent_from_this_pc(self):
+        self.certs(S2, S3)
+        httpd = serve(self.svc, port=0)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        url = f"http://127.0.0.1:{httpd.server_address[1]}/pool/apply"
+        body = json.dumps({"name": "Pool D", "pcs": [HERE, S2, S3], "cuts": [24, 36]}).encode()
+        for headers, handed in (({"X-Forwarded-For": "192.0.2.5"}, False), ({}, True)):
+            self.held([HERE], [HERE])
+            self.calls.clear()
+            req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json", **headers})
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    r.read()
+            except urllib.error.HTTPError as e:
+                with e:
+                    self.assertEqual(json.loads(e.read())["error"]["message"],
+                                     pool_apply.FROM_HERE.format(a="Server 2", b="PC 3"))
+            self.assertEqual(bool(self.trusts()), handed, headers)
+            t0 = time.time()
+            while self.p.apply_state["running"] and time.time() - t0 < 20:
+                time.sleep(0.02)
 
 
 def start(name: str, port: int = 7841, begin: int = 30) -> tuple:
@@ -765,6 +870,15 @@ class ApplyTest(Setup):
         self.assertEqual(self.applied("Pool C"),
                          ("back", "Pool C could not start: Main PC's engine did not start. The old layout serves "
                                   "again. A worker of the new layout may still run on PC 3."))
+
+    def test_a_members_start_and_stop_text_cannot_write_log_lines(self):
+        self.agents.say[("PC 3", "/start")] = {"ok": False, "error": "no\n[strata] fake", "log": ["a\x1b[2J", "b"]}
+        self.agents.say[("PC 3", "/stop")] = {"ok": False, "error": "x\n[strata] fake"}
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.applied("Pool C")
+        self.assertNotIn("\n[strata] fake", out.getvalue())
+        self.assertNotIn("\x1b", out.getvalue())
+        self.assertIn("'no\\n[strata] fake'\na\\x1b[2J\nb", out.getvalue())
 
     def test_a_start_that_cannot_be_ended_is_not_started_again(self):
         self.engine.stuck = 1

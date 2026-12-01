@@ -1267,6 +1267,12 @@ class PoolTab(unittest.TestCase):
                       "the layout serving now is put back."):
             self.assertIn(words, " ".join(text.split()))
         self.assertNotIn("Only one pool", text)
+        self.assertNotIn("neighbours' certificates", text)
+        chain = apply_state()
+        chain["pools"][0].update(pcs=[S1, S2, PC3], cuts=[16, 32])
+        self.assertIn("<p>Each other PC in the chain is also given its neighbours' certificates, so from then on those neighbours "
+                      "can drive its engine, until they are removed from the pool.</p>",
+                      self.apply_page("openApply();", chain)["pool-apply-text"]["innerHTML"])
         self.assertEqual(els["closed"]["innerHTML"], [False, False])
         self.assertEqual(els["focused"]["innerHTML"], "apply")
         self.assertEqual(els["pool-apply-cancel"]["aria-disabled"], "false")
@@ -1721,7 +1727,8 @@ class PoolTab(unittest.TestCase):
             self.assertIn(text, shown)
         apart = self.security(["tls"])["pool-sec-no"]["innerHTML"]
         for text in ("overseers/ folder that names no other PC", "seen with no worker of its agent running", 'set "api_key" in its run config',
-                     "an agent new enough to say whom it trusts", "read its key folder and members.json"):
+                     "an agent new enough to say whom it trusts", "read its key folder and members.json",
+                     "this PC gives each member in the chain its neighbours' certificates for its peers/ folder"):
             self.assertIn(text, apart)
 
     def test_the_security_page_says_when_its_lines_may_be_old(self):
@@ -1923,7 +1930,8 @@ class PoolTab(unittest.TestCase):
 
     def test_one_pc_alone_or_a_pool_that_does_not_serve_gets_a_line(self):
         """A serving pool of one PC alone gets the line of this build and no button; so does a pool the Overview reads as
-        not serving, with its own line.  Compare says the same instead of its form."""
+        not serving, with its own line.  Compare says the same instead of its form.  Only the one-PC card points to
+        Members."""
         gone = {**apply_state(), "bench": dict(NO_BENCH)}
         gone["serving"]["workers"] = {S2: "gone"}
         for p, line in ((chain_state(1), "One PC alone is not benchmarked in this build."),
@@ -1933,6 +1941,7 @@ class PoolTab(unittest.TestCase):
                 for html in (els["maps"]["innerHTML"], els["pool-cmp"]["innerHTML"]):
                     self.assertIn(f'<p class="muted small wk-note">{line}</p>', html)
                     self.assertNotIn("data-bench", html)
+                self.assertEqual('href="#pool/members"' in els["maps"]["innerHTML"], p is not gone)
 
     def test_the_card_shows_the_newest_current_benchmark_of_its_layout(self):
         """The serving card's figures get a Benchmark column from the newest row of its layout that is not old, with the
@@ -2118,6 +2127,7 @@ class PoolTab(unittest.TestCase):
         for words in ("a minute or two per layout", "The pool is down while each layout is applied and answers no client until the comparison ends",
                       "Serving now is measured last, so the layout serving now is put back at the end."):
             self.assertIn(words, " ".join(text.split()))
+        self.assertNotIn("neighbours' certificates", text)
         layouts = [{"name": "Planner's best", "pcs": [S1, S2], "cuts": [32]}, {"name": "Cut at 24", "pcs": [S1, S2], "cuts": [24]},
                    {"name": "Serving now", "pcs": [S1, S2], "cuts": [30]}]
         self.assertEqual(els["sent"]["innerHTML"], [["pool/estimate", {"rows": [{"pcs": [S1, S2], "cuts": "best"}]}],
@@ -2145,7 +2155,9 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(numbers_in(text), [main, worker, run, 3, three, 2, three + two])
         for words in ("Usually an apply takes a minute or two and a benchmark a few minutes.",
                       "A PC that is slow to start, one that loads the model from a USB drive say, can stretch that:",
-                      "longer still if a PC is slow to stop or a start fails and the layout before it is started again."):
+                      "longer still if a PC is slow to stop or a start fails and the layout before it is started again.",
+                      "Each other PC in the chain is also given its neighbours' certificates, so from then on those neighbours can "
+                      "drive its engine, until they are removed from the pool."):
             self.assertIn(words, text)
 
     def test_compare_takes_two_to_four_layouts_with_cuts_that_fit(self):
