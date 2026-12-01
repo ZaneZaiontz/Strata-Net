@@ -83,6 +83,7 @@ function showTab(name) {
   if (tab === "experts") StrataExperts.start($("view-experts")); else StrataExperts.stop();
   if (tab === "images") $("img-prompt").focus();
   const place = tab === "pool" ? showPoolPage(page) : tab;
+  if (tab !== "pool") forgetInvite();
   if (location.hash.slice(1) !== place) history.replaceState(null, "", tab === "chat" ? location.pathname : `#${place}`);
   if (tab === "chat") $("input").focus();
   if (tab === "monitor") { loadMcp(); loadModelControl(); }

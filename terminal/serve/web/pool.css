@@ -135,4 +135,11 @@
              border-radius: var(--st-r-md); font-size: var(--st-fs-xs); color: var(--st-ink-muted); }
 .pool-lay-wait { opacity: .5; }
 
+#pool-mem-busy:empty, #pool-mem-note:empty { display: none; }
+#pool-inv-form .st-field { gap: 4px; font-size: var(--st-fs-sm); color: var(--st-ink-soft); }
+.pool-members td:first-child, .pool-members .st-badge { white-space: nowrap; }
+.pool-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.pool-invite { display: block; padding: 10px 12px; border-radius: var(--st-r-sm); background: var(--st-bg); font: 400 12px var(--st-font-mono);
+               overflow-wrap: anywhere; user-select: all; }
+
 @media (max-width: 1100px) { .pool-cols2, .pool-est, .pool-layout { grid-template-columns: minmax(0, 1fr); } }
