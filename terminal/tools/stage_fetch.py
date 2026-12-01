@@ -3,7 +3,8 @@ Hugging Face's API gives for it.
 
     python tools/stage_fetch.py get REPO@COMMIT FILE... --data-dir DIR [--pack NAME [--compat-bf16]] [--profile NAME]
                                 [--jsonl]
-    python tools/stage_fetch.py start --agent URL [--agent URL ...] [--tls-dir DIR] REPO[@COMMIT] FILE...
+    python tools/stage_fetch.py start --agent URL [--agent URL ...] [--tls-dir DIR] [--cluster FILE]
+                                  REPO[@COMMIT] FILE...
     python tools/stage_fetch.py status --agent URL [--agent URL ...] [--tls-dir DIR] [--watch]
     python tools/stage_fetch.py cancel --agent URL [--agent URL ...] [--tls-dir DIR]
 
@@ -33,7 +34,8 @@ running when it was killed) stops at once.
 ('UD-IQ4_XS/*.gguf') matched against the repository's files here; each agent gets the exact list and checks it
 again.  Without @COMMIT the commit is setup's pin for the repository (what setup installs on this PC), else the
 repository's current one.  `start` then follows the agents until none is downloading; Ctrl+C stops following, not
-the downloads.
+the downloads.  With --cluster (tools/stage_tune.py's cluster file) and --pack, each agent whose download finished gets
+the model as its member's "model" there (tools/pool_members.py set_model: only an approved member's entry).
 --jsonl writes setup's JSON events on stdout, plus a "file" event each time a file moves on (downloading, checking,
 ok).
 """
@@ -261,15 +263,38 @@ def summary(answer) -> str:
         return "a malformed answer"
 
 
-def watch(agents: list[str], ctx) -> None:
-    """Print each agent's job every WATCH_S seconds until none is downloading."""
+def watch(agents: list[str], ctx) -> dict:
+    """Print each agent's job every WATCH_S seconds until none is downloading; the last answers."""
     while True:
         answers = {a: call(a, ctx) for a in agents}
         for a, answer in answers.items():
             print(f"{a}: {summary(answer)}", flush=True)
         if not any(map(running, answers.values())):
-            return
+            return answers
         time.sleep(WATCH_S)
+
+
+def model_entry(repo: str, files: list[str], pack: str | None, profile: str | None) -> dict:
+    """The "model" a /start names for these files once they are fetched with this pack and profile."""
+    native = stage_node.first_shard([f.split("/")[-1] for f in files]) if pack else None
+    return {"dir": model_dir(Path(), repo).name, "native": native, "pack": pack, "profile": profile}
+
+
+def record_models(cluster: Path, answers: dict, body: dict) -> None:
+    """The model of `body` as the "model" of each agent's member in `cluster` (pool_members.set_model, with the
+    cluster's key folder) when that agent's job is this download and it is done; a line for each agent."""
+    import pool_members
+
+    d = stage_node.tls_dir(json.loads(cluster.read_text(encoding="utf-8")).get("tls_dir"), "stage_fetch")
+    model = {k: v for k, v in model_entry(body["repo"], body["files"], body["pack"], body["profile"]).items() if v}
+    names = [f.split("/")[-1] for f in body["files"]]
+    for u, answer in answers.items():
+        job = answer.get("fetch") if isinstance(answer, dict) else None
+        if not isinstance(job, dict) or job.get("state") != "done" or not isinstance(job.get("files"), dict) \
+                or list(job["files"]) != names or any(job.get(k) != v for k, v in body.items() if k != "files"):
+            print(f"{u}: this download did not finish there, so its model is not in {cluster.name}")
+            continue
+        print(f"{u}: {pool_members.set_model(cluster, d, u, model)[1]}")
 
 
 def get_command(a) -> None:
@@ -283,8 +308,7 @@ def get_command(a) -> None:
     except (ValueError, setup.acquisition.AcquisitionRefused) as e:
         setup.event("error", message=str(e), exit_code=1)
         sys.exit(f"stage_fetch: {e}")
-    model = {"dir": paths[0].parent.name, "native": stage_node.first_shard([p.name for p in paths]) if a.pack else None,
-             "pack": a.pack, "profile": a.profile}
+    model = model_entry(repo, a.files, a.pack, a.profile)
     setup.ok(f"{len(paths)} files checked in {paths[0].parent}; model: {json.dumps(model)}")
     setup.event("done", dir=str(paths[0].parent), model=model)
 
@@ -303,6 +327,8 @@ def main() -> None:
     start = sub.add_parser("start", parents=[common], help="have the agents download files of one repository")
     start.add_argument("source", help="REPO or REPO@COMMIT")
     start.add_argument("files", nargs="+", help="a .gguf path or pattern in the repository")
+    start.add_argument("--cluster", type=Path, help="once a download is done, write its model into that agent's "
+                                                    "member entry of this cluster file (needs --pack)")
     for p in (get, start):
         p.add_argument("--pack", help="build the pack data_dir/packs/PACK after the download")
         p.add_argument("--profile", help="copy the install's data/PROFILE to data_dir/data/")
@@ -318,6 +344,8 @@ def main() -> None:
     ctx = stage_node.client_context(stage_node.tls_dir(a.tls_dir, "stage_fetch"), "stage_fetch")
     body = {"cancel": True} if a.cmd == "cancel" else None
     if a.cmd == "start":
+        if a.cluster and not a.pack:
+            sys.exit("stage_fetch: --cluster needs --pack: a member's model is named by its pack")
         try:
             repo, rev, files = resolve(a.source, a.files)
         except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException) as e:
@@ -329,9 +357,18 @@ def main() -> None:
         for u in a.agent if body else []:
             print(f"{u}: {summary(call(u, ctx, body))}")
         try:
-            watch(a.agent, ctx)
+            answers = watch(a.agent, ctx)
         except KeyboardInterrupt:
-            print("stopped following; the downloads go on (stage_fetch.py status --watch)")
+            print("stopped following; the downloads go on (stage_fetch.py status --watch)"
+                  + ("; the models are not written: this start run again once they are done writes them, but first "
+                     "checks every file again and rebuilds the pack, so run it before the pool uses that pack"
+                     if a.cmd == "start" and a.cluster else ""))
+            return
+        if a.cmd == "start" and a.cluster:
+            try:
+                record_models(a.cluster, answers, body)
+            except (OSError, ValueError) as e:
+                sys.exit(f"stage_fetch: {a.cluster}: {e}")
         return
     for u in a.agent:
         print(f"{u}: {summary(call(u, ctx, body))}")

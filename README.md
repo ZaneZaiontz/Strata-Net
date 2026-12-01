@@ -147,18 +147,26 @@ What works today, in this tree:
   ([details](docs/REMOTE_STAGE.md#a-pc-drops-in-the-middle-of-an-answer)).
 - **Real events while a long prompt is read**, every 5 s, so a client that only counts events does not take a slow
   read for a dead server ([details](docs/DETAILS.md#streaming-and-tool-calls)).
-- **fragtion's split planner**, as a library, with link speed and delay added to its costs. It is built and tested,
-  but nothing calls it yet.
+- **fragtion's split planner**, with link speed and delay added to its costs. `strata --plan-split` runs it, and
+  `stage_tune.py plan` and the Pools tab use it for their estimates, the best layout and the fit check.
+- **Pools.** One PC invites the others and approves each one, then tests the links between them. The Pools tab of the
+  server's page estimates how the layers could be split, applies a layout, benchmarks it and compares layouts. It
+  works on a LAN or through a VPN such as Tailscale. To set one up: [docs/POOLS.md](docs/POOLS.md). The pictures
+  below use made-up PCs.
+
+  ![Pools Overview](docs/img/pools/overview.png)
+  The Overview: a pool of three PCs and the links between them.
+
+  ![Pools Tests and results page](docs/img/pools/compare.png)
+  Tests and results: a LAN layout compared with one over the internet.
 
 Slow links have only been tested on a LAN with two PCs (an RTX 3080 and an RTX 5070), through a proxy that slows the
 link to 15 ms and 20 Mbit/s each way. No run between two homes has happened yet.
 
 Planned, not built:
 
-- Joining a pool over the internet by invite, into a pool that an admin runs. The first proof of concept uses
-  Tailscale.
-- A pool page where the admin picks a model and splits it across the pool's PCs, with the planner placing the layers.
-  Several admins per pool, with roles.
+- Picking the model on the Pools tab. Today it uses the model that is already serving. Several admins per pool, with
+  roles.
 - Each member controls their own PC: they can cap what it shares and pause it.
 - Windows and Linux with NVIDIA cards first, and one request at a time.
 - A security review of everything new.

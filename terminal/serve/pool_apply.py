@@ -5,8 +5,9 @@ Retry-After: 30 (Service.reserve_inference), nothing starts the engine but the a
 request that was reserved, running or queued before that is answered on the old layout: drain waits for it.
 
 Everything that refuses an apply is asked before anything stops (refusal): the agents are only asked, nothing is
-written.  A PC goes by its name in the cluster file in every line; an agent's or the engine's own text goes only to
-the server's log.
+written but the chain neighbours' certificates a member lacks in its peers/, and those only when every other check
+passed and the apply was started on this PC itself.  A PC goes by its name in the cluster file in every line; an
+agent's or the engine's own text goes only to the server's log.
 
 The apply (run): apply.json written beside the run config, this PC's engine unloaded, every old worker stopped, the
 new workers started (the last of the chain first), this PC's engine started with only the layout flags changed; then
@@ -27,9 +28,10 @@ from pathlib import Path
 
 import pool_check
 import pool_estimate
+import pool_members
 import stage_node
 import stage_tune
-from serve.members import node as pinned_node, report
+from serve.members import held_certs, node as pinned_node, report
 from serve import pool as pools
 
 WORDS = "The pool is changing its layout. Try again in a minute or two."
@@ -57,6 +59,7 @@ STUCK = ("{pool} could not start, and the old layout did not come back either: {
 WHY_UNLOAD = f"{pool_check.MAIN}'s engine did not stop"
 WHY_STOP = "{pc}'s worker did not stop"
 WHY_START = "{pc}'s worker did not start"
+WHY_MEMORY = "{pc}'s card cannot hold the layers this layout gives it (its worker ran out of memory)"
 WHY_MAIN = f"{pool_check.MAIN}'s engine did not start"
 WHY_FILES = "its files could not be written"
 LEFT = " A worker of the new layout may still run on {pcs}."
@@ -68,8 +71,17 @@ SERVES = "This layout is already serving."
 NOT_APPROVED = "{pc} is not approved yet: approve it or move it to standby."
 SILENT = "{pc} does not answer: start its agent, then try again."
 RELEASE = "{pc} runs release {theirs}, this PC runs {mine}: update it first."
-NEIGHBOURS = ("{a} and {b} are neighbours in this layout, but their workers cannot link: copy each one's cert.pem into "
-              "the other's peers/ folder where it is missing, then try again. Nothing was changed.")
+NEIGHBOURS = ("{a} and {b} are neighbours in this layout, but their workers cannot link without each other's cert.pem: "
+              "copy {a}'s from its key folder into {b}'s peers/ folder and {b}'s into {a}'s, where it is missing, then "
+              "try again. Nothing was changed.")
+FROM_HERE = ("{a} and {b} are neighbours in this layout but do not hold each other's cert.pem yet, and the main PC "
+             "hands them out only when this is started on it: start it there once, or copy them by hand. Nothing was "
+             "changed.")
+SENT = ("{a} and {b} were sent each other's cert.pem but still cannot link: update their agents, or copy {a}'s from "
+        "its key folder into {b}'s peers/ folder and {b}'s into {a}'s by hand, then try again. Nothing was stopped.")
+HANDED = ("{pc} did not take the certificates of its neighbours in this layout: make sure its agent runs and this PC "
+          "is in its overseers/ folder, or copy them into its peers/ folder by hand, then try again. Nothing was "
+          "stopped, and the members before it in the chain keep any certificates they were given.")
 NOT_MADE = "The new run config could not be made: the server's log says why."
 OWN_MODEL = ("{pc}'s model is set in its node.json, so this server cannot see its files: name the model in the "
              "cluster file.")
@@ -137,13 +149,13 @@ def member_node(g: dict, spec: dict) -> pool_check.Node:
     return pinned_node(g["keys"], {**spec, **pin})
 
 
-def refusal(p, g: dict, pool: dict, serves_ok: bool = False) -> tuple[str | None, dict | None]:
+def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
+            local: bool = False) -> tuple[str | None, dict | None]:
     """Why the saved pool `pool` cannot be applied by the server of `p` (a Pool; `g` its gather()), checked in this
     order, the first that holds: a ring; a first PC that is not this PC; already serving (not while the last apply's
     "down" stands, see shown: its files still name the old layout, which does not serve; never with `serves_ok`, for a
     caller that checks the layout it will put back later); a member that is not approved, does not answer /info or runs
-    another release; two neighbouring members of whom one does not hold the other in the peers/ its worker reads (its
-    /info's "trust"; an agent too old to report it is not checked); the new run config and nodes.json entries
+    another release; the new run config and nodes.json entries
     (stage_tune.prepare from the run config as its file holds it) cannot be made; a member whose model is set in its
     own node.json, whose agent would refuse a flag of its new worker (its /info's "extra_allow"; an agent too old to
     list them is not checked), or that does not hold every byte of its new layers (stage_tune.check_held); a member's
@@ -153,9 +165,11 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False) -> tuple[str | None
     layout that does not fit, or whose fit the planner could not tell (pool.probed with the RAM keep: one without a
     speed yet passes); a neighbour link never tested; a before_load command or model_control on this server; a member
     with a download running, or whose agent does not answer for it; no old nodes.json or a run config that is not a
-    pool's; a run config whose file changed since the server started.  Returns (that line, None), or (None, what the
-    apply needs, the engine's new arguments included).  The agents are only asked, each call for at most ASK_S
-    seconds; nothing is written, started or stopped."""
+    pool's; a run config whose file changed since the server started; last, two neighbouring members that do not hold
+    each other in their peers/ (neighbours, which hands them the certificates when `local`).  Returns (that line,
+    None), or (None, what the apply needs, the engine's new arguments included).  The agents are only asked, each call
+    for at most ASK_S seconds; nothing is started or stopped, and nothing is written but what neighbours hands out once
+    every other check passed."""
     names = {pid: name for pid, name, _, _ in g["pcs"]}
     specs = {pid: spec for pid, _, spec, _ in g["pcs"]}
     members = pool["pcs"][1:]
@@ -181,19 +195,13 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False) -> tuple[str | None
     for pid in members:
         info = node(specs[pid], names[pid]).call("/info", timeout=ASK_S)
         if not info.get("ok"):
-            log(f"{names[pid]} does not answer: {info.get('error')}")
+            log(f"{names[pid]} does not answer: {info.get('error')!r}")
             return SILENT.format(pc=names[pid]), None
         if info.get("engine") != mine:
-            return RELEASE.format(pc=names[pid], theirs=info.get("engine") or "unknown", mine=mine or "unknown"), None
+            theirs = info["engine"] if pool_check.RELEASE.fullmatch(str(info.get("engine") or "")) else "unknown"
+            return RELEASE.format(pc=names[pid], theirs=theirs, mine=mine or "unknown"), None
         infos[pid] = info
 
-    def lacks(pid: str, other: str) -> bool:
-        trust = report(infos[pid])["trust"]
-        return trust is not None and other not in trust["peers"]
-
-    for a, b in zip(members, members[1:]):
-        if lacks(a, b) or lacks(b, a):
-            return NEIGHBOURS.format(a=names[a], b=names[b]), None
     if p.run_config is None:
         log("this server was started without a run config")
         return NOT_MADE, None
@@ -236,7 +244,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False) -> tuple[str | None
         n = member_node(g, s)
         info = asked.get((n.name, s["agent"])) or n.call("/info", timeout=ASK_S)
         if not info.get("ok"):
-            log(f"{n.name} does not answer: {info.get('error')}")
+            log(f"{n.name} does not answer: {info.get('error')!r}")
             return SILENT.format(pc=n.name), None
         port = (info.get("ports") or {}).get(str(s["port"])) or {}
         if (port.get("begin"), port.get("end")) != (s.get("begin"), s.get("end")):
@@ -274,7 +282,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False) -> tuple[str | None
     for pid in members:
         answer = node(specs[pid], names[pid]).call("/fetch", timeout=ASK_S)
         if not answer.get("ok"):
-            log(f"{names[pid]} does not answer: {answer.get('error')}")
+            log(f"{names[pid]} does not answer: {answer.get('error')!r}")
             return SILENT.format(pc=names[pid]), None
         job = answer.get("fetch")
         if isinstance(job, dict) and job.get("state") == "running":
@@ -287,12 +295,61 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False) -> tuple[str | None
         now = None
     if now != p.written:
         return CHANGED, None
+    line = neighbours(p, g, members, infos, local, lambda pid: node(specs[pid], names[pid]))
+    if line:
+        return line, None
     return None, {"pool": pool, "cfg": cfg, "reqs": reqs, "old": old, "ctx": ctx, "outdir": outdir,
                   "node": lambda s: member_node(g, s),
                   "spawn": respawned(p.svc.engine.spawn, cfg)}
 
 
-def claim(p, req, inside: dict | None = None, own: bool = False) -> tuple[tuple[int, dict] | None, dict | None]:
+def neighbours(p, g: dict, members: list, infos: dict, local: bool, node) -> str | None:
+    """The last of refusal's checks: each two neighbouring members of the chain hold each other in the peers/ their
+    workers read (their /info's "trust" in `infos`; an agent too old to report it is not checked).  A pair that does
+    not is refused with NEIGHBOURS, before anything is written, when this PC holds no certificate of one of them
+    (held_certs), and with FROM_HERE when the apply or comparison was not started on this PC itself (`local`, as
+    members.on_this_pc tells).  Otherwise each member that lacks a neighbour is given that neighbour's certificate
+    in its peers/ through its /trust (`node(pid)`, pinned to the member), only an approved member's that this PC holds
+    under the fingerprint of its cluster entry, and its /info is read again: HANDED when a member does not take them,
+    SENT when a pair still does not report each other after that.  None when every pair holds each other."""
+    specs = {pid: spec for pid, _, spec, _ in g["pcs"]}
+    names = {pid: name for pid, name, _, _ in g["pcs"]}
+
+    def lacks(pid: str, other: str) -> bool:
+        trust = report(infos[pid])["trust"]
+        return trust is not None and other not in trust["peers"]
+
+    pairs = [(a, b) for a, b in zip(members, members[1:]) if lacks(a, b) or lacks(b, a)]
+    if not pairs:
+        return None
+    try:
+        held = held_certs(p, g)
+    except (OSError, ValueError) as e:
+        log(f"the members' certificates cannot be read: {e}")
+        held = {}
+    for a, b in pairs:
+        if pool_members.node_fp(specs[a]) not in held or pool_members.node_fp(specs[b]) not in held:
+            return NEIGHBOURS.format(a=names[a], b=names[b])
+    if not local:
+        return FROM_HERE.format(a=names[pairs[0][0]], b=names[pairs[0][1]])
+    for i, pid in enumerate(members):
+        add = [held[pool_members.node_fp(specs[q])] for q in members[max(i - 1, 0):i + 2] if q != pid and lacks(pid, q)]
+        if not add:
+            continue
+        answer = node(pid).call("/trust", {"add": add, "peers": True}, timeout=ASK_S)
+        info = node(pid).call("/info", timeout=ASK_S) if answer.get("ok") else answer
+        if not info.get("ok"):
+            log(f"{names[pid]} did not take its neighbours' certificates: {info.get('error')!r}")
+            return HANDED.format(pc=names[pid])
+        infos[pid] = info
+    for a, b in pairs:
+        if lacks(a, b) or lacks(b, a):
+            return SENT.format(a=names[a], b=names[b])
+    return None
+
+
+def claim(p, req, inside: dict | None = None, own: bool = False,
+          local: bool = False) -> tuple[tuple[int, dict] | None, dict | None]:
     """The apply that `req` asks for, {"name": NAME, "pcs": [IDS], "cuts": [CUTS]} of a saved pool, taken: (None, its
     plan) with p.svc.applying set, or (the answer that refuses it, None): 404 without pool data or without a saved pool
     of that name, 400 BAD_APPLY for another shape, 409 "layout_stale" when it is not that pool as pools.json has it or a
@@ -323,7 +380,7 @@ def claim(p, req, inside: dict | None = None, own: bool = False) -> tuple[tuple[
     else:
         try:
             try:
-                line, plan = refusal(p, g, pool)
+                line, plan = refusal(p, g, pool, local=local)
             except Exception as e:
                 log(f"the checks stopped: {e!r}")
                 line = CHECKS_BROKEN
@@ -340,24 +397,25 @@ def claim(p, req, inside: dict | None = None, own: bool = False) -> tuple[tuple[
         if inside is None:
             p.free(token)
         return (409, {"error": {"type": kind, "message": line}}), None
-    return None, {**plan, "token": None if inside else token, "own": own and inside is not None}
+    return None, {**plan, "token": None if inside else token, "own": own and inside is not None, "local": local}
 
 
-def start(p, req) -> tuple[int, dict]:
+def start(p, req, local: bool = False) -> tuple[int, dict]:
     """POST /pool/apply: (status, body).  202 {"ok": true} once claim took the apply, which then runs on a thread of
     its own (GET /pool's "apply" follows it); else claim's answer."""
-    answer, plan = claim(p, req)
+    answer, plan = claim(p, req, local=local)
     if answer:
         return answer
     threading.Thread(target=run, args=(p, plan), daemon=True, name="pool-apply").start()
     return 202, {"ok": True}
 
 
-def apply(p, name: str, pcs: list, cuts: list, inside: dict | None = None, own: bool = False) -> tuple[str, str]:
+def apply(p, name: str, pcs: list, cuts: list, inside: dict | None = None, own: bool = False,
+          local: bool = False) -> tuple[str, str]:
     """The saved pool `name` (with those PCs and cuts) applied by the server of `p`, waited for: how it ended,
     ("applied", "back", "down" or "unchanged", its fixed line).  A refusal is "unchanged" with its line.  `inside` and
     `own`: see claim."""
-    answer, plan = claim(p, {"name": name, "pcs": pcs, "cuts": cuts}, inside, own)
+    answer, plan = claim(p, {"name": name, "pcs": pcs, "cuts": cuts}, inside, own, local)
     return ("unchanged", answer[1]["error"]["message"]) if answer else run(p, plan)
 
 
@@ -454,7 +512,7 @@ def checked_again(p, plan: dict) -> tuple[str | None, dict | None]:
                                                                    None)
         if pool is None or (pool["pcs"], pool["cuts"], pool["model"]) != (was["pcs"], was["cuts"], was["model"]):
             return pools.STALE, None
-        return refusal(p, g, pool)
+        return refusal(p, g, pool, local=plan["local"])
     except Exception as e:
         log(f"the checks stopped: {e!r}")
         return CHECKS_BROKEN, None
@@ -474,9 +532,9 @@ def run(p, plan: dict) -> tuple[str, str]:
     workers stopped (one that does not stop counts as a failed start), the new ones started through
     stage_tune.start_workers, the last first, the engine started on the new layout flags (main_started), then
     nodes.json, the run config (under the Settings' lock) and apply.json deleted, and the pool's cuts, members and run
-    config follow.  Any failure takes the way back (back); an exception nothing else catches ends it as "down".
-    svc.applying is cleared and the pool freed at the end, unless it ran inside a caller's hold (see claim).  Returns
-    (result, line), as ended."""
+    config follow, and so do the agents the Workers card asks (svc.stages.agents_cfg).  Any failure takes the way back
+    (back); an exception nothing else catches ends it as "down".  svc.applying is cleared and the pool freed at the end,
+    unless it ran inside a caller's hold (see claim).  Returns (result, line), as ended."""
     svc, engine, name, cfg, reqs = p.svc, p.svc.engine, plan["pool"]["name"], plan["cfg"], plan["reqs"]
     outdir, old_spawn = plan["outdir"], engine.spawn
     p.apply_state, p.step_at = {**pools.NO_APPLY, "running": True, "pool": name, "step": "waiting",
@@ -530,6 +588,7 @@ def run(p, plan: dict) -> tuple[str, str]:
             return back(p, plan, started, old_spawn, why, restart=why != WHY_UNLOAD)
         p.cuts, p.written, p.asked_at = cfg["pool_cuts"], cfg, 0.0
         p.config = {**p.config, "pool_cuts": cfg["pool_cuts"], "pool_members": cfg["pool_members"]}
+        svc.stages.agents_cfg = cfg["stage_agents"]
         unrecord(outdir)
         return ended(p, "applied", APPLIED.format(pool=name))
     except Exception as e:
@@ -562,7 +621,7 @@ def forward(p, plan: dict, started: list) -> str | None:
             raise
         if failed:
             log(f"{failed[0]}: {failed[1]}")
-            return WHY_START.format(pc=spec["name"])
+            return (WHY_MEMORY if failed[2] else WHY_START).format(pc=spec["name"])
         started.append(worker)
     return None
 
