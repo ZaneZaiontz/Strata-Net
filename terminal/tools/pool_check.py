@@ -63,9 +63,8 @@ def pc_name(node: dict, place: int) -> str:
 
 
 class CutConnection(http.client.HTTPSConnection):
-    """An HTTPS connection cut off (stage_node.cut) at its request's "deadline" (time.monotonic), when it has one: an
-    agent that answers a byte at a time cannot hold it longer.  (The handshake is within the socket's timeout as a
-    whole already.)"""
+    """An HTTPS connection cut (stage_node.cut) at its request's time.monotonic `deadline`, when it has one, so an
+    agent that answers a byte at a time cannot hold it longer.  The socket timeout already bounds the handshake."""
 
     def __init__(self, *args, req, **kwargs):
         super().__init__(*args, **kwargs)
@@ -82,7 +81,7 @@ class CutConnection(http.client.HTTPSConnection):
 
 
 class CutHandler(urllib.request.HTTPSHandler):
-    """urllib's HTTPS with CutConnection, ahead of a plain HTTPSHandler in the same opener."""
+    """urllib's HTTPSHandler using CutConnection, ordered ahead of a plain HTTPSHandler in the same opener."""
     handler_order = 499
 
     def https_open(self, req):
@@ -121,10 +120,10 @@ class Node:
     def call(self, path: str, body: dict | None = None, timeout: float = 900, data: bytes | None = None,
              base: str | None = None, cap: int = MAX_ANSWER) -> dict:
         """The agent's JSON answer; {"ok": false, "error"} for an HTTP error, and with "unanswered": true as well when
-        no answer came (the request may still have reached the agent).  `timeout` bounds each read, and the whole
-        call ends after twice that (the agent's own wait, and as long again for the connection and the bytes), but a
-        call sending raw `data`, whose upload takes what the link takes.  An answer over `cap` bytes or not a JSON
-        object is a ValueError."""
+        no answer came (the request may still have reached the agent).  `timeout` bounds each read and the whole call
+        ends after twice that: the agent's own wait, then as long again for the connection and the bytes.  A call
+        with raw `data` has no overall limit, since its upload takes as long as the link needs.  An answer over `cap`
+        bytes or not a JSON object raises ValueError."""
         headers = {}
         raw = data is not None
         if data is None and body is not None:
@@ -350,7 +349,7 @@ def known(d, keys) -> dict | None:
 
 def pc_entry(info: dict, now: int) -> dict:
     """A `pcs` entry (its "name" aside) from an agent's /info: what a result rests on, never the PC's host name.  A
-    member wrote it, so only the shapes /info has are kept: numbers by number, texts by text, else None."""
+    member sent it, so only the shapes /info really has are kept (checked by number and text), anything else is None."""
     gpus, ram, cpu, drive = info.get("gpus"), info.get("ram"), info.get("cpu"), info.get("drive")
     return {"at": now, "info": {"system": text(info.get("system")), "engine": text(info.get("engine")),
                                 "cpu": {"model": text(cpu.get("model")), "cores": number(cpu.get("cores"))}
