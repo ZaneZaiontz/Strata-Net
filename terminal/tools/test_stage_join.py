@@ -240,7 +240,8 @@ class ListenerTest(ListenerCase):
         serves, and approve prints how the PC gets its model."""
         with contextlib.redirect_stdout(io.StringIO()):
             self.post(self.inv.token)
-        self.cluster.write_text(json.dumps({"tls_dir": str(self.admin), "nodes": []}))
+        gone = Path(self.tmp.name) / "gone.json"
+        self.cluster.write_text(json.dumps({"tls_dir": str(self.admin), "nodes": [], "main": {"config": str(gone)}}))
         run = Path(self.tmp.name) / "run.json"
         run.write_text(json.dumps({"pool_members": [self.member_id.upper()]}))
 
@@ -255,8 +256,10 @@ class ListenerTest(ListenerCase):
         listed = cli("list", str(self.cluster))
         self.assertTrue(listed.startswith(f"Main PC  {own}  this PC\nPC 2  {self.member_id}  waiting for approval "
                                           "since "), listed)
-        self.assertIn("stage_fetch.py start --agent https://127.0.0.1:7840", cli("approve", self.member_id,
-                                                                                 str(self.cluster)))
+        with self.assertRaises(SystemExit):
+            cli("approve", self.member_id, str(self.cluster), "--config", str(gone))
+        self.assertEqual(len(self.waiting()), 1)
+        self.assertIn("REPO 'FILES' --pack PACK", cli("approve", self.member_id, str(self.cluster)))
         self.assertEqual(cli("list", str(self.cluster)).splitlines()[1], f"PC 2  {self.member_id}  member")
         cli("rename", self.member_id, "Server 2", str(self.cluster))
         with self.assertRaisesRegex(SystemExit, "Server 2 serves now"):

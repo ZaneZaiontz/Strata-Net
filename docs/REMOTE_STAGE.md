@@ -358,7 +358,8 @@ lands in its entry. Given the run config this PC serves the model with (`approve
 RUN_CONFIG`, else the cluster file's `main` block's `config`), the command is whole: the repository from the folder
 setup keeps `--native` in (`models/<owner>--<name>/`), the shards as a pattern of `--native`'s name, `--pack`,
 `--compat-bf16` when the pack's `conversions.json` says it was built with it, and `--profile` from
-`--expert-profile`. What it cannot read is printed as a placeholder with what goes there. The tuner and the planner
+`--expert-profile`. What it cannot read is printed as a placeholder with what goes there. A `--config` that cannot be
+read approves nothing; a `main` block's config that cannot be read only leaves the placeholders. The tuner and the planner
 still need the file's `main` block and each PC's `ram_keep_mib`.
 
 **Over Tailscale.** Give the main PC's tailnet address to `invite --address`. The member's join then goes out over

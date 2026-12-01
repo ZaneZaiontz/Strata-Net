@@ -600,6 +600,17 @@ def fetch_command(agent: str, d: Path, cluster: Path, run: dict) -> str:
     return cmd + (", and --compat-bf16 if setup built the pack with it" if compat is None else "")
 
 
+def default_run(cl: dict) -> dict:
+    """The run config the cluster file's "main" block names, {} when it names none or it cannot be read (approve then
+    prints placeholders instead of failing)."""
+    main = cl.get("main")
+    try:
+        run = json.loads(Path(main["config"]).read_text(encoding="utf-8"))
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    return run if isinstance(run, dict) else {}
+
+
 def members_command(a: argparse.Namespace) -> None:
     """list, approve, refuse, remove or rename on the cluster file's pool, with its key folder (STRATA_STAGE_TLS, else
     its "tls_dir"), after recover() finished what a crash cut off."""
@@ -612,11 +623,9 @@ def members_command(a: argparse.Namespace) -> None:
         list_members(cluster, d)
         return
     if a.cmd == "approve":
-        main = cl.get("main") or {}
-        config = a.config or (Path(main["config"]) if isinstance(main, dict) and main.get("config") else None)
-        run = json.loads(config.read_text(encoding="utf-8")) if config else {}
+        run = json.loads(a.config.read_text(encoding="utf-8")) if a.config else default_run(cl)
         if not isinstance(run, dict):
-            raise ValueError(f"{config}: not a run config")
+            raise ValueError(f"{a.config}: not a run config")
         w = pool_members.waiting_entry(pool_members.load(cluster), a.id)
         ok, said = pool_members.approve(cluster, d, a.id)
     elif a.cmd == "refuse":
