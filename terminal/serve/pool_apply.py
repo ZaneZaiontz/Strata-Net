@@ -73,13 +73,14 @@ RELEASE = "{pc} runs release {theirs}, this PC runs {mine}: update it first."
 NEIGHBOURS = ("{a} and {b} are neighbours in this layout, but their workers cannot link without each other's cert.pem: "
               "copy {a}'s from its key folder into {b}'s peers/ folder and {b}'s into {a}'s, where it is missing, then "
               "try again. Nothing was changed.")
-FROM_HERE = ("{a} and {b} are neighbours in this layout but do not hold each other's cert.pem yet, and this PC hands "
-             "them out only when this is started on the main PC itself: start it there once, or copy them by hand. "
-             "Nothing was changed.")
+FROM_HERE = ("{a} and {b} are neighbours in this layout but do not hold each other's cert.pem yet, and the main PC "
+             "hands them out only when this is started on it: start it there once, or copy them by hand. Nothing was "
+             "changed.")
 SENT = ("{a} and {b} were sent each other's cert.pem but still cannot link: update their agents, or copy {a}'s from "
-        "its key folder into {b}'s peers/ folder and {b}'s into {a}'s by hand, then try again.")
+        "its key folder into {b}'s peers/ folder and {b}'s into {a}'s by hand, then try again. Nothing was stopped.")
 HANDED = ("{pc} did not take the certificates of its neighbours in this layout: make sure its agent runs and this PC "
-          "is in its overseers/ folder, or copy them into its peers/ folder by hand, then try again.")
+          "is in its overseers/ folder, or copy them into its peers/ folder by hand, then try again. Nothing was "
+          "stopped, and the members before it in the chain keep any certificates they were given.")
 NOT_MADE = "The new run config could not be made: the server's log says why."
 OWN_MODEL = ("{pc}'s model is set in its node.json, so this server cannot see its files: name the model in the "
              "cluster file.")
