@@ -133,9 +133,11 @@ The steps are the same. What changes:
 
 ## When something does not work
 
-**`stage_join: cannot reach 192.0.2.10:7839: ...`** when joining: the main PC's firewall blocks the invite port, or no
-invite is waiting. Open TCP 7839 on the main PC for the join, or tunnel it with ssh. With a tunnel, make the invite
-for the tunnel's end and give the join the joining PC's own address:
+**`stage_join: cannot reach 192.0.2.10:7839 (...). Either no invite waits there now ...`** when joining: the line
+names both causes, since they look the same from the joining PC. If the invite was used, ran out (after an hour) or
+was cancelled, ask for a new one. Otherwise the main PC's firewall blocks the invite port: open TCP 7839 on the main
+PC for the join, or tunnel it with ssh. With a tunnel, make the invite for the tunnel's end and give the join the
+joining PC's own address:
 
 ```
 ssh -N -L 7839:127.0.0.1:7839 USER@192.0.2.10                                       # joining PC, keep it open

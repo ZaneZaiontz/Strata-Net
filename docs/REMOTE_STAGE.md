@@ -321,7 +321,9 @@ listen on, else `0.0.0.0`; a new `node.json` takes the same. `join` prints each 
 since it reads `node.json` only when it starts. `--address` is what the worker connects to: a LAN address, a
 forwarded port or a tailnet address (`HOST:PORT`, IPv4, port 7839 by default). The listener runs only while an invite
 waits, and the joining PC must reach it: open the main PC's invite port (`JOIN_PORT` in `stage_join.py`, 7839, or the
-port given in `--address`) in its firewall for the join. It takes at most 16 connections at once and 2 from one
+port given in `--address`) in its firewall for the join. Once an invite is used, has run out or was cancelled,
+nothing listens there either, so a join that cannot connect names both causes and what to do for each: a new invite,
+or that port opened or tunnelled. It takes at most 16 connections at once and 2 from one
 address, and cuts each off 15 s after it came, so a stranger who sends slowly cannot keep the joining PC out for the
 hour.
 

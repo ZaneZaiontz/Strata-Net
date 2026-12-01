@@ -457,6 +457,16 @@ class JoinCommandTest(ListenerCase):
         self.assertEqual(self.peers(self.keys / "peers"), [])
         self.assertFalse((self.keys / "overseers").exists() or self.node_json.exists())
 
+    def test_nothing_listening_names_both_causes(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        with self.assertRaisesRegex(SystemExit, rf"cannot reach 127\.0\.0\.1:{port} \(.*\)\. Either no invite "
+                                                rf"waits there now .*ask for a new one\), or a firewall drops TCP "
+                                                rf"port {port} on the way"):
+            sj.join_command(sj.make_invite(f"127.0.0.1:{port}", self.fp, self.inv.token), self.node_json)
+        self.assertFalse((self.keys / "overseers").exists() or self.node_json.exists())
+
     def test_a_pc_with_an_overseer_does_not_join_another_pool(self):
         (self.keys / "overseers").mkdir()
         shutil.copyfile(self.admin_keys / "cert.pem", self.keys / "overseers" / "other.pem")

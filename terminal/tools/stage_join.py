@@ -516,7 +516,10 @@ def join_command(text: str, node_json: Path, exe: Path | None = None, address: s
         if isinstance(e, (ssl.SSLError, ConnectionResetError)):
             sys.exit(f"stage_join: {inv['addr']} did not answer as an invite does (the invite may be used, cancelled "
                      f"or run out, or something else listens there), no certificate was added here ({e})")
-        sys.exit(f"stage_join: cannot reach {inv['addr']}: {e}")
+        sys.exit(f"stage_join: cannot reach {inv['addr']} ({e}). Either no invite waits there now (it was used, ran "
+                 f"out or was cancelled: ask for a new one), or a firewall drops TCP port "
+                 f"{split_address(inv['addr'])[1]} on the way (open it on the inviting PC, or tunnel it with ssh: "
+                 "docs/POOLS.md, \"When something does not work\")")
     finally:
         c.close()
     if status == 500:
