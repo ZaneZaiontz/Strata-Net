@@ -1,0 +1,112 @@
+"""serve/pool_start.py: POST /pool/start on a server without a pool, and the Members actions on the pool it starts."""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import shutil
+import socket
+import sys
+import tempfile
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+from serve.frontend import ChatTemplate
+from serve.server import ByteTokenizer, MockEngine, Service, serve
+from serve import members, pool_start
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from test_stage_node import OPENSSL, make_keys  # noqa: E402
+
+
+@unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")
+class StartTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.keys, self.cluster = self.tmp / "keys", self.tmp / "terminal" / "pool" / "cluster.json"
+        node_json = self.tmp / "strata-node" / "node.json"
+        node_json.parent.mkdir()
+        node_json.write_text(json.dumps({"tls_dir": str(self.keys), "exe": str(self.tmp / "no-engine")}))
+        env = {k: v for k, v in os.environ.items() if k != "STRATA_STAGE_TLS"}
+        for p in (mock.patch.object(pool_start, "CLUSTER", self.cluster),
+                  mock.patch.object(pool_start, "NODE_JSON", node_json), mock.patch.dict(os.environ, env, clear=True)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        engine = MockEngine(ByteTokenizer(), "x")
+        engine.spawn = ("strata", [], None, None, {}, False, None)
+        self.svc = Service(engine, ByteTokenizer(), ChatTemplate(Path(__file__).parent / "chat_template.jinja"),
+                           model_name="m")
+        httpd = serve(self.svc, port=0)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        self.base = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+    def call(self, path: str, body: dict | None = None, kind: str = "application/json", **extra) -> tuple[int, dict]:
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(self.base + path, data=data, method="GET" if body is None else "POST",
+                                     headers={"Content-Type": kind, **{k.replace("_", "-"): v for k, v in extra.items()}})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read())
+
+    def test_only_this_pc_may_start_a_pool(self):
+        make_keys(self.keys, "main")
+        self.svc.allowed_hosts = ["*"]
+        for extra in ({"X_Forwarded_For": "192.0.2.5"}, {"Host": "evil.example"}, {"Origin": "http://evil.example"}):
+            self.assertEqual(self.call("/pool/start", {}, **extra)[0], 403, extra)
+        self.assertEqual(self.call("/pool/start", {}, "text/plain")[0], 415)
+        self.assertFalse(self.cluster.parent.exists())
+        self.assertIsNone(self.svc.pool)
+
+    def test_start_makes_the_cluster_file_and_the_members_page_works(self):
+        make_keys(self.keys, "main")
+        self.assertEqual(self.call("/pool")[0], 404)
+        self.assertEqual(self.call("/pool/start", {}), (200, {"ok": True}))
+        self.assertEqual(json.loads(self.cluster.read_text()), {"tls_dir": str(self.keys.resolve()), "nodes": []})
+        self.assertTrue((self.keys / "overseers").is_dir())
+        status, view = self.call("/pool")
+        self.assertEqual(status, 200)
+        self.assertEqual([pc["name"] for pc in view["pcs"]], ["Main PC"])
+        self.assertEqual(view["serving"]["pcs"], [view["self"]])
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        status, answer = self.call("/pool/members", {"invite": {"address": f"127.0.0.1:{port}"}})
+        self.assertEqual(status, 200, answer)
+        self.assertTrue(answer["invite"].startswith("strata-net:"))
+        self.assertEqual(self.call("/pool/members", {"cancel": True})[0], 200)
+        self.assertEqual(self.call("/pool/start", {}), (409, members.refused(pool_start.HAVE)))
+
+    def test_an_existing_cluster_file_is_never_written_over(self):
+        make_keys(self.keys, "main")
+        self.cluster.parent.mkdir(parents=True)
+        self.cluster.write_text(json.dumps({"tls_dir": str(self.tmp / "other"), "nodes": []}))
+        before = self.cluster.read_bytes()
+        status, answer = self.call("/pool/start", {})
+        self.assertEqual(status, 409)
+        self.assertIn("another key folder", answer["error"]["message"])
+        self.assertIsNone(self.svc.pool)
+        mine = json.dumps({"tls_dir": str(self.keys), "nodes": [{"name": "PC 2"}]}).encode()
+        self.cluster.write_bytes(mine)
+        self.assertEqual(self.call("/pool/start", {})[0], 200)
+        self.assertEqual(self.cluster.read_bytes(), mine)
+        self.assertNotEqual(before, mine)
+
+    def test_no_key_and_no_engine_starts_nothing(self):
+        status, answer = self.call("/pool/start", {})
+        self.assertEqual((status, answer["error"]["message"]), (500, pool_start.NO_KEY))
+        self.assertFalse(self.cluster.exists())
+        self.assertIsNone(self.svc.pool)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -8123,6 +8123,15 @@ def make_handler(svc: Service):
             if path == "/config":
                 self._config_post()
                 return
+            if path == "/pool/start":
+                from serve import members, pool_start
+                if self._own_page("a pool can be started"):
+                    if members.on_this_pc(self.client_address[0], self.headers):
+                        self._body()
+                        self._json(*pool_start.start(svc), {"Cache-Control": "no-store"})
+                    else:
+                        self._json(403, {"error": {"type": "forbidden", "message": members.ONLY_HERE}})
+                return
             if path in ("/pool/check", "/pool/estimate", "/pool/layout", "/pool/apply", "/pool/members", "/pool/bench",
                         "/pool/bench/cancel"):
                 if not self._own_page("a layout can be applied" if path == "/pool/apply" else
