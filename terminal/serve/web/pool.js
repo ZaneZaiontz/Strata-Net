@@ -194,7 +194,8 @@ async function loadPoolState() {
 }
 
 /**
- * Shows one page of the Pools tab (the Overview while there is no pool data) and returns the tab's place for the address.
+ * Shows one page of the Pools tab (the Overview while there is no pool data), scrolls a newly shown page's tab into view,
+ * and returns the tab's place for the address.
  * The Estimator starts over each time it is shown after another page. The Layout keeps its draft: shown after another
  * page it is drawn again and asks for its estimate again. Tests and results asks for the history and starts Compare over
  * each time it is shown after another page. Leaving the Members page forgets the invite it showed.
@@ -206,6 +207,7 @@ function showPoolPage(page = poolPage) {
     $(`pool-btn-${name}`).setAttribute("aria-selected", String(name === shown));
     $(`pool-page-${name}`).hidden = name !== shown;
   }
+  if (shown !== poolShown) $(`pool-btn-${shown}`).scrollIntoView?.({block: "nearest", inline: "nearest"});
   if (shown !== "members") forgetInvite();
   if (shown !== "estimator") poolWhat = null;
   else if (!poolWhat) startWhatIf();
