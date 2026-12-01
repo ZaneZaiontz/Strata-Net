@@ -5349,12 +5349,12 @@ class Service:
     def ensure_loaded(self):
         """Start the engine if it is not running (unloaded, or it died - issue #27), after the before_load hook and
         the free-VRAM check.  The caller holds self.fifo."""
-        if self.switching:                              # model_control: the switch command is stopping this server
+        if getattr(self, "switching", None):            # model_control: the switch command is stopping this server
             raise GpuBusy(f"this port is switching to {self.switching['to']}; try again in a few minutes",
                           retry_after=30)                # (loaded or not: it would be cut off midway)
         if self.loaded() and not self._vision_down():
             return
-        if self.applying:
+        if getattr(self, "applying", None):
             raise GpuBusy(self.applying, retry_after=30)
         hook_failed = None
         if self.before_load:
@@ -5445,7 +5445,7 @@ class Service:
                 raise EngineDied(f"the engine could not be started: {e}") from e
             raise
         print("[strata] the engine is running again", flush=True)
-        self.after_load(vision_started)
+        Service.after_load(self, vision_started)
 
     def after_load(self, vision_started: bool = False):
         """What follows every start of the engine (ensure_loaded's, serve/pool_apply.py's): the conversation an image
