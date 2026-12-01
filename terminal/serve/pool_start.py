@@ -50,7 +50,7 @@ def start(svc) -> tuple[int, dict]:
             return 409, refused(HAVE)
         try:
             run = runconfig.load(svc.config_path) if svc.config_path else None
-            if run is not None and "pool" in run:
+            if run is not None and run.get("pool") and isinstance(run["pool"], str):
                 return 409, refused(NAMED.format(config=svc.config_path))
             cfg, keys, exe = stage_join.node_paths(NODE_JSON)
             with pool_members.locked(CLUSTER):

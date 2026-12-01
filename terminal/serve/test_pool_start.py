@@ -162,6 +162,15 @@ class StartTest(unittest.TestCase):
         self.assertFalse(self.cluster.exists())
         self.assertIsNone(self.svc.pool)
 
+    def test_a_pool_the_server_ignores_is_no_pool(self):
+        make_keys(self.keys, "main")
+        for ignored in (None, "", 5):
+            with self.subTest(pool=ignored):
+                path, _ = self.run_config(pool=ignored)
+                self.svc.pool = None
+                self.assertEqual(self.call("/pool/start", {})[0], 200)
+                self.assertEqual(json.loads(path.read_text())["pool"], str(self.cluster))
+
     def test_members_of_a_pool_with_no_remote_stage_are_on_standby(self):
         """A run config that names a cluster file but no "pool_members", with an engine that has no --remote-stage
         (the hand-made config of a pool from nothing): this PC serves alone and the members wait on standby."""
