@@ -145,6 +145,12 @@ class StoreTest(unittest.TestCase):
         st2 = sn.Store({"data_dir": str(self.d), "drop_cache": False, "allow_put_bin": True})
         self.assertTrue(self.put("bin/strata", 0, 4, b"abcd", None, mode="755", st=st2)["ok"])
 
+    def test_bin_is_found_by_the_resolved_path(self):
+        names = ["./bin/x", "models/../bin/x"] + (["BIN/x", "bin\\x"] if os.name == "nt" else [])
+        for rel in names:
+            self.assertFalse(self.put(rel, 0, 4, b"abcd", None)["ok"], rel)
+        self.assertFalse((self.d / "bin/x").exists())
+
     def test_path_outside_data_dir(self):
         with self.assertRaises(ValueError):
             self.put("../evil", 0, 1, b"e", None)

@@ -1728,7 +1728,8 @@ class Store:
         """`want`: the body's sha256 as the shipper read it - the range is recorded only when the bytes that arrived
         hash to it (else they stay on disk unrecorded, and the next ship sends them again)."""
         p = self.path(rel)
-        if not self.allow_bin and (mode or rel.split("/", 1)[0] == "bin"):
+        bin_dir = self.root / "bin"
+        if not self.allow_bin and (mode or p == bin_dir or bin_dir in p.parents):
             return {"ok": False, "error": "this node does not take executables (node.json allow_put_bin)"}
         with self.lock:
             p.parent.mkdir(parents=True, exist_ok=True)
