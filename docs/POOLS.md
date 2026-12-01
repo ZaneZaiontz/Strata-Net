@@ -133,7 +133,7 @@ The steps are the same. What changes:
 - **The link kind** on PCs and links reads "Direct, internet" when Tailscale links the PCs directly, and "Relayed"
   when it passes the traffic through its relay servers. A relayed link works, but it is slow.
 - **The benchmark** sends the 30K prompt only when every link between neighbouring PCs is a LAN. Otherwise that
-  figure reads "Not run".
+  figure reads "Left out".
 - **The estimate's band** is the slowest link kind in the layout: LAN, direct or relayed. On LAN and direct links
   each figure is one number. On a relayed link it is a range, since measured relayed runs decoded up to 1.5 times
   faster than the planner's figure and read prompts in 0.95 to 1.35 times its time.

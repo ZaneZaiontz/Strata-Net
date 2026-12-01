@@ -438,7 +438,7 @@ python tools/stage_tune.py start pool/cluster.json pool --layer-split 26 --confi
 each above the one before, inside the model's layers, one for each member that serves) and that the run config names
 an engine. Then it asks each of those members' agents for `/info`, writes `pool/main.json` (the run config given with
 `--config`, else cluster.json's `main` block, with `--layer-split`, `--remote-stage`, `STRATA_STAGE_TLS` and
-`"stage_agents": true`) and `pool/nodes.json`, starts each member's worker through its agent as `apply` does, and
+`"stage_agents"` naming each member's own agent address) and `pool/nodes.json`, starts each member's worker through its agent as `apply` does, and
 prints the command that serves `pool/main.json`. It does not start the server. The server, once it is up with a run
 config that names a pool, prints the Pools page's address (`open http://127.0.0.1:8095/#pool for the Pools page`).
 
@@ -1671,8 +1671,8 @@ tokens each), three code requests (a Python LRU cache class with type hints and 
 questions (why the sky is blue, houseplants in winter, bicycle gears; 200 tokens), a 4K prompt (a log haystack of
 about 3,800 tokens with a passphrase in the middle; 32 tokens) and a 30K prompt (the same at about 30,100 tokens; 32
 tokens). The 30K prompt is sent only when every neighbour link of the layout was a LAN when tested and still is one
-where this PC sees its kind now, and the engine's context holds at least 31,161 tokens; otherwise its figure reads
-"not run" (null). Each prompt starts with "Request N." or "Batch N.", N new on every run, so nothing is read from the
+where this PC sees its kind now, and the engine's context holds at least 31,161 tokens; otherwise its figure is null
+and the page reads "Left out". Each prompt starts with "Request N." or "Batch N.", N new on every run, so nothing is read from the
 conversation cache. Each request goes through the same code a chat request takes after HTTP, so it is a served
 request like any other: it shows in the Monitor's history and totals (not in the request list) and its timings are
 gathered into `results.jsonl` under the layout it ran on, before any apply starts a new engine run. On the request
@@ -1690,8 +1690,10 @@ requests that finished.
 **The body and the answers.** `{}` benchmarks the layout that serves (named as the saved pool equal to it, else
 "Serving now"). `{"layouts": [{"name": "Wide", "pcs": [ID, ID], "cuts": [34]}, ...]}` compares 2 to 4 layouts of the
 serving model, each checked as `POST /pool/layout` checks a pool, named once, none given twice. They need not be saved
-pools. The layout that serves is always part of a comparison and goes last; when it is not in the list it is added
-(named as above), so a list without it holds at most 3.
+pools: on the page, Compare's "Add another layout" takes any approved PCs after this PC, in the order they are
+ticked, with the planner's best cuts filled in, so a PC reached over the internet can be compared with one on the LAN.
+The layout that serves is always part of a comparison and goes last; when it is not in the list it is added (named as
+above), so a list without it holds at most 3.
 
 - **202** `{"ok": true}`: it runs on a thread of its own and `GET /pool`'s `"bench"` follows it.
 - **400** for another body; **404** without a pool.

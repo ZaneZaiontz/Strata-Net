@@ -702,13 +702,33 @@ class PoolTab(unittest.TestCase):
         self.assertNotIn("<s>", svg)
         self.assertIn("&lt;s&gt;pc&lt;/s&gt;", svg)
         cards = self.render_state(p)["pool-maps"]["innerHTML"]
-        self.assertIn("2 PCs approved · 1 encrypted link · the relay only passes encrypted data on · requests need an API key", cards)
+        self.assertIn("3 PCs approved · 1 encrypted link · the relay only passes encrypted data on · requests need an API key", cards)
         self.assertIn("Was relayed, now direct", cards)
         p["links"][1]["mbit"] = [934, None]
         els = self.render_state(p, f"showPc({json.dumps(S2)});")
         for html in (els["pool-maps"]["innerHTML"], els["pool-links"]["innerHTML"], els["pc-panel"]["innerHTML"]):
             self.assertIn("19.2 ms · not measured / 934 Mbit/s", html)
             self.assertNotIn("null", html)
+
+    def test_the_approved_count_on_a_card_with_one_and_two_pcs_approved(self):
+        p = apply_state()
+        p["protection"] = ["invite"]
+        p["pcs"][2]["approved"] = False
+        self.assertIn("2 PCs approved", self.render_state(p)["pool-maps"]["innerHTML"])
+        p["pcs"][1]["approved"] = False
+        self.assertIn("1 PC approved", self.render_state(p)["pool-maps"]["innerHTML"])
+
+    def test_a_comparison_names_the_card_of_the_layout_it_benchmarks(self):
+        """The applied pool's card takes the name of the comparison's layout while that layout is benchmarked, and its
+        own name otherwise."""
+        p = apply_state()
+        p["pools"] = [{**p["serving"], "name": "Pool A", "applied": True}]
+        running = {**NO_BENCH, "running": True, "kind": "compare", "pool": "PC 3, cut at 20", "step": "bench", "layout": 1,
+                   "layouts": 2, "request": 3, "requests": 12, "seconds": 40}
+        for bench, name in ((running, "PC 3, cut at 20"), ({**running, "step": "apply"}, "Pool A"), (dict(NO_BENCH), "Pool A")):
+            with self.subTest(step=bench["step"]):
+                cards = self.render_state({**p, "bench": bench})["pool-maps"]["innerHTML"]
+                self.assertEqual(re.findall(r'<span class="card-title">(.*?)</span>', cards)[0], name)
 
     def test_three_pcs_as_a_ring_draw_three_links_and_as_a_chain_two(self):
         p = pool_state()
@@ -2134,6 +2154,45 @@ class PoolTab(unittest.TestCase):
                                                     ["pool/bench", {"layouts": layouts}]])
         self.assertFalse(els["pool-bench"]["open"])
 
+    def test_compare_adds_a_layout_of_other_pcs(self):
+        """Server 2 unticked alone is not added; with PC 3 ticked the planner's best for Server 1 and PC 3 fills the cut,
+        Add lists the layout after PC 3, and Compare sends it before the serving layout.  With no best a line says
+        to check the cuts."""
+        member = "(id, checked) => $('pool-cmp').oninput({target: {dataset: {member: id}, checked}})"
+        els = self.compare(f"""const tick = {member}, notes = [];
+            const was = globalThis.fetch, mine = {json.dumps({"pcs": [S1, PC3], "cuts": [20]})};
+            globalThis.fetch = async (url, opts) => url === 'pool/estimate' && JSON.parse(opts.body).rows[0].pcs.includes({json.dumps(PC3)})
+              ? (sent.push([url, JSON.parse(opts.body)]), {{ok: true, status: 200, json: async () => ({{estimates: [{{ok: true, layout: mine}}]}})}})
+              : was(url, opts);
+            tick({json.dumps(S2)}, false); act('add'); notes.push($('pool-cmp-note').innerHTML);
+            tick({json.dumps(PC3)}, true); notes.push($('pool-cmp').innerHTML.includes('Asking the planner')); await settle();
+            els.card = {{innerHTML: $('pool-cmp').innerHTML}}; act('add'); act('run'); await $('pool-bench-go').onclick();
+            els.sent = {{innerHTML: sent}}; els.notes = {{innerHTML: notes}};""")
+        self.assertEqual(els["notes"]["innerHTML"], ["One PC alone is not benchmarked in this build.", True])
+        self.assertIn('data-cut="0" value="20"', els["card"]["innerHTML"])
+        self.assertIn("The planner's best cuts for these PCs are filled in.", els["card"]["innerHTML"])
+        self.assertEqual(els["sent"]["innerHTML"][-2:], [
+            ["pool/estimate", {"rows": [{"pcs": [S1, PC3], "cuts": "best"}]}],
+            ["pool/bench", {"layouts": [{"name": "PC 3, cut at 20", "pcs": [S1, PC3], "cuts": [20]},
+                                        {"name": "Serving now", "pcs": [S1, S2], "cuts": [30]}]}]])
+        even = self.compare(f"const tick = {member}; tick({json.dumps(S2)}, false); tick({json.dumps(PC3)}, true); await settle();")
+        self.assertIn("The planner has no best cuts for these PCs yet. Check the cuts, then press Add.", even["pool-cmp"]["innerHTML"])
+
+    def test_the_layout_builder_refuses_what_it_cannot_add(self):
+        """Add does nothing while the planner is asked; a layout equal to a listed one is refused; a ticked PC that is
+        no longer approved is unticked with its cut field."""
+        member = "(id, checked) => $('pool-cmp').oninput({target: {dataset: {member: id}, checked}})"
+        els = self.compare(f"""const tick = {member}, seen = [];
+            tick({json.dumps(S2)}, false); tick({json.dumps(PC3)}, true);
+            seen.push(/data-cmp="add" aria-disabled="true"/.test($('pool-cmp').innerHTML)); act('add');
+            seen.push($('pool-cmp').innerHTML.includes('PC 3, cut at')); await settle();
+            cut(0, 24); act('add'); seen.push($('pool-cmp-note').innerHTML);
+            poolState.pcs[2].approved = false; drawCompare(); els.card = {{innerHTML: $('pool-cmp').innerHTML}};
+            els.seen = {{innerHTML: seen}};""")
+        self.assertEqual(els["seen"]["innerHTML"], [True, False, "That layout is already in the list."])
+        self.assertNotIn("data-cut=", els["card"]["innerHTML"])
+        self.assertNotIn("PC 3 starts at layer", els["card"]["innerHTML"])
+
     def test_the_dialogs_say_only_what_the_servers_caps_allow(self):
         """Every number in both dialogs comes from the server's caps: a benchmark stops after RUN_S, the main's engine is
         waited for MAIN_READY_S and each other PC's worker CALL_S, so a layout of k PCs can take (k - 1) CALL_S +
@@ -2230,10 +2289,11 @@ class PoolTab(unittest.TestCase):
 
     def test_the_last_comparison_side_by_side(self):
         """The rows of the newest run with more than one row, in the order they ran, each layout's figures with its
-        layers, and a layout that was refused with its line instead of figures."""
+        layers, and a layout that was refused with its line instead of figures.  A 30K prompt left out of a run that
+        finished reads "Left out", one missing from a run that stopped early "Not run"."""
         run, none = 1764200000, dict.fromkeys(SEEN)
         rows = [bench_row(at=run + 900, run=run + 800, pool="Alone"),
-                bench_row(at=run + 600, run=run, pool="Serving now"),
+                bench_row(at=run + 600, run=run, pool="Serving now", result="capped", measured={**SEEN, "prompt_30k_s": None}),
                 bench_row(at=run + 400, run=run, pool="Cut at 24", layout={"pcs": [S1, S2], "cuts": [24]},
                           measured={**SEEN, "prose_tok_s": 40.5, "prompt_30k_s": None}),
                 bench_row(at=run + 100, run=run, pool="Pool B", layout={"pcs": [S1, PC3], "cuts": [24]}, result="refused",
@@ -2246,7 +2306,8 @@ class PoolTab(unittest.TestCase):
         prose = row(html, "Prose")
         self.assertEqual(re.findall(r'<td class="num">(.*?)</td>', prose),
                          ["–", '40.5 tok/s <span class="pool-trust m">Measured</span>', '46.2 tok/s <span class="pool-trust m">Measured</span>'])
-        self.assertIn('Not run <span class="pool-trust n">Needs test</span>', row(html, "30K prompt"))
+        self.assertEqual(re.findall(r'<td class="num">(.*?)</td>', row(html, "30K prompt"))[1:],
+                         ['<span class="muted">Left out</span>', 'Not run <span class="pool-trust n">Needs test</span>'])
         self.assertIn("Server 1 layers 0–23, PC 3 layers 24–47", row(html, "Layout"))
         self.assertIn(">PC 3 does not answer: start its agent, then try again.<", row(html, "Result"))
 

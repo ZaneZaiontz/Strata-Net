@@ -496,6 +496,7 @@ class ApplyTest(Setup):
         self.assertEqual((got["serving"]["pcs"], [(x["name"], x["applied"]) for x in got["pools"]]),
                          ([HERE, S3], [("Pool A", False), ("Pool B", False), ("Pool C", True)]))
         self.assertEqual((self.svc.applying, self.p.doing), (None, None))
+        self.assertEqual(self.svc.stages.agents_cfg, {"192.0.2.13:7841": "https://pc3.example:7840"})
         self.calls.clear()
         self.assertEqual(self.applied("Pool C"), ("unchanged", pool_apply.SERVES))
 

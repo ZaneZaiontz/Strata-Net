@@ -647,12 +647,12 @@ function benchOf(p, pool) {
     && JSON.stringify([r.layout.pcs, r.layout.cuts]) === shape && POOL_FIGURES.some(([k]) => (r.measured || {})[k] != null)) || null;
 }
 
-/** Returns a pool's map, the ring's preview note and the protection line as one block, and the table of its links in full. */
+/** Returns a pool's map, the ring's preview note and the protection line (every approved PC counted) as one block, and the table of its links in full. */
 function poolMapParts(p, pool, path) {
   const links = p.links || [];
   const {ok, pairs} = poolLinks(pool, p.pcs, path);
   const svg = poolMapSvg(pool, p.pcs, links, path, p.models || [], p.protection || []);
-  const protect = poolProtect(p, pool, path);
+  const protect = poolProtect(p, pool, path, p.pcs.filter((pc) => pc.approved).length);
   const name = (id) => esc(pcOf(p.pcs, id).name);
   const rows = pairs.map(([a, b]) => `<tr><td>${name(a)} to ${name(b)}</td><td>${linkLines(linkBetween(links, a, b)).join(" · ")}</td></tr>`);
   return [`<div class="pool-stack${ok.length > 5 ? " pool-wide" : ""}">${svg ?`<div class="pool-drawing">${svg}</div>` : ""}
@@ -693,7 +693,7 @@ function poolFiguresHtml(pool, none, names, bench = null) {
       : `<span class="muted">No estimate</span>`;
     const m = seen && seen[key] != null ? `${fmt(seen[key], d)} ${unit} ${badgeHtml("m")}`
       : `Not measured yet ${badgeHtml("n")}`;
-    const b = !bench ? "" : bench.measured[key] == null ? `<td class="num">Not run ${badgeHtml("n")}</td>`
+    const b = !bench ? "" : bench.measured[key] == null ? `<td class="num">${notRunHtml(bench)}</td>`
       : `<td class="num">${fmt(bench.measured[key], d)} ${unit} ${badgeHtml("m")}${(bench.diff || {})[key] == null ? "" : `<span class="wk-sub muted small">${diffText(bench.diff[key])}</span>`}</td>`;
     return `<tr><td>${name}</td><td class="num">${e}</td><td class="num">${m}</td>${b}</tr>`;
   });
@@ -703,6 +703,14 @@ function poolFiguresHtml(pool, none, names, bench = null) {
     ${bench ? `<p class="muted small wk-note">Benchmark: the real benchmark at ${esc(clock(bench.at))}, with its difference to the estimate.</p>` : ""}
     ${note}
     ${assumedHtml(est)}`;
+}
+
+/**
+ * Returns what a benchmark row shows for a figure it has none of: "Left out" when every request it sent finished, since
+ * only the 30K prompt is left out then, on purpose (a link that is not a LAN, or too small a context); else "Not run".
+ */
+function notRunHtml(r) {
+  return r.result === "ok" ? `<span class="muted">Left out</span>` : `Not run ${badgeHtml("n")}`;
 }
 
 /** Returns a difference in percent with its sign, such as "+2.5%" or "-4.1%". */
@@ -758,8 +766,8 @@ function workerGone(p) {
 }
 
 /**
- * Returns the Overview's card of one pool: its name (marked when it is a draft, or when it is the applied saved pool
- * while nothing serves or a worker of it is gone) and model, the chain / ring switch for three or more PCs, the
+ * Returns the Overview's card of one pool: its name (the layout's name in the comparison while a comparison benchmarks
+ * it; marked when it is a draft, or when it is the applied saved pool while nothing serves or a worker of it is gone) and model, the chain / ring switch for three or more PCs, the
  * server's line about the workers of what serves (unless an apply's line says it already), why a draft can never be
  * applied in the Layout page's words, its map, and where to add a PC when it is only this PC.
  */
@@ -773,10 +781,11 @@ function poolCardHtml(p, pool, i) {
   const mark = !pool.applied ? "Draft, not applied" : servesNothing(p) && saved ? POOL_OFF : workerGone(p) && saved ? POOL_NOT_SERVING : "";
   const line = pool.applied && !servesNothing(p) && p.serving && p.serving.line;
   const why = pool.applied && benchRefusal(p, pool);
+  const b = p.bench || {}, title = pool.applied && b.running && b.kind === "compare" && b.step === "bench" ? b.pool : pool.name;
   const bench = !pool.applied ? "" : why ? `<p class="muted small wk-note">${why}</p>`
     : `<div><button class="st-btn st-btn--primary pool-btn-sm" type="button" data-bench aria-disabled="${poolBenching() || poolBenchSending}">Run a real benchmark</button></div>`;
   return `<div class="st-card wk-card" data-pool="${i}">
-    <div class="req-head"><div><span class="card-title">${esc(pool.name)}</span>${mark ? ` <span class="pool-ex">${mark}</span>` : ""} <span class="muted small">${about}</span></div>${pick}</div>
+    <div class="req-head"><div><span class="card-title">${esc(title)}</span>${mark ? ` <span class="pool-ex">${mark}</span>` : ""} <span class="muted small">${about}</span></div>${pick}</div>
     ${line ? `<p class="pool-est-note">${esc(line)}</p>` : ""}
     ${never.map((x) => `<p class="muted small wk-note">${x}</p>`).join("")}
     <div class="pool-cols2" data-draw>${poolDrawHtml(p, pool, path)}</div>${pool.applied && p.pcs.length < 2 ? `<p class="muted small wk-note">${POOL_ALONE}</p>` : ""}${bench}</div>`;
@@ -2166,6 +2175,9 @@ const CMP_BEST = "Planner's best";
 const CMP_FULL = "A comparison takes at most four layouts.";
 const CMP_TWICE = "That layout is already in the list.";
 const CMP_ONE_MORE = "Pick at least one more layout to compare with the one that serves.";
+const CMP_ASKING = "Asking the planner for the best cuts…";
+const CMP_BEST_CUTS = "The planner's best cuts for these PCs are filled in.";
+const CMP_EVEN = "The planner has no best cuts for these PCs yet. Check the cuts, then press Add.";
 let poolCompare = null;
 
 /** Returns a layout's PCs and cuts as one text, to tell two layouts apart. */
@@ -2179,36 +2191,63 @@ function servingLayout(p) {
   return {name: pool.name || POOL_SERVING, pcs: now.pcs, cuts: now.cuts};
 }
 
-/** Starts Compare over for the layout that serves: its cuts in the fields, nothing picked or added, and the planner's best asked for its PCs. */
+/**
+ * Starts Compare over for the layout that serves: its PCs ticked and its cuts in the fields of another layout, nothing
+ * picked or added, and the planner's best asked for its PCs.
+ */
 function startCompare() {
-  const p = poolState, {pool} = servingOf(p), c = {key: "", best: null, added: [], picked: new Set(), cuts: [], line: ""};
+  const p = poolState, {pool} = servingOf(p), c = {key: "", best: null, added: [], picked: new Set(), pcs: [], cuts: [], hint: "", line: ""};
   poolCompare = c;
   if (!benchRefusal(p, pool)) {
     const now = servingLayout(p);
-    Object.assign(c, {key: shapeOf(now), cuts: [...now.cuts]});
+    Object.assign(c, {key: shapeOf(now), pcs: now.pcs.slice(1), cuts: [...now.cuts]});
     askCompareBest(c, poolLinks(pool, p.pcs, "chain").ok);
   }
   drawCompare();
 }
 
-/** Asks POST pool/estimate for the planner's best layout of the serving PCs and keeps it when it has figures; nothing is offered when the call fails. */
-async function askCompareBest(c, ids) {
+/** Returns the planner's best layout of the PCs ids from POST pool/estimate when it has figures, else null (also when the call fails). */
+async function plannerBest(ids) {
   try {
     const r = await fetch("pool/estimate", {method: "POST", headers: headers(true), body: JSON.stringify({rows: [{pcs: ids, cuts: "best"}]}),
                                             signal: AbortSignal.timeout(60000)});
     const got = await r.json().catch(() => ({}));
     const best = r.ok && Array.isArray(got.estimates) ? got.estimates[0] : null;
-    if (best && best.ok && best.layout) c.best = best.layout;
+    return best && best.ok && best.layout ? best.layout : null;
   } catch (e) {
     console.error(e);
+    return null;
   }
+}
+
+/** Asks for the planner's best layout of the serving PCs and keeps it; nothing is offered when there is none. */
+async function askCompareBest(c, ids) {
+  c.best = await plannerBest(ids);
   if (poolCompare === c) drawCompare();
 }
 
 /**
+ * Fills the cuts of another layout for its ticked PCs: the serving cuts for the serving PCs, else an even split at
+ * once and the planner's best when it has one for those PCs, with a line that says which.
+ */
+async function fillCompareCuts(c) {
+  const p = poolState, ids = [p.self, ...c.pcs], now = servingLayout(p), key = ids.join();
+  const same = key === now.pcs.join();
+  c.cuts = same ? [...now.cuts] : whatIfCuts(p, ids.length);
+  c.hint = same || ids.length < 2 ? "" : CMP_ASKING;
+  drawCompare();
+  if (same || ids.length < 2) return;
+  const best = await plannerBest(ids);
+  if (poolCompare !== c || [p.self, ...c.pcs].join() !== key) return;
+  if (best && best.pcs.join() === key) c.cuts = [...best.cuts];
+  c.hint = best && best.pcs.join() === key ? CMP_BEST_CUTS : CMP_EVEN;
+  drawCompare();
+}
+
+/**
  * Returns what Compare lists, in the order a comparison runs them: the planner's best, each saved pool of the serving
- * model whose head is this PC and that runs as a chain of two PCs or more (as Apply takes it), the cuts that were added,
- * then the layout that serves, always in and last. Each is {name, pcs, cuts, on}, with "added" for an added cut and
+ * model whose head is this PC and that runs as a chain of two PCs or more (as Apply takes it), the layouts that were
+ * added, then the layout that serves, always in and last. Each is {name, pcs, cuts, on}, with "added" for an added one and
  * "now" for the serving one; no layout is listed twice and every name is used once, a number after a name taken before.
  */
 function compareList(p, c) {
@@ -2223,7 +2262,7 @@ function compareList(p, c) {
   const saved = (p.pools || []).filter((x) => !x.applied && x.model === model && !neverLines(p, x).length
     && x.cuts.length === poolLinks(x, p.pcs, "chain").ok.length - 1 && x.cuts.length > 0);
   const offers = [...(c.best ? [{name: CMP_BEST, ...c.best}] : []), ...saved.map(({name, pcs, cuts}) => ({name, pcs, cuts})),
-                  ...c.added.map((x, added) => ({...x, pcs: now.pcs, added}))].filter((x) => {
+                  ...c.added.map((x, added) => ({...x, added}))].filter((x) => {
     const fresh = x.pcs.length > 1 && !keys.has(shapeOf(x));
     keys.add(shapeOf(x));
     return fresh;
@@ -2233,13 +2272,19 @@ function compareList(p, c) {
 
 /**
  * Draws the Compare card from poolCompare (nothing before Tests and results was first shown; started over when the
- * layout that serves changed, unless a benchmark runs), its line, and the last comparison. The focused box or button
- * keeps focus across the draw.
+ * layout that serves changed, unless a benchmark runs), its line, and the last comparison. A ticked PC that is no
+ * longer approved (or gone) is unticked and the cuts filled in again. The focused box or button keeps focus across the
+ * draw.
  */
 function drawCompare() {
   const p = poolState, c = poolCompare, box = $("pool-cmp"), a = document.activeElement;
   if (!c) return;
   if (!poolBenching() && !benchRefusal(p, servingOf(p).pool) && c.key !== shapeOf(servingLayout(p))) return startCompare();
+  const kept = c.pcs.filter((id) => pcOf(p.pcs, id).approved);
+  if (kept.length < c.pcs.length) {
+    c.pcs = kept;
+    return fillCompareCuts(c);
+  }
   const focus = a && a.dataset && box.contains(a) ? Object.entries(a.dataset)[0] : null;
   box.innerHTML = compareHtml(p, c);
   box.onclick = compareClick;
@@ -2251,14 +2296,15 @@ function drawCompare() {
 
 /**
  * Returns the Compare card: why there is none while a benchmark runs, the pool does not serve or is one PC alone; else
- * every layout it lists with its layers (a box to pick each, the serving one always picked, Remove for an added one), a
- * field per cut of the serving PCs with Add, and the button that opens the dialog. At four layouts the boxes not picked
- * and Add are disabled.
+ * every layout it lists with its layers (a box to pick each, the serving one always picked, Remove for an added one),
+ * then another layout to add: a box for each approved PC after this PC, a field per cut of the ticked PCs, and Add; and
+ * the button that opens the dialog. At four layouts the boxes not picked and Add are disabled, and Add is while the
+ * planner is asked.
  */
 function compareHtml(p, c) {
   const why = poolBenching() ? BENCH_BUSY : benchRefusal(p, servingOf(p).pool);
   if (why) return `<span class="card-title">Compare</span><p class="muted small wk-note">${why}</p>`;
-  const list = compareList(p, c), full = list.filter((x) => x.on).length >= CMP_MAX, model = layoutModel(), now = list.at(-1);
+  const list = compareList(p, c), full = list.filter((x) => x.on).length >= CMP_MAX, model = layoutModel();
   const names = Object.fromEntries(p.pcs.map((pc) => [pc.id, pc.name]));
   const picks = list.map((x, i) => {
     const what = `<span><b>${esc(x.name)}</b> <span class="muted">${layersText(x.pcs, x.cuts, model, names)}</span>${x.now ? ` <span class="pool-ex">Serves now: always in, measured last</span>` : ""}</span>`;
@@ -2266,22 +2312,32 @@ function compareHtml(p, c) {
       : `<label class="pool-pick"><input type="checkbox" data-pick="${i}"${x.on ? " checked" : ""}${x.now || (full && !x.on) ? " disabled" : ""}>${what}</label>`;
   });
   const top = model.layers ? ` max="${model.layers - 1}"` : "";
-  const cuts = now.pcs.slice(1).map((id, j) => `<label class="st-field">${esc(pcOf(p.pcs, id).name)} starts at layer
+  const cuts = c.pcs.map((id, j) => `<label class="st-field">${esc(pcOf(p.pcs, id).name)} starts at layer
     <input class="st-input pool-num" type="number" min="1"${top} step="1" data-cut="${j}" value="${esc(c.cuts[j] ?? "")}"></label>`);
+  const members = p.pcs.filter((pc) => pc.approved && pc.id !== p.self).map((pc) => `<label class="pool-pick"><input type="checkbox"
+    data-member="${esc(pc.id)}"${c.pcs.includes(pc.id) ? " checked" : ""}><span>${esc(pc.name)}</span></label>`);
   return `<div class="req-head"><span class="card-title">Compare</span>
       <button class="st-btn st-btn--primary pool-btn-sm" type="button" data-cmp="run" data-bench aria-disabled="${poolBenching() || poolBenchSending}">Compare in turn</button></div>
     <p class="muted small wk-note">Pick up to four layouts of ${modelText(model.name, model)}. Each is applied and benchmarked in turn, and the layout that serves goes last, so it serves again at the end. The planner's best shows when it differs from what serves.</p>
     <div class="pool-stack">${picks.join("")}</div>
-    <span class="pool-cell-main">The serving PCs with other cuts</span>
-    <div class="pool-lay-head pool-cmp-cuts">${cuts.join("")}<button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-cmp="add" aria-disabled="${full}">Add</button></div>`;
+    <span class="pool-cell-main">Add another layout</span>
+    <p class="muted small wk-note">${esc(pcOf(p.pcs, p.self).name)} goes first, then the PCs you tick, in the order you tick them.</p>
+    <div class="pool-stack">${members.join("")}</div>
+    <div class="pool-lay-head pool-cmp-cuts">${cuts.join("")}<button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-cmp="add" aria-disabled="${full || c.hint === CMP_ASKING}">Add</button></div>
+    ${c.hint ? `<p class="muted small wk-note">${c.hint}</p>` : ""}`;
 }
 
-/** Keeps a typed cut in poolCompare, or picks or drops a listed layout (never past four) and draws the card again. */
+/** Keeps a typed cut in poolCompare, ticks or unticks a PC of another layout (fillCompareCuts), or picks or drops a listed layout (never past four) and draws the card again. */
 function compareInput(e) {
   const t = e.target, c = poolCompare;
   if (t.dataset.cut) {
     c.cuts[Number(t.dataset.cut)] = t.value;
     return;
+  }
+  if (t.dataset.member) {
+    c.pcs = t.checked ? [...c.pcs, t.dataset.member] : c.pcs.filter((id) => id !== t.dataset.member);
+    c.line = "";
+    return fillCompareCuts(c);
   }
   if (!t.dataset.pick) return;
   const list = compareList(poolState, c), key = shapeOf(list[Number(t.dataset.pick)]);
@@ -2291,30 +2347,34 @@ function compareInput(e) {
   drawCompare();
 }
 
-/** Handles Compare's buttons: Remove takes an added cut away, Add adds the typed cuts as a layout (addCompareCut), and Compare in turn opens the dialog. */
+/** Handles Compare's buttons: Remove takes an added layout away, Add adds the ticked PCs and typed cuts as a layout (addCompareCut; nothing while the planner is asked), and Compare in turn opens the dialog. */
 function compareClick(e) {
   const b = e.target.closest("[data-cmp]"), c = poolCompare;
   if (!b) return;
   const list = compareList(poolState, c), on = list.filter((x) => x.on);
   if (b.dataset.cmp === "run") return openCompare(on);
+  if (b.dataset.cmp === "add" && c.hint === CMP_ASKING) return;
   c.line = b.dataset.cmp === "add" ? addCompareCut(c, list, on.length) : "";
   if (b.dataset.cmp === "remove") c.added.splice(Number(b.dataset.i), 1);
   drawCompare();
 }
 
 /**
- * Adds the serving PCs with the typed cuts as "Cut at N" and returns "", or returns why not: four layouts already, cuts
- * that do not fit the model, or a layout already listed. A name past the server's 32 characters leaves its last cuts
- * out ("…").
+ * Adds this PC and the ticked PCs with the typed cuts as a layout and returns "", or returns why not: four layouts
+ * already, one PC alone, cuts that do not fit the model, or a layout already listed. It is called "Cut at N" with the
+ * serving PCs, else after the PCs that follow this PC. A name past the server's 32 characters leaves its last cuts out
+ * ("…"), and is cut short when that is not enough.
  */
 function addCompareCut(c, list, n) {
-  const cuts = c.cuts.map(Number), reason = cutsReason({cuts});
+  const p = poolState, cuts = c.cuts.map(Number), reason = cutsReason({cuts}), pcs = [p.self, ...c.pcs];
   if (n >= CMP_MAX) return CMP_FULL;
+  if (pcs.length < 2) return BENCH_ONE_PC;
   if (reason) return reason;
-  if (list.some((x) => shapeOf(x) === shapeOf({pcs: list.at(-1).pcs, cuts}))) return CMP_TWICE;
-  let shown = cuts.length, name = `Cut at ${cuts.join(", ")}`;
-  while (name.length > 32) name = `Cut at ${cuts.slice(0, --shown).join(", ")}, …`;
-  c.added.push({name, cuts});
+  if (list.some((x) => shapeOf(x) === shapeOf({pcs, cuts}))) return CMP_TWICE;
+  const head = pcs.join() === list.at(-1).pcs.join() ? "Cut at" : `${c.pcs.map((id) => pcOf(p.pcs, id).name).join(" + ")}, cut at`;
+  let shown = cuts.length, name = `${head} ${cuts.join(", ")}`;
+  while (name.length > 32 && shown > 1) name = `${head} ${cuts.slice(0, --shown).join(", ")}, …`;
+  c.added.push({name: name.length > 32 ? `${name.slice(0, 31)}…` : name, pcs, cuts});
   return "";
 }
 
@@ -2358,7 +2418,7 @@ function compareRunHtml(p) {
   const some = (r) => POOL_FIGURES.some(([k]) => (r.measured || {})[k] != null);
   const cells = (f) => cols.map((r) => `<td class="num">${f(r)}</td>`).join("");
   const figures = POOL_FIGURES.map(([key, label, unit, d]) => `<tr><td>${label}</td>${cells((r) => (!some(r) ? "–"
-    : r.measured[key] == null ? `Not run ${badgeHtml("n")}` : `${fmt(r.measured[key], d)} ${unit} ${badgeHtml("m")}`))}</tr>`);
+    : r.measured[key] == null ? notRunHtml(r) : `${fmt(r.measured[key], d)} ${unit} ${badgeHtml("m")}`))}</tr>`);
   const lines = cols.some((r) => r.line) ? `<tr><td>Result</td>${cells((r) => esc(r.line || ""))}</tr>` : "";
   return `<span class="pool-cell-main">Last comparison, ${esc(clock(last.run))}</span>
     <div class="table-wrap"><table class="st-table pool-cmp-table"><thead><tr><th></th>${cols.map((r) => `<th class="num">${esc(r.pool)}</th>`).join("")}</tr></thead>
