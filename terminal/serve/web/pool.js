@@ -737,7 +737,7 @@ function rangeText([lo, hi], d) {
 /** Returns what an estimate assumed as a list of sentences (an unknown word as it is), or nothing. Same GPU names each PC and the PC it takes its GPU time from when the working says ("like"), with names from names. */
 function assumedHtml(est, names = {}) {
   const name = (id) => esc(Object.hasOwn(names, id) ? names[id] : "Unknown PC");
-  const like = ((est && est.working) || []).filter((x) => x.like).map((x) => `${name(x.pc)} has not served yet, so it takes its GPU time from ${name(x.like)} (same GPU).`);
+  const like = ((est && est.working) || []).filter((x) => x.like).map((x) => `${name(x.pc)} has no measured GPU time yet, so it takes it from ${name(x.like)} (same GPU).`);
   const items = ((est && est.assumed) || []).map((w) => `<li>${w === "same GPU" && like.length ? like.join(" ") : lookup(ASSUMED, w) || esc(w)}</li>`).join("");
   return items ? `<ul class="pool-list">${items}</ul>` : "";
 }
