@@ -1286,10 +1286,20 @@ changes, so a PC that joined later (`tools/stage_join.py`) or a new key is picke
 
 The web app's Pools tab draws one answer, `GET /pool` (with the API key when the server has one). The server gives
 it only when the run config names a cluster file as `"pool"` (`stage_tune.py start` writes it; a relative path is
-read from the run config's folder), else it answers 404. Its PCs are this PC and every node of the cluster file
-that has a `"fingerprint"`: a node without one is left out, and the server's log says so. A PC is named by its
-cluster file `"name"`, else "PC n" by its place in the file, and never by its address; the server's own PC is
-"Main PC". From the cluster file's folder the server reads:
+read from the run config's folder), else it answers 404.
+
+On a 404 the tab shows a card with the commands of [From a join to a serving pool](#from-a-join-to-a-serving-pool)
+and a **Start a pool** button, which calls `POST /pool/start`. That route is guarded like `POST /pool/members` (this PC
+itself, JSON from the server's own page) and takes no input. It does what `stage_join.py invite` does first: this PC's
+key in node.json's key folder if it has none, and `terminal/pool/cluster.json` if there is none (one that names
+another key folder is refused, and an existing file is never written over). From then on the server has a pool of
+this PC alone, and the page opens its Members page for the first invite. It is kept in memory only: after a restart
+the card shows again and the button opens the same file. The members hold layers once `stage_tune.py start` wrote
+`pool/main.json` and the server was restarted with it.
+
+Its PCs are this PC and every node of the cluster file that has a `"fingerprint"`: a node without one is left out,
+and the server's log says so. A PC is named by its cluster file `"name"`, else "PC n" by its place in the file, and
+never by its address; the server's own PC is "Main PC". From the cluster file's folder the server reads:
 
 - `check.json`, the results of `stage_tune.py check`: each PC's saved facts and each pair's link.
 - `pools.json`, the pools: `{"v": 1, "pools": [{"name": "Pool A", "model": "MODEL", "pcs": [ID, ID], "cuts": [30],
