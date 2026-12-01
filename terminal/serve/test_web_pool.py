@@ -1288,7 +1288,7 @@ class PoolTab(unittest.TestCase):
             $('pool-apply-cancel').onclick(); $('pool-apply').onclose(); els.closed = {innerHTML: [$('pool-apply').open, stopped || kept]};""")
         text = els["pool-apply-text"]["innerHTML"]
         self.assertEqual(els["title"]["innerHTML"], "Apply Pool B?")
-        for words in ("The engines on Server 1, Server 2 and PC 3 stop and start again with the new layers.",
+        for words in ("The engines on Server 1 and PC 3 start again with the new layers, and the engine on Server 2 stops.",
                       'nothing is served, and requests get "try again".',
                       "A request that is running is waited for first, up to five minutes.",
                       "the layout serving now is put back."):

@@ -714,6 +714,11 @@ function notRunHtml(r) {
   return r.result === "ok" ? `<span class="muted">Left out</span>` : `Not run ${badgeHtml("n")}`;
 }
 
+/** Returns names as one list, such as "A, B and C" ("" for none). */
+function andList(names) {
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0] || "";
+}
+
 /** Returns a difference in percent with its sign, such as "+2.5%" or "-4.1%". */
 function diffText(d) {
   return `${d > 0 ? "+" : ""}${fmt(d, 1)}%`;
@@ -1749,7 +1754,7 @@ function applyRefusal(w, p) {
 
 /**
  * Opens the Apply dialog for the selected pool as it is saved, or says under the buttons why the page will not apply it.
- * The dialog names the PCs whose engines stop: those that serve now and those of the pool.
+ * The dialog names the PCs whose engines start with the new layers (the pool's) and those that only stop (serving now, not in the pool).
  * Escape and Cancel close it, except while its request is out, and focus goes back to Apply.
  */
 function openApply() {
@@ -1757,11 +1762,11 @@ function openApply() {
   layoutNote(line);
   if (line) return;
   const pool = p.pools[w.selected], now = servingOf(p).pool, dialog = $("pool-apply");
-  const ids = new Set([...(now ? poolLinks(now, p.pcs, "chain").ok : []), ...poolLinks(pool, p.pcs, "chain").ok]);
-  const names = [...ids].map((id) => esc(pcOf(p.pcs, id).name));
-  const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0] || "the pool's PCs";
+  const on = poolLinks(pool, p.pcs, "chain").ok, off = (now ? poolLinks(now, p.pcs, "chain").ok : []).filter((id) => !on.includes(id));
+  const list = (ids) => andList(ids.map((id) => esc(pcOf(p.pcs, id).name)));
+  const stops = off.length ? `, and the engine${off.length > 1 ? "s" : ""} on ${list(off)} ${off.length > 1 ? "stop" : "stops"}` : "";
   $("pool-apply-title").innerHTML = `Apply ${esc(pool.name)}?`;
-  $("pool-apply-text").innerHTML = `<p>The engines on ${list} stop and start again with the new layers. For about one to two minutes
+  $("pool-apply-text").innerHTML = `<p>The engines on ${list(on) || "the pool's PCs"} start again with the new layers${stops}. For about one to two minutes
     nothing is served, and requests get "try again". A request that is running is waited for first, up to five minutes. If a
     start fails, the layout serving now is put back.</p>${pool.pcs.length > 2 ? `<p>${CHAIN_CERTS}</p>` : ""}`;
   $("pool-apply-note").innerHTML = "";
@@ -2060,7 +2065,7 @@ async function askShare(row) {
   if (!file) return;
   const left = (file.left_out || []).map(leftText);
   $("pool-share-left").innerHTML = !left.length ? "Nothing was left out."
-    : `Left out, because it could not be proved to hold nothing personal: ${left.length > 1 ? `${left.slice(0, -1).join(", ")} and ${left.at(-1)}` : left[0]}.`;
+    : `Left out, because it could not be proved to hold nothing personal: ${andList(left)}.`;
   $("pool-share-hw").textContent = `The hardware in it is what the PCs report now, not what they had when this benchmark ran.${row.old ? " This benchmark is old, so the hardware may have changed since." : ""}`;
   $("pool-share-text").textContent = JSON.stringify(file, null, 2);
   $("pool-share-save").onclick = saveShare;
