@@ -178,11 +178,10 @@ def hand_out(p, g: dict) -> None:
     """Each approved member's link-test/ made what it should hold, through its /trust (call): every other approved
     member's certificate (held_certs) and none of a removed PC's; and a removed PC's certificate that an apply put in
     its peers/ for a chain neighbour (pool_apply.refusal) taken back, its report then read again (a copy placed there by
-    hand stays, see still).  It goes
-    by the member's own report of this look (p.reports, its /info's "trust"): a member that did not answer, whose
-    agent is too old to say, or whose agent this PC does not drive (no overseers/ folder, or this PC not in it) is left
-    alone, and a report is brought up to date here when /trust took the call.  The log names a member with a fixed
-    line, never with what it answered."""
+    hand stays, see still).  It goes by the member's own report of this look (p.reports, its /info's "trust"): a member
+    that did not answer, whose agent is too old to say, or whose agent this PC does not drive (no overseers/ folder, or
+    this PC not in it) is left alone, and a report is brought up to date here when /trust took the call.  The log names
+    a member with a fixed line, never with what it answered."""
     try:
         gone = pool_members.load(p.file)["removed"]
         certs = held_certs(p, g)

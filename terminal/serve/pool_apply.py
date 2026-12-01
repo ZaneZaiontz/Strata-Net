@@ -71,8 +71,8 @@ SILENT = "{pc} does not answer: start its agent, then try again."
 RELEASE = "{pc} runs release {theirs}, this PC runs {mine}: update it first."
 NEIGHBOURS = ("{a} and {b} are neighbours in this layout, but their workers cannot link: copy each one's cert.pem into "
               "the other's peers/ folder where it is missing, then try again. Nothing was changed.")
-HANDED = ("{pc} did not take the certificates of its neighbours in this layout: make sure its agent runs and this PC is "
-          "in its overseers/ folder, or copy them into its peers/ folder by hand, then try again.")
+HANDED = ("{pc} did not take the certificates of its neighbours in this layout: make sure its agent runs and this PC "
+          "is in its overseers/ folder, or copy them into its peers/ folder by hand, then try again.")
 NOT_MADE = "The new run config could not be made: the server's log says why."
 OWN_MODEL = ("{pc}'s model is set in its node.json, so this server cannot see its files: name the model in the "
              "cluster file.")
