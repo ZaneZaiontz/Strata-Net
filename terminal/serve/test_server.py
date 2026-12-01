@@ -7265,6 +7265,9 @@ class OnDemandVision(unittest.TestCase):
             def wait(self, timeout=None):
                 return 0
 
+            def close(self):
+                pass
+
         def popen(what, args, **kw):
             events.append("start")
             return Proc(kw.get("cwd"))
