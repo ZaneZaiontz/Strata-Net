@@ -668,6 +668,36 @@ FACTS_OF = {HERE: {"info": {"gpus": [{"name": "NVIDIA GeForce RTX 3080", "vram_m
                           "drive": {"kind": "usb"}}}}
 
 
+class NeighbourRouteTest(Route):
+    """POST /pool/bench with a chain of three PCs whose workers lack each other's certificates."""
+
+    def setUp(self):
+        super().setUp()
+        self.links.append({**self.links[1], "a": S2, "b": S3})
+        (self.tmp / "check.json").write_text(json.dumps({"v": 1, "pcs": self.facts, "links": self.links}))
+        patch = mock.patch.object(pool_apply, "held_certs", return_value={i + "0" * 48: f"cert of {i}" for i in (S2, S3)})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_the_route_hands_out_only_when_sent_from_this_pc(self):
+        url = f"http://127.0.0.1:{self.httpd.server_address[1]}/pool/bench"
+        body = json.dumps({"layouts": [{"name": "Chain", "pcs": [HERE, S2, S3], "cuts": [24, 36]},
+                                       {"name": "Other", "pcs": [HERE, S2], "cuts": [32]}]}).encode()
+        for headers, handed in (({"X-Forwarded-For": "192.0.2.5"}, False), ({}, True)):
+            for name in ("Server 2", "PC 3"):
+                self.agents.trust[name] = {"peers": [HERE], "link_test": [], "drivers": None}
+            self.calls.clear()
+            req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json", **headers})
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    self.assertEqual(r.status, 202)
+                self.wait()
+            except urllib.error.HTTPError as e:
+                with e:
+                    self.assertEqual(json.loads(e.read())["error"]["message"],
+                                     "Chain: " + pool_apply.FROM_HERE.format(a="Server 2", b="PC 3"))
+            self.assertEqual(bool([c for c in self.calls if c[1] == "/trust"]), handed, headers)
+
 class ShareTest(Route):
     """GET /pool/history and GET /pool/share."""
 
