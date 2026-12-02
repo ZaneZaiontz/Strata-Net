@@ -769,13 +769,15 @@ class Pool:
                 "results": pool_check.read_results(self.file.parent / "check.json")}
 
     def facts_for(self, layout: dict, g: dict, off: dict) -> dict:
-        """self.facts with the row sizes `layout` would run with once applied: the run config's env as its file holds
-        it, with bf16 rows where apply would add them for the layout's PCs (stage_tune.off_lan_rows), so a format the
-        person set stays theirs and row sizes the facts were read with do not carry over to another layout.  `off`
-        keeps each host's answer (off_lan_rows asked for one host at a time may look its name up), so one estimate
-        call or refresh asks about each host once.  Not for the serving layout, which is priced with self.facts, the
-        facts its engine was started with."""
+        """self.facts with the row sizes `layout` would run with once applied.  The run config's env decides, less a
+        bf16 that start wrote itself (noted as "pool_rows"), plus bf16 rows where apply would add them for the layout's
+        PCs (stage_tune.off_lan_rows).  So a format the person set stays theirs, and the row sizes the facts were read
+        with do not carry over to another layout.  `off` keeps each host's answer, since off_lan_rows may look a name
+        up, so one estimate call or refresh asks about each host once.  Not for the serving layout, which is priced
+        with self.facts, the facts its engine was started with."""
         env = self.written.get("env") if isinstance(self.written.get("env"), dict) else {}
+        if env.get("STRATA_REMOTE_ROWS") == self.written.get("pool_rows"):
+            env = {k: v for k, v in env.items() if k != "STRATA_REMOTE_ROWS"}
         hosts = [spec["host"] for pid, _, spec, _ in g["pcs"]
                  if pid in layout["pcs"] and isinstance(spec, dict) and spec.get("host")]
         for host in hosts:

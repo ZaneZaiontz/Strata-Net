@@ -1076,18 +1076,22 @@ class MeasuredTest(unittest.TestCase):
         self.assertNotIn(f"reason of {S2}", log.getvalue())
 
     def test_rows_are_priced_as_apply_would_run_the_layout(self):
-        """Server 2 off the LAN gets bf16 rows, as apply would write them; on the LAN fp32, even when the facts were
-        read with bf16; a format set in the run config is kept either way."""
+        """Server 2 off the LAN gets bf16 rows, as apply would write them, and on the LAN fp32, even when the facts
+        were read with bf16.  A format set in the run config is kept either way, unless it is a bf16 that start wrote
+        itself ("pool_rows")."""
         p = self.server()
         self.answer(p)
         row = {"rows": [{"pcs": [S1, S2], "cuts": [28]}]}
-        for host, env, facts, bf16 in (("100.64.0.2", {}, {}, True), ("192.0.2.10", {}, {}, False),
+        bf16_env = {"STRATA_REMOTE_ROWS": "bf16"}
+        for host, cfg, facts, bf16 in (("100.64.0.2", {}, {}, True), ("192.0.2.10", {}, {}, False),
                                        ("192.0.2.10", {}, {"row_bytes": 25608, "prompt_row_bytes": 20480}, False),
-                                       ("100.64.0.2", {"STRATA_REMOTE_ROWS": "fp32"}, {}, False),
-                                       ("192.0.2.10", {"STRATA_REMOTE_ROWS": "bf16"}, {}, True)):
-            with self.subTest(host=host, env=env, facts=facts):
+                                       ("100.64.0.2", {"env": {"STRATA_REMOTE_ROWS": "fp32"}}, {}, False),
+                                       ("192.0.2.10", {"env": bf16_env}, {}, True),
+                                       ("192.0.2.10", {"env": bf16_env, "pool_rows": "bf16"}, {}, False),
+                                       ("100.64.0.2", {"env": bf16_env, "pool_rows": "bf16"}, {}, True)):
+            with self.subTest(host=host, cfg=cfg, facts=facts):
                 self.g["pcs"][1] = (S2, "Server 2", {"agent": "", "host": host}, True)
-                p.written, p.facts = {**p.config, "env": env}, {**MODEL, **facts}
+                p.written, p.facts = {**p.config, "env": {}, **cfg}, {**MODEL, **facts}
                 calls = self.what_if(p, row)[2]
                 self.assertTrue(calls)
                 self.assertEqual({"prompt_row_bytes=20480" in text for text in calls}, {bf16})

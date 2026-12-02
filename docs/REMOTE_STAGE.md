@@ -1383,11 +1383,11 @@ keeps the estimate it had, or has none, and a served request never waits on it. 
 Its planner facts give each pair of the pool's PCs with a measured link its own speeds and delay, so a slow hop between
 two LAN pairs is priced at its own speed. A layout other than the serving one has its rows priced in the format it
 would run with once applied: bf16 where an apply would write `STRATA_REMOTE_ROWS=bf16` for its PCs, else what the run
-config's env sets. The serving layout keeps the facts its engine was started with. No run of three or more PCs was
-measured, so such a pool's estimate lists "three or more PCs" in its `"untested"`. The
-protection the page shows is only what this build does: TLS 1.3 with pinned certificates on every link, a relayed
-link that carries only encrypted data, the API key when the server has one, and `control` and `invite` only while the
-members' own reports prove them (see [Members](#members-post-poolmembers)).
+config's env sets, leaving out a bf16 that `start` wrote itself (`"pool_rows"`). The serving layout keeps the facts its
+engine was started with. No run of three or more PCs was measured, so such a pool's estimate lists "three or more PCs"
+in its `"untested"`. The protection the page shows is only what this build does: TLS 1.3 with pinned certificates on
+every link, a relayed link that carries only encrypted data, the API key when the server has one, and `control` and
+`invite` only while the members' own reports prove them (see [Members](#members-post-poolmembers)).
 The answer holds no address, URL, path or error text. A PC goes by the name the cluster file gives it, which for a PC
 that joined with `stage_join.py` is `PC 2`, `PC 3` and so on until it is renamed (`stage_join.py rename`).
 
