@@ -117,6 +117,13 @@ class Args(unittest.TestCase):
         self.assertEqual(C.model_mib(["--native", "/no/such/file.gguf"]), 0.0)
         self.assertEqual(C.model_mib(["--max-context", "4096"]), 0.0)
 
+    def test_every_shard_of_a_split_model_counts(self):
+        folder = Path(self.with_model()).parent
+        for i in (1, 2, 3):
+            with open(folder / f"model-{i:05d}-of-00003.gguf", "wb") as h:
+                h.truncate(i << 20)
+        self.assertEqual(C.model_mib(["--native", str(folder / "model-00001-of-00003.gguf")]), 6.0)
+
 
 if __name__ == "__main__":
     unittest.main()
