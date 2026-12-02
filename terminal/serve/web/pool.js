@@ -257,6 +257,7 @@ function renderPoolState(p) {
   const matrix = p ? matrixHtml(p.pcs, p.links || []) : "";
   poolState = p;
   $("pool-none").hidden = Boolean(p);
+  $("pool-start").onclick = startPool;
   $("pool-pages").hidden = !p;
   $("pool-maps").innerHTML = maps;
   $("pool-wait").innerHTML = waiting.length ? ` · <a href="#pool/members">${waiting.length} waiting</a>` : "";
@@ -2754,4 +2755,32 @@ function drawSecurity(p) {
   $("pool-sec-no").innerHTML = items(no);
   $("pool-sec-maybe").hidden = !no.length;
   $("pool-sec-not").innerHTML = items([SEC_WHO[keys.includes("api_key") ? "key" : "open"] + SEC_CAN[0], ...SEC_CAN.slice(1), ...SEC_NOT]);
+}
+
+/**
+ * Starts a pool of this PC alone (POST pool/start), then asks for GET pool and shows the new pool's Members page,
+ * where the first invite is made, with the server's line on whether the run config keeps the pool (a warning when
+ * it does not). A refusal's line, or a line for no answer, stays on the card.
+ */
+async function startPool() {
+  const line = $("pool-start-line");
+  $("pool-start").disabled = true;
+  line.textContent = "Starting the pool…";
+  try {
+    const r = await fetch("pool/start", {method: "POST", headers: headers(true), body: "{}", signal: AbortSignal.timeout(120000)});
+    const answer = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      line.textContent = (answer.error && answer.error.message) || `The pool could not be started (status ${r.status}).`;
+      return;
+    }
+    line.textContent = "";
+    poolPage = "members";
+    poolAskedAt = 0;
+    await loadPoolState();
+    membersNote(esc(answer.line || ""), answer.saved);
+  } catch (e) {
+    line.textContent = WHAT_NO_ANSWER;
+  } finally {
+    $("pool-start").disabled = false;
+  }
 }

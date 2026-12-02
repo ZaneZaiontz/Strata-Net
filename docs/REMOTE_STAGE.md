@@ -462,8 +462,9 @@ every cut of the chain as `"pool_cuts"`, the ids of the members it started, in c
 id is the first 16 hex characters of its certificate's fingerprint), the model's facts for its estimates as
 `"pool_facts"` and the K/V copy each PC pins per layer as `"pool_node_facts"` (`{"kv_host_layer": N}`, a node fact the
 planner would refuse as a model fact). A run config without `"pool_members"` (an older one, or one written by hand)
-reads as every member of cluster.json serving. An older run config has no `"pool_node_facts"` either, and then what-if
-rows leave the K/V copies out (the server's log says so once) until `stage_tune.py start` writes it again. The cuts and
+reads as every member of cluster.json serving while the engine has a `--remote-stage`, and as this PC serving alone
+without one. An older run config has no `"pool_node_facts"` either, and then what-if rows leave the K/V copies out (the
+server's log says so once) until `stage_tune.py start` writes it again. The cuts and
 facts are read here, before the server starts, because `strata --plan-sizes` runs the engine's PCIe probe, which takes a
 CUDA context and 256 MiB of VRAM; when they cannot be read `start` says so and goes on without them. The engine args
 they were read with are saved beside them as `"pool_args"`; when the config's own `"args"` differ from them later by
@@ -1318,18 +1319,33 @@ changes, so a PC that joined later (`tools/stage_join.py`) or a new key is picke
 ### The Pools page (`GET /pool`)
 
 The web app's Pools tab draws one answer, `GET /pool` (with the API key when the server has one). The server gives
-it only when the run config names a cluster file as `"pool"` (`stage_tune.py start` writes it; a relative path is
-read from the run config's folder), else it answers 404. Its PCs are this PC and every node of the cluster file
-that has a `"fingerprint"`: a node without one is left out, and the server's log says so. A PC is named by its
-cluster file `"name"`, else "PC n" by its place in the file, and never by its address; the server's own PC is
-"Main PC". From the cluster file's folder the server reads:
+it only when the run config names a cluster file as `"pool"` (`stage_tune.py start` writes it, and so does **Start a
+pool** below; a relative path is read from the run config's folder), else it answers 404.
+
+On a 404 the tab shows a card with the commands of [From a join to a serving pool](#from-a-join-to-a-serving-pool) and a
+**Start a pool** button, which calls `POST /pool/start`. That route is guarded like `POST /pool/members` (this PC
+itself, JSON from the server's own page) and takes no input. It does what `stage_join.py invite` does first: this PC's
+key in node.json's key folder if it has none, made by the engine the server runs, in the environment the server starts
+it in (node.json's `"exe"` and `"lib_dirs"` only when the server runs no engine), and `terminal/pool/cluster.json` if
+there is none (one that names another key folder is refused, and an existing file is never written over). It leaves
+`overseers/` alone: the first invite makes it, as `invite` does. From then on the server has a pool of this PC alone,
+and the page opens its Members page for the first invite. It also adds `"pool"`, that file's full path, to the server's
+run config and nothing else, written as the Settings page writes it (the earlier file kept as `.bak`), so a restart
+finds the pool again; a run config that names a pool already is refused. A server started without a run config keeps the
+pool in memory only: after a restart the card shows again and the button takes the same file. The members hold layers
+once `stage_tune.py start` wrote `pool/main.json` and the server was restarted with it.
+
+Its PCs are this PC and every node of the cluster file that has a `"fingerprint"`: a node without one is left out,
+and the server's log says so. A PC is named by its cluster file `"name"`, else "PC n" by its place in the file, and
+never by its address; the server's own PC is "Main PC". From the cluster file's folder the server reads:
 
 - `check.json`, the results of `stage_tune.py check`: each PC's saved facts and each pair's link.
 - `pools.json`, the pools: `{"v": 1, "pools": [{"name": "Pool A", "model": "MODEL", "pcs": [ID, ID], "cuts": [30],
   "path": "chain"}], "standby": []}`, each pool's PCs in chain order. While there is no such file, the answer has one
-  pool that mirrors what serves: this PC, then the run config's `"pool_members"` (every node of the cluster file when
-  the run config has no such list), with the run config's `"pool_cuts"` while its first cut equals the engine's last
-  `--layer-split` (the one it uses), else that `--layer-split`. The other nodes are standby members, listed in
+  pool that mirrors what serves: this PC, then the run config's `"pool_members"` (when the run config has no such
+  list, every node of the cluster file while the engine has a `--remote-stage`, else none), with the run config's
+  `"pool_cuts"` while its first cut equals the engine's last `--layer-split` (the one it uses), else that
+  `--layer-split`. The other nodes are standby members, listed in
   `"standby"`: the page draws them there, never as a stage, and says they hold no layers. The page's Layout page
   writes the file through `POST /pool/layout` (below).
 
@@ -1555,6 +1571,7 @@ stopped, and nothing is written but, at the last check, the neighbours' certific
 | A member's new port runs, supervises or is about to restart a worker the old `nodes.json` does not name | PC 3 already runs a worker on its port that this pool did not start. |
 | An old worker no longer runs the layers of the old `nodes.json`, or the engine does not link to its first worker | The pool was changed from outside since it was started: start it again by hand (stage_tune.py start), then apply. |
 | The run config has no `"pool_facts"` | The model's facts were never saved: start the pool once more with stage_tune.py start, then apply. |
+| The run config has no `"pool_facts"` and no `"pool_members"` (a pool from **Start a pool** that was never laid out over members) | This pool has no layout yet: run stage_tune.py start, then restart the server on the run config it writes (pool/main.json). |
 | A PC of the layout has no RAM figure in `check.json` (a link test fills it in) | PC 3's RAM is not known yet, so the fit cannot be checked: run a link test first. |
 | It does not fit (each PC's RAM less 6144 MiB, or its `ram_keep_mib`; a PC without a measured speed does fit) | This layout does not fit: REASON. |
 | The planner failed or took too long, so the fit is not known | The fit could not be checked: the server's log says why. |

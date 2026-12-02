@@ -26,6 +26,8 @@ Tests and results: a LAN layout compared with one over the internet.
 - A network path where each PC can open a TCP connection to the others: the same LAN, or a VPN such as Tailscale.
 - Open ports: TCP 7840 (the agent) and 7841 (the worker) on each other PC, and TCP 7839 on the main PC while an
   invite waits.
+- To start the pool from the Pools page: the main PC's server running with its run config (`--config`), which is
+  where the page saves the pool. Without one the pool is gone after a restart.
 
 Run the commands from the `terminal/` folder, with `python3` instead of `python` where a PC only has that. The
 commands the tools print already name the Python that runs them. The examples use made-up addresses: 192.0.2.10 for
@@ -33,7 +35,11 @@ the main PC and 192.0.2.11 for the other PC. `~` is your home folder.
 
 ## On a LAN
 
-The first PC joins from the command line, because the Pools page only shows once a pool has started.
+The steps use the command line. The Pools page can do step 1 instead: on a server with no pool it shows a
+**Start a pool** button, which makes this PC's key and `pool/cluster.json`, adds the pool to the server's run config so
+it is still there after a restart, and opens the Members page, where **Create invite** makes the invite. Press it on
+the main PC itself (localhost). Such a pool still needs step 6 before the members hold layers: until then Apply says
+the pool has no layout yet.
 
 **1. Make an invite** (main PC):
 

@@ -364,8 +364,50 @@ class PoolTab(unittest.TestCase):
         self.assertFalse(els["pool-page-overview"]["hidden"])
         self.assertTrue(els["pool-page-pcs"]["hidden"])
         html = (WEB / "index.html").read_text(encoding="utf-8")
-        self.assertIn("No pool data yet.", html)
+        self.assertIn("No pool yet", html)
         self.assertIn('<div class="monitor" dir="ltr">', html)
+
+    def test_the_no_pool_card_gives_commands_the_tools_take(self):
+        """Each command on the card names a tool, a subcommand and flags that tool has, and the cluster file is the
+        one POST /pool/start makes."""
+        from serve import pool_start
+        card = block((WEB / "index.html").read_text(encoding="utf-8"), 'id="pool-none"', 'id="pool-page-overview"')
+        commands = re.findall(r'<code class="pool-invite">python (tools/\S+\.py) (\S+)([^<]*)</code>', card)
+        self.assertEqual([c[:2] for c in commands], [("tools/stage_join.py", "invite"), ("tools/stage_join.py", "join"),
+                                                     ("tools/stage_node.py", "~/strata-node/node.json"),
+                                                     ("tools/stage_join.py", "approve"), ("tools/stage_fetch.py", "start"),
+                                                     ("tools/stage_tune.py", "start")])
+        for tool, sub, rest in commands:
+            source = (Path(__file__).resolve().parents[1] / tool).read_text(encoding="utf-8")
+            for word in [*([] if "/" in sub else [sub]), *re.findall(r"--[a-z-]+", rest)]:
+                self.assertIn(f'"{word}"', source, tool)
+        self.assertEqual(pool_start.CLUSTER.relative_to(Path(__file__).resolve().parents[1]).as_posix(),
+                         "pool/cluster.json")
+        self.assertEqual(card.count("pool/cluster.json"), 4)
+
+    def test_start_a_pool_shows_the_members_page_or_says_why_not(self):
+        p = json.dumps(members_state(waiting=[], invite=None))
+        els = self.run_page(
+            "renderPoolState(null); const sent = [];\n"
+            "globalThis.fetch = async (url, opts) => { sent.push([url, opts && opts.method, opts && opts.body]);\n"
+            "  if (url === 'pool/start') return {ok: true, status: 200, json: async () => ({ok: true, saved: false,\n"
+            "    line: 'Gone after a <restart>.'})};\n"
+            "  if (url === 'pool') return {ok: true, text: async () => " + json.dumps(p) + "};\n"
+            "  return new Promise(() => {}); };\n"
+            "await $('pool-start').onclick(); els.sent = {innerHTML: sent.slice(0, 2)};")
+        self.assertEqual(els["sent"]["innerHTML"], [["pool/start", "POST", "{}"], ["pool", None, None]])
+        self.assertTrue(els["pool-none"]["hidden"])
+        self.assertFalse(els["pool-page-members"]["hidden"])
+        self.assertEqual(els["pool-start-line"]["textContent"], "")
+        self.assertEqual((els["pool-mem-note"]["innerHTML"], els["pool-mem-note"]["className"]),
+                         ("Gone after a &lt;restart&gt;.", "pool-est-note"))
+        els = self.run_page(
+            "renderPoolState(null);\n"
+            "globalThis.fetch = async () => ({ok: false, status: 403, json: async () => ({error: {message: 'Only here.'}})});\n"
+            "await $('pool-start').onclick();")
+        self.assertEqual(els["pool-start-line"]["textContent"], "Only here.")
+        self.assertFalse(els["pool-none"]["hidden"])
+        self.assertFalse(els["pool-start"]["disabled"])
 
     def test_text_from_other_pcs_on_the_pcs_page_is_escaped(self):
         p = pool_state()

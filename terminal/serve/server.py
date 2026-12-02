@@ -8123,6 +8123,15 @@ def make_handler(svc: Service):
             if path == "/config":
                 self._config_post()
                 return
+            if path == "/pool/start":
+                from serve import members, pool_start
+                if self._own_page("a pool can be started"):
+                    if members.on_this_pc(self.client_address[0], self.headers):
+                        self._body()
+                        self._json(*pool_start.start(svc), {"Cache-Control": "no-store"})
+                    else:
+                        self._json(403, {"error": {"type": "forbidden", "message": members.ONLY_HERE}})
+                return
             if path in ("/pool/check", "/pool/estimate", "/pool/layout", "/pool/apply", "/pool/members", "/pool/bench",
                         "/pool/bench/cancel"):
                 if not self._own_page("a layout can be applied" if path == "/pool/apply" else
@@ -9092,6 +9101,18 @@ def serve(svc: Service, host="127.0.0.1", port=8095) -> ThreadingHTTPServer:
     return httpd
 
 
+def pool_of(svc: Service, cfg: dict, written: dict, path: str):
+    """The pool the run config at `path` names ("pool", a cluster file read from the config's folder), as `cfg` the
+    server starts the engine with and `written` as the file holds it (serve/pool.py's Pool)."""
+    from serve.pool import Pool
+    facts = cfg.get("pool_facts")
+    if facts is not None and not isinstance(facts, dict):
+        print("[strata] pool: \"pool_facts\" in the run config is not an object, so no pool gets an estimate",
+              flush=True)
+        facts = None
+    return Pool(svc, Path(path).parent / cfg["pool"], facts, cfg.get("pool_cuts"), cfg, written, Path(path))
+
+
 def start_engine_or_fallback(cfg: dict, exe: str, effort_end: list[str] | None, env: dict, lazy: bool, tok, *, offline: bool = False,
                              batch_telemetry=None):
     """Start the run config's engine. A config written for the all-cards split engine (strata_control/split_engine.py) carries the
@@ -9877,14 +9898,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     svc.api_monitor = a.api_monitor or cfg.get("api_monitor") is True
     svc.stages.agents_cfg = cfg.get("stage_agents")     # opt-in: a remote stage's node agents (serve/stages.py)
     if cfg.get("pool") and isinstance(cfg["pool"], str):
-        from serve.pool import Pool
-        facts = cfg.get("pool_facts")
-        if facts is not None and not isinstance(facts, dict):
-            print("[strata] pool: \"pool_facts\" in the run config is not an object, so no pool gets an estimate",
-                  flush=True)
-            facts = None
-        svc.pool = Pool(svc, Path(a.config).parent / cfg["pool"], facts, cfg.get("pool_cuts"), cfg,
-                        parse_config_text(config_bytes.decode("utf-8-sig"), a.config), Path(a.config))
+        svc.pool = pool_of(svc, cfg, parse_config_text(config_bytes.decode("utf-8-sig"), a.config), a.config)
     if svc.api_monitor:
         print("[strata] API request monitor on (/api-monitor): the last 100 requests' prompts and answers are kept in "
               "memory" + ("" if svc.api_key else "; anyone who can reach this server can read them (no API key)"),

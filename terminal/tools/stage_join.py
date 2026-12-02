@@ -82,6 +82,7 @@ MAX_BODY = 16 << 10
 MAX_CONNECTIONS = 16
 MAX_PER_ADDRESS = 2
 JOIN_DEADLINE_S = 15
+KEYGEN_S = 60
 MAX_REFUSED_SHOWN = 16
 DEFAULT_ROUTE_PROBE = ("192.0.2.1", 9)
 ADDRESS = re.compile(r"(\[[0-9A-Fa-f:.]{2,45}\]|[A-Za-z0-9.\-]{1,253})(?::(\d{1,5}))?")
@@ -131,16 +132,23 @@ def node_paths(node_json: Path, exe: Path | None = None) -> tuple[dict | None, P
     return cfg, Path(d).resolve(), Path(exe).resolve() if exe else Path((cfg or {}).get("exe") or default_exe())
 
 
-def ensure_key(d: Path, exe: Path, cfg: dict | None) -> None:
-    """This PC's key in d, made with the engine's `--stage-keygen` when it has none (Python cannot make one), with
-    node.json's "lib_dirs" as the agent starts the engine (without node.json, the engine's own folder)."""
+def ensure_key(d: Path, exe: Path, cfg: dict | None, env: dict | None = None) -> None:
+    """This PC's key in d, made with the engine's `--stage-keygen` when it has none (Python cannot make one), in
+    `env`, else with node.json's "lib_dirs" as the agent starts the engine (without node.json, the engine's own
+    folder).  A keygen takes about a second; KEYGEN_S leaves room for a cold start under a virus scanner and still
+    ends an engine that hangs, which on POST /pool/start would hold the run config's lock (Settings saves wait)."""
     if (d / "cert.pem").exists() and (d / "key.pem").exists():
         return
     if not exe.exists():
         sys.exit(f"stage_join: no key in {d}, and no engine at {exe} to make one")
     d.parent.mkdir(parents=True, exist_ok=True)
-    env = stage_node.with_libs(dict(os.environ), cfg.get("lib_dirs", []) if cfg is not None else [str(exe.parent)])
-    r = subprocess.run([str(exe), "--stage-keygen", str(d)], capture_output=True, text=True, env=env)
+    if env is None:
+        env = stage_node.with_libs(dict(os.environ), cfg.get("lib_dirs", []) if cfg is not None else [str(exe.parent)])
+    try:
+        r = subprocess.run([str(exe), "--stage-keygen", str(d)], capture_output=True, text=True, env=env,
+                           timeout=KEYGEN_S)
+    except subprocess.TimeoutExpired:
+        sys.exit(f"stage_join: {exe} --stage-keygen {d} did not end within {KEYGEN_S} s")
     if r.returncode != 0:
         sys.exit(f"stage_join: {exe} --stage-keygen {d}: {(r.stderr or r.stdout).strip()}")
     print(f"stage_join: made this PC's key in {d}", flush=True)

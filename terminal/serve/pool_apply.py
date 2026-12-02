@@ -96,6 +96,8 @@ NO_FIT = "This layout does not fit: {why}."
 FIT_UNKNOWN = "The fit could not be checked: the server's log says why."
 DRAINING = "The server is shutting down."
 NO_FACTS = "The model's facts were never saved: start the pool once more with stage_tune.py start, then apply."
+NO_LAYOUT = ("This pool has no layout yet: run stage_tune.py start, then restart the server on the run config it "
+             "writes (pool/main.json).")
 UNTESTED = "The link between {a} and {b} was never tested: run a link test first."
 HOOKS = ("This server runs a before_load command or model_control, so another program could take the GPU while the "
          "engines restart: apply by hand (stage_tune.py start).")
@@ -161,7 +163,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     list them is not checked), or that does not hold every byte of its new layers (stage_tune.check_held); a member's
     new port running, supervised or waiting to restart a worker that the old nodes.json does not name; an old worker
     that no longer runs the layers of the old nodes.json, or a first worker that is not the one the engine links to
-    (the pool was changed from outside); no saved facts; a PC of the layout without a RAM figure in check.json; a
+    (the pool was changed from outside); no saved facts (NO_LAYOUT for a run config without "pool_members", which never
+    laid the pool out over members); a PC of the layout without a RAM figure in check.json; a
     layout that does not fit, or whose fit the planner could not tell (pool.probed with the RAM keep: one without a
     speed yet passes); a neighbour link never tested; a before_load command or model_control on this server; a member
     with a download running, or whose agent does not answer for it; no old nodes.json or a run config that is not a
@@ -257,7 +260,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
             log(f"the engine does not link to {old[0]['name']}, the first worker of nodes.json")
             return OUTSIDE, None
     if not p.facts:
-        return NO_FACTS, None
+        return (NO_FACTS if "pool_members" in p.config else NO_LAYOUT), None
     rooms = {pid: pools.reserve((g["results"]["pcs"].get(pid) or {}).get("info") or {},
                                 g.get("main") if specs[pid] is None else specs[pid], p.node_facts)
              for pid in pool["pcs"]}

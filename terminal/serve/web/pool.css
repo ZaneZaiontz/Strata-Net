@@ -165,5 +165,8 @@
                 background: var(--st-warn-tint); color: var(--st-warn-text); }
 .pool-caution .card-title, .pool-caution .pool-list { color: inherit; }
 #pool-page-security .pool-list li + li { margin-top: 6px; }
+.pool-steps li + li { margin-top: var(--st-s-3); }
+.pool-steps .pool-invite { margin: 4px 0; color: var(--st-ink); }
+#pool-start-line:empty { display: none; }
 
 @media (max-width: 1100px) { .pool-cols2, .pool-est, .pool-layout { grid-template-columns: minmax(0, 1fr); } }
