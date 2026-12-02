@@ -82,6 +82,7 @@ BAD_ESTIMATE = ('send {"rows": [{"pcs": [IDS], "cuts": [CUTS]}], "new": [{"id", 
                 'PCs as serve) or "best" in at most one row, a "path" of "chain" or "ring" (a best row "chain"), at '
                 'most 7 new PCs, each pair typed once')
 ESTIMATING = "An estimate is already being worked out."
+NO_FACTS = 'the run config has no "pool_facts" until stage_tune.py start writes it'
 SAME_GPU, TYPED_LINK = "same GPU", "typed link"
 MAX_POOLS, NAME_MAX = 8, 32
 DIRECTION_MARKS = {"\u200e", "\u200f", *map(chr, range(0x202A, 0x202F)), *map(chr, range(0x2066, 0x206A))}
@@ -104,7 +105,8 @@ CUT_OFF = ("An apply was cut off when the server stopped: the old layout's files
            "down. Start the agent of every worker that does not answer, then start the old workers with stage_tune.py "
            "apply (the server's log gives the whole command).")
 NO_WORKER = "No worker runs on {pcs}, so requests are not answered until the pool is started again: {how}."
-NO_ANSWER = "No answer from {pcs}: the pool may not be serving."
+NO_ANSWER = ("No answer from {pcs}: the pool may not be serving. Check that the agent runs there (stage_node.py with "
+             "its node.json).")
 
 
 def flag_kind(words: str) -> tuple[str, str]:
@@ -547,6 +549,16 @@ def with_names(why, names: dict[str, str]):
     return re.sub("|".join(map(re.escape, sorted(names, key=len, reverse=True))), lambda m: names[m.group()], why)
 
 
+def assumed_gpus(est: dict, got: dict, kept: list[str]) -> dict:
+    """The PCs of `kept` that took another PC's figure in `got` (Pool.measured's "like"), each with that PC; their GPU
+    entries in est's "working" are marked "assumed" with "like" naming it."""
+    donors = {p: f["like"] for p, f in (got.get("pcs") or {}).items() if "like" in f and p in kept}
+    for w in est["working"]:
+        if w["part"] == "gpu" and w["pc"] in donors:
+            w.update(source="assumed", like=donors[w["pc"]])
+    return donors
+
+
 def gaps(pcs: list[str], links: list[dict]) -> list[str]:
     """The keys of the pairs of two different PCs of `pcs` that are not neighbours and whose newest link entry is
     missing or has no number (estimate itself lists the neighbours')."""
@@ -642,6 +654,17 @@ def layout_body(req, g: dict, model: str, layers) -> tuple[int, dict | None]:
     return 200, {"v": 1, "pools": out, "standby": standby}
 
 
+def spawn_of(svc) -> tuple[str, list, dict, str]:
+    """The program (a path with a folder in it is read from the engine's working folder, as the engine is started),
+    arguments, environment and working folder ("" for the server's own) of the engine `svc` runs; "" as the program
+    when it runs none."""
+    s = getattr(svc.engine, "spawn", None)
+    s = s if isinstance(s, tuple) and len(s) > 4 else ("", [], None, None, None)
+    cwd = s[2] or ""
+    exe = os.path.join(cwd, s[0]) if os.path.dirname(s[0]) else s[0]
+    return exe, list(s[1] or []), s[4] if isinstance(s[4], dict) else dict(os.environ), cwd
+
+
 class Pool:
     """GET /pool for the server `svc`, whose run config names `cluster_file`.  `facts` are the model's planner facts
     that stage_tune.py start saved in the run config ("pool_facts"); without them no pool gets an estimate.  `cuts`
@@ -695,13 +718,8 @@ class Pool:
             print(f"[strata] pool: {msg}", flush=True)
 
     def spawn(self) -> tuple[str, list, dict, str]:
-        """The engine's program (a path with a folder in it is read from the engine's working folder, as the engine
-        is started), arguments, environment and working folder ("" for the server's own)."""
-        s = getattr(self.svc.engine, "spawn", None)
-        s = s if isinstance(s, tuple) and len(s) > 4 else ("", [], None, None, None)
-        cwd = s[2] or ""
-        exe = os.path.join(cwd, s[0]) if os.path.dirname(s[0]) else s[0]
-        return exe, list(s[1] or []), s[4] if isinstance(s[4], dict) else dict(os.environ), cwd
+        """spawn_of this pool's server."""
+        return spawn_of(self.svc)
 
     def model_file(self) -> Path | None:
         """The engine's --native model file (read from the engine's working folder), None without one."""
@@ -714,7 +732,8 @@ class Pool:
         this PC first with no entry, the serving layout, the pools, the standby list and check.json.  The serving
         layout is this PC and the run config's "pool_members" (the ids stage_tune.py start started, in chain order,
         kept even when one left the cluster file; read in lower case, each once, leaving out this PC's own id, an
-        empty one and one that is not text), or every PC without that list; the other PCs are on standby.  None
+        empty one and one that is not text), or without that list every PC while the engine has a --remote-stage
+        and this PC alone while it has none (nothing serves on another PC then); the other PCs are on standby.  None
         when the cluster file or this PC's key folder cannot be read.  A node that is not an object reads as one
         without a fingerprint."""
         _, args, env, _ = self.spawn()
@@ -740,7 +759,7 @@ class Pool:
                 pcs.append((fp[:16], name, n, fp in peers))
         members = self.config.get("pool_members")
         ids = [here, *dict.fromkeys(m.lower() for m in kept(members, str) if m and m.lower() != here)] \
-            if isinstance(members, list) else [p[0] for p in pcs]
+            if isinstance(members, list) else [p[0] for p in pcs] if "--remote-stage" in args else [here]
         serving = serving_layout(ids, args, self.cuts)
         pools, standby = read_pools(self.file.parent / "pools.json", serving, self.svc.model,
                                     [p[0] for p in pcs if p[0] not in ids])
@@ -878,15 +897,15 @@ class Pool:
         kind, line = BUSY.get((self.doing or {}).get("what"), BUSY["apply"])
         return 409, {"error": {"type": kind, "message": line}}
 
-    def start_apply(self, req) -> tuple[int, dict]:
-        """POST /pool/apply (serve/pool_apply.py's start)."""
+    def start_apply(self, req, local: bool = False) -> tuple[int, dict]:
+        """POST /pool/apply (serve/pool_apply.py's start); `local`: sent from this PC itself (members.on_this_pc)."""
         from serve import pool_apply
-        return pool_apply.start(self, req)
+        return pool_apply.start(self, req, local)
 
-    def start_bench(self, req) -> tuple[int, dict]:
-        """POST /pool/bench (serve/pool_bench.py's start)."""
+    def start_bench(self, req, local: bool = False) -> tuple[int, dict]:
+        """POST /pool/bench (serve/pool_bench.py's start); `local` as start_apply's."""
         from serve import pool_bench
-        return pool_bench.start(self, req)
+        return pool_bench.start(self, req, local)
 
     def cancel_bench(self, req) -> tuple[int, dict]:
         """POST /pool/bench/cancel (serve/pool_bench.py's cancel); the body is not read."""
@@ -1170,11 +1189,11 @@ class Pool:
         pool keeps its estimate and the pool that equals the serving layout shares its entry.  For the pool that
         serves, the planner's reason why it does not fit is logged here and reads "needs test" on the page, since it
         does run.  A draft (a pool that is not applied) is estimated as POST /pool/estimate's row of its layout
-        (what_if_rows), so the page's live estimate and this one are the same numbers, and its inputs hold the figures
-        its PCs take from a PC with the same GPU (twins), so a new one is used at once; while a request is served it
-        keeps the estimate it had (or none) and is tried again at the next refresh, so a served request never waits
-        on a draft.  A pool without an approved PC gets none.  An estimate that fails is logged and left out, and the
-        other pools still get theirs."""
+        (what_if_rows), so the page's live estimate and this one are the same numbers.  Every pool's inputs hold the
+        figures its PCs take from a PC with the same GPU (twins), so a new one is used at once, and the pool that
+        serves marks them as a draft does.  While a request is served a draft keeps the estimate it had (or none) and
+        is tried again at the next refresh, so a served request never waits on a draft.  A pool without an approved
+        PC gets none.  An estimate that fails is logged and left out, and the other pools still get theirs."""
         if not self.facts:
             return
         exe, _, _, _ = self.spawn()
@@ -1183,7 +1202,7 @@ class Pool:
             if pool["model"] != self.svc.model:
                 continue
             layout = layout_of(pool, g["approved"])
-            got = self.measured(layout, now, current, names, None if self.applied(pool, g) else self.twins(g))
+            got = self.measured(layout, now, current, names, self.twins(g))
             key = json.dumps(layout)
             main = layout["pcs"][0] if layout["pcs"] else ""
             line, _ = gathered(self.lines, self.key(main, "main"), now, current.get(main),
@@ -1197,6 +1216,8 @@ class Pool:
             try:
                 if self.applied(pool, g):
                     est = pool_estimate.estimate(exe, facts, layout, g["results"], got, now, current)
+                    if assumed_gpus(est, got, layout["pcs"]) and est["ok"]:
+                        est = {**est, "assumed": est.get("assumed", []) + [SAME_GPU]}
                 else:
                     status, answer = self.what_if_rows(g, {}, [], [layout], off)
                     if status != 200:
@@ -1273,7 +1294,7 @@ class Pool:
         check.json with an entry per made-up PC and per typed link added (the newest entry of a pair wins, so a
         typed link replaces a measured one).  A made-up PC takes the figure of a real PC with its GPU (same_gpu,
         Pool.measured), and so does a real PC with no figure of its own in its role, such as one that never served
-        (not in the serving layout's row below): its GPU entry in "working" then reads "assumed" with "like" naming
+        (the serving layout's row too): its GPU entry in "working" then reads "assumed" with "like" naming
         that PC, and "assumed" gets SAME_GPU; a typed link between neighbours adds TYPED_LINK.  Every PC of a row
         holds a keep and the K/V copies in its RAM (reserve), and a row with no GPU time for a PC is asked again for
         whether it fits (probed), except the serving layout with nothing made up: that row is GET /pool's estimate,
@@ -1281,12 +1302,12 @@ class Pool:
         test".  A best row (cuts None) is searched by pool_estimate.estimate, which checks every pair itself and keeps
         "layout", the PCs it kept and their cuts; its figures come from the serving layout's lines first, it is never
         the serving layout and never probed, and SAME_GPU and TYPED_LINK count only the PCs it kept.  After the
-        planner fails, the later rows read FAILED without asking it.  404 without a pool or the model's facts, 400 for
-        a body what_if_body refuses, 409 while a request is served or queued (asked before each row) or another
-        estimate runs.  Nothing is written and no agent is asked."""
+        planner fails, the later rows read FAILED without asking it.  404 without a pool or the model's facts
+        (NO_FACTS), 400 for a body what_if_body refuses, 409 while a request is served or queued (asked before each
+        row) or another estimate runs.  Nothing is written and no agent is asked."""
         g = self.gather()
         if g is None or not self.facts:
-            return 404, {"error": {"message": "no pool data"}}
+            return 404, {"error": {"message": "no pool data" if g is None else NO_FACTS}}
         asked = what_if_body(req, g)
         if asked is None:
             return 400, {"error": {"message": BAD_ESTIMATE}}
@@ -1344,7 +1365,7 @@ class Pool:
             plain = layout == serving and not pairs & {frozenset(x) for x in itertools.combinations(pcs, 2)}
             rooms = {} if plain else {p: reserve((results["pcs"].get(p) or {}).get("info") or {}, specs.get(p),
                                                  self.node_facts) for p in pcs}
-            got = self.measured(layout, now, current, names, {} if plain else like,
+            got = self.measured(layout, now, current, names, like,
                                 {k: serving[k] for k in ("pcs", "cuts")} if best else None)
             for p, room in rooms.items():
                 got.setdefault("pcs", {}).setdefault(p, {}).update(room)
@@ -1360,10 +1381,7 @@ class Pool:
                 est = probed(run, facts, layout, results, est, rooms, now, current)
             failed = failed or est["why"] == pool_estimate.FAILED
             kept = est.get("layout", layout)["pcs"]
-            donors = {p: f["like"] for p, f in (got.get("pcs") or {}).items() if "like" in f and p in kept}
-            for w in est["working"]:
-                if w["part"] == "gpu" and w["pc"] in donors:
-                    w.update(source="assumed", like=donors[w["pc"]])
+            donors = assumed_gpus(est, got, kept)
             neighbours = pairs & set(map(frozenset, zip(kept, kept[1:])))
             words = [w for w, why in ((SAME_GPU, donors), (TYPED_LINK, neighbours)) if why and est["ok"]]
             out.append({**est, "why": with_names(est["why"], {p[0]: p[1] for p in g["pcs"]}),

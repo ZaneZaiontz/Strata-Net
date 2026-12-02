@@ -68,7 +68,7 @@ def node(keys: str, spec: dict) -> pool_check.Node:
     n = pool_check.Node({"host": "", "agent": "", **spec, "fingerprint": fp}, ctx)
     handlers = [urllib.request.ProxyHandler({}), urllib.request.UnknownHandler()]
     if fp:
-        handlers += [urllib.request.HTTPSHandler(context=ctx), urllib.request.HTTPDefaultErrorHandler(),
+        handlers += [stage_node.CutHandler(context=ctx), urllib.request.HTTPDefaultErrorHandler(),
                      stages._NoRedirect(), urllib.request.HTTPErrorProcessor()]
     n.opener = urllib.request.OpenerDirector()
     for h in handlers:
@@ -157,15 +157,34 @@ def recover_once(p, g: dict) -> None:
         p.say(f"a cut-off change to the members could not be finished: {e}")
 
 
+def held_certs(p, g: dict) -> dict[str, str]:
+    """The certificates in this PC's peers/ by fingerprint, a removed PC's left out: the only ones handed to members.
+    OSError or ValueError when peers/ or members.json cannot be read."""
+    gone = set(pool_members.load(p.file)["removed"])
+    certs = {stage_join.fingerprint(c): c for cs in pool_members.peer_files(Path(g["keys"])).values() for c in cs}
+    return {f: c for f, c in certs.items() if f not in gone}
+
+
+def trust_call(keys: str, spec: dict, body: dict) -> dict | None:
+    """A member's /trust (call) answer when it took `body`, else None."""
+    try:
+        got = call(keys, spec, "/trust", body)
+    except (OSError, ssl.SSLError, ValueError):
+        return None
+    return got if isinstance(got, dict) and got.get("ok") else None
+
+
 def hand_out(p, g: dict) -> None:
     """Each approved member's link-test/ made what it should hold, through its /trust (call): every other approved
-    member's certificate (from this PC's peers/) and none of a removed PC's.  It goes by the member's own report of
-    this look (p.reports, its /info's "trust"): a member that did not answer, whose agent is too old to say, or whose
-    agent this PC does not drive (no overseers/ folder, or this PC not in it) is left alone, and a report is brought up
-    to date here when /trust took the call.  The log names a member with a fixed line, never with what it answered."""
+    member's certificate (held_certs) and none of a removed PC's; and a removed PC's certificate that an apply put in
+    its peers/ for a chain neighbour (pool_apply.refusal) taken back, its report then read again (a copy placed there by
+    hand stays, see still).  It goes by the member's own report of this look (p.reports, its /info's "trust"): a member
+    that did not answer, whose agent is too old to say, or whose agent this PC does not drive (no overseers/ folder, or
+    this PC not in it) is left alone, and a report is brought up to date here when /trust took the call.  The log names
+    a member with a fixed line, never with what it answered."""
     try:
         gone = pool_members.load(p.file)["removed"]
-        certs = {stage_join.fingerprint(c): c for cs in pool_members.peer_files(Path(g["keys"])).values() for c in cs}
+        certs = held_certs(p, g)
     except (OSError, ValueError) as e:
         p.say(f"the members' certificates cannot be handed out: {e}")
         return
@@ -179,18 +198,23 @@ def hand_out(p, g: dict) -> None:
             continue
         have = set(trust["link_test"])
         add = {f: certs[f] for f in (pool_members.node_fp(s) for q, _, s in members if q != pid)
-               if f in certs and f not in gone and f[:16] not in have}
+               if f in certs and f[:16] not in have}
         drop = [f for f in gone if f[:16] in have]
-        if not add and not drop:
-            continue
-        try:
-            got = call(g["keys"], spec, "/trust", {"add": list(add.values()), "drop": drop})
-        except (OSError, ssl.SSLError, ValueError):
-            got = None
-        if isinstance(got, dict) and got.get("ok"):
-            trust["link_test"] = sorted(have - {f[:16] for f in drop} | {f[:16] for f in add})
-        else:
-            p.say(f"{name} did not take the other members' certificates: its agent refused or did not answer.")
+        if add or drop:
+            if trust_call(g["keys"], spec, {"add": list(add.values()), "drop": drop}):
+                trust["link_test"] = sorted(have - {f[:16] for f in drop} | {f[:16] for f in add})
+            else:
+                p.say(f"{name} did not take the other members' certificates: its agent refused or did not answer.")
+        taken = [f for f in gone if f[:16] in (trust.get("peers") or [])]
+        got = trust_call(g["keys"], spec, {"drop": taken, "peers": True}) if taken else {}
+        if got is None:
+            p.say(f"{name} did not give back a removed PC's certificate: its agent refused or did not answer.")
+        elif got.get("dropped"):
+            try:
+                info = call(g["keys"], spec, "/info")
+            except (OSError, ssl.SSLError, ValueError):
+                info = None
+            p.reports[pid] = report(info) if isinstance(info, dict) and info.get("ok") else None
 
 
 def proven(p, g: dict) -> list[str]:
@@ -221,8 +245,9 @@ def proven(p, g: dict) -> list[str]:
 
 def still(p, g: dict, fp: str) -> list[str]:
     """What still trusts the removed PC `fp` after the handout, from each approved member's own report, one line each:
-    a member that did not answer or was not told yet, one too old to say, and a copy this PC cannot delete (one in a
-    member's peers/, or in the link-test/ of a member whose agent this PC does not drive), named by the member."""
+    a member that did not answer or was not told yet, one too old to say, and a copy this PC cannot delete (one left in
+    a member's peers/ after the handout, or in the link-test/ of a member whose agent this PC does not drive), named
+    by the member."""
     out = []
     for pid, name, _ in approved(g):
         r = p.reports.get(pid)
@@ -279,8 +304,9 @@ def act(p, req) -> tuple[int, dict]:
     """POST /pool/members: (status, body).  Every action but cancel is refused while the pool is busy (a link test, an
     apply or another action, Pool.occupy), and takes it before it reads the pool (so the serving layout is the one an
     apply left) and runs recover().  Approve and remove then look at every PC and hand the certificates out before
-    they answer, and remove says what still trusts the removed PC.  400 for another shape, 404 without a pool, 409 for
-    a refusal (one plain line), 500 when a file cannot be written (why, in the log only)."""
+    they answer, and remove says what still trusts the removed PC.  Approve's answer carries "fetch", the command
+    stage_join.py approve prints to download the model onto the new PC (fetch_of).  400 for another shape, 404
+    without a pool, 409 for a refusal (one plain line), 500 when a file cannot be written (why, in the log only)."""
     asked = members_body(req)
     if asked is None:
         return 400, {"error": {"message": BAD_BODY}}
@@ -302,6 +328,7 @@ def act(p, req) -> tuple[int, dict]:
         if kind == "invite":
             return invite(p, keys, arg)
         if kind == "approve":
+            w = pool_members.waiting_entry(pool_members.load(p.file), arg)
             ok, said = pool_members.approve(p.file, keys, arg)
         elif kind == "refuse":
             ok, said = pool_members.refuse(p.file, arg)
@@ -319,18 +346,33 @@ def act(p, req) -> tuple[int, dict]:
     print(f"[strata] pool: {said}", flush=True)
     if kind not in ("approve", "remove"):
         return 200, {"ok": True, "message": said}
+    answer = {"ok": True, "message": said, **({"fetch": fetch_of(p, keys, w)} if kind == "approve" else {})}
     now = p.gather()
     if now is None:
-        return 200, {"ok": True, "message": said}
+        return 200, answer
     p.read_all(now)
     try:
         hand_out(p, now)
     except Exception as e:
         p.say(f"the members' certificates could not be handed out: {e!r}")
     if kind == "approve":
-        return 200, {"ok": True, "message": said}
+        return 200, answer
     pc = next((x for x in g["pcs"] if x[0] == arg.lower()), (arg, arg, {}))
-    return 200, {"ok": True, "message": REMOVED.format(pc[1]), "still": still(p, now, pool_members.node_fp(pc[2]))}
+    left = still(p, now, pool_members.node_fp(pc[2]))
+    print(f"[strata] pool: after removing {pc[1]}: "
+          + (" ".join(left) or "no other member keeps a copy of its certificate."), flush=True)
+    return 200, {"ok": True, "message": REMOVED.format(pc[1]), "still": left}
+
+
+def fetch_of(p, keys: Path, w: dict) -> str:
+    """The download command for the approved waiting entry `w` (stage_join.fetch_command) with the run config the
+    cluster file's "main" block names, or with placeholders when that cannot be read or used, so an approve that
+    succeeded always answers as one."""
+    try:
+        run = stage_join.default_run(json.loads(p.file.read_text(encoding="utf-8")))
+        return stage_join.fetch_command(w["agent"], keys, p.file, run)
+    except Exception:
+        return stage_join.fetch_command(w["agent"], keys, p.file, {})
 
 
 def invite(p, keys: Path, address: str | None) -> tuple[int, dict]:

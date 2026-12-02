@@ -1,0 +1,221 @@
+# Pools: one model on several PCs
+
+A pool runs one model across two or more PCs. The main PC holds the first layers and each other PC holds a later
+range. This page gets you to a first pool, on a LAN or over the internet. The details are in
+[REMOTE_STAGE.md](REMOTE_STAGE.md). The pictures use made-up PCs.
+
+![Pools Overview](img/pools/overview.png)
+The Overview: a pool of three PCs and the links between them.
+
+![Pools Members page](img/pools/members.png)
+Members: an open invite and a PC waiting to be approved.
+
+![Pools Layout page](img/pools/layout.png)
+Layout: which PC holds which layers, and the estimate for it.
+
+![Pools Tests and results page](img/pools/compare.png)
+Tests and results: a LAN layout compared with one over the internet.
+
+## What you need
+
+- Two or more PCs with an NVIDIA card and the same Strata-Net release.
+- A model of the Qwen3.8-Flash-Next family that the main PC already serves alone, from a native pack read from its
+  GGUF. That is the pack setup builds with `tools/iq_pack.py`: it has no `experts.bin`, so the engine reads the
+  experts straight from the GGUF shards
+  ([REMOTE_STAGE.md, What you need](REMOTE_STAGE.md#what-you-need)). The other PCs get the same files in step 5.
+- A network path where each PC can open a TCP connection to the others: the same LAN, or a VPN such as Tailscale.
+- Open ports: TCP 7840 (the agent) and 7841 (the worker) on each other PC, and TCP 7839 on the main PC while an
+  invite waits.
+- To start the pool from the Pools page: the main PC's server running with its run config (`--config`), which is
+  where the page saves the pool. Without one the pool is gone after a restart.
+
+Run the commands from the `terminal/` folder, with `python3` instead of `python` where a PC only has that. The
+commands the tools print already name the Python that runs them. The examples use made-up addresses: 192.0.2.10 for
+the main PC and 192.0.2.11 for the other PC. `~` is your home folder.
+
+## On a LAN
+
+The steps use the command line. The Pools page can do step 1 instead: on a server with no pool it shows a
+**Start a pool** button, which makes this PC's key and `pool/cluster.json`, adds the pool to the server's run config so
+it is still there after a restart, and opens the Members page, where **Create invite** makes the invite. Press it on
+the main PC itself (localhost). Such a pool still needs step 6 before the members hold layers: until then Apply says
+the pool has no layout yet.
+
+**1. Make an invite** (main PC):
+
+```
+python tools/stage_join.py invite --address 192.0.2.10 --cluster pool/cluster.json
+```
+
+It prints a line starting with `strata-net:` and waits. Send that line to the other PC's owner privately: whoever
+has it can join. It is good for one PC and one hour.
+
+**2. Join** (other PC):
+
+```
+python tools/stage_join.py join strata-net:...
+```
+
+It ends with `this PC's id, for the admin to check: 0123456789abcdef` and writes `~/strata-node/node.json` if there
+is none.
+
+**3. Start the agent** (other PC) with the command the join printed last, and keep it running. It is ready at
+`stage_node: listening on https://192.0.2.11:7840`. The main PC needs no agent.
+
+```
+python tools/stage_node.py ~/strata-node/node.json
+```
+
+**4. Approve it** (main PC). The invite's window says `PC 2 joined and waits for approval (id 0123456789abcdef,
+...)`. Ask the other PC's owner which id their screen shows. The id comes from that PC's certificate, so matching ids
+mean the PC that joined is yours and not someone else who got the invite first. If they differ, run
+`stage_join.py refuse ID pool/cluster.json` and make a new invite.
+
+```
+python tools/stage_join.py approve 0123456789abcdef pool/cluster.json --config strata-MODEL.json
+```
+
+`--config` is the run config the main PC serves the model with alone. It lets `approve` print step 5's command
+whole.
+
+**5. Get the model onto the other PC** (main PC). Run the command `approve` printed. It is quoted for the shell
+of the PC that printed it, and on Linux it looks like this:
+
+```
+python tools/stage_fetch.py start --agent https://192.0.2.11:7840 --tls-dir ~/strata-node/stage-tls \
+    --cluster pool/cluster.json OWNER/NAME@COMMIT '*MODEL-?????-of-00004.gguf' --pack PACK --profile expert-profile.bin
+```
+
+The repository comes from the folder setup keeps the model in (`models/OWNER--NAME/`), with the commit setup pins
+for it, so both PCs get the same files. `--compat-bf16` is added when the pack was built with it, and the rest comes
+from the run config. If one of them cannot be read, the line says what to fill in: REPO is the model's Hugging Face
+owner/name, and @COMMIT the commit the main PC's files came from.
+
+When the download is done, `--cluster` writes the model into PC 2's entry in `pool/cluster.json` and prints it. If
+you stop following it with Ctrl+C, nothing is written. Running the same command again once the download is done
+writes it, but first checks every file again and rebuilds the pack, so do it before the pool starts.
+
+**6. Start the pool** (main PC). Stop the server first if it serves the model alone. A split at 30 keeps layers 0-29
+here and gives 30-47 to PC 2:
+
+```
+python tools/stage_tune.py start pool/cluster.json pool --layer-split 30 --config strata-MODEL.json
+```
+
+It starts PC 2's worker and ends with `start the server: python ...`. Run that command.
+
+**7. Open the Pools page** on the main PC at the address the server prints once it is up, as `open
+http://127.0.0.1:8095/#pool for the Pools page`. The Overview shows "Pool A". Open it on the main PC itself: the
+Members page refuses any other address.
+
+**8. Test the links.** On PCs and links, press **Test everything that needs a test**. It takes seconds and stops
+nothing. Then the link shows its ping, its speed each way and "Direct, LAN".
+
+**9. Read the estimate** on the pool's card: Prose and Code in tok/s, First token, 4K prompt and 30K prompt. Before
+the link test the card says "No estimate yet. Test this pool's links first, on the PCs and links page." After it, until
+the pool has answered some requests with the page open, it says "No estimate yet. Press Run a real benchmark on this
+card, or keep this page open while the pool serves requests." That button (step 11) is the quickest way.
+
+A layout with a PC that has never served still gets an estimate once its link is tested: that PC takes the figures of
+a measured PC with the same GPU, and the estimate says so. With no such PC measured it reads "needs test" until it
+serves.
+
+**10. Pick and apply a layout.** The Layout page shows This layout beside Planner's best, and each PC alone. Change a
+PC's first layer or press **Use planner's best**, then **Save draft** and **Apply**. Every check runs before anything
+stops, and a refusal changes nothing. Then the engines restart: clients get "try again" for a minute or two.
+
+**11. Run the benchmark.** On the pool's card, press **Run a real benchmark**, then **Run benchmark**. It takes a few
+minutes and stops after 15 at most, and clients get "The pool is running a benchmark. Try again in a few minutes."
+The card then shows the measured figures beside the estimate.
+
+**12. Compare layouts.** On Tests and results, under "Add another layout", tick the PCs that follow the main PC, in
+order. The planner's best first layers are filled in. Change them if you like, then press **Add**. The layouts do not
+need saving. To compare your LAN layout with one that uses a PC over the internet, tick that PC instead. Then press
+**Compare in turn** and **Compare**. Each layout is applied and benchmarked in turn, and the one serving now goes
+last, so it serves again at the end. Count on a few minutes per layout, and no requests are answered meanwhile.
+The result shows the layouts side by side.
+
+**13. Share the result.** In the history on Tests and results, open a benchmark's **Figures**, press **Show the file
+to share**, then **Save the file**. It holds no address, host name, user name, prompt or answer, and nothing is sent
+anywhere.
+
+To add a PC later, press **Create invite** on the Members page and run steps 2 and 3 on that PC. Once the ids match,
+press **Approve** under "Waiting to be approved", or use step 4's command. Both show step 5's download command: run it
+on the main PC before a layout uses the new PC.
+
+## Over the internet
+
+The steps are the same. What changes:
+
+- **The path.** Strata opens no port on a home router and does not get through NAT. Each PC needs an address the
+  others reach on the ports above: from a VPN such as Tailscale, or ports you forward on your router yourself.
+- **The invite** is made for the address the other PC reaches: `--address TAILNET-ADDRESS`, the main PC's tailnet
+  address (the same goes in the Members page's address field). The join then goes out over the tailnet, so the other
+  PC is reached at its tailnet address too. The join writes that address as `bind` in its `node.json`, or moves a
+  `bind` that names another address there, so its agent and worker listen on the tailnet with nothing set by hand. A
+  `bind` of `0.0.0.0` is kept as it is: use that when the PC must also stay reachable on its LAN address.
+- **The rows.** What goes between the PCs is the model's hidden state, one row of numbers per token, handed from the
+  last layer on one PC to the first layer on the next. Off the LAN `stage_tune.py start` says `a member is off the
+  LAN: the rows cross as bf16 (half the bytes)`: they are sent at half precision, and answers differ only in rounding.
+- **The link kind** on PCs and links reads "Direct, internet" when Tailscale links the PCs directly, and "Relayed"
+  when it passes the traffic through its relay servers. A relayed link works, but it is slow.
+- **The benchmark** sends the 30K prompt only when every link between neighbouring PCs is a LAN. Otherwise that
+  figure reads "Left out".
+- **The estimate's band** is the slowest link kind in the layout: LAN, direct or relayed. On LAN and direct links
+  each figure is one number. On a relayed link it is a range, since measured relayed runs decoded up to 1.5 times
+  faster than the planner's figure and read prompts in 0.95 to 1.35 times its time.
+
+## Three or more PCs
+
+Add each PC as in "To add a PC later", then put them in a layout on the Layout page. A worker hands its rows straight
+to the next one, so neighbours must trust each other, and the join only made each PC trust the main PC. So apply or
+compare a layout of three or more PCs from the Pools page **on the main PC itself** (localhost, or through an ssh
+tunnel to it): the main PC then hands each PC its neighbours' certificates. The Apply dialog says what that allows:
+"When this is started on the main PC itself, the main PC gives each worker in the chain its chain neighbours'
+certificates. From then on those neighbours can drive that worker's engine, until they are removed from the pool."
+The Security page then drops "members take orders only from this PC and themselves". Started from another PC, Apply
+is refused with a line that says to start it on the main PC once.
+
+A first `stage_tune.py start` of three or more PCs hands out nothing: copy the certificates by hand first, as in
+[Two neighbours cannot link](#two-neighbours-cannot-link), or start with two PCs and apply the bigger layout from the
+page.
+
+## When something does not work
+
+**`stage_join: cannot reach 192.0.2.10:7839 (...). Either no invite waits there now ...`** when joining: the line
+names both causes, since they look the same from the joining PC. If the invite was used, ran out (after an hour) or
+was cancelled, ask for a new one. Otherwise the main PC's firewall blocks the invite port: open TCP 7839 on the main
+PC for the join, or tunnel it with ssh. With a tunnel, make the invite for the tunnel's end and give the join the
+joining PC's own address:
+
+```
+ssh -N -L 7839:127.0.0.1:7839 USER@192.0.2.10                                       # joining PC, keep it open
+python tools/stage_join.py invite --address 127.0.0.1 --cluster pool/cluster.json     # main PC
+python tools/stage_join.py join strata-net:... --address 192.0.2.11                   # joining PC
+```
+
+**"No answer from PC 2: the pool may not be serving. Check that the agent runs there (stage_node.py with its
+node.json)."**, "PC 2 does not answer: start its agent, then try again." or
+"Test failed: timed out": PC 2's agent is not running, or its port 7840 cannot be reached. Start the agent (step 3)
+and check that PC's firewall. If the join changed its `node.json`, restart the agent.
+
+**`stage_join: the invite was refused (used, expired or cancelled): ask for a new one`**: the main PC is waiting on
+a different invite, or this PC already joined or was removed. Ask for a new invite. A removed PC cannot
+join again with the same certificate.
+
+**"Members are managed on the main PC itself: open this page there (localhost) or through an ssh tunnel."**: open
+`http://localhost:8095/` on the main PC, or tunnel it from another PC with `ssh -N -L 8095:127.0.0.1:8095
+USER@192.0.2.10`.
+
+### Two neighbours cannot link
+
+When the main PC does not hold a neighbour's certificate, Apply says "PC 2 and PC 3 are neighbours in this layout,
+but their workers cannot link without each other's cert.pem: copy PC 2's from its key folder into PC 3's peers/ folder
+and PC 3's into PC 2's, where it is missing, then try again. Nothing was changed." Copy them by hand, any way you like
+(they are not secret):
+
+- PC 2's `~/strata-node/stage-tls/cert.pem` into PC 3's `~/strata-node/stage-tls/peers/`, as `pc-2.pem`.
+- PC 3's `~/strata-node/stage-tls/cert.pem` into PC 2's `~/strata-node/stage-tls/peers/`, as `pc-3.pem`.
+
+The key folder is `node.json`'s `tls_dir` when it names one. Then press **Apply** again. The agents read `peers/` on
+their next request.

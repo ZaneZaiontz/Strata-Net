@@ -37,6 +37,7 @@ import pool_estimate
 import stage_node
 from serve import pool as pools
 from serve import pool_apply
+from serve.server_parts.engines import gpu_all_off, gpu_list
 
 SHORT = {"story": "Write a short story about a lighthouse keeper.",
          "explain": "Explain how a refrigerator keeps food cold, step by step.",
@@ -61,7 +62,7 @@ THREE = "Measured on the whole chain only: no estimate can rest on it yet."
 BENCH = 1
 SAFE = re.compile(r"[A-Za-z0-9 ()._+-]{1,40}")
 MODEL_NAME = re.compile(r"[A-Za-z0-9 ()._+-]{1,96}")
-RELEASE = re.compile(r"[0-9A-Za-z.+-]{1,32}")
+RELEASE = pool_check.RELEASE
 IPV4 = re.compile(r"\d{1,3}(\.\d{1,3}){3}")
 DRIVES = ("nvme", "sata", "hdd", "usb")
 BAD_AT = "send ?at=AT, the time of a benchmark row"
@@ -73,7 +74,7 @@ MAX_LAYOUTS = 4
 BENCH_FILE = "bench.json"
 BAD_BENCH = ('send {} to benchmark the layout that serves, or {"layouts": [{"name", "pcs": [IDS], "cuts": [CUTS]}]} to '
              'compare 2 to 4 layouts of the serving model, each checked as a saved pool is, named once and none twice '
-             '(at most 3 when the layout that serves is not among them: it is added)')
+             '(the layout that serves is added when it is not among them)')
 ONE_PC = "A layout of one PC alone is not benchmarked in this build."
 NOT_LOADED = "The model is not loaded: send it a request, then run the benchmark."
 SWITCHING = "The model is being switched."
@@ -142,7 +143,8 @@ def measure(p, run, long: bool) -> dict:
     after REQUEST_S and all of them after RUN_S, stopping at the first that does not finish ("failed", "capped" or
     "cancelled" when `run.cancel` is set).  GET /pool's "bench" follows each request.  Returns a row's part:
     "measured" (the five figures of the requests that finished, the warm-up left out; the 30K prompt None when it is
-    not sent), "requests" ([answered, sent]), "wall_s", "result" ("ok" or one of the three) and "line"."""
+    not sent, and then named in "skipped"), "requests" ([answered, sent]), "wall_s", "result" ("ok" or one of the
+    three) and "line"."""
     asked, t0, rows, sent = requests(long), time.monotonic(), [], 0
     result, line = "ok", None
     for n, (text, most) in enumerate(asked, 1):
@@ -168,7 +170,8 @@ def measure(p, run, long: bool) -> dict:
             ("capped", REQUEST_CAP if REQUEST_S <= left else RUN_CAP) if cancel.is_set() else ("failed", FAILED)
         break
     return {"measured": pools.seen(pools.sums(rows[1:])) if rows else dict.fromkeys(FIGURES),
-            "requests": [len(rows), sent], "wall_s": round(time.monotonic() - t0, 1), "result": result,
+            "skipped": [] if long else ["prompt_30k_s"], "requests": [len(rows), sent],
+            "wall_s": round(time.monotonic() - t0, 1), "result": result,
             "line": line and line.format(n=n, total=len(asked), request_s=REQUEST_S, run_s=RUN_S)}
 
 
@@ -233,16 +236,25 @@ def made(p, g: dict, name: str, layout: dict, est: dict | None, own: bool, run_a
          found: list[dict]) -> dict:
     """One row of ROWS_FILE: the layout `name` benchmarked (or not: `part` then holds no figures), with the estimate
     `est` taken before the run, whether it rested on that layout's own lines, and `found` (links).  A PC that its line
-    names is kept by its id (unnamed)."""
+    names is kept by its id (unnamed).  "settings" is the measured lines' key (Pool.key) with STRATA_REMOTE_ROWS in
+    any form mixed in when the engine has it, since the key leaves an apply's rows out and rows measured on other row
+    formats must not share it.  "main_gpus" are the cards this PC's engine runs on, numbered as nvidia-smi
+    numbers them (the run config's "gpu" or "gpu_roles"), [] when every card is off, null when it names none.  "diff"
+    is left out when the estimate took a PC's figure from another PC with its GPU (SAME_GPU)."""
     three = len(layout["pcs"]) > 2
     measured = part.get("measured") or dict.fromkeys(FIGURES)
+    key = p.key(layout["pcs"][0], "main")["engine"]
+    rows = {k: v for k, v in p.spawn()[2].items() if k.startswith("STRATA_REMOTE_ROWS")}
     return {"v": 1, "at": int(time.time()), "run": run_at, "pool": name,
             "model": {"name": p.svc.model, "layers": p.facts.get("layers"), "bytes": p.bytes or None},
-            "engine": stage_node.release(), "settings": p.key(layout["pcs"][0], "main")["engine"],
+            "engine": stage_node.release(),
+            "settings": pools.settings([], {"STRATA_KEY": key, **rows}) if rows else key,
+            "main_gpus": [] if gpu_all_off(p.config) else gpu_list(p.config) or None,
             "layout": {"pcs": layout["pcs"], "cuts": layout["cuts"]}, "links": found, "estimate": est,
-            "own_lines": own, "measured": measured, "diff": dict.fromkeys(FIGURES) if three else
-            difference(est, measured), "requests": part.get("requests", [0, 0]), "wall_s": part.get("wall_s", 0.0),
-            "result": part["result"],
+            "own_lines": own, "measured": measured, "skipped": part.get("skipped", []),
+            "diff": dict.fromkeys(FIGURES) if three or pools.SAME_GPU in (est or {}).get("assumed", [])
+            else difference(est, measured),
+            "requests": part.get("requests", [0, 0]), "wall_s": part.get("wall_s", 0.0), "result": part["result"],
             "line": unnamed(g, part.get("line")) or (THREE if three and part["result"] == "ok" else None)}
 
 
@@ -324,6 +336,7 @@ class Run:
 
     def __init__(self, token: dict):
         self.token, self.cancel, self.request, self.started = token, threading.Event(), None, time.time()
+        self.local = False
 
 
 def refused(kind: str, line: str) -> tuple[int, dict]:
@@ -334,10 +347,10 @@ def refused(kind: str, line: str) -> tuple[int, dict]:
 def asked(p, req, g: dict) -> tuple[int, dict] | list[dict]:
     """The layouts a POST /pool/bench body asks for, in the order they run, each {"name", "pcs", "cuts"}, or the
     answer that refuses the body.  {} is the layout that serves, named as the saved pool equal to it, else SERVING_NOW.
-    {"layouts": [...]} is a comparison: 2 to MAX_LAYOUTS layouts, each checked as POST /pool/layout checks a pool of
-    the serving model (pool.layout_body), named once and none twice; the one that serves goes last, and is added
-    (named as above) when it is not among them.  400 BAD_BENCH for another body, 409 "layout_stale" for a layout that
-    no longer fits the server, 409 ONE_PC for a layout of one PC."""
+    {"layouts": [...]} is a comparison of 2 to MAX_LAYOUTS layouts, each checked as POST /pool/layout checks a pool
+    of the serving model (pool.layout_body), named once and none twice; the one that serves goes last, and is added
+    (named as above) when it is not among them, so one other layout alone is a comparison too.  400 BAD_BENCH for
+    another body, 409 "layout_stale" for a layout that no longer fits the server, 409 ONE_PC for a layout of one PC."""
     serving, bad = g["serving"], (400, {"error": {"message": BAD_BENCH}})
     now = {"name": next((x["name"] for x in g["pools"] if p.applied(x, g)), SERVING_NOW), "pcs": serving["pcs"],
            "cuts": serving["cuts"]}
@@ -345,7 +358,7 @@ def asked(p, req, g: dict) -> tuple[int, dict] | list[dict]:
         layouts = [now]
     else:
         given = req.get("layouts") if isinstance(req, dict) and list(req) == ["layouts"] else None
-        if not isinstance(given, list) or not 2 <= len(given) <= MAX_LAYOUTS \
+        if not isinstance(given, list) or not 1 <= len(given) <= MAX_LAYOUTS \
                 or not all(isinstance(x, dict) and set(x) == {"name", "pcs", "cuts"} for x in given):
             return bad
         layouts = []
@@ -358,10 +371,8 @@ def asked(p, req, g: dict) -> tuple[int, dict] | list[dict]:
                 return bad
             layouts.append({k: saved["pools"][0][k] for k in ("name", "pcs", "cuts")})
         kept = next((x for x in layouts if p.applied({**x, "model": p.svc.model, "path": "chain"}, g)), None)
-        if kept is None and len(layouts) == MAX_LAYOUTS:
-            return bad
         layouts = [x for x in layouts if x is not kept] + [kept or now]
-        if len({x["name"] for x in layouts}) < len(layouts) \
+        if not 2 <= len(layouts) <= MAX_LAYOUTS or len({x["name"] for x in layouts}) < len(layouts) \
                 or len({json.dumps([x["pcs"], x["cuts"]]) for x in layouts}) < len(layouts):
             return bad
     if any(len(x["pcs"]) < 2 for x in layouts):
@@ -369,18 +380,20 @@ def asked(p, req, g: dict) -> tuple[int, dict] | list[dict]:
     return layouts
 
 
-def checked(p, g: dict, layouts: list[dict]) -> tuple[int, dict] | None:
+def checked(p, g: dict, layouts: list[dict], local: bool = False) -> tuple[int, dict] | None:
     """Apply's refusals (pool_apply.refusal) asked of every layout of a comparison before anything runs, the last (the
     one that serves, put back at the end) without "already serving": the first that refuses answers 409
-    "apply_refused" with the layout's name and its line."""
+    "apply_refused" with the layout's name and its line.  Started on this PC itself (`local`), a layout before it may
+    have handed out certificates already, so a later layout's line loses its "Nothing was changed."."""
     for i, x in enumerate(layouts):
         try:
             line, _ = pool_apply.refusal(p, g, {**x, "model": p.svc.model, "path": "chain"},
-                                         serves_ok=i == len(layouts) - 1)
+                                         serves_ok=i == len(layouts) - 1, local=local)
         except Exception as e:
             log(f"the checks stopped: {e!r}")
             line = pool_apply.CHECKS_BROKEN
         if line:
+            line = line.removesuffix(" Nothing was changed.") if i and local else line
             return refused("apply_refused", f"{x['name']}: {line}")
     return None
 
@@ -403,13 +416,14 @@ def flagged(p, one: bool) -> tuple[int, dict] | None:
     return None
 
 
-def start(p, req) -> tuple[int, dict]:
+def start(p, req, local: bool = False) -> tuple[int, dict]:
     """POST /pool/bench: (status, body).  202 {"ok": true} once the run holds the pool (Pool.occupy: "bench", or
     "compare" for a comparison) and the flag (flagged), a comparison's layouts passed Apply's refusals (checked) and
     its BENCH_FILE is written; it runs on a thread of its own (GET /pool's "bench" follows it).  Else 404 without pool
     data, asked's refusals, the pool's busy answer, "settings_saving" during a Settings save, checked's or flagged's
-    refusals, or 500 NOT_RECORDED.  Before it the agents are only asked: nothing is started, applied or written; a
-    BENCH_FILE a cut-off comparison left is removed then."""
+    refusals, or 500 NOT_RECORDED.  Before it the agents are only asked: nothing is started, applied or written but
+    the chain neighbours' certificates a member lacks (see pool_apply.refusal); a BENCH_FILE a cut-off comparison left
+    is removed then."""
     g = p.gather()
     if g is None:
         return 404, {"error": {"message": "no pool data"}}
@@ -424,13 +438,14 @@ def start(p, req) -> tuple[int, dict]:
         answer = refused("settings_saving", pool_apply.SAVING)
     else:
         try:
-            answer = (checked(p, g, layouts) if many else None) or flagged(p, not many)
+            answer = (checked(p, g, layouts, local) if many else None) or flagged(p, not many)
         finally:
             p.svc.config_lock.release()
     if answer:
         p.free(token)
         return answer
     run, path = Run(token), p.file.parent / BENCH_FILE
+    run.local = local
     try:
         path.unlink(missing_ok=True)
         if many:
@@ -485,7 +500,8 @@ def compare(p, run: Run, layouts: list[dict]) -> None:
                 break
             p.bench_state = {**p.bench_state, "step": "apply", "pool": x["name"], "layout": i + 1, "request": 0,
                              "requests": 0}
-            result, line = pool_apply.apply(p, x["name"], x["pcs"], x["cuts"], inside=run.token, own=True)
+            result, line = pool_apply.apply(p, x["name"], x["pcs"], x["cuts"], inside=run.token, own=True,
+                                            local=run.local)
             if line == pool_apply.DRAINING:
                 return ended(p, "cut off", CUT_OFF)
             g = p.gather()
@@ -536,7 +552,8 @@ def restored(p, run: Run, kept: dict, serves: str) -> bool:
     it serves, else False with the end said: "cut off" while the server shuts down, "down" with Apply's line, or "not
     restored" (NOT_BACK, naming `serves`)."""
     p.bench_state = {**p.bench_state, "step": "restore", "pool": kept["name"], "request": 0, "requests": 0}
-    result, line = pool_apply.apply(p, kept["name"], kept["pcs"], kept["cuts"], inside=run.token, own=True)
+    result, line = pool_apply.apply(p, kept["name"], kept["pcs"], kept["cuts"], inside=run.token, own=True,
+                                    local=run.local)
     if line == pool_apply.DRAINING:
         ended(p, "cut off", CUT_OFF)
     elif result == "down":
@@ -688,12 +705,14 @@ def gpu(name) -> str:
 def result_file(row: dict, facts: dict, extra: list[str], key) -> dict:
     """The result file of one benchmark row, every field from a fixed list: the UTC date, the release, the model's
     name (its file name's last part without .gguf and a shard's "-00001-of-00004"), layers and bytes, each PC by its
-    place in the chain with its layers, GPUs, RAM (to the GiB) and drive from `facts` (check.json's "pcs" shape; no
-    CPU, no name, no id), each neighbour link (kind, ping, rates to two figures), the estimate taken before the run,
-    the five measured figures and the differences.  A name that is not plain text is left out (the model's) or reads
-    "unknown" (a GPU's).  Then every string is proved: bench_redaction.redactor, given `extra` (secrets) and the API
-    key `key`, must change nothing, and no string but the release may hold a dotted IPv4 form, none "/", "\\", "@" or
-    ":".  A field the proof refuses, or a name left out, is null and named in "left_out"."""
+    place in the chain with its layers, GPUs (the head's only those of the row's "main_gpus" when it names them), RAM
+    (to the GiB) and drive from `facts` (check.json's "pcs" shape; no CPU, no name, no id), each neighbour link
+    (kind, ping, rates to two figures), the estimate taken before the run, the five measured figures and the
+    differences.  A figure the row's "skipped" names (the 30K prompt over a link that is not a LAN, or past the
+    context) is named in "left_out" as "measured.FIGURE".  A name that is not plain text is left out (the model's) or
+    reads "unknown" (a GPU's).  Then every string is proved: bench_redaction.redactor, given `extra` (secrets) and
+    the API key `key`, must change nothing, and no string but the release may hold a dotted IPv4 form, none "/",
+    "\\", "@" or ":".  A field the proof refuses, or a name left out, is null and named in "left_out"."""
     import bench_redaction
     left, model = [], row.get("model") if isinstance(row.get("model"), dict) else {}
     pcs, cuts = row["layout"]["pcs"], row["layout"]["cuts"]
@@ -715,6 +734,8 @@ def result_file(row: dict, facts: dict, extra: list[str], key) -> dict:
     for i, pid in enumerate(pcs):
         info = (facts.get(pid) or {}).get("info") or {}
         cards = info.get("gpus") if isinstance(info.get("gpus"), list) else []
+        used = row.get("main_gpus") if i == 0 and isinstance(row.get("main_gpus"), list) else None
+        cards = cards if used is None else [c for n, c in enumerate(cards) if n in used]
         layout.append({"pc": i + 1, "role": "head" if i == 0 else "worker",
                        "layers": [([0, *cuts])[i], ends[i] - 1 if type(ends[i]) is int else None],
                        "gpus": [{"name": gpu(c.get("name")), "vram_mib": int(c["vram_mib"]) if number(
@@ -738,6 +759,7 @@ def result_file(row: dict, facts: dict, extra: list[str], key) -> dict:
                          and all(pools.number(x) for x in est[f]) else None for f in FIGURES},
            "measured": {f: number((row.get("measured") or {}).get(f)) for f in FIGURES},
            "difference_pct": {f: number((row.get("diff") or {}).get(f), -1e12) for f in FIGURES}}
+    left += [f"measured.{f}" for f in row.get("skipped") or [] if f in FIGURES]
     left += [k for k, v in (("engine", out["engine"] if row.get("engine") else ""),
                             ("model.name", out["model"]["name"] if name else "")) if v is None]
     red = bench_redaction.redactor(extra, key)
