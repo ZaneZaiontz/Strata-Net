@@ -50,14 +50,19 @@ def _value(args: list, name: str) -> str | None:
 
 
 def model_mib(args: list) -> float:
-    """The size of the model file named by `--native`, in MiB (the most RAM the model can take); 0 when it cannot be read."""
+    """The size of the model file named by `--native`, every shard of a split GGUF counted, in MiB (the most RAM the model can take);
+    a file that cannot be read counts 0."""
+    from serve.oomd_pacer import _gguf_split_siblings
     path = _value(list(args), "--native")
     if not path:
         return 0.0
-    try:
-        return Path(path).stat().st_size / (1 << 20)
-    except OSError:
-        return 0.0
+    total = 0
+    for shard in _gguf_split_siblings(Path(path)):
+        try:
+            total += shard.stat().st_size
+        except OSError:
+            pass
+    return total / (1 << 20)
 
 
 def wanted(args: list) -> bool:
