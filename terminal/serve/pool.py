@@ -1222,12 +1222,14 @@ class Pool:
         return out
 
     def twins(self, g: dict) -> dict:
-        """Pool.measured's `like` for the approved PCs of `g` with one GPU: each PC, then the others with its GPU."""
+        """Pool.measured's `like` for the approved PCs of `g` with one GPU: each PC, then the others with its GPU sorted
+        by id, so the cluster file's order never picks the PC a figure is taken from."""
         out = {}
         for pid in g["approved"]:
             card = one_gpu(pid, g, self.live)
             if number(card.get("vram_mib")):
-                out[pid] = [pid, *(p for p in same_gpu(card.get("name"), card["vram_mib"], g, self.live) if p != pid)]
+                out[pid] = [pid, *sorted(p for p in same_gpu(card.get("name"), card["vram_mib"], g, self.live)
+                                         if p != pid)]
         return out
 
     def make_estimates(self, g: dict) -> None:
