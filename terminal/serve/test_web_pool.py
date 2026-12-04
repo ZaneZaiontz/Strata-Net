@@ -203,6 +203,7 @@ class PoolTab(unittest.TestCase):
                 + block(app, "const gb = ", "\n") + "\n"
                 + block(app, "const WK_STATE", "// #596")
                 + (WEB / "pool.js").read_text(encoding="utf-8") + "\n"
+                + (WEB / "pool-map.js").read_text(encoding="utf-8") + "\n"
                 + f"(async () => {{ {calls} }})().then(() => console.log(JSON.stringify(els)));\n")
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "pool.js"
@@ -489,12 +490,21 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(els["asked"]["innerHTML"], '[data-check="{"pair":["a","b"]}"]')
         self.assertTrue(els["focused"]["innerHTML"])
 
-    def test_an_unknown_page_falls_back_to_the_overview(self):
-        els = self.render_state(pool_state(), "els.place = {innerHTML: showPoolPage('nope')};")
-        self.assertEqual(els["place"]["innerHTML"], "pool")
-        self.assertFalse(els["pool-page-overview"]["hidden"])
-        self.assertTrue(els["pool-page-pcs"]["hidden"])
-        self.assertEqual(els["pool-btn-overview"]["aria-selected"], "true")
+    def test_the_map_is_the_first_page_and_the_old_ones_stay(self):
+        """#pool and an unknown page show the Map; #pool/overview and #pool/members still show theirs."""
+        for page, place, shown in (("undefined", "pool", "map"), ("'nope'", "pool", "map"),
+                                   ("'overview'", "pool/overview", "overview"), ("'members'", "pool/members", "members")):
+            with self.subTest(page=page):
+                els = self.render_state(pool_state(), f"poolPage = 'map'; els.place = {{innerHTML: showPoolPage({page})}};")
+                self.assertEqual(els["place"]["innerHTML"], place)
+                for name in ("map", "overview", "members", "pcs"):
+                    self.assertEqual(els[f"pool-page-{name}"]["hidden"], name != shown)
+                    self.assertEqual(els[f"pool-btn-{name}"]["aria-selected"], str(name == shown).lower())
+        self.assertIn(">Pool A</h2>", self.render_state(pool_state())["pool-map-head"]["innerHTML"])
+        html = " ".join((WEB / "index.html").read_text(encoding="utf-8").split())
+        self.assertIn('data-tab="pool/security">Security</button> <span class="pool-older" aria-hidden="true">Older pages</span> '
+                      '<button class="st-tab" role="tab" id="pool-btn-overview"', html)
+        self.assertIn('<script src="web/pool.js"></script> <script src="web/pool-map.js"></script>', html)
 
     def test_the_test_buttons_sit_where_they_test(self):
         p = pool_state()
@@ -1862,13 +1872,12 @@ class PoolTab(unittest.TestCase):
 
     def test_the_protection_lines_link_to_the_security_page(self):
         """The Overview's protection line under each pool and the Members page's both link here, and the page switch
-        ends with Security, which the address can name."""
+        has Security after Tests and results, and the address can name it."""
         link = '<a href="#pool/security">What this means</a>'
         self.assertIn(f"members take orders only from this PC and themselves {link}</p>", self.render_state(pool_state())["pool-maps"]["innerHTML"])
         html = " ".join((WEB / "index.html").read_text(encoding="utf-8").split())
         self.assertIn(f'<span id="pool-mem-protect"></span> {link}', html)
-        self.assertIn('data-tab="pool/members">Members</button> <button class="st-tab" role="tab" id="pool-btn-security"', html)
-        self.assertIn('data-tab="pool/security">Security</button> </nav>', html)
+        self.assertIn('data-tab="pool/results">Tests and results</button> <button class="st-tab" role="tab" id="pool-btn-security"', html)
         self.assertEqual(self.render_state(pool_state(), "els.place = {innerHTML: showPoolPage('security')};")["place"]["innerHTML"],
                          "pool/security")
 
@@ -1977,9 +1986,9 @@ class PoolTab(unittest.TestCase):
         self.assertIn(failed, els["failed"]["innerHTML"])
         self.assertIn(failed, els["pool-hist"]["innerHTML"])
         html = " ".join((WEB / "index.html").read_text(encoding="utf-8").split())
-        self.assertIn('data-tab="pool/estimator">Estimator</button> <button class="st-tab" role="tab" id="pool-btn-results" '
+        self.assertIn('data-tab="pool/map">Map</button> <button class="st-tab" role="tab" id="pool-btn-results" '
                       'aria-controls="pool-page-results" aria-selected="false" data-tab="pool/results">Tests and results</button> '
-                      '<button class="st-tab" role="tab" id="pool-btn-members"', html)
+                      '<button class="st-tab" role="tab" id="pool-btn-security"', html)
 
     def test_the_serving_card_runs_one_benchmark_behind_a_dialog(self):
         """The serving pool's card has the button and no draft has one; it opens a dialog that says what clients get

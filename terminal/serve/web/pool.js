@@ -99,7 +99,7 @@ function stageName(i, n) {
 }
 
 const MIB = 1048576;
-const POOL_PAGES = ["overview", "pcs", "layout", "estimator", "results", "members", "security"];
+const POOL_PAGES = ["map", "overview", "pcs", "layout", "estimator", "results", "members", "security"];
 const BADGES = {m: "Measured", e: "Estimated", n: "Needs test"};
 const DRIVE_KINDS = {nvme: "NVMe", sata: "SATA SSD", usb: "USB drive", hdd: "Hard disk"};
 const LINK_KINDS = {lan: "Direct, LAN", direct: "Direct, internet", relayed: "Relayed"};
@@ -142,7 +142,7 @@ const WHAT_NO_ANSWER = "No answer from the server.";
 const WHAT_NEEDS_TEST = "No estimate: something it needs has not been measured yet.";
 const WHAT_PARTS = {gpu: "GPU work", network: "Network wait", drive: "Drive wait"};
 const poolPaths = new Map();
-let poolState = null, poolPage = "overview", poolAskedAt = 0, poolAsking = false, poolText, poolRunning = false, poolWatched = false;
+let poolState = null, poolPage = "map", poolAskedAt = 0, poolAsking = false, poolText, poolRunning = false, poolWatched = false;
 let poolWhat = null, poolLayout = null, poolShown = "overview";
 
 /**
@@ -194,19 +194,20 @@ async function loadPoolState() {
 }
 
 /**
- * Shows one page of the Pools tab (the Overview while there is no pool data), scrolls a newly shown page's tab into view,
- * and returns the tab's place for the address.
+ * Shows one page of the Pools tab (the Map unless another is named, the Overview while there is no pool data), scrolls
+ * a newly shown page's tab into view, and returns the tab's place for the address. The Map is drawn each time it is shown.
  * The Estimator starts over each time it is shown after another page. The Layout keeps its draft: shown after another
  * page it is drawn again and asks for its estimate again. Tests and results asks for the history and starts Compare over
  * each time it is shown after another page. Leaving the Members page forgets the invite it showed.
  */
 function showPoolPage(page = poolPage) {
-  poolPage = POOL_PAGES.includes(page) ? page : "overview";
+  poolPage = POOL_PAGES.includes(page) ? page : "map";
   const shown = poolState ? poolPage : "overview";
   for (const name of POOL_PAGES) {
     $(`pool-btn-${name}`).setAttribute("aria-selected", String(name === shown));
     $(`pool-page-${name}`).hidden = name !== shown;
   }
+  if (shown === "map") drawMap(poolState);
   if (shown !== poolShown) $(`pool-btn-${shown}`).scrollIntoView?.({block: "nearest", inline: "nearest"});
   if (shown !== "members") forgetInvite();
   if (shown !== "estimator") poolWhat = null;
@@ -224,7 +225,7 @@ function showPoolPage(page = poolPage) {
     askHistory();
   }
   poolShown = shown;
-  return poolPage === "overview" ? "pool" : `pool/${poolPage}`;
+  return poolPage === "map" ? "pool" : `pool/${poolPage}`;
 }
 
 /** Returns a selector for the focused button of the PCs page (a Test link or a Details button), or null. */

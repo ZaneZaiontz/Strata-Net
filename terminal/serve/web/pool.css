@@ -1,5 +1,7 @@
 .pool-pages { align-self: flex-start; max-width: 100%; overflow-x: auto; }
 .pool-pages .st-tab { flex: none; white-space: nowrap; }
+.pool-older { flex: none; align-self: center; margin-left: var(--st-s-2); padding-left: var(--st-s-3); border-left: 1px solid var(--st-line);
+              font-size: var(--st-fs-xs); color: var(--st-ink-muted); white-space: nowrap; }
 .pool-page { display: contents; }
 .pool-btn-sm { height: 28px; padding: 0 10px; border-radius: 9px; font-size: var(--st-fs-xs); }
 .pool-btn-sm[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
