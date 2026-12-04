@@ -8,14 +8,15 @@ const MAP_ARROW = `<svg class="ah" viewBox="0 0 10 12" aria-hidden="true"><path 
 const MAP_ARROW_BACK = MAP_ARROW.replace('class="ah"', 'class="ah back"');
 const MAP_CUT = `<svg class="cut" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6L18 18M18 6L6 18" stroke="currentColor" stroke-width="2"/></svg>`;
 const MAP_NETS = ["var(--net-1)", "var(--net-2)", "var(--net-3)"];
-let mapView = "rows", mapWidth = 0, mapIds = [], mapHover = null, mapSize = null;
+let mapView = null, mapWidth = 0, mapIds = [], mapHover = null, mapSize = null;
 
 /**
  * Draws the Map from one GET pool answer: the head, the totals, the chain with its network outlines, the delay line and
- * the layer strip, lit up again for the PC or link under the pointer.
+ * the layer strip, lit up again for the PC or link under the pointer. Rows or Stops is the one chosen last.
  */
 function drawMap(p) {
   const {pool, model} = servingOf(p), rows = mapRows(p), el = $("pool-map-chain");
+  mapView ||= store.get("poolMap", "rows") === "stops" ? "stops" : "rows";
   mapIds = rows.map((r) => r.id);
   $("pool-map-head").innerHTML = `<h2 class="card-title" id="pool-map-title">${esc((pool && pool.name) || POOL_SERVING)}</h2>
     <span class="muted small" title="${modelText(model.name, model)}">${esc(model.name || "")}</span>
@@ -34,6 +35,7 @@ function drawMap(p) {
     const view = e.target.closest("[data-view]");
     if (view) {
       mapView = view.dataset.view;
+      store.set("poolMap", mapView);
       drawMap(poolState);
     }
   };

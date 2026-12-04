@@ -201,6 +201,7 @@ class PoolTab(unittest.TestCase):
                 "globalThis.ResizeObserver = class { observe() {} };\n"
                 "globalThis.headers = (json) => (json ? {'Content-Type': 'application/json'} : {});\n"
                 "globalThis.fetch = () => new Promise(() => {});\n"
+                + block(app, "const store = ", "\n};") + "\n};\n"
                 + block(app, "const esc = ", "\n") + "\n"
                 + block(app, "const gb = ", "\n") + "\n"
                 + block(app, "const SPRITE = ", "\n") + "\n"
