@@ -65,7 +65,7 @@ class World:
         self.mtp = self.data / "mtp" / "rt"
         self.gguf_dir = self.models / mset.model
         self.exe = self.engine_dir / "strata"
-        self.tag = ({"qwen": "", "unsloth": "unsloth-"}[mset.family] + mset.model).lower()
+        self.tag = ({"qwen": "", "unsloth": "unsloth-", "ling-3.2-air": "ling-3.2-air-"}[mset.family] + mset.model).lower()
         self.config_path = self.install / f"strata-{self.tag}.json"
         self.env = {
             "HOME": str(self.home), "USERPROFILE": str(self.home),
@@ -116,6 +116,11 @@ class World:
         that start from a saved model all start from this same file.  Differences between entry points are therefore never caused by it."""
         m, s = self.machine, self.mset
         ctx = context_for(m, s)
+        if s.family == "ling-3.2-air":                          # what setup.py install_ling32_air writes: the model by --model, the context by --ctx, the sidecar by a key of its own
+            return {"exe": str(self.exe), "arch": "ling32", "args": ["--model", str(self.gguf_dir / s.shards[0]), "--ctx", str(ctx), "--vision", str(self.gguf_dir / s.shards[1]),
+                                                                          "--graph"],
+                    "cwd": str(ROOT), "tokenizer": str(self.pack / "tokenizer"), "model_name": s.model_name, "log": str(self.install / f"strata-{self.tag}.log"), "lib_dirs": [],
+                    "port": 8080, "drafting": "off", "thinking": "off", "ling32_mtp": str(self.gguf_dir / s.shards[2]), **({"backend": m.backend} if m.backend != "cuda" else {})}
         shard1 = self.gguf_dir / s.shards[0]
         ple = self.gguf_dir / s.shards[min(1, len(s.shards) - 1)]
         args = ["--pack", str(self.pack), "--native", str(shard1)]
@@ -239,13 +244,15 @@ class World:
                 pass
             if m.os == "macos":
                 st.enter_context(mock.patch.object(sys, "platform", "darwin"))
-            # Two rules read the system they run on and are the simulated machine's, not the test host's: childenv's glibc arena cap (P11, Linux only) and the launch
-            # catalog's "no pictures on an Intel Arc on Linux" (T14). Their `sys` answers the machine's platform; everything else is the real sys.
-            from strata_control import childenv
+            # Three rules read the system they run on and are the simulated machine's, not the test host's: childenv's glibc arena cap (P11, Linux only), the launch
+            # catalog's "no pictures on an Intel Arc on Linux" (T14) and intel_app's "which Arc packs Strata downloads here" (Linux every pack, Windows the gated ones).
+            # Their `sys` answers the machine's platform; everything else is the real sys.
+            from strata_control import childenv, intel_app
             from strata_cli.launch import catalog as launch_catalog
             as_machine = _SysAs({"windows": "win32", "linux": "linux", "macos": "darwin"}[m.os])
             st.enter_context(mock.patch.object(childenv, "sys", as_machine))
             st.enter_context(mock.patch.object(launch_catalog, "sys", as_machine))
+            st.enter_context(mock.patch.object(intel_app, "sys", as_machine))
             yield self
         os.environ.clear()
         os.environ.update(saved_env)
