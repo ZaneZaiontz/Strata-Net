@@ -649,6 +649,98 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(els["line"]["innerHTML"], f"python tools/stage_join.py join {INVITE}")
         self.assertNotIn(INVITE, els["pool-map-invite"]["innerHTML"])
 
+    def test_the_draft_rules(self):
+        """The half rule takes from the PC placed after only, at least one and at most the new PC's room; taking out gives
+        the PC before what fits; a border keeps both PCs at one layer; sharing out fills the most room left first; only
+        a PC over its room is over; Undo steps back one change at a time."""
+        els = self.run_page("""const rooms = {m: null, a: 20, b: 10, c: 0};
+            els.r = {innerHTML: [draftInsert([['m', 30], ['a', 18]], 'b', undefined, rooms), draftInsert([['m', 30], ['a', 18]], 'b', 1, rooms),
+              draftInsert([['m', 47], ['a', 1]], 'b', undefined, rooms), draftInsert([['m', 30], ['a', 18]], 'c', undefined, rooms),
+              draftInsert([['m', 30], ['a', 3]], 'x', 0, rooms),
+              draftTakeOut([['m', 20], ['a', 16], ['b', 12]], 1, {m: 24}, 48), draftTakeOut([['m', 30], ['a', 18]], 1, {m: 20}, 48),
+              draftBorder([['m', 20], ['a', 16], ['b', 12]], 1, 50), draftBorder([['m', 20], ['a', 16], ['b', 12]], 0, -3),
+              draftShare([['m', 24], ['a', 12]], {m: 25, a: 20}, 48), draftShare([['m', 20], ['a', 10]], {m: null, a: 20}, 48),
+              draftOvers([['m', 30], ['a', 18], ['b', 0]], {m: 25, a: 20, b: null}), draftOvers([['m', 48]], {m: 10}),
+              draftPlus([['m', 30], ['a', 18]], 1, 48), draftPlus([['m', 30], ['a', 17]], 1, 48), draftMinus([['m', 30], ['a', 1]], 1),
+              draftMove([['m', 1], ['a', 2], ['b', 3]], 2, 1), draftCuts([['m', 20], ['a', 16], ['b', 12]])]};
+            const d = draftWith(draftWith({rows: [['m', 48]], undo: []}, [['m', 30], ['a', 18]]), [['m', 29], ['a', 19]]);
+            els.u = {innerHTML: [draftBack(d).rows, draftBack(draftBack(d)).rows, draftBack(draftBack(draftBack(d))).rows]};""")
+        self.assertEqual(els["r"]["innerHTML"], [
+            [["m", 30], ["a", 9], ["b", 9]], [["m", 20], ["b", 10], ["a", 18]], None, None, [["m", 15], ["x", 15], ["a", 3]],
+            [["m", 24], ["b", 12]], [["m", 48]], [["m", 20], ["a", 27], ["b", 1]], [["m", 1], ["a", 35], ["b", 12]],
+            [["m", 25], ["a", 20]], [["m", 38], ["a", 10]], [["m", 5]], [],
+            [["m", 29], ["a", 19]], [["m", 30], ["a", 18]], [["m", 30], ["a", 1]], [["m", 1], ["b", 3], ["a", 2]], [20, 36]])
+        self.assertEqual(els["u"]["innerHTML"], [[["m", 30], ["a", 18]], [["m", 48]], [["m", 48]]])
+
+    def draft_page(self, after: str, apply=(202, {"ok": True}), p: dict | None = None) -> dict:
+        """The Map of pool_state() with rooms 48, 18 and 16, where every POST is kept in `sent` and answered: an estimate
+        with prose 49 to 51 for two PCs and 44 to 46 for three, a save with 200, an apply with `apply`."""
+        if p is None:
+            p = pool_state()
+            for pc, room in zip(p["pcs"], (48, 18, 16)):
+                pc["room"] = room
+        return self.map_page(f"""const sent = [], seen = (k) => els[k] = {{innerHTML: $('pool-map-draft').innerHTML,
+              say: $('pool-map-say').innerHTML, strip: $('pool-map-strip').innerHTML, shelf: $('pool-shelf-groups').innerHTML}};
+            globalThis.fetch = async (url, opts) => {{ if (url === 'pool') return {{ok: false, status: 500}};
+              const body = JSON.parse(opts.body); sent.push([url, body]); const status = url === 'pool/apply' ? {apply[0]} : 200;
+              const answer = url === 'pool/apply' ? {json.dumps(apply[1])} : url === 'pool/estimate'
+                ? {{v: 1, estimates: body.rows.map((r) => ({{ok: true, prose_tok_s: r.pcs.length > 2 ? [44, 46] : [49, 51]}}))}} : {{ok: true}};
+              return {{ok: status < 300, status, json: async () => answer}}; }};
+            drawMap(poolState); await settle();
+            {after}
+            els.sent = {{innerHTML: sent}};""", p)
+
+    def test_the_draft_sends_what_the_layout_page_sends(self):
+        """One estimate call gives the standby PC's cost; "Use it anyway" adds it by the half rule; Apply's confirm step
+        says what it costs, then saves the layout under the serving pool's name and applies it with the Layout page's
+        bodies, and the draft is gone. A refused apply keeps the draft and shows the server's line."""
+        els = self.draft_page(f"""seen('start'); press('[data-edit]', {{edit: 'use:{PC3}'}}); await settle(); seen('draft');
+            press('[data-edit]', {{edit: 'apply:'}}); seen('confirm'); press('[data-edit]', {{edit: 'go:'}}); await settle(20); seen('after');""")
+        three = {"pcs": [S1, S2, PC3], "cuts": [30, 39]}
+        self.assertEqual(els["sent"]["innerHTML"], [
+            ["pool/estimate", {"rows": [{"pcs": [S1, S2], "cuts": [30]}, three]}],
+            ["pool/layout", {"v": 1, "pools": [{"name": "Pool A", "model": "Model A", **three, "path": "chain"}], "standby": []}],
+            ["pool/apply", {"name": "Pool A", **three}]])
+        self.assertIn('data-cost="77aa88bb99cc0011" title="Placed last with half the last PC\'s layers, prose estimate">costs 10%<', els["start"]["shelf"])
+        self.assertIn("Draft <b>44.0 to 46.0</b> estimated tok/s", els["draft"]["innerHTML"])
+        self.assertEqual(re.findall(r'data-n="(\d+)"', els["draft"]["strip"]), ["30", "9", "9"])
+        self.assertIn('Loading takes 1 to 2 minutes. Clients get "try again" meanwhile.', els["confirm"]["innerHTML"])
+        self.assertIn('data-edit="go:"', els["confirm"]["innerHTML"])
+        self.assertEqual((els["after"]["innerHTML"], els["after"]["say"]), ("", ""))
+        refused = {"error": {"type": "apply_refused", "message": "Server 2 <is> busy"}}
+        els = self.draft_page(f"""press('[data-edit]', {{edit: 'use:{PC3}'}}); press('[data-edit]', {{edit: 'apply:'}});
+            press('[data-edit]', {{edit: 'go:'}}); await settle(20); seen('after');""", (409, refused))
+        self.assertEqual(els["after"]["say"], "Server 2 &lt;is&gt; busy")
+        self.assertIn('data-edit="apply:"', els["after"]["innerHTML"])
+
+    def test_the_draft_stops_only_a_layout_that_cannot_work(self):
+        """The main PC stays first; a PC over its room says by how much and Apply is off; layers left to place offer
+        Share out the rest; a draft back at the serving layout is gone. A refresh keeps the draft and says when the
+        serving layout changed under it; Undo steps back; a ninth PC is refused."""
+        els = self.draft_page(f"""press('[data-edit]', {{edit: 'earlier:{S2}'}}); seen('head');
+            press('[data-edit]', {{edit: 'plus:{S2}'}}); seen('over'); press('[data-edit]', {{edit: 'apply:'}}); seen('refused');
+            press('[data-edit]', {{edit: 'minus:{S2}'}}); seen('left'); press('[data-edit]', {{edit: 'share:'}}); seen('back');
+            press('[data-edit]', {{edit: 'minus:{S1}'}}); press('[data-edit]', {{edit: 'minus:{S1}'}});
+            renderPoolState({{...poolState, check: {{running: false}}}}); seen('kept');
+            press('[data-edit]', {{edit: 'undo:'}}); seen('undo'); press('[data-edit]', {{edit: 'undo:'}}); seen('start');
+            press('[data-edit]', {{edit: 'minus:{S1}'}}); renderPoolState({{...poolState, pools: [{{...poolState.pools[0], cuts: [24]}}]}}); seen('moved');""")
+        self.assertEqual(els["head"]["say"], "The main PC stays first: it holds the head.")
+        self.assertIn('class="draft stop"', els["over"]["innerHTML"])
+        self.assertIn(">Server 2: 1 over its room<", els["over"]["innerHTML"])
+        self.assertIn('data-edit="apply:" aria-disabled="true" title="Server 2 is 1 over its room."', els["over"]["innerHTML"])
+        self.assertEqual(els["refused"]["say"], "Server 2 is 1 over its room.")
+        self.assertIn('data-left="1">1 layer left to place<', els["left"]["innerHTML"])
+        self.assertIn('data-edit="share:"', els["left"]["innerHTML"])
+        self.assertEqual(els["back"]["innerHTML"], "")
+        self.assertIn(">2 left<", els["kept"]["strip"])
+        self.assertIn(">1 left<", els["undo"]["strip"])
+        self.assertEqual(els["start"]["innerHTML"], "")
+        self.assertIn("The layout that serves changed.", els["moved"]["innerHTML"])
+        p = chain_state(9)
+        p["pools"][0]["pcs"], p["pools"][0]["cuts"] = p["pools"][0]["pcs"][:8], [6, 12, 18, 24, 30, 36, 42]
+        els = self.draft_page(f"press('[data-edit]', {{edit: 'use:{p['pcs'][8]['id']}'}}); seen('full');", p=p)
+        self.assertEqual(els["full"]["say"], "A pool holds at most 8 PCs.")
+
     def test_the_test_buttons_sit_where_they_test(self):
         p = pool_state()
         els = self.render_state(p, f"showPc({json.dumps(S1)});")

@@ -1864,16 +1864,16 @@ function applyText(a, p) {
 }
 
 /**
- * Shows an apply's progress or result on the Layout page and as the Overview's banner, coloured by its result, and
- * marks the buttons. The line is a live region written only when it changes, so a screen reader reads each step once;
- * the seconds tick beside it, outside the region. A running apply closes the Apply dialog unless its own request is
- * still out. The apply of a comparison's turn shows nothing (applyOfCompare).
+ * Shows an apply's progress or result on the Layout page and as the Overview's and the Map's banner, coloured by its
+ * result, and marks the buttons. The line is a live region written only when it changes, so a screen reader reads each
+ * step once; the seconds tick beside it, outside the region. A running apply closes the Apply dialog unless its own
+ * request is still out. The apply of a comparison's turn shows nothing (applyOfCompare).
  */
 function showPoolApply(a) {
   const shown = applyOfCompare(poolState) ? null : a;
   const [line, seconds] = applyText(shown, poolState), tone = shown && !shown.running && shown.result ? ` ${shown.result}` : "", fresh = line !== poolApplyLine;
   poolApplyLine = line;
-  for (const id of ["pool-apply-over", "pool-apply-lay"]) {
+  for (const id of ["pool-apply-over", "pool-apply-lay", "pool-apply-map"]) {
     if (fresh) $(`${id}-line`).innerHTML = line;
     $(`${id}-time`).textContent = seconds;
     $(id).hidden = !line;

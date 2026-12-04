@@ -9,15 +9,25 @@ const MAP_ARROW_BACK = MAP_ARROW.replace('class="ah"', 'class="ah back"');
 const MAP_CUT = `<svg class="cut" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6L18 18M18 6L6 18" stroke="currentColor" stroke-width="2"/></svg>`;
 const MAP_NETS = ["var(--net-1)", "var(--net-2)", "var(--net-3)"];
 const MAP_BACK = `<button class="panel__back" type="button" data-choose="">Back to the pool</button>`;
+const MAP_HEAD = "The main PC stays first: it holds the head.";
 let mapView = null, mapWidth = 0, mapIds = [], mapHover = null, mapSize = null, mapChosen = null, mapFold = {}, mapInvite = "";
+let mapDraft = null, mapFigures = new Map(), mapEstOf = "", mapAsking = false, mapAskTimer = null, mapDragging = null, mapBorderDrag = null;
+let mapSending = false, mapAskAfter = 0;
 
 /**
  * Draws the Map from one GET pool answer: the head with the model and Add PCs, the totals, the invite, the chain with
- * its network outlines, the delay line and the layer strip, the shelf and the panel, lit up again for the PC or link
- * under the pointer or chosen. Rows or Stops is the one chosen last.
+ * its network outlines, the delay line and the layer strip, the draft bar, the shelf and the panel, lit up again for the
+ * PC or link under the pointer or chosen. Rows or Stops is the one chosen last. A draft is drawn in place of the layout
+ * that serves, and the element in focus keeps it in its new copy. Estimates kept from earlier answers are dropped when
+ * the server worked its own out again, and the ones the Map lacks are asked for.
  */
 function drawMap(p) {
-  const {pool, model} = servingOf(p), rows = mapRows(p), el = $("pool-map-chain");
+  const {pool, model} = servingOf(p), rows = mapRows(p), el = $("pool-map-chain"), page = $("pool-page-map"), a = document.activeElement;
+  const keep = a && page.contains(a) && ["edit", "edge", "k", "choose"].map((k) => a.dataset?.[k] != null && `[data-${k}="${CSS.escape(a.dataset[k])}"]`).find(Boolean);
+  if (estimatesOf(p) !== mapEstOf) {
+    mapEstOf = estimatesOf(p);
+    mapFigures.clear();
+  }
   mapView ||= store.get("poolMap", "rows") === "stops" ? "stops" : "rows";
   mapIds = rows.map((r) => r.id);
   $("pool-map-head").innerHTML = `<h2 class="card-title" id="pool-map-title">${esc((pool && pool.name) || POOL_SERVING)}</h2>
@@ -29,26 +39,38 @@ function drawMap(p) {
   drawMapInvite(p);
   el.innerHTML = mapView === "stops" ? stopsHtml(p, rows) : rowsHtml(p, rows, perRow(rows.length, el.clientWidth || 0));
   $("pool-map-delay").innerHTML = delayHtml(p, rows) + legendHtml(p, rows);
-  $("pool-map-strip").innerHTML = stripHtml(rows, model.layers);
+  $("pool-map-strip").innerHTML = stripHtml(rows, model.layers, mapEditable(p));
   drawNets(el.querySelector(".chain"), mapNets(p.links || [], mapIds));
+  drawDraft(p);
   drawShelf(p);
   drawSide(p);
   mapFocus();
+  if (keep) (page.querySelector(`${keep}:is([tabindex], button)`) || page.querySelector(`${keep} button`))?.focus();
   mapWidth = el.clientWidth;
   mapSize ||= new ResizeObserver(() => el.clientWidth !== mapWidth && mapAgain());
   mapSize.observe(el);
-  $("pool-page-map").onclick = mapClick;
+  page.onclick = mapClick;
+  page.ondragstart = mapDragStart;
+  page.ondragend = mapDragEnd;
+  el.ondragover = mapDragOver;
+  el.ondrop = mapDrop;
+  el.ondragleave = (e) => el.contains(e.relatedTarget) || el.classList.remove("drop-on");
+  $("pool-map-strip").onpointerdown = mapBorderDown;
   $("pool-shelf-q").oninput = () => drawShelf(poolState);
+  mapAskSoon(p);
 }
 
 /**
- * Handles a click on the Map page: Rows or Stops, the actions (the older pages' own: tests, the benchmark, members
- * and the invite, empty for the server's own address), the sheet's buttons, and choosing a PC, a link or the model.
+ * Handles a click on the Map page: the draft's buttons, Rows or Stops, the actions (the older pages' own: tests, the
+ * benchmark, members and the invite, empty for the server's own address), the sheet's buttons, and choosing a PC, a
+ * link or the model.
  */
 function mapClick(e) {
   const t = e.target, view = t.closest("[data-view]"), test = t.closest("[data-check]"), act = t.closest("[data-act]");
-  const pick = t.closest("[data-choose], #pool-mapcard [data-k]");
-  if (view) {
+  const pick = t.closest("[data-choose], #pool-mapcard [data-k]"), edit = t.closest("[data-edit]");
+  if (edit) {
+    mapEditClick(...edit.dataset.edit.split(":"));
+  } else if (view) {
     mapView = view.dataset.view;
     store.set("poolMap", mapView);
     drawMap(poolState);
@@ -73,12 +95,11 @@ function mapClick(e) {
 
 /**
  * Chooses a PC, a link or the model ("pc:ID", "link:ID", "model") for the panel and keeps its part of the Map lit; the
- * one chosen already, or nothing, lets go.
+ * one chosen already, or nothing, lets go. The Map is drawn again, since a chosen PC in the chain shows its controls.
  */
 function mapChoose(key) {
   mapChosen = key && key !== mapChosen ? key : null;
-  drawSide(poolState);
-  mapFocus();
+  drawMap(poolState);
   showPoolCheck(poolState.check);
   openSheet(Boolean(mapChosen));
 }
@@ -94,7 +115,12 @@ function openSheet(open) {
 addEventListener("keydown", (e) => {
   if (poolShown !== "map" || document.querySelector("dialog[open]")) return;
   const card = ["Enter", " "].includes(e.key) && e.target.closest?.("#pool-mapcard [data-k][tabindex]");
-  if (card) {
+  const edge = ["ArrowLeft", "ArrowRight"].includes(e.key) && e.target.closest?.("[data-edge]");
+  if (edge) {
+    e.preventDefault();
+    const i = Number(edge.dataset.edge), rows = mapPairs(poolState);
+    mapEdit(draftBorder(rows, i, draftRanges(rows)[i][1] + (e.key === "ArrowLeft" ? 0 : 2)));
+  } else if (card) {
     e.preventDefault();
     mapChoose(card.dataset.k);
   } else if (e.key === "Escape" && mapChosen) {
@@ -124,16 +150,25 @@ function drawShelf(p) {
 
 /**
  * Returns one PC on the shelf: its name, which opens its panel, and by group the id to compare with Approve and Refuse,
- * Try again, or its room (one short line when it holds no layer).
+ * Try again, or its room (one short line when it holds no layer) with "Use it anyway" and what that costs; such a PC
+ * can also be dragged onto the chain.
  */
 function chipHtml(p, pc, group) {
   const i = p.pcs.indexOf(pc), name = `<button class="chip__name" type="button" data-choose="pc:${esc(pc.id)}">${esc(pc.name)}</button>`;
-  const room = group === "ready" && Number.isInteger(pc.room) ? pc.room : null;
+  const room = group === "ready" && Number.isInteger(pc.room) ? pc.room : null, use = group === "ready" && room !== 0 && mapEditable(p);
   const body = group === "wait" ? `<span class="small muted">Id it printed</span><code class="code">${esc(pc.id)}</code>
       <div class="chip__acts">${memberButtonHtml("approve", pc, "Approve", true)}${memberButtonHtml("refuse", pc, "Refuse")}</div>`
-    : group === "down" ? `<div class="chip__acts">${tryHtml(pc)}</div>` : room === 0 ? `<span class="chip__why bad">No room for a layer</span>` : "";
-  return `<div class="chip"${i < 0 ? "" : ` style="--c:${MAP_COLORS[i % MAP_COLORS.length]}"`}>
-    <div class="chip__top">${name}${room ? `<span class="muted small right">room ${room}</span>` : ""}</div>${body}</div>`;
+    : group === "down" ? `<div class="chip__acts">${tryHtml(pc)}</div>` : room === 0 ? `<span class="chip__why bad">No room for a layer</span>`
+    : use ? `<div class="chip__acts">${useHtml(p, pc)}</div>` : "";
+  return `<div class="chip"${i < 0 ? "" : ` style="--c:${MAP_COLORS[i % MAP_COLORS.length]}"`}${use ? ` draggable="true" data-drag="shelf:${esc(pc.id)}"` : ""}>
+    <div class="chip__top">${use ? `<span class="grip" aria-hidden="true"></span>` : ""}${name}${room ? `<span class="muted small right">room ${room}</span>` : ""}</div>${body}</div>`;
+}
+
+/** Returns "Use it anyway" for a PC on standby and, once its estimate is in, the one figure that pressing it costs. */
+function useHtml(p, pc) {
+  const cost = mapCost(p, pc.id);
+  return `<button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-edit="use:${esc(pc.id)}" aria-label="Use ${esc(pc.name)} anyway">Use it anyway</button>
+    ${cost ? `<span class="cost" data-cost="${esc(pc.id)}" title="Placed last with half the last PC's layers, prose estimate">${cost}</span>` : ""}`;
 }
 
 /** Returns Try again for a PC that does not answer: the PCs page's test of it and its links, which reads it again. */
@@ -160,9 +195,7 @@ function drawSide(p) {
 function poolSide(p) {
   const {pool, model} = servingOf(p);
   if (!pool) return "";
-  const serving = {applied: true, ...pool}, names = Object.fromEntries(p.pcs.map((pc) => [pc.id, pc.name]));
-  const seen = (pool.measured || {}).prose_tok_s, est = pool.estimate && pool.estimate.ok && pool.estimate.prose_tok_s;
-  const stat = seen != null ? [fmt(seen, 1), "tok/s prose"] : est ? [rangeText(est, 1), "tok/s prose, estimated"] : null;
+  const serving = {applied: true, ...pool}, names = Object.fromEntries(p.pcs.map((pc) => [pc.id, pc.name])), stat = proseStat(pool);
   return `<h2>${esc(pool.name || POOL_SERVING)}</h2>
     ${stat ? `<div class="stat"><strong>${stat[0]}</strong><span class="muted">${stat[1]}</span></div>` : ""}
     <details class="more"><summary>All figures</summary>${poolFiguresHtml(serving, noEstimateText(p, serving), names, benchOf(p, serving))}
@@ -171,26 +204,36 @@ function poolSide(p) {
       aria-disabled="${poolBenching() || poolBenchSending}">Benchmark</button></div>`}`;
 }
 
+/** Returns a pool's prose figure and its words, [figure, words]: as measured while serving, else as estimated, else null. */
+function proseStat(pool) {
+  const seen = (pool.measured || {}).prose_tok_s, est = pool.estimate && pool.estimate.ok && pool.estimate.prose_tok_s;
+  return seen != null ? [fmt(seen, 1), "tok/s prose"] : est ? [rangeText(est, 1), "tok/s prose, estimated"] : null;
+}
+
 /**
- * Returns a PC's panel: its state, its facts (cards, RAM, room and what limits it, its layers, its link from the PC
- * before it, or from this PC when it is not in the chain) and its actions. A waiting PC shows its id to compare.
+ * Returns a PC's panel: its state (new or taken out in a draft), its facts (cards, RAM, room and what limits it, its
+ * layers, its link from the PC before it, or from this PC when it is not in the chain), its controls in the chain or
+ * "Use it anyway" on standby, and its actions. A waiting PC shows its id to compare.
  */
 function pcSide(p, pc) {
   const {model} = servingOf(p), rows = mapRows(p), i = mapIds.indexOf(pc.id), here = pc.id === p.self;
-  const waiting = (p.waiting || []).includes(pc), down = !waiting && mapDown(pc);
+  const waiting = (p.waiting || []).includes(pc), down = !waiting && mapDown(pc), live = mapLive(p).some(([id]) => id === pc.id);
   const [tone, state] = waiting ? ["queued", "Waiting for approval"] : down ? ["error", "Not answering"]
-    : i >= 0 ? ["generating", "Serving"] : ["", "On standby"];
+    : i >= 0 ? (live ? ["generating", "Serving"] : ["reading", "New"]) : live ? ["", "Taken out"] : ["", "On standby"];
+  const use = !waiting && !down && i < 0 && pc.approved && pc.room !== 0 && mapEditable(p);
+  const edit = i >= 0 && rows.length > 1 && mapEditable(p) ? `<div class="sizer">${editHtml(rows[i], i, rows, true)}</div>` : "";
   const prev = i > 0 ? rows[i - 1].pc : i < 0 && !here && !waiting ? pcOf(p.pcs, p.self) : null;
   const facts = waiting ? [["Joined", esc(clock(pc.at))]] : [
     ["Cards", (pc.gpus || []).map(gpuText).join(" + ") || "Unknown"], ["RAM", pc.ram_mib ? gbText(pc.ram_mib) : "Unknown"],
     ["Room", roomText(pc.room, model.layers)], ...(i >= 0 && rows[i].n != null ? [["Layers", `${rows[i].a} to ${rows[i].b}`]] : []),
     ...(prev ? [[`Link from ${esc(prev.name)}`, linkText(p, prev, pc)]] : [])];
   const acts = waiting ? memberButtonHtml("approve", pc, "Approve", true) + memberButtonHtml("refuse", pc, "Refuse")
-    : (down ? tryHtml(pc) : "") + (here ? "" : memberButtonHtml("remove", pc, "Remove"));
+    : (use ? useHtml(p, pc) : "") + (down ? tryHtml(pc) : "") + (i > 0 && edit ? editButton("out", pc, "Take out", "st-btn st-btn--secondary pool-btn-sm", false)
+    : "") + (here ? "" : memberButtonHtml("remove", pc, "Remove"));
   return `${MAP_BACK}<h2>${esc(pc.name)}${here ? ` <span class="muted small">this PC</span>` : ""}</h2>
     <span class="st-badge${tone && ` st-badge--${tone}`}">${state}</span>
     ${waiting ? `<div class="need">Approve if it printed<code class="big-code">${esc(pc.id)}</code></div>` : ""}
-    ${pc.room === 0 ? `<p class="need bad">Its RAM holds no layer of ${esc(model.name)}.</p>` : ""}
+    ${pc.room === 0 ? `<p class="need bad">Its RAM holds no layer of ${esc(model.name)}.</p>` : ""}${edit}
     <dl class="pool-specs">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
     ${acts && `<div class="btns">${acts}</div>`}`;
 }
@@ -350,18 +393,41 @@ addEventListener("mouseover", mapPoint);
 addEventListener("focusin", mapPoint);
 
 /**
- * Returns the serving pool's approved PCs in chain order, each with its colour and its layers (first, last, count),
- * the layers null when the cuts do not match the PCs.
+ * Returns the PCs the Map shows in chain order, the draft's while there is one, else the serving pool's approved PCs,
+ * each with its colour and its layers (first, last, count), the layers null when the cuts do not match the PCs.
  */
 function mapRows(p) {
-  const {pool} = servingOf(p);
-  if (!pool) return [];
-  const ids = poolLinks(pool, p.pcs, "chain").ok, ranges = layerRanges(pool, p.models || [], ids);
-  return ids.map((id, i) => {
+  const pairs = mapPairs(p), ranges = draftRanges(pairs);
+  return pairs.map(([id], i) => {
     const r = ranges[i];
     return {id, pc: pcOf(p.pcs, id), c: MAP_COLORS[p.pcs.findIndex((pc) => pc.id === id) % MAP_COLORS.length],
             a: r ? r[0] : null, b: r ? r[1] : null, n: r ? r[1] - r[0] + 1 : null};
   });
+}
+
+/**
+ * Returns the layout that serves as [id, layers] pairs: its approved PCs in chain order, the layers null when the cuts
+ * do not match the PCs.
+ */
+function mapLive(p) {
+  const {pool} = servingOf(p), ids = pool ? poolLinks(pool, p.pcs, "chain").ok : [], ranges = pool ? layerRanges(pool, p.models || [], ids) : [];
+  return ids.map((id, i) => [id, ranges[i] ? ranges[i][1] - ranges[i][0] + 1 : null]);
+}
+
+/** Returns the layout the Map shows as [id, layers] pairs: the draft's while there is one, else the one that serves. */
+function mapPairs(p) {
+  return mapDraft ? mapDraft.rows : mapLive(p);
+}
+
+/** Returns whether the layout can be changed by hand: it has PCs with known layer counts, and the model's layers are known. */
+function mapEditable(p) {
+  const live = mapLive(p);
+  return live.length > 0 && Number.isInteger(servingOf(p).model.layers) && live.every(([, n]) => Number.isInteger(n));
+}
+
+/** Returns each PC's room in layers by id, null where GET pool gives none. */
+function mapRooms(p) {
+  return Object.fromEntries(p.pcs.map((pc) => [pc.id, Number.isInteger(pc.room) ? pc.room : null]));
 }
 
 /** Returns whether a PC of GET pool is not answering. */
@@ -409,21 +475,43 @@ function perRow(count, width) {
 
 /**
  * Returns one PC in the chain: its order, name, layers, how full it is ("N of ROOM" when GET pool gives its room, else
- * the layer count), and a status only when it is not answering. In Stops the layers are also a bar.
+ * the layer count), and a status only when it is not answering or new in a draft. In Stops the layers are also a bar.
+ * A card can be dragged along the chain; the chosen one shows its controls in place of being a button itself.
  */
 function pcCard(row, i, rows, dir, stop) {
   const {pc, a, b, n} = row, alone = rows.length === 1, room = Number.isInteger(pc.room) ? pc.room : null, down = mapDown(pc);
+  const edit = !alone && mapEditable(poolState), ctl = edit && mapChosen === `pc:${row.id}`;
+  const isNew = Boolean(mapDraft) && !mapLive(poolState).some(([id]) => id === row.id);
   const over = !alone && room != null && n > room;
   const full = Math.min(100, Math.round((n / Math.max(room || 1, 1)) * 100));
   const hold = alone || n == null ? "" : room == null ? `<span class="hold">${n} layers</span>`
     : `<span class="hold${over ? " over" : ""}" title="Holds ${n} of the ${room} layers it has room for"><span class="hold__bar"><i style="width:${full}%"></i></span>${over ? `over by ${n - room}` : `${n} of ${room}`}</span>`;
   const total = rows.reduce((sum, r) => sum + (r.n || 0), 0);
   const gantt = stop && n != null ? `<span class="gantt" aria-hidden="true"><i style="left:${(a / total) * 100}%;width:${(n / total) * 100}%"></i></span>` : "";
-  return `<div class="pc${stop ? " pc--stop" : ""}" tabindex="0" role="button" style="--c:${row.c}" data-k="pc:${esc(row.id)}" data-id="${esc(row.id)}" data-i="${i}" data-dir="${dir}"
-      data-n="${n ?? ""}" data-over="${over}" data-down="${down}">
+  return `<div class="pc${stop ? " pc--stop" : ""}"${ctl ? "" : ` tabindex="0" role="button"`} style="--c:${row.c}" data-k="pc:${esc(row.id)}" data-id="${esc(row.id)}" data-i="${i}" data-dir="${dir}"
+      data-n="${n ?? ""}" data-over="${over}" data-down="${down}"${edit ? ` draggable="true" data-drag="row:${esc(row.id)}"` : ""}>
     <div class="pc__top">${stop ? "" : `<span class="ord" aria-hidden="true">${i + 1}</span>`}<span class="pc__name">${esc(pc.name)}</span></div>
     ${n == null ? "" : `<span class="pc__layers">Layers ${a} to ${b}</span>`}${gantt}${hold}
-    ${down ? `<span class="pc__st bad">Not answering</span>` : ""}</div>`;
+    ${down ? `<span class="pc__st bad">Not answering</span>` : isNew ? `<span class="pc__st new">New</span>` : ""}
+    ${ctl ? `<div class="ctl" role="group" aria-label="${esc(pc.name)}">${editHtml(row, i, rows, false)}</div>` : ""}</div>`;
+}
+
+/**
+ * Returns the controls of a PC in the chain: one layer fewer and more (with its count between them in the panel), and
+ * for any PC but the main PC, move earlier and later and, on the card, take out. A control that cannot act stays
+ * focusable: earlier on the second PC says why the main PC stays first.
+ */
+function editHtml(row, i, rows, panel) {
+  const {pc, n} = row, name = esc(pc.name);
+  return editButton("minus", pc, "−", "ib", n <= 1, `One layer fewer on ${name}`) + (panel ? `<b>${n}</b>` : "")
+    + editButton("plus", pc, "+", "ib", false, `One layer more on ${name}`)
+    + (i ? `<span class="gap"></span>${editButton("earlier", pc, "‹", "ib", i <= 1, `Move ${name} earlier`)}${editButton("later", pc, "›", "ib", i >= rows.length - 1, `Move ${name} later`)}`
+      + (panel ? "" : editButton("out", pc, "×", "ib", false, `Take ${name} out`)) : "");
+}
+
+/** Returns one button of the draft for a PC: its action, text and class, disabled when off, label as its name and title. */
+function editButton(act, pc, text, cls, off, label = "") {
+  return `<button class="${cls}" type="button" data-edit="${act}:${esc(pc.id)}" aria-disabled="${off}"${label ? ` aria-label="${label}" title="${label}"` : ""}>${text}</button>`;
 }
 
 /**
@@ -497,11 +585,396 @@ function legendHtml(p, rows) {
   return marks.length ? `<div class="legend" aria-label="Link kinds">${marks.join("")}</div>` : "";
 }
 
-/** Returns the strip of the model's layers in chain order with each PC's part, or nothing while the cuts do not match the PCs. */
-function stripHtml(rows, total) {
+/**
+ * Returns the strip of the model's layers in chain order with each PC's part and the layers left to place, or nothing
+ * while the cuts do not match the PCs. When the layout can be changed, each border between two PCs is a handle to drag
+ * or to move with the arrow keys.
+ */
+function stripHtml(rows, total, edit) {
   if (!rows.length || !Number.isInteger(total) || rows.some((r) => r.n == null)) return "";
-  const ticks = [0, 0.25, 0.5, 0.75].map((f) => Math.round(f * total)).concat(total - 1);
-  return `<div class="strip" style="--layers:${total}" role="img" aria-label="${total} layers in chain order: ${rows.map((r, i) => `${i + 1}. ${esc(r.pc.name)} ${r.a} to ${r.b}`).join(", ")}">
-      ${rows.map((r, i) => `<span style="--c:${r.c};width:${(r.n / total) * 100}%" data-k="seg:${esc(r.id)}" data-n="${r.n}" title="${i + 1}. ${esc(r.pc.name)}, layers ${r.a} to ${r.b}">${i + 1} ${esc(r.pc.name)}</span>`).join("")}</div>
+  const ticks = [0, 0.25, 0.5, 0.75].map((f) => Math.round(f * total)).concat(total - 1), left = total - rows.reduce((sum, r) => sum + r.n, 0);
+  const edges = edit ? rows.slice(0, -1).map((r, i) => `<button class="edge" type="button" data-edge="${i}" style="left:${((r.b + 1) / total) * 100}%"
+      aria-label="Border between ${esc(r.pc.name)} and ${esc(rows[i + 1].pc.name)}, after layer ${r.b}. Drag it, or use the left and right arrow keys."></button>`).join("") : "";
+  return `<div class="strip-wrap"><div class="strip" style="--layers:${total}" role="img" aria-label="${total} layers in chain order: ${rows.map((r, i) => `${i + 1}. ${esc(r.pc.name)} ${r.a} to ${r.b}`).join(", ")}${left > 0 ? `, ${left} left to place` : ""}">
+      ${rows.map((r, i) => `<span style="--c:${r.c};width:${(r.n / total) * 100}%" data-k="seg:${esc(r.id)}" data-n="${r.n}" title="${i + 1}. ${esc(r.pc.name)}, layers ${r.a} to ${r.b}">${i + 1} ${esc(r.pc.name)}</span>`).join("")}
+      ${left > 0 ? `<span class="left-seg" style="width:${(left / total) * 100}%" data-left="${left}">${left} left</span>` : ""}</div>${edges}</div>
     <div class="axis" aria-hidden="true">${ticks.map((t) => `<span>${t}</span>`).join("")}</div>`;
 }
+
+/** Returns the first and last layer of each [id, layers] pair in chain order, null for a PC whose count is not known. */
+function draftRanges(rows) {
+  let at = 0;
+  return rows.map(([, n]) => (n == null ? null : [at, (at += n) - 1]));
+}
+
+/** Returns how many of the model's total layers a layout leaves to place. */
+function draftLeft(rows, total) {
+  return total - rows.reduce((sum, [, n]) => sum + n, 0);
+}
+
+/** Returns a layout's cuts: the first layer of each PC after the first. */
+function draftCuts(rows) {
+  return draftRanges(rows).slice(1).map(([a]) => a);
+}
+
+/**
+ * Returns the layout with a PC put in at place at (after the last PC when left out, never before the main PC): it takes
+ * half the layers of the PC it is placed after, at least one and at most its own room, and no other PC changes. Null
+ * when that PC has no layer to spare or the new PC has no room.
+ */
+function draftInsert(rows, id, at, rooms) {
+  const i = Math.max(1, Math.min(at ?? rows.length, rows.length)), [prev, n] = rows[i - 1];
+  const take = Math.min(Math.max(1, Math.floor(n / 2)), rooms[id] ?? Infinity, n - 1);
+  return take < 1 ? null : [...rows.slice(0, i - 1), [prev, n - take], [id, take], ...rows.slice(i)];
+}
+
+/**
+ * Returns the layout with the PC at place i taken out: the PC before it takes its layers as far as its room goes, the
+ * rest is left to place. A main PC left alone holds the whole model.
+ */
+function draftTakeOut(rows, i, rooms, total) {
+  const out = rows.filter((_, k) => k !== i), [prev, m] = rows[i - 1];
+  out[i - 1] = [prev, out.length === 1 ? total : m + Math.min(rows[i][1], Math.max(0, (rooms[prev] ?? Infinity) - m))];
+  return out;
+}
+
+/** Returns the layout with the border after place i moved so that PC ends before layer at, both PCs keeping one layer or more. */
+function draftBorder(rows, i, at) {
+  const start = draftRanges(rows)[i][0], both = rows[i][1] + rows[i + 1][1], n = Math.max(1, Math.min(both - 1, at - start));
+  return rows.map((r, k) => (k === i ? [r[0], n] : k === i + 1 ? [r[0], both - n] : r));
+}
+
+/**
+ * Returns the layout with the layers left to place shared out one at a time, each to the PC with the most room left
+ * (the whole model where its room is not known).
+ */
+function draftShare(rows, rooms, total) {
+  const out = rows.map((r) => [...r]);
+  for (let left = draftLeft(out, total); left > 0; left--) {
+    const free = out.map(([id, n]) => (rooms[id] ?? total) - n), most = Math.max(...free);
+    if (most <= 0) break;
+    out[free.indexOf(most)][1]++;
+  }
+  return out;
+}
+
+/** Returns the PCs over their room in a layout of two or more PCs, as [id, layers over]. */
+function draftOvers(rows, rooms) {
+  return rows.length < 2 ? [] : rows.filter(([id, n]) => rooms[id] != null && n > rooms[id]).map(([id, n]) => [id, n - rooms[id]]);
+}
+
+/**
+ * Returns the layout with one layer more at place i: one left to place, else one from the next PC, the one before, or
+ * any other with more than one.
+ */
+function draftPlus(rows, i, total) {
+  const out = rows.map((r) => [...r]);
+  if (draftLeft(out, total) <= 0) {
+    const from = [i + 1, i - 1, ...out.keys()].find((k) => k !== i && out[k] && out[k][1] > 1);
+    if (from == null) return rows;
+    out[from][1]--;
+  }
+  out[i][1]++;
+  return out;
+}
+
+/** Returns the layout with one layer fewer at place i, which keeps one at least; the layer is left to place. */
+function draftMinus(rows, i) {
+  return rows.map((r, k) => (k === i && r[1] > 1 ? [r[0], r[1] - 1] : r));
+}
+
+/** Returns the layout with the PC at place from moved to place to, its layers with it. */
+function draftMove(rows, from, to) {
+  const out = rows.filter((_, k) => k !== from);
+  out.splice(to, 0, rows[from]);
+  return out;
+}
+
+/** Returns the draft d with rows as its layout, the one before kept for Undo. */
+function draftWith(d, rows) {
+  return {...d, rows, undo: [...d.undo, d.rows]};
+}
+
+/** Returns the draft d one change back, or d when there is nothing to undo. */
+function draftBack(d) {
+  return d.undo.length ? {...d, rows: d.undo.at(-1), undo: d.undo.slice(0, -1)} : d;
+}
+
+/**
+ * Returns what saves and applies a layout as the layout that serves: the POST pool/layout body (the saved pools with
+ * the serving pool's replaced by this layout, a new "Pool X" when the serving layout has no saved name; any other pool
+ * gives up the PCs this layout takes, its cuts filled in again, and is left out once empty; every other PC on
+ * standby) and the pool that POST pool/apply names.
+ */
+function draftBodies(p, rows) {
+  const {pool, model} = servingOf(p), saved = p.pools || [], ids = rows.map(([id]) => id);
+  const name = (pool && pool.name) || [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].map((c) => `Pool ${c}`).find((n) => !saved.some((x) => x.name === n));
+  const mine = {name, model: model.name, pcs: ids, cuts: draftCuts(rows), path: "chain"};
+  const pools = (saved.some((x) => x.name === name) ? saved : [...saved, mine]).map((x) => {
+    if (x.name === name) return mine;
+    const pcs = x.pcs.filter((id) => !ids.includes(id));
+    return {name: x.name, model: model.name, pcs, cuts: pcs.length < x.pcs.length ? layoutCuts({pcs}) : x.cuts, path: x.path || "chain"};
+  }).filter((x) => x.pcs.length);
+  return {body: {v: 1, pools, standby: p.pcs.map((pc) => pc.id).filter((id) => !pools.some((x) => x.pcs.includes(id)))}, pool: mine};
+}
+
+/**
+ * Returns the rows of one POST pool/estimate for the Map: the layout shown when every layer is placed, else the one that
+ * serves, then that layout with each PC on standby that answers and has room put in last by the half rule, while the
+ * chain has room for one more; 12 rows at most, the server's limit.
+ */
+function draftAsk(p, rows) {
+  const basis = draftLeft(rows, servingOf(p).model.layers) === 0 ? rows : mapLive(p), ids = basis.map(([id]) => id), rooms = mapRooms(p);
+  const shelf = basis.length < WHAT_MAX_PCS ? p.pcs.filter((pc) => pc.approved && !mapDown(pc) && pc.room !== 0 && !ids.includes(pc.id)) : [];
+  return [basis, ...shelf.map((pc) => draftInsert(basis, pc.id, undefined, rooms)).filter(Boolean)].slice(0, 12)
+    .map((r) => ({pcs: r.map(([id]) => id), cuts: draftCuts(r)}));
+}
+
+/**
+ * Makes rows the Map's draft, the first change starting it from the layout that serves, and draws the Map. The change
+ * can be undone, unless record is false (the later steps of one drag), and the draft is dropped once it is the layout
+ * that serves again. A change that changes nothing does nothing.
+ */
+function mapEdit(rows, record = true) {
+  if (JSON.stringify(rows) === JSON.stringify(mapPairs(poolState))) return;
+  const live = mapLive(poolState);
+  mapDraft ||= {rows: live, base: JSON.stringify(live), undo: [], confirm: false};
+  mapDraft = {...(record ? draftWith(mapDraft, rows) : {...mapDraft, rows}), confirm: false};
+  if (record) mapTidy();
+  mapSay("");
+  drawMap(poolState);
+}
+
+/** Drops the draft once it is the layout that serves. */
+function mapTidy() {
+  if (mapDraft && JSON.stringify(mapDraft.rows) === JSON.stringify(mapLive(poolState))) mapDraft = null;
+}
+
+/** Shows one short line by the draft bar (HTML: names in it are escaped). */
+function mapSay(html) {
+  $("pool-map-say").innerHTML = html;
+}
+
+/** Handles a button of the draft: act for the PC id where it names one. */
+function mapEditClick(act, id) {
+  const p = poolState, rows = mapPairs(p), i = rows.findIndex(([x]) => x === id), total = servingOf(p).model.layers, rooms = mapRooms(p);
+  if (act === "minus") mapEdit(draftMinus(rows, i));
+  else if (act === "plus") mapEdit(draftPlus(rows, i, total));
+  else if (act === "earlier" && i > 1) mapEdit(draftMove(rows, i, i - 1));
+  else if (act === "earlier") mapSay(MAP_HEAD);
+  else if (act === "later" && i > 0 && i < rows.length - 1) mapEdit(draftMove(rows, i, i + 1));
+  else if (act === "out" && i > 0) mapEdit(draftTakeOut(rows, i, rooms, total));
+  else if (act === "use") mapUse(id);
+  else if (act === "share") {
+    const out = draftShare(rows, rooms, total);
+    mapEdit(out);
+    if (draftLeft(out, total) > 0) mapSay("No PC has room for the rest.");
+  } else if (act === "undo" || act === "discard") {
+    mapDraft = act === "undo" && mapDraft ? draftBack(mapDraft) : null;
+    mapTidy();
+    mapSay("");
+    drawMap(p);
+  } else if (act === "apply") {
+    const why = mapBlock(p) || applyBusy();
+    mapSay(why);
+    if (!why && mapDraft) mapDraft.confirm = true;
+    drawDraft(p);
+    $("pool-map-draft").querySelector?.('[data-edit="go:"]')?.focus();
+  } else if (act === "notnow" && mapDraft) {
+    mapDraft.confirm = false;
+    drawDraft(p);
+    $("pool-map-draft").querySelector?.('[data-edit="apply:"]')?.focus();
+  } else if (act === "go") {
+    applyDraft();
+  }
+}
+
+/**
+ * Puts a PC on standby into the chain at place at (last when left out) by the half rule and chooses it, or says why
+ * not: the chain is full or the PC before has no layer to spare.
+ */
+function mapUse(id, at) {
+  const p = poolState, rows = mapPairs(p), next = rows.length < WHAT_MAX_PCS && draftInsert(rows, id, at, mapRooms(p));
+  if (next) {
+    mapChosen = `pc:${id}`;
+    mapEdit(next);
+  } else {
+    mapSay(rows.length >= WHAT_MAX_PCS ? LAY_FULL : `${esc(pcOf(p.pcs, rows[Math.max(1, Math.min(at ?? rows.length, rows.length)) - 1][0]).name)} has no layer to spare.`);
+  }
+}
+
+/** Returns why the draft cannot be applied as it is, in a few words: a PC over its room, or layers left to place; else "". */
+function mapBlock(p) {
+  const rows = mapPairs(p), [over] = draftOvers(rows, mapRooms(p)), left = draftLeft(rows, servingOf(p).model.layers);
+  return over ? `${esc(pcOf(p.pcs, over[0]).name)} is ${over[1]} over its room.` : left > 0 ? "Place every layer first." : "";
+}
+
+/**
+ * Draws the draft bar while there is a draft: the PC over its room and by how much, else the layers left to place with
+ * "Share out the rest", else the draft's estimate beside the figure of the layout that serves; a line when that layout
+ * changed since the draft started; Undo, Discard and Apply (off with its reason in a title). Apply's confirm step says
+ * what loading costs, with "Apply now" and "Not now".
+ */
+function drawDraft(p) {
+  $("pool-map-draft").innerHTML = mapDraft ? draftBarHtml(p, mapDraft) : "";
+}
+
+/** Returns the draft bar for the draft d (drawDraft). */
+function draftBarHtml(p, d) {
+  const {pool} = servingOf(p), rows = d.rows, rooms = mapRooms(p), [over] = draftOvers(rows, rooms), left = draftLeft(rows, servingOf(p).model.layers);
+  const block = mapBlock(p), button = (act, text, primary, off = false, title = "") => `<button class="st-btn st-btn--${primary ? "primary" : "secondary"} pool-btn-sm"
+    type="button" data-edit="${act}:" aria-disabled="${off}"${title ? ` title="${title}"` : ""}>${text}</button>`;
+  if (d.confirm) {
+    return `<div class="draft" role="region" aria-label="Your changes"><div class="draft__text">Loading takes 1 to 2 minutes. Clients get "try again" meanwhile.
+      ${rows.length > 2 ? `<span class="small muted">${CHAIN_CERTS}</span>` : ""}</div>
+      <div class="btns">${button("go", mapSending ? "Applying…" : "Apply now", true, mapSending)}${button("notnow", "Not now", false, mapSending)}</div></div>`;
+  }
+  let text;
+  if (over) {
+    const name = esc(pcOf(p.pcs, over[0]).name);
+    text = `<span class="why" title="${name} holds ${rows.find(([id]) => id === over[0])[1]}, it has room for ${rooms[over[0]]}">${name}: ${over[1]} over its room</span>`;
+  } else if (left > 0) {
+    text = `<span class="why" data-left="${left}">${left} layer${left > 1 ? "s" : ""} left to place</span>`;
+  } else {
+    const f = mapFigures.get(JSON.stringify(draftAsk(p, rows)[0])), stat = pool && proseStat(pool), names = Object.fromEntries(p.pcs.map((pc) => [pc.id, pc.name]));
+    const mine = !f ? "Draft …" : f.ok ? `Draft <b>${rangeText(f.prose_tok_s, 1)}</b> estimated` : `<span title="${f.line || whyText(f.why, names)}">Draft: no estimate</span>`;
+    text = `<span>${[mine, stat && `now <b>${stat[0]}</b>`].filter(Boolean).join(" · ")}${(f && f.ok) || stat ? " tok/s" : ""}</span>`;
+  }
+  const moved = d.base !== JSON.stringify(mapLive(p)) ? `<span class="moved">The layout that serves changed.</span>` : "";
+  return `<div class="draft${over ? " stop" : ""}" role="region" aria-label="Your changes"><div class="draft__text">${moved}${text}</div>
+    <div class="btns">${left > 0 && !over ? button("share", "Share out the rest", false) : ""}${button("undo", "Undo", false)}${button("discard", "Discard", false)}
+      ${button("apply", "Apply", true, Boolean(block), block || "Load this layout")}</div></div>`;
+}
+
+/**
+ * Saves the draft as the layout that serves (POST pool/layout) and applies it (POST pool/apply) as the Layout page
+ * does, unless a PC is over its room, layers are left to place, or an apply cannot start now. Once the apply started
+ * the draft is gone and the apply's banner shows its progress; a refusal shows its line by the draft bar.
+ */
+async function applyDraft() {
+  const p = poolState, why = mapBlock(p) || applyBusy();
+  if (mapSending || !mapDraft) return;
+  if (why) return mapSay(why);
+  const {body, pool} = draftBodies(p, mapDraft.rows);
+  mapSending = true;
+  drawDraft(p);
+  let line = await postLayout(body);
+  if (!line) line = await sendApply(pool, mapSay);
+  mapSending = false;
+  if (!line) mapDraft = null;
+  else if (mapDraft) mapDraft.confirm = false;
+  if (poolShown === "map") drawMap(poolState);
+  mapSay(line);
+}
+
+/** Returns what "Use it anyway" would cost or gain for a PC on standby, as one short figure, or "" until both estimates are in. */
+function mapCost(p, id) {
+  const [basis, ...rows] = draftAsk(p, mapPairs(p)), row = rows.find((r) => r.pcs.includes(id));
+  const a = mapFigures.get(JSON.stringify(basis)), b = row && mapFigures.get(JSON.stringify(row)), mid = (e) => (e.prose_tok_s[0] + e.prose_tok_s[1]) / 2;
+  if (!a?.ok || !b?.ok) return "";
+  const d = Math.round((mid(b) / mid(a) - 1) * 100);
+  return d < 0 ? `costs ${-d}%` : d > 0 ? `${d}% faster` : "same speed";
+}
+
+/**
+ * Asks for the estimates the Map lacks, LAY_DELAY ms after the last change of a draft, else at once (LAY_RETRY after
+ * the server was busy), all in one POST pool/estimate: the draft's and each standby PC's cost. Nothing is asked while
+ * the layout cannot be changed, nor without a draft when no PC is on standby.
+ */
+function mapAskSoon(p) {
+  clearTimeout(mapAskTimer);
+  const all = mapEditable(p) ? draftAsk(p, mapPairs(p)) : [], rows = all.filter((r) => !mapFigures.has(JSON.stringify(r)));
+  if (rows.length && (mapDraft || all.length > 1)) mapAskTimer = setTimeout(() => mapAsk(rows), Math.max(mapDraft ? LAY_DELAY : 0, mapAskAfter - Date.now()));
+}
+
+/**
+ * Sends one POST pool/estimate for rows while the Map is shown, one call at a time, and keeps each answer by its row;
+ * a failed call keeps its line as the rows' answer, except while the server is busy (409), when a draft's rows are
+ * asked again later (the others with the next change). The editing never waits for it: the Map is drawn again with
+ * the figures, and asks for what changed meanwhile, unless a drag is on.
+ */
+async function mapAsk(rows) {
+  if (mapAsking || poolShown !== "map") return;
+  mapAsking = true;
+  let got = null, status = 0, line = WHAT_NO_ANSWER;
+  try {
+    const r = await fetch("pool/estimate", {method: "POST", headers: headers(true), body: JSON.stringify({rows}), signal: AbortSignal.timeout(60000)});
+    const answer = await r.json().catch(() => ({}));
+    status = r.status;
+    if (r.ok && Array.isArray(answer.estimates) && answer.estimates.length === rows.length) got = answer.estimates;
+    else line = whatIfError(r.status, answer);
+  } catch (e) {
+    console.error(e);
+  }
+  mapAsking = false;
+  if (status === 409) mapAskAfter = Date.now() + LAY_RETRY;
+  else rows.forEach((r, i) => mapFigures.set(JSON.stringify(r), got ? got[i] : {ok: false, line}));
+  if (poolState && poolShown === "map" && !mapDragging && !mapBorderDrag && (status !== 409 || mapDraft)) drawMap(poolState);
+}
+
+/** Starts dragging a card along the chain or a PC from the shelf. */
+function mapDragStart(e) {
+  const from = e.target.closest?.("[data-drag]");
+  if (!from) return;
+  mapDragging = from.dataset.drag;
+  e.dataTransfer.setData("text/plain", mapDragging);
+  e.dataTransfer.effectAllowed = "move";
+}
+
+/** Ends a drag, wherever it ended. */
+function mapDragEnd() {
+  mapDragging = null;
+  $("pool-map-chain").classList.remove("drop-on");
+}
+
+/** Lets a drag drop on the chain and marks the chain while one is over it. */
+function mapDragOver(e) {
+  if (!mapDragging) return;
+  e.preventDefault();
+  $("pool-map-chain").classList.add("drop-on");
+}
+
+/**
+ * Drops a dragged PC where it lands in the chain: a PC from the shelf goes in by the half rule, a card moves with its
+ * layers. Nothing goes before the main PC, and one line says why when that is tried.
+ */
+function mapDrop(e) {
+  e.preventDefault();
+  const [kind, id] = (mapDragging || "").split(":"), rows = mapPairs(poolState), from = rows.findIndex(([x]) => x === id);
+  const cards = [...$("pool-map-chain").querySelectorAll(".pc[data-i]")], at = cards.length ? mapDropAt(cards, e.clientX, e.clientY) : rows.length;
+  mapDragEnd();
+  if (kind === "shelf") mapUse(id, Math.max(1, at));
+  else if (from > 0 && at > 0) mapEdit(draftMove(rows, from, at > from ? at - 1 : at));
+  if (id && (from === 0 || at === 0)) mapSay(MAP_HEAD);
+}
+
+/** Returns the place in the chain a drop at x, y lands on: before or after the nearest card, read along the path's direction. */
+function mapDropAt(cards, x, y) {
+  const mid = (c) => c.getBoundingClientRect(), dist = (c) => Math.hypot(x - mid(c).left - mid(c).width / 2, y - mid(c).top - mid(c).height / 2);
+  const near = cards.reduce((a, c) => (dist(c) < dist(a) ? c : a)), r = mid(near), dir = near.dataset.dir;
+  const after = dir === "d" ? y > r.top + r.height / 2 : dir === "l" ? x < r.left + r.width / 2 : x > r.left + r.width / 2;
+  return Number(near.dataset.i) + (after ? 1 : 0);
+}
+
+/** Starts dragging a border of the layer strip. */
+function mapBorderDown(e) {
+  const edge = e.target.closest(".edge");
+  if (!edge) return;
+  e.preventDefault();
+  edge.focus();
+  mapBorderDrag = {i: Number(edge.dataset.edge), first: true};
+}
+addEventListener("pointermove", (e) => {
+  if (!mapBorderDrag) return;
+  const box = $("pool-map-strip").querySelector(".strip").getBoundingClientRect(), rows = mapPairs(poolState);
+  const next = draftBorder(rows, mapBorderDrag.i, Math.round(((e.clientX - box.left) / box.width) * servingOf(poolState).model.layers));
+  if (JSON.stringify(next) === JSON.stringify(rows)) return;
+  mapEdit(next, mapBorderDrag.first);
+  mapBorderDrag.first = false;
+});
+addEventListener("pointerup", () => {
+  if (!mapBorderDrag) return;
+  mapBorderDrag = null;
+  mapTidy();
+  drawMap(poolState);
+});
