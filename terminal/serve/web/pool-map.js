@@ -8,14 +8,15 @@ const MAP_ARROW = `<svg class="ah" viewBox="0 0 10 12" aria-hidden="true"><path 
 const MAP_ARROW_BACK = MAP_ARROW.replace('class="ah"', 'class="ah back"');
 const MAP_CUT = `<svg class="cut" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6L18 18M18 6L6 18" stroke="currentColor" stroke-width="2"/></svg>`;
 const MAP_NETS = ["var(--net-1)", "var(--net-2)", "var(--net-3)"];
-let mapView = "rows", mapWidth = 0, mapSize = null;
+let mapView = "rows", mapWidth = 0, mapIds = [], mapHover = null, mapSize = null;
 
 /**
  * Draws the Map from one GET pool answer: the head, the totals, the chain with its network outlines, the delay line and
- * the layer strip.
+ * the layer strip, lit up again for the PC or link under the pointer.
  */
 function drawMap(p) {
   const {pool, model} = servingOf(p), rows = mapRows(p), el = $("pool-map-chain");
+  mapIds = rows.map((r) => r.id);
   $("pool-map-head").innerHTML = `<h2 class="card-title" id="pool-map-title">${esc((pool && pool.name) || POOL_SERVING)}</h2>
     <span class="muted small" title="${modelText(model.name, model)}">${esc(model.name || "")}</span>
     <div class="seg map-view" role="radiogroup" aria-label="Chain">${[["rows", "Rows"], ["stops", "Stops"]].map(([k, text]) =>
@@ -24,7 +25,8 @@ function drawMap(p) {
   el.innerHTML = mapView === "stops" ? stopsHtml(p, rows) : rowsHtml(p, rows, perRow(rows.length, el.clientWidth || 0));
   $("pool-map-delay").innerHTML = delayHtml(p, rows) + legendHtml(p, rows);
   $("pool-map-strip").innerHTML = stripHtml(rows, model.layers);
-  drawNets(el.querySelector(".chain"), mapNets(p.links || [], rows.map((r) => r.id)));
+  drawNets(el.querySelector(".chain"), mapNets(p.links || [], mapIds));
+  if (mapHover) mapFocus();
   mapWidth = el.clientWidth;
   mapSize ||= new ResizeObserver(() => el.clientWidth !== mapWidth && mapAgain());
   mapSize.observe(el);
@@ -100,6 +102,38 @@ function drawNets(el, runs) {
 }
 
 /**
+ * Returns what a PC or link lights up, as data-k keys: a PC, or its part of the strip, its two links, its neighbours and
+ * its part; a link its two PCs and their parts. Null for anything else, and in a chain of one.
+ */
+function mapLit(key, ids) {
+  const [kind, id] = (key || "").split(":"), i = ids.indexOf(id);
+  if (i < 0 || ids.length < 2 || !["pc", "seg", "link"].includes(kind) || (kind === "link" && i === 0)) return null;
+  if (kind === "link") return new Set([`link:${id}`, `pc:${id}`, `pc:${ids[i - 1]}`, `seg:${id}`, `seg:${ids[i - 1]}`]);
+  const lit = new Set([`pc:${id}`, `seg:${id}`]);
+  if (i > 0) lit.add(`link:${id}`).add(`pc:${ids[i - 1]}`);
+  if (i < ids.length - 1) lit.add(`link:${ids[i + 1]}`).add(`pc:${ids[i + 1]}`);
+  return lit;
+}
+
+/** Lights up what belongs to the PC or link under the pointer or in focus, and greys the rest of the Map. */
+function mapFocus() {
+  const card = $("pool-mapcard"), lit = mapLit(mapHover, mapIds);
+  card.classList.toggle("focus", Boolean(lit));
+  card.querySelectorAll("[data-k]").forEach((e) => e.classList.toggle("lit", Boolean(lit) && lit.has(e.dataset.k)));
+}
+
+/** Follows the pointer and the keyboard focus over the Map. */
+function mapPoint(e) {
+  const k = e.target.closest?.("#pool-mapcard [data-k]")?.dataset.k || null;
+  if (k !== mapHover) {
+    mapHover = k;
+    mapFocus();
+  }
+}
+addEventListener("mouseover", mapPoint);
+addEventListener("focusin", mapPoint);
+
+/**
  * Returns the serving pool's approved PCs in chain order, each with its colour and its layers (first, last, count),
  * the layers null when the cuts do not match the PCs.
  */
@@ -169,7 +203,7 @@ function pcCard(row, i, rows, dir, stop) {
     : `<span class="hold${over ? " over" : ""}" title="Holds ${n} of the ${room} layers it has room for"><span class="hold__bar"><i style="width:${full}%"></i></span>${over ? `over by ${n - room}` : `${n} of ${room}`}</span>`;
   const total = rows.reduce((sum, r) => sum + (r.n || 0), 0);
   const gantt = stop && n != null ? `<span class="gantt" aria-hidden="true"><i style="left:${(a / total) * 100}%;width:${(n / total) * 100}%"></i></span>` : "";
-  return `<div class="pc${stop ? " pc--stop" : ""}" style="--c:${row.c}" data-k="pc:${esc(row.id)}" data-id="${esc(row.id)}" data-i="${i}" data-dir="${dir}"
+  return `<div class="pc${stop ? " pc--stop" : ""}" tabindex="0" style="--c:${row.c}" data-k="pc:${esc(row.id)}" data-id="${esc(row.id)}" data-i="${i}" data-dir="${dir}"
       data-n="${n ?? ""}" data-over="${over}" data-down="${down}">
     <div class="pc__top">${stop ? "" : `<span class="ord" aria-hidden="true">${i + 1}</span>`}<span class="pc__name">${esc(pc.name)}</span></div>
     ${n == null ? "" : `<span class="pc__layers">Layers ${a} to ${b}</span>`}${gantt}${hold}
@@ -191,7 +225,7 @@ function linkEl(p, prev, row, i, orient, side, pos, one) {
   const lab = orient === "h" ? `<span class="lab">${top || "&nbsp;"}</span><span class="ln">${bar}</span><span class="lab">${bottom || "&nbsp;"}</span>`
     : `<span class="ln">${bar}</span><span class="lab">${[top, bottom].filter(Boolean).join(one ? " " : "<br>")}</span>`;
   return `<div class="lk ${orient} ${side}${k.down ? " broken" : ""}" data-k="link:${esc(row.id)}" data-ping="${!k.down && k.tested ? fmt(l.ping_ms, 1) : ""}"
-    style="${pos}--w:${k.w}px;--ls:${k.ls};--lc:${k.lc}" title="${full}" role="img"
+    style="${pos}--w:${k.w}px;--ls:${k.ls};--lc:${k.lc}" title="${full}" role="img" tabindex="0"
     aria-label="Link ${i} of the chain, ${esc(prev.pc.name)} and ${esc(row.pc.name)}, both ways: ${full}">${lab}</div>`;
 }
 

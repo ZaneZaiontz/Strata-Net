@@ -190,6 +190,14 @@
 .pmap .nets .i { fill: var(--st-surface); }
 .pmap .net-tag { position: absolute; z-index: 2; transform: translateY(-50%); padding: 0 6px; background: var(--st-surface); color: var(--net);
                  font: 700 var(--st-fs-xs)/16px var(--st-font); white-space: nowrap; pointer-events: none; }
+.pmap [data-k]:focus-visible { outline: 2px solid var(--st-focus); outline-offset: -2px; }
+.pmap .lk:focus-visible { border-radius: 6px; }
+.pmap.focus [data-k] { transition: filter var(--st-dur), background var(--st-dur); }
+.pmap.focus [data-k]:not(.lit) { filter: grayscale(1); }
+.pmap.focus .pc:not(.lit) { background: transparent; border-color: var(--st-line); }
+.pmap.focus .pc.lit { box-shadow: 0 0 0 2px var(--st-focus); }
+.pmap.focus .lk:not(.lit) .lab { color: var(--st-ink-muted); }
+.pmap.focus .lk.lit .lab { color: var(--st-ink); }
 .pmap .cell { display: flex; align-items: flex-start; padding: 8px 0; min-width: 0; }
 .pmap .cell > .pc { flex: 1; }
 .pmap .rows .pc { min-height: 84px; }
