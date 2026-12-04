@@ -1,0 +1,231 @@
+"""serve/pool_fastest.py: the job of "Test and find the fastest setup", with the stand-in agents, engine and
+requests of the benchmark tests (no hardware)."""
+from __future__ import annotations
+
+import json
+import time
+from unittest import mock
+
+from serve.test_pool_apply import HERE, S2, S3
+from serve.test_pool_bench import EST, EXPECTED, Route
+from serve import pool, pool_apply, pool_bench, pool_fastest
+
+PICKED = ("192.0.2.13:7841", "30")
+BACK = ("192.0.2.12:7841", "30")
+
+
+class Job(Route):
+    """A serving pool of Main PC and Server 2 (Pool A) with PC 3 ready on standby.  The link test, the planner and
+    the steps are stand-ins that note each step in `order`; the planner picks the main PC and the last PC of the row
+    it is given, at cut 30.  `cancel_at` cancels the job when that step is reached."""
+
+    def setUp(self):
+        super().setUp()
+        self.p.live = {S2: {"ram_mib": 65536}, S3: {"ram_mib": 65536}}
+        self.order, self.cancel_at, self.pick = [], None, {"ok": True}
+        apply, measure, skip = pool_apply.apply, pool_bench.measure, pool_fastest.skip
+        for patch in (mock.patch.object(pool.Pool, "run_check", lambda p, g, wanted: self.mark(
+                          "check", sorted(sorted(x) for x in wanted))),
+                      mock.patch.object(pool.Pool, "what_if_rows", lambda p, *a, **kw: self.rows(*a, **kw)),
+                      mock.patch.object(pool_apply, "apply", lambda p, name, *a, **kw: (
+                          self.mark("apply", name), apply(p, name, *a, **kw))[1]),
+                      mock.patch.object(pool_bench, "measure", lambda *a: (self.mark("measure"), measure(*a))[1]),
+                      mock.patch.object(pool_fastest, "skip", lambda p: (self.mark("skip"), skip(p))[1])):
+            patch.__enter__()
+            self.addCleanup(patch.__exit__, None, None, None)
+
+    def mark(self, *what) -> None:
+        """A step noted, and the job cancelled when it is in step `cancel_at`."""
+        self.order.append(what)
+        if self.p.fastest_state["step"] == self.cancel_at:
+            pool_fastest.cancel(self.p)
+
+    def rows(self, g, made, typed, layouts, off=None, now=None):
+        self.mark("estimate", [x["pcs"] for x in layouts], [x["cuts"] for x in layouts], type(now))
+        pcs = layouts[0]["pcs"]
+        return 200, {"v": 1, "estimates": [{**EST, **self.pick, "layout": {"pcs": [pcs[0], pcs[-1]], "cuts": [30]}}]}
+
+    def ran(self, test=None) -> dict:
+        """GET /pool's "fastest_run" once `test` holds for it (by default: the job ended)."""
+        for _ in range(1000):
+            got = self.call("/pool")[1]["fastest_run"]
+            if (test or (lambda s: not s["running"]))(got):
+                return got
+            time.sleep(0.02)
+        raise AssertionError(got)
+
+    def found(self) -> dict:
+        """The job started and run to its end: GET /pool's "fastest_run" then."""
+        self.assertEqual(self.call("/pool/fastest", {}), (202, {"ok": True}))
+        return self.ran()
+
+    def applies(self) -> list[tuple[str, str]]:
+        """Each start of the main engine as (its worker's address, its split)."""
+        return [(pool.flags(c[2][0])["--remote-stage"], pool.flags(c[2][0])["--layer-split"]) for c in self.calls
+                if c[1] == "restart"]
+
+    def free(self) -> None:
+        self.assertEqual((self.svc.applying, self.p.doing, self.p.fastest_run), (None, None, None))
+
+
+class StepsTest(Job):
+    """The six steps in order, and how the job ends."""
+
+    def test_the_steps_in_order(self):
+        bench = self.call("/pool")[1]["bench"]
+        got = self.found()
+        self.assertEqual(self.order, [("check", sorted(sorted(x) for x in ([S2, S3], [HERE, S2], [HERE, S3]))),
+                                      ("skip",),
+                                      ("estimate", [[HERE, S2, S3]], [None], int), ("apply", "Fastest setup"),
+                                      ("measure",), ("skip",)])
+        self.assertEqual(got, {"running": False, "step": 6, "doing": None, "skipped": [2, 6], "result": "ok",
+                               "line": pool_fastest.DONE, "setup": {"pcs": [HERE, S3], "cuts": [30]},
+                               "measured": EXPECTED, "at": got["at"], "seconds": None})
+        self.assertEqual(self.applies(), [PICKED])
+        (row,) = self.rows_saved()
+        self.assertEqual((row["pool"], row["layout"], row["result"]), ("Fastest setup", got["setup"], "ok"))
+        self.assertEqual((self.call("/pool")[1]["bench"], self.p.gather()["serving"]["pcs"]), (bench, [HERE, S3]))
+        self.free()
+
+    def rows_saved(self) -> list[dict]:
+        return [json.loads(x) for x in (self.tmp / pool_bench.ROWS_FILE).read_text().splitlines()]
+
+    def test_a_cancel_in_each_step_puts_the_old_layout_back(self):
+        for step in range(1, 6):
+            with self.subTest(step=step):
+                self.setUp()
+                self.cancel_at = step
+                got = self.found()
+                self.assertEqual((got["result"], got["step"], got["line"]),
+                                 ("cancelled", step, f"Cancelled at step {step}. Pool A serves, as before."))
+                self.assertEqual(self.applies(), [PICKED, BACK] if step >= 4 else [])
+                self.assertEqual(self.p.gather()["serving"]["pcs"], [HERE, S2])
+                self.free()
+                self.doCleanups()
+
+    def test_a_failure_in_the_middle_puts_the_old_layout_back_and_names_the_step(self):
+        def no_setup():
+            self.pick = {"ok": False, "why": "needs test"}
+
+        def no_worker():
+            self.agents.say[("PC 3", "/start")] = {"ok": False, "error": "no model"}
+
+        def broken():
+            patch = mock.patch.object(pool_bench, "collected", side_effect=[None, RuntimeError()])
+            patch.start()
+            self.addCleanup(patch.stop)
+
+        def gone():
+            patch = mock.patch.object(pool_fastest, "tested", lambda p: p.live.clear())
+            patch.start()
+            self.addCleanup(patch.stop)
+
+        rows = [
+            (gone, 3, pool_fastest.FEW, []),
+            (no_setup, 3, "No setup could be worked out: needs test.", []),
+            (no_worker, 4, "Fastest setup could not start: PC 3's worker did not start.", [BACK]),
+            (lambda: setattr(self.requests, "fail", {3}), 5, "Request 3 of 12 failed: the server's log says why.",
+             [PICKED, BACK]),
+            (broken, 5, pool_fastest.BROKEN, [PICKED, BACK]),
+        ]
+        for change, step, why, applies in rows:
+            with self.subTest(step=step, why=why):
+                self.setUp()
+                change()
+                got = self.found()
+                self.assertEqual((got["result"], got["step"], got["line"]),
+                                 ("failed", step, f"Step {step} failed: {why} Pool A serves, as before."))
+                self.assertEqual(self.applies(), applies)
+                self.free()
+                self.doCleanups()
+
+    def test_a_put_back_that_fails_says_so(self):
+        real = pool_apply.checked_again
+        self.requests.fail = {3}
+        with mock.patch.object(pool_apply, "checked_again", lambda p, plan: (pool_apply.HOOKS, None)
+                               if plan["pool"]["name"] == "Pool A" else real(p, plan)):
+            got = self.found()
+        self.assertEqual((got["result"], got["line"]),
+                         ("not restored", "Step 5 failed: Request 3 of 12 failed: the server's log says why. Pool A "
+                                          f"could not be put back: {pool_apply.HOOKS} Fastest setup serves now."))
+        self.assertEqual((self.applies(), self.p.gather()["serving"]["pcs"]), ([PICKED], [HERE, S3]))
+        self.free()
+
+    def test_while_it_runs_everything_else_waits_then_a_cancel_by_the_route(self):
+        self.requests.hang = {2}
+        self.assertEqual(self.call("/pool/fastest", {}), (202, {"ok": True}))
+        got = self.ran(lambda s: s["doing"] == "Measuring it: request 2 of 12")
+        self.assertEqual((got["running"], got["step"], got["skipped"], type(got["seconds"])), (True, 5, [2], int))
+        busy = (409, {"error": {"type": "fastest_running", "message": pool.FASTEST_RUNNING}})
+        for path, body in (("/pool/fastest", {}), ("/pool/apply", {"name": "Pool B", "pcs": [HERE, S2], "cuts": [32]}),
+                           ("/pool/bench", {}), ("/pool/check", {})):
+            with self.subTest(path=path):
+                self.assertEqual(self.call(path, body), busy)
+        chat = self.call("/v1/chat/completions", {"model": "m", "messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(chat[1]["error"]["code"], "pool_benchmarking")
+        self.assertEqual(self.call("/pool/fastest/cancel", {}), (200, {"ok": True}))
+        got = self.ran()
+        self.assertEqual((got["result"], got["line"]), ("cancelled", "Cancelled at step 5. Pool A serves, as before."))
+        self.assertEqual(self.applies(), [PICKED, BACK])
+        self.assertEqual(self.call("/pool/fastest/cancel", {}),
+                         (409, {"error": {"type": "fastest_idle", "message": pool_fastest.IDLE}}))
+        self.free()
+
+    def test_the_same_inputs_ask_for_the_same_layouts(self):
+        """The cluster file lists the PCs in another order the second time."""
+        seen = []
+        for flip in (False, True):
+            self.setUp()
+            if flip:
+                cluster = json.loads((self.tmp / "cluster.json").read_text())
+                cluster["nodes"].reverse()
+                (self.tmp / "cluster.json").write_text(json.dumps(cluster))
+            got = self.found()
+            seen.append(([x for x in self.order if x[0] == "estimate"], got["setup"], self.applies()))
+            self.doCleanups()
+        self.assertEqual(seen[0], seen[1])
+        self.assertEqual(seen[0][1], {"pcs": [HERE, S3], "cuts": [30]})
+
+
+class RefusalTest(Job):
+    """A start that is refused starts nothing and writes nothing."""
+
+    def test_every_refusal(self):
+        def held(lock):
+            lock.acquire()
+            self.addCleanup(lock.release)
+
+        def alone():
+            self.cfg["pool_members"] = []
+            self.p.config = self.cfg
+
+        def refused(kind, line):
+            return 409, {"error": {"type": kind, "message": line}}
+
+        busy = [({}, refused(*pool.BUSY[what]), lambda what=what: setattr(self.p, "doing", {"what": what}))
+                for what in ("check", "apply", "members", "bench", "compare", "fastest")]
+        rows = busy + [
+            ([], (400, {"error": {"message": pool_fastest.BAD_FASTEST}}), None),
+            ({}, refused("fastest_refused", pool_fastest.FEW), lambda: setattr(self.p, "live", {S2: None})),
+            ({}, refused("fastest_refused", pool_fastest.ALONE), alone),
+            ({}, refused("settings_saving", pool_apply.SAVING), lambda: held(self.svc.config_lock)),
+            ({}, refused("request_running", pool.SERVING), lambda: self.svc.status.__setitem__("busy", True)),
+            ({}, refused("bench_refused", pool_bench.NOT_LOADED), lambda: setattr(self.engine, "up", False)),
+            ({}, refused("apply_refused", f"Pool A: {pool_apply.HOOKS}"),
+             lambda: setattr(self.svc, "before_load", "x")),
+            ({}, refused("apply_refused", "PC 3 is downloading a model: try again when it ends."),
+             lambda: self.agents.say.__setitem__(("PC 3", "/fetch"), {"ok": True, "fetch": {"state": "running"}})),
+        ]
+        self.svc.pool = None
+        self.assertEqual(self.call("/pool/fastest", {}), (404, {"error": {"message": "no pool data"}}))
+        for body, answer, change in rows:
+            with self.subTest(answer=answer):
+                self.setUp()
+                if change:
+                    change()
+                doing, before = self.p.doing, self.files()
+                self.assertEqual(pool_fastest.start(self.p, body), answer)
+                self.assertEqual((self.order, self.requests.asked, self.files(), self.svc.applying, self.p.doing,
+                                  self.p.fastest_state), ([], [], before, None, doing, pool_fastest.NO_RUN))
+                self.assertEqual([c for c in self.calls if c[1] not in ("/info", "/ranges", "/fetch")], [])
+                self.doCleanups()

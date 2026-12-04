@@ -95,9 +95,10 @@ APPLY_RUNNING = "A layout is being applied. Try again when it ends."
 MEMBERS_RUNNING = "The members are being changed. Try again in a moment."
 BENCH_RUNNING = "A benchmark is running. Try again when it ends."
 BENCH_WORDS = "The pool is running a benchmark. Try again in a few minutes."
+FASTEST_RUNNING = "The fastest setup is being looked for. Try again when that ends."
 BUSY = {"check": ("check_running", RUNNING), "apply": ("apply_running", APPLY_RUNNING),
         "members": ("members_running", MEMBERS_RUNNING), "bench": ("bench_running", BENCH_RUNNING),
-        "compare": ("bench_running", BENCH_RUNNING)}
+        "compare": ("bench_running", BENCH_RUNNING), "fastest": ("fastest_running", FASTEST_RUNNING)}
 NO_APPLY = {"running": False, "pool": None, "step": None, "pc": None, "done": 0, "steps": 0, "result": None,
             "line": None, "at": None}
 APPLY_FILE = "apply.json"
@@ -727,8 +728,9 @@ class Pool:
         self.removed_seen: tuple | None = None
         self.recovered = False
         self.apply_state, self.step_at = dict(NO_APPLY), 0.0
-        from serve import pool_bench
+        from serve import pool_bench, pool_fastest
         self.bench_state, self.bench_run = pool_bench.cut_off(self), None
+        self.fastest_state, self.fastest_run = dict(pool_fastest.NO_RUN), None
         line = cut_off(run_config, self.file) if run_config else None
         if line:
             self.apply_state = {**NO_APPLY, "result": "down", "line": line, "at": int(time.time())}
@@ -881,8 +883,8 @@ class Pool:
         """The answer of GET /pool, None when there is no pool data.  "serving" is the layout that serves now, in a
         pool's shape without a name, also when no saved pool equals it, with what the members' agents say of its
         workers (workers).  Each PC's "room" is room's, from its check.json facts as the fit check at apply reads
-        them."""
-        from serve import pool_apply, pool_bench
+        them.  "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's shown)."""
+        from serve import pool_apply, pool_bench, pool_fastest
         g = self.gather()
         if g is None:
             return None
@@ -906,14 +908,15 @@ class Pool:
                 "standby": g["standby"],
                 "apply": pool_apply.shown(self),
                 "bench": pool_bench.shown(self),
+                "fastest_run": pool_fastest.shown(self),
                 "waiting": members.waiting(self),
                 "invite": {"until": invite["until"]} if invite else None,
                 "protection": ["tls", *members.proven(self, g), "relay", *(["api_key"] if self.svc.api_key else [])]}
 
     def occupy(self, what: str) -> dict | None:
         """What the pool is busy with, kept here alone (a link test "check", an apply "apply", a members action
-        "members", a benchmark "bench", a comparison "compare"): set to `what` when it is busy with nothing, and its
-        token returned, held until free(token); None while it is busy."""
+        "members", a benchmark "bench", a comparison "compare", the fastest setup's job "fastest"): set to `what` when
+        it is busy with nothing, and its token returned, held until free(token); None while it is busy."""
         with self.lock:
             if self.doing is not None:
                 return None
@@ -945,6 +948,16 @@ class Pool:
         """POST /pool/bench/cancel (serve/pool_bench.py's cancel); the body is not read."""
         from serve import pool_bench
         return pool_bench.cancel(self)
+
+    def start_fastest(self, req, local: bool = False) -> tuple[int, dict]:
+        """POST /pool/fastest (serve/pool_fastest.py's start); `local` as start_apply's."""
+        from serve import pool_fastest
+        return pool_fastest.start(self, req, local)
+
+    def cancel_fastest(self, req) -> tuple[int, dict]:
+        """POST /pool/fastest/cancel (serve/pool_fastest.py's cancel); the body is not read."""
+        from serve import pool_fastest
+        return pool_fastest.cancel(self)
 
     def bench_history(self) -> tuple[int, dict]:
         """GET /pool/history (serve/pool_bench.py's history)."""
@@ -1377,14 +1390,15 @@ class Pool:
         return 200, {"ok": True}
 
     def what_if_rows(self, g: dict, made: dict, typed: list, layouts: list,
-                     off: dict | None = None) -> tuple[int, dict]:
-        """The rows of what_if, (status, body); `off` as facts_for takes it, a new one when not given."""
+                     off: dict | None = None, now: int | None = None) -> tuple[int, dict]:
+        """The rows of what_if, (status, body); `off` as facts_for takes it, a new one when not given; `now` the time
+        every row is estimated at, the clock's when not given."""
         off = {} if off is None else off
         if not self.node_facts:
             self.say('what-if rows leave out the K/V copies: the run config has no "pool_node_facts" until '
                      "stage_tune.py start writes it again")
         exe, _, _, _ = self.spawn()
-        now, current, failed = int(time.time()), self.current(g), False
+        now, current, failed = int(time.time()) if now is None else now, self.current(g), False
         names = {**{p: p for p in made}, **{p[0]: p[1] for p in g["pcs"]}}
         results = {**g["results"], "pcs": {**g["results"]["pcs"], **made}, "links": g["results"]["links"] + typed}
         like = {p: same_gpu(e["info"]["gpus"][0]["name"], e["info"]["gpus"][0]["vram_mib"], g, self.live)
