@@ -526,6 +526,34 @@ def reserve(info: dict, spec, node_facts: dict) -> dict:
     return {**node_facts, **({"ram_room": max(1, int((ram - keep) * 2**20))} if number(ram, 1) else {})}
 
 
+def per_layer(value, n) -> list[int] | None:
+    """A per-layer model fact as the planner reads it: one whole number for every one of the `n` layers, or `n` of
+    them comma-separated.  None in any other shape."""
+    parts = str(value).split(",")
+    if type(n) is not int or n < 1 or len(parts) not in (1, n) or not all(p.strip().isdigit() for p in parts):
+        return None
+    return [int(p) for p in parts] * (n // len(parts))
+
+
+def room(info: dict, spec, facts: dict, node_facts: dict, member: bool) -> int | None:
+    """How many of the model's layers a PC's RAM holds, by the planner's RAM rule (stage_split.cpp evaluate_split):
+    the most layers L such that any run of L layers fits, each layer its experts' arena (`facts`' layer_arena_bytes)
+    plus, on a layer_kv layer, kv_copies of its pinned K/V copy (`node_facts`' kv_host_layer), within reserve's
+    ram_room.  A Windows `member` may pin about half its RAM (stage_split.hpp pin_room), so that caps it too.  None
+    without a RAM figure or without the model's layers and layer_arena_bytes."""
+    r, n = reserve(info, spec, node_facts), facts.get("layers")
+    arena = per_layer(facts.get("layer_arena_bytes"), n)
+    if "ram_room" not in r or arena is None:
+        return None
+    limit = r["ram_room"]
+    if member and str(info.get("system") or "").startswith("Windows"):
+        limit = min(limit, int(info["ram_mib"] * 2**19))
+    kv = int(r.get("kv_host_layer") or 0) * max(int(facts.get("kv_copies") or 1), 1)
+    flags = per_layer(facts.get("layer_kv"), n) or [0] * n
+    sums = list(itertools.accumulate((a + kv * f for a, f in zip(arena, flags)), initial=0))
+    return sum(max(sums[i + k] - sums[i] for i in range(n - k + 1)) <= limit for k in range(1, n + 1))
+
+
 def probed(exe: str, model: dict, layout: dict, results: dict, est: dict, rooms: dict, now: int,
            current: dict) -> dict:
     """`est`, the estimate of `layout`, with the planner's own reason why the layout does not fit when it read "needs
@@ -852,7 +880,8 @@ class Pool:
     def view(self) -> dict | None:
         """The answer of GET /pool, None when there is no pool data.  "serving" is the layout that serves now, in a
         pool's shape without a name, also when no saved pool equals it, with what the members' agents say of its
-        workers (workers)."""
+        workers (workers).  Each PC's "room" is room's, from its check.json facts as the fit check at apply reads
+        them."""
         from serve import pool_apply, pool_bench
         g = self.gather()
         if g is None:
@@ -864,8 +893,11 @@ class Pool:
         now, live, here, invite = int(time.time()), dict(self.live), g["here"], self.invite
         serving = {"model": self.svc.model, **g["serving"]}
         return {"v": 1, "self": here, "check": dict(self.check),
-                "pcs": [pc_view(pid, name, g["results"]["pcs"].get(pid), live.get(pid), ok,
-                                pid == here or live.get(pid) is not None, now) for pid, name, _, ok in g["pcs"]],
+                "pcs": [{**pc_view(pid, name, g["results"]["pcs"].get(pid), live.get(pid), ok,
+                                   pid == here or live.get(pid) is not None, now),
+                         "room": room((g["results"]["pcs"].get(pid) or {}).get("info") or {},
+                                      g.get("main") if spec is None else spec, self.facts, self.node_facts,
+                                      pid != here)} for pid, name, spec, ok in g["pcs"]],
                 "links": [link_view(e, self.kind_now(e, here), now) for e in self.links(g)],
                 "models": [{"name": self.svc.model, "layers": self.facts.get("layers"),
                             "bytes": self.bytes or None}],
