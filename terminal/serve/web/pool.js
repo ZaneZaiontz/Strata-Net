@@ -198,7 +198,7 @@ async function loadPoolState() {
  * a newly shown page's tab into view, and returns the tab's place for the address. The Map is drawn each time it is shown.
  * The Estimator starts over each time it is shown after another page. The Layout keeps its draft: shown after another
  * page it is drawn again and asks for its estimate again. Tests and results asks for the history and starts Compare over
- * each time it is shown after another page. Leaving the Members page forgets the invite it showed.
+ * each time it is shown after another page. Leaving a page forgets the invite it showed (the Map and Members show one).
  */
 function showPoolPage(page = poolPage) {
   poolPage = POOL_PAGES.includes(page) ? page : "map";
@@ -209,7 +209,7 @@ function showPoolPage(page = poolPage) {
   }
   if (shown === "map") drawMap(poolState);
   if (shown !== poolShown) $(`pool-btn-${shown}`).scrollIntoView?.({block: "nearest", inline: "nearest"});
-  if (shown !== "members") forgetInvite();
+  if (shown !== poolShown) forgetInvite();
   if (shown !== "estimator") poolWhat = null;
   else if (!poolWhat) startWhatIf();
   if (shown === "layout" && poolShown !== "layout") {
@@ -328,7 +328,7 @@ function showPoolCheck(c) {
   if (running && !poolRunning) clearPoolNotes();
   poolRunning = running;
   poolWatched ||= running;
-  $("pool-check").textContent = poolCheckText(c);
+  $("pool-check").textContent = $("pool-map-check").textContent = poolCheckText(c);
   for (const b of document.querySelectorAll("[data-check]")) b.setAttribute("aria-disabled", String(poolRunning));
 }
 
@@ -1884,6 +1884,7 @@ const BENCH_STEPS = {apply: "applying it", restore: "putting it back"};
 const BENCH_TONES = {failed: "back", capped: "back", "not restored": "down", down: "down", "cut off": "down"};
 const BENCH_CANCELLING = {apply: "a layout that is being applied is finished first", bench: "the request that runs stops now",
                           restore: "the layout that served is already being put back"};
+const BENCH_BANNERS = ["pool-bench-over", "pool-bench-res", "pool-bench-map"];
 let poolBenchLine = "", poolBenchWas = false, poolBenchSeen = false, poolBenchStopping = false;
 
 /** Returns a number of seconds as "45 s" or "6 min 40 s". */
@@ -1909,7 +1910,7 @@ function benchText(b) {
 }
 
 /**
- * Shows a benchmark's progress or result on the Overview and on Tests and results, coloured by its result, with Cancel
+ * Shows a benchmark's progress or result on the Map, the Overview and Tests and results, coloured by its result, with Cancel
  * while it runs. The line is a live region written only when it changes; the time ticks beside it. A run that ends
  * while this page watches asks for the history again; Compare is drawn again when one starts or ends. A running
  * benchmark closes the benchmark dialog unless its own request is still out.
@@ -1923,7 +1924,7 @@ function showPoolBench(b) {
   poolBenchSeen ||= running;
   if (!running) poolBenchStopping = false;
   poolBenchLine = line;
-  for (const id of ["pool-bench-over", "pool-bench-res"]) {
+  for (const id of BENCH_BANNERS) {
     if (fresh) $(`${id}-line`).innerHTML = line;
     $(`${id}-time`).textContent = time;
     $(id).hidden = !line;
@@ -1964,7 +1965,7 @@ async function cancelBench() {
   }
   poolBenchStopping = ok;
   showPoolBench(poolState.bench);
-  for (const id of ["pool-bench-over", "pool-bench-res"]) $(`${id}-note`).innerHTML = line;
+  for (const id of BENCH_BANNERS) $(`${id}-note`).innerHTML = line;
 }
 
 const HIST_TYPES = {bench: "Real benchmark", served: "Served requests", link: "Quick test"};
@@ -2115,7 +2116,7 @@ function benchRefusal(p, pool) {
 function openOneBench() {
   if (poolBenching() || poolBenchSending) return;
   const name = esc(servingOf(poolState).pool.name || POOL_SERVING);
-  openBench("[data-bench]", `Run a real benchmark of ${name}?`, `<p>The pool answers a fixed set of test requests one after
+  openBench(`#pool-page-${poolShown} [data-bench]`, `Run a real benchmark of ${name}?`, `<p>The pool answers a fixed set of test requests one after
     another: prose, code, short questions and a long prompt. Meanwhile every other request gets "try again in a few minutes".
     It takes a few minutes and stops after ${BENCH_WAIT_MIN.run} minutes at most.</p><p>Nothing is stopped or applied.</p>`, "Run benchmark", {});
 }
@@ -2512,10 +2513,10 @@ function memberBlocked(act) {
   return poolMemSending || (act !== "cancel" && Boolean(membersRefusal()));
 }
 
-/** Marks the Members page's buttons and its dialog's as memberBlocked says, and shows why the pool refuses actions now. The line is written only when it changes. */
+/** Marks the Members page's and the Map's buttons and the dialog's as memberBlocked says, and shows why the pool refuses actions now. The line is written only when it changes. */
 function memberButtons() {
-  const why = membersRefusal();
-  for (const b of $("pool-page-members").querySelectorAll("[data-act]")) b.setAttribute("aria-disabled", String(memberBlocked(b.dataset.act)));
+  const why = membersRefusal(), buttons = [...$("pool-page-members").querySelectorAll("[data-act]"), ...$("pool-page-map").querySelectorAll("[data-act]")];
+  for (const b of buttons) b.setAttribute("aria-disabled", String(memberBlocked(b.dataset.act)));
   $("pool-mem-go").setAttribute("aria-disabled", String(memberBlocked("go")));
   $("pool-mem-cancel").setAttribute("aria-disabled", String(poolMemSending));
   if ($("pool-mem-busy").textContent !== why) $("pool-mem-busy").textContent = why;
@@ -2536,12 +2537,12 @@ function membersClick(e) {
 }
 
 /**
- * Gives focus back to the Members page button b, or to its copy when a redraw replaced it, else to the Members page's
- * tab, without scrolling the answer line away.
+ * Gives focus back to the members button b, or to its copy on the page shown when a redraw replaced it, else to that
+ * page's tab, without scrolling the answer line away.
  */
 function focusAfter(b) {
-  const same = b.isConnected ? b : $("pool-page-members").querySelector(memberSelector(b));
-  (same || $("pool-btn-members")).focus({preventScroll: true});
+  const same = b.isConnected ? b : $(`pool-page-${poolShown}`).querySelector(memberSelector(b));
+  (same || $(`pool-btn-${poolShown}`)).focus({preventScroll: true});
 }
 
 /**
@@ -2638,11 +2639,11 @@ async function sendMembers(body) {
   }
   poolMemAt = poolPolls;
   membersNote(line, ok);
-  if (fetchCommand) $("pool-fetch-copy").onclick = () => copyText(fetchCommand, $("pool-fetch-copied"));
+  if (fetchCommand) $("pool-fetch-copy").onclick = () => copyPoolText(fetchCommand, $("pool-fetch-copied"));
   drawInvite(poolState);
-  if (poolInvite && body.invite) $("pool-inv-copy").focus();
+  if (poolInvite && body.invite) $(poolShown === "map" ? "pool-map-copy" : "pool-inv-copy").focus();
   await pollAgain();
-  $("pool-mem-note").scrollIntoView({block: "nearest"});
+  $(poolShown === "map" ? "pool-map-note" : "pool-mem-note").scrollIntoView({block: "nearest"});
   poolMemSending = false;
   memberButtons();
 }
@@ -2664,16 +2665,21 @@ function membersError(status, answer) {
   return status === 403 && e.type === "forbidden" && e.message === MEM_ONLY_HERE ? `${line} ${MEM_LOCAL}` : line;
 }
 
-/** Shows the Members page's answer line (HTML: any server text in it is escaped), as a warning unless ok. */
+/**
+ * Shows a members answer line (HTML: any server text in it is escaped) on the Map or the Members page, whichever is
+ * shown, as a warning unless ok. The other page's line is emptied, so the ids in an approve's line are never there twice.
+ */
 function membersNote(html, ok) {
-  $("pool-mem-note").innerHTML = html;
-  $("pool-mem-note").className = ok ? "muted small" : "pool-est-note";
+  const note = $(poolShown === "map" ? "pool-map-note" : "pool-mem-note");
+  $("pool-mem-note").innerHTML = $("pool-map-note").innerHTML = "";
+  note.innerHTML = html;
+  note.className = ok ? "muted small" : "pool-est-note";
 }
 
 /**
  * Shows the invite part: the address form while no invite is open; else when it runs out and Cancel invite, with the
  * invite itself above them only while this page holds it from its own Create invite. After a reload, once the page
- * forgot it, or when the invite's answer never came, the page says only that one is open.
+ * forgot it, or when the invite's answer never came, the page says only that one is open. The Map's box follows.
  */
 function drawInvite(p) {
   const open = p && p.invite, text = open && poolInvite ? poolInvite.text : "";
@@ -2684,15 +2690,16 @@ function drawInvite(p) {
   $("pool-inv-until").textContent = !open ? "" : text ? `It runs out at ${clock(open.until)}.`
     : `An invite is open until ${clock(open.until)}. It cannot be shown again: if you do not have it, cancel it and make a new one.`;
   if (!text) $("pool-inv-copied").textContent = "";
+  drawMapInvite(p);
 }
 
 /** Copies the shown invite to the clipboard and says whether that worked. */
 async function copyInvite() {
-  if (poolInvite) await copyText(poolInvite.text, $("pool-inv-copied"));
+  if (poolInvite) await copyPoolText(poolInvite.text, $("pool-inv-copied"));
 }
 
 /** Copies text to the clipboard and says in the element status whether that worked. */
-async function copyText(text, status) {
+async function copyPoolText(text, status) {
   let line = "Copied.";
   try {
     await navigator.clipboard.writeText(text);

@@ -189,10 +189,10 @@ def row(html: str, name: str) -> str:
 class PoolTab(unittest.TestCase):
     def run_page(self, calls: str) -> dict:
         app = (WEB / "app.js").read_text(encoding="utf-8")
-        code = ("const els = {}; const $ = (id) => (els[id] ||= {id, textContent: '', innerHTML: '', hidden: false,\n"
+        code = ("const els = {}; const $ = (id) => (els[id] ||= {id, textContent: '', innerHTML: '', value: '', hidden: false,\n"
                 "  setAttribute(k, v) { this[k] = v; }, showModal() { this.open = true; }, close() { this.open = false; },\n"
                 "  querySelectorAll() { return []; }, querySelector() { return null; }, contains() { return false; },\n"
-                "  scrollIntoView() {}});\n"
+                "  scrollIntoView() {}, classList: {toggle() {}, contains() { return false; }}});\n"
                 "const fmt = (n, d = 0) => (n == null ? '–' : Number(n).toFixed(d));\n"
                 "globalThis.buttons = []; globalThis.document = {querySelectorAll: () => buttons, querySelector: () => null};\n"
                 "globalThis.CSS = {escape: (s) => s}; globalThis.handlers = {};\n"
@@ -571,6 +571,83 @@ class PoolTab(unittest.TestCase):
         self.assertIn('title="Server 2 not answering, not counted">2 PCs', m["totals"])
         self.assertIn(">Broken<", m["chain"])
         self.assertIn("1 to 2: a link is broken", m["delay"])
+
+    def map_page(self, after: str, p: dict | None = None) -> dict:
+        """The Map drawn from `p` (members_state() by default), then `after`, which can press(selector, dataset) one of
+        its buttons and settle() until what that sent is answered."""
+        return self.render_state(p or members_state(), "const press = (sel, dataset) => mapClick({target: {closest: (s) => (s === sel ? "
+                                 "{dataset, isConnected: true, focus() {}, nextElementSibling: {}} : null)}});\n"
+                                 "const settle = (ms = 5) => new Promise((r) => setTimeout(r, ms));\n"
+                                 "showPoolPage('map');\n" + after)
+
+    def test_the_shelf_groups_the_pcs_not_in_the_chain(self):
+        """The waiting PC shows its id with Approve and Refuse, a silent PC Try again, a PC with no room one line; an
+        empty group is not drawn, and the search field shows from eight PCs on, with the groups folded."""
+        shelf = self.map_page("")["pool-shelf-groups"]["innerHTML"]
+        self.assertEqual(re.findall(r'data-group="(\w+)" open', shelf), ["wait", "down"])
+        self.assertIn(f'<code class="code">{W4}</code>', shelf)
+        self.assertEqual(re.findall(r'data-act="(\w+)" data-id="(\w+)"', shelf), [("approve", W4), ("refuse", W4)])
+        self.assertIn(f'data-check="{esc(json.dumps({"pcs": [PC3]}, separators=(",", ":")))}"', shelf)
+        p = members_state(waiting=[])
+        p["pcs"][2].update(online=True, room=0)
+        els = self.map_page("", p)
+        self.assertEqual(re.findall(r'data-group="(\w+)"', els["pool-shelf-groups"]["innerHTML"]), ["ready"])
+        self.assertIn("No room for a layer", els["pool-shelf-groups"]["innerHTML"])
+        self.assertTrue(els["pool-shelf-find"]["hidden"])
+        p = chain_state(8)
+        p["pools"][0]["pcs"], p["waiting"] = p["pools"][0]["pcs"][:6], [{"id": W4, "name": "PC 9", "at": UNTIL}]
+        els = self.map_page("", p)
+        self.assertFalse(els["pool-shelf-find"]["hidden"])
+        self.assertEqual(re.findall(r'data-group="(\w+)"( open)?', els["pool-shelf-groups"]["innerHTML"]), [("wait", ""), ("ready", "")])
+        self.assertTrue(self.map_page("", chain_state(3))["pool-shelf"]["hidden"])
+
+    def test_the_map_panel_follows_the_choice(self):
+        """Nothing chosen shows the pool; a PC its state, room and link from the PC before it; a link its result and Test
+        again; the model its size and room; choosing again or Escape lets go, and a PC with no room says so."""
+        p = members_state()
+        p["pcs"][1]["room"], p["pcs"][2]["room"] = 13, 0
+        els = self.map_page(f"""const seen = [], side = () => seen.push($('pool-map-side').innerHTML);
+            side(); mapChoose('pc:{S2}'); side(); mapChoose('pc:{S2}'); side(); mapChoose('link:{S2}'); side(); mapChoose('model'); side();
+            handlers.keydown({{key: 'Escape', target: {{}}}}); side(); mapChoose('pc:{PC3}'); side(); mapChoose('pc:{W4}'); side();
+            els.seen = {{innerHTML: seen}};""", p)
+        pool, pc, again, link, model, esc_, silent, waiting = [" ".join(x.split()) for x in els["seen"]["innerHTML"]]
+        self.assertIn("<summary>All figures</summary>", pool)
+        for text in ('st-badge--generating">Serving<', "<dt>Room</dt><dd>13 layers, set by its RAM</dd>",
+                     "<dt>Layers</dt><dd>30 to 47</dd>", "<dt>Link from Server 1</dt><dd>LAN, 0.4 ms</dd>", 'data-act="remove"'):
+            self.assertIn(text, pc)
+        self.assertEqual((again, esc_), (pool, pool))
+        self.assertIn("<h2>Server 1 and Server 2</h2>", link)
+        self.assertIn("<dd>0.4 ms there and back</dd>", link)
+        self.assertIn(f'data-check="{esc(json.dumps({"pair": [S1, S2]}, separators=(",", ":")))}"', link)
+        self.assertIn("<dt>Size</dt><dd>88 GB</dd>", model)
+        self.assertIn("Its RAM holds no layer of Model A.", silent)
+        self.assertIn(">Not answering<", silent)
+        self.assertIn(f'Approve if it printed<code class="big-code">{W4}</code>', waiting)
+
+    def test_the_map_buttons_send_what_the_older_pages_send(self):
+        """Approve and Remove through the Members dialog, Refuse, Add PCs, Close, Test again, Try again and Benchmark
+        send the bodies the Members, PCs and Overview pages send; the invite's line shows as text with Copy."""
+        p = members_state(invite=None)
+        els = self.map_page(f"""const sent = []; $('pool-map-copy').focus = () => {{}};
+            globalThis.fetch = async (url, opts) => {{ if (url === 'pool') return {{ok: false, status: 500}};
+              sent.push([url, JSON.parse(opts.body)]); const answer = url === 'pool/check' ? {{ok: true, pairs: 1}}
+                : JSON.parse(opts.body).invite ? {{ok: true, invite: {json.dumps(INVITE)}, until: {UNTIL}}} : {{ok: true, message: 'done'}};
+              return {{ok: true, status: url === 'pool/bench' ? 202 : 200, json: async () => answer}}; }};
+            press('[data-act]', {{act: 'approve', id: '{W4}'}}); await $('pool-mem-go').onclick();
+            press('[data-act]', {{act: 'refuse', id: '{W4}'}}); await settle();
+            press('[data-act]', {{act: 'remove', id: '{PC3}'}}); await $('pool-mem-go').onclick();
+            press('[data-act]', {{act: 'invite'}}); await settle(); els.line = {{innerHTML: $('pool-map-line').textContent}};
+            press('[data-act]', {{act: 'cancel'}}); await settle();
+            press('[data-check]', {{check: '{{"pair":["{S1}","{S2}"]}}'}}); await settle(); poolRunning = false;
+            press('[data-check]', {{check: '{{"pcs":["{PC3}"]}}'}}); await settle();
+            press('[data-bench]', {{bench: ''}}); await $('pool-bench-go').onclick();
+            els.sent = {{innerHTML: sent}};""", p)
+        self.assertEqual(els["sent"]["innerHTML"], [
+            ["pool/members", {"approve": W4}], ["pool/members", {"refuse": W4}], ["pool/members", {"remove": PC3}],
+            ["pool/members", {"invite": {}}], ["pool/members", {"cancel": True}], ["pool/check", {"pair": [S1, S2]}],
+            ["pool/check", {"pcs": [PC3]}], ["pool/bench", {}]])
+        self.assertEqual(els["line"]["innerHTML"], f"python tools/stage_join.py join {INVITE}")
+        self.assertNotIn(INVITE, els["pool-map-invite"]["innerHTML"])
 
     def test_the_test_buttons_sit_where_they_test(self):
         p = pool_state()

@@ -278,13 +278,35 @@
         <p class="small wk-note" id="pool-start-line" role="status"></p>
       </div>
       <div class="pool-page" id="pool-page-map" role="tabpanel" aria-labelledby="pool-btn-map" hidden>
-        <section class="st-card pmap" id="pool-mapcard" aria-labelledby="pool-map-title">
-          <div class="map-head" id="pool-map-head"></div>
-          <p class="totals" id="pool-map-totals"></p>
-          <div id="pool-map-chain" role="group" aria-label="The chain, in order: each PC holds the layers shown and hands its rows to the next"></div>
-          <div id="pool-map-delay"></div>
-          <div class="strips" id="pool-map-strip"></div>
-        </section>
+        <div class="pmap-work" id="pool-map-work">
+          <div class="pmap-col">
+            <p class="pool-est-note" id="pool-map-note" role="status"></p>
+            <div class="pool-banner" id="pool-bench-map" hidden><span id="pool-bench-map-line" role="status"></span><span id="pool-bench-map-time"></span>
+              <button class="st-btn st-btn--secondary pool-btn-sm" type="button" id="pool-bench-map-stop" hidden>Cancel</button>
+              <span class="small" id="pool-bench-map-note" role="status"></span></div>
+            <section class="st-card pmap" id="pool-mapcard" aria-labelledby="pool-map-title">
+              <div class="map-head" id="pool-map-head"></div>
+              <p class="totals" id="pool-map-totals"></p>
+              <div id="pool-map-invite"></div>
+              <div id="pool-map-chain" role="group" aria-label="The chain, in order: each PC holds the layers shown and hands its rows to the next"></div>
+              <div id="pool-map-delay"></div>
+              <div class="strips" id="pool-map-strip"></div>
+            </section>
+            <section class="st-card pmap" id="pool-shelf" aria-labelledby="pool-shelf-title" hidden>
+              <div class="shelf-head"><h2 class="card-title" id="pool-shelf-title">Not in the chain</h2>
+                <label class="search" id="pool-shelf-find" hidden><span class="small muted">Find a PC</span>
+                  <input class="st-input" type="search" id="pool-shelf-q" autocomplete="off" spellcheck="false"></label></div>
+              <div class="shelf-groups" id="pool-shelf-groups"></div>
+            </section>
+          </div>
+          <aside class="st-card pmap pmap-panel" id="pool-map-panel" aria-label="Chosen">
+            <div class="sheet-head"><button class="sheet-toggle" id="pool-sheet-toggle" type="button" aria-expanded="false" aria-controls="pool-map-side">
+                <span id="pool-sheet-title"></span><svg class="st-icon st-icon--sm st-chev" aria-hidden="true"><use href="web/sprite.svg#i-chevron"/></svg></button>
+              <button class="st-btn st-btn--secondary pool-btn-sm sheet-close" type="button" id="pool-sheet-close">Close</button></div>
+            <div class="panel-body" id="pool-map-side"></div>
+            <p class="small muted" id="pool-map-check" role="status"></p>
+          </aside>
+        </div>
       </div>
       <div class="pool-page" id="pool-page-overview" role="tabpanel" aria-labelledby="pool-btn-overview">
         <p class="pool-banner" id="pool-apply-over" hidden><span id="pool-apply-over-line" role="status"></span><span id="pool-apply-over-time"></span></p>
