@@ -198,6 +198,7 @@ class PoolTab(unittest.TestCase):
                 "globalThis.CSS = {escape: (s) => s}; globalThis.handlers = {};\n"
                 "globalThis.addEventListener = (k, f) => { handlers[k] = f; };\n"
                 "globalThis.matchMedia = () => ({matches: false}); globalThis.innerWidth = 1280;\n"
+                "globalThis.ResizeObserver = class { observe() {} };\n"
                 "globalThis.headers = (json) => (json ? {'Content-Type': 'application/json'} : {});\n"
                 "globalThis.fetch = () => new Promise(() => {});\n"
                 + block(app, "const esc = ", "\n") + "\n"
@@ -534,6 +535,21 @@ class PoolTab(unittest.TestCase):
                 self.assertEqual(m["chain"].count('<span class="hold">12 layers</span>'), 2)
                 self.assertNotIn("<i>PC", json.dumps(m))
                 self.assertIn(">4 PCs · room 25 · needs 48<", m["totals"])
+
+    def test_the_map_outlines_each_run_of_pcs_on_one_network(self):
+        """Two LAN groups joined by an internet link are two runs; Home, Away, Home is three, the first and last on
+        the same network; one network is none."""
+        two, back, one = chain_state(4), chain_state(3), chain_state(4)
+        two["links"][1]["kind"] = "direct"
+        for l in back["links"]:
+            l["kind"] = "direct"
+        back["links"].append({**back["links"][0], "a": back["pcs"][0]["id"], "b": back["pcs"][2]["id"], "kind": "lan"})
+        runs = self.run_page("".join(f"els.{name} = mapNets({json.dumps(p['links'])}, {json.dumps([pc['id'] for pc in p['pcs']])});"
+                                     for name, p in (("two", two), ("back", back), ("one", one))))
+        ids = [f"{k:016x}" for k in range(1, 5)]
+        self.assertEqual(runs["two"], [{"net": 0, "ids": ids[:2]}, {"net": 1, "ids": ids[2:]}])
+        self.assertEqual(runs["back"], [{"net": 0, "ids": ids[:1]}, {"net": 1, "ids": ids[1:2]}, {"net": 0, "ids": ids[2:3]}])
+        self.assertEqual(runs["one"], [])
 
     def test_the_map_counts_the_pool_and_breaks_a_link_to_a_silent_pc(self):
         """The totals add up the approved PCs' VRAM, RAM and room; a PC that stops answering is not counted and its

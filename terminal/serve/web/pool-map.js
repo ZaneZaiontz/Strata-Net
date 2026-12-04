@@ -7,12 +7,15 @@ const MAP_LINES = {good: "var(--ln-good)", slow: "var(--ln-slow)", none: "var(--
 const MAP_ARROW = `<svg class="ah" viewBox="0 0 10 12" aria-hidden="true"><path d="M0 0L10 6L0 12Z"/></svg>`;
 const MAP_ARROW_BACK = MAP_ARROW.replace('class="ah"', 'class="ah back"');
 const MAP_CUT = `<svg class="cut" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6L18 18M18 6L6 18" stroke="currentColor" stroke-width="2"/></svg>`;
-let mapView = "rows", mapWidth = 0;
+const MAP_NETS = ["var(--net-1)", "var(--net-2)", "var(--net-3)"];
+let mapView = "rows", mapWidth = 0, mapSize = null;
 
-/** Draws the Map from one GET pool answer: the head, the totals, the chain, the delay line and the layer strip. */
+/**
+ * Draws the Map from one GET pool answer: the head, the totals, the chain with its network outlines, the delay line and
+ * the layer strip.
+ */
 function drawMap(p) {
   const {pool, model} = servingOf(p), rows = mapRows(p), el = $("pool-map-chain");
-  mapWidth = innerWidth;
   $("pool-map-head").innerHTML = `<h2 class="card-title" id="pool-map-title">${esc((pool && pool.name) || POOL_SERVING)}</h2>
     <span class="muted small" title="${modelText(model.name, model)}">${esc(model.name || "")}</span>
     <div class="seg map-view" role="radiogroup" aria-label="Chain">${[["rows", "Rows"], ["stops", "Stops"]].map(([k, text]) =>
@@ -21,6 +24,10 @@ function drawMap(p) {
   el.innerHTML = mapView === "stops" ? stopsHtml(p, rows) : rowsHtml(p, rows, perRow(rows.length, el.clientWidth || 0));
   $("pool-map-delay").innerHTML = delayHtml(p, rows) + legendHtml(p, rows);
   $("pool-map-strip").innerHTML = stripHtml(rows, model.layers);
+  drawNets(el.querySelector(".chain"), mapNets(p.links || [], rows.map((r) => r.id)));
+  mapWidth = el.clientWidth;
+  mapSize ||= new ResizeObserver(() => el.clientWidth !== mapWidth && mapAgain());
+  mapSize.observe(el);
   $("pool-mapcard").onclick = (e) => {
     const view = e.target.closest("[data-view]");
     if (view) {
@@ -30,9 +37,67 @@ function drawMap(p) {
   };
 }
 
-addEventListener("resize", () => {
-  if (innerWidth !== mapWidth && poolState && poolShown === "map") drawMap(poolState);
-});
+/** Draws the Map again while it is shown, when the chain's width changes or once the page's font has loaded. */
+const mapAgain = () => poolState && poolShown === "map" && drawMap(poolState);
+document.fonts?.ready.then(mapAgain);
+
+/**
+ * Returns the runs of neighbouring PCs in the chain that are on one network, PCs joined by LAN links being one network,
+ * each with its network's number in chain order: a chain that leaves a network and comes back has one run per visit.
+ * None when the whole chain is one network.
+ */
+function mapNets(links, ids) {
+  const up = {}, top = (id) => (up[id] ? top(up[id]) : id);
+  for (const l of links.filter((l) => l.kind === "lan")) {
+    const a = top(l.a), b = top(l.b);
+    if (a !== b) up[a] = b;
+  }
+  const nets = ids.map(top), order = [...new Set(nets)];
+  if (order.length < 2) return [];
+  return ids.reduce((runs, id, i) => {
+    if (i && nets[i] === nets[i - 1]) runs[runs.length - 1].ids.push(id);
+    else runs.push({net: order.indexOf(nets[i]), ids: [id]});
+    return runs;
+  }, []);
+}
+
+/**
+ * Draws one rounded outline around each run of PCs on one network, around their cards and the links between them, with
+ * the network's name on its edge where no link's words are. Each two neighbours get an outer and an inner box, so the
+ * boxes of a run merge into one outline, also around a turn of the path. Nothing while the chain is hidden: it has no size.
+ */
+function drawNets(el, runs) {
+  if (!runs.length || !el?.offsetParent) return;
+  const box = el.getBoundingClientRect(), pad = 9, line = 2, spots = [];
+  const rectOf = (id) => {
+    const r = el.querySelector(`[data-stop="${CSS.escape(id)}"], .pc[data-id="${CSS.escape(id)}"]`).getBoundingClientRect();
+    return {x: r.left - box.left, y: r.top - box.top, r: r.right - box.left, b: r.bottom - box.top};
+  };
+  const both = (p, q) => ({x: Math.min(p.x, q.x), y: Math.min(p.y, q.y), r: Math.max(p.r, q.r), b: Math.max(p.b, q.b)});
+  const grow = (q, d, rx) => `x="${q.x - d}" y="${q.y - d}" width="${q.r - q.x + 2 * d}" height="${q.b - q.y + 2 * d}" rx="${rx}"`;
+  const shapes = runs.map(({net, ids}) => {
+    const boxes = ids.map(rectOf), parts = boxes.length === 1 ? boxes : boxes.slice(1).map((q, i) => both(boxes[i], q));
+    const top = parts.reduce((a, q) => (q.y < a.y || (q.y === a.y && q.x < a.x) ? q : a));
+    const low = parts.reduce((a, q) => (q.b > a.b || (q.b === a.b && q.x < a.x) ? q : a));
+    const at = [[top.x - pad + 12, top.y - pad + 1, 0], [top.r + pad - 12, top.y - pad + 1, 1],
+                [low.x - pad + 12, low.b + pad - 1, 0], [low.r + pad - 12, low.b + pad - 1, 1]];
+    spots.push(mapView === "stops" ? at.slice(1) : at);
+    return `<g style="--net:${MAP_NETS[net % MAP_NETS.length]}" data-net="${net}" data-pcs="${ids.join(",")}">${parts.map((q) =>
+      `<rect class="o" ${grow(q, pad, 14)}/>`).join("")}${parts.map((q) => `<rect class="i" ${grow(q, pad - line, 12)}/>`).join("")}</g>`;
+  });
+  el.insertAdjacentHTML("afterbegin", `<svg class="nets" width="${el.scrollWidth}" height="${el.scrollHeight}" aria-hidden="true">${shapes.join("")}</svg>${runs.map(({net}) =>
+    `<span class="net-tag" style="--net:${MAP_NETS[net % MAP_NETS.length]}">Network ${net + 1}</span>`).join("")}`);
+  const words = [...el.querySelectorAll(".lk .ln, .lk .lab")].map((n) => n.getBoundingClientRect()).filter((r) => r.width > 4);
+  el.querySelectorAll(".net-tag").forEach((tag, i) => {
+    const w = tag.offsetWidth, h = tag.offsetHeight;
+    const clear = ([x, y, right]) => {
+      const left = box.left + x - (right ? w : 0), top = box.top + y - h / 2;
+      return !words.some((r) => r.left < left + w + 6 && r.right > left - 6 && r.top < top + h + 2 && r.bottom > top - 2);
+    };
+    const [x, y, right] = spots[i].find(clear) || spots[i][0];
+    Object.assign(tag.style, {left: `${x - (right ? w : 0)}px`, top: `${y}px`});
+  });
+}
 
 /**
  * Returns the serving pool's approved PCs in chain order, each with its colour and its layers (first, last, count),
