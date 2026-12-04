@@ -197,10 +197,13 @@ class PoolTab(unittest.TestCase):
                 "globalThis.buttons = []; globalThis.document = {querySelectorAll: () => buttons, querySelector: () => null};\n"
                 "globalThis.CSS = {escape: (s) => s}; globalThis.handlers = {};\n"
                 "globalThis.addEventListener = (k, f) => { handlers[k] = f; };\n"
+                "globalThis.matchMedia = () => ({matches: false}); globalThis.innerWidth = 1280;\n"
                 "globalThis.headers = (json) => (json ? {'Content-Type': 'application/json'} : {});\n"
                 "globalThis.fetch = () => new Promise(() => {});\n"
                 + block(app, "const esc = ", "\n") + "\n"
                 + block(app, "const gb = ", "\n") + "\n"
+                + block(app, "const SPRITE = ", "\n") + "\n"
+                + block(app, "const icon = ", "\n") + "\n"
                 + block(app, "const WK_STATE", "// #596")
                 + (WEB / "pool.js").read_text(encoding="utf-8") + "\n"
                 + (WEB / "pool-map.js").read_text(encoding="utf-8") + "\n"
@@ -505,6 +508,52 @@ class PoolTab(unittest.TestCase):
         self.assertIn('data-tab="pool/security">Security</button> <span class="pool-older" aria-hidden="true">Older pages</span> '
                       '<button class="st-tab" role="tab" id="pool-btn-overview"', html)
         self.assertIn('<script src="web/pool.js"></script> <script src="web/pool-map.js"></script>', html)
+
+    def map(self, p, view: str = "rows") -> dict:
+        """The Map drawn from p in Rows or Stops: the chain, the strip, the delay line and the totals."""
+        els = self.render_state(p, f"mapView = '{view}'; drawMap(poolState);")
+        return {k: els[f"pool-map-{k}"]["innerHTML"] for k in ("chain", "strip", "delay", "totals")}
+
+    def test_the_map_draws_the_chain_with_its_strip_delay_and_totals(self):
+        """Four PCs in Rows and Stops: a card and a stop each, a two-way link between neighbours, the strip's parts sum
+        to the model's layers, the delay is the sum of the pings shown, "N of ROOM" only where GET pool gives a room."""
+        p = chain_state(4)
+        p["pools"][0]["cuts"] = [12, 24, 36]
+        p["pcs"][1]["room"], p["pcs"][3]["room"], p["pcs"][2]["name"] = 20, 5, "<i>PC</i>"
+        for view, card in (("rows", r'class="pc"'), ("stops", r'class="stop"')):
+            with self.subTest(view=view):
+                m = self.map(p, view)
+                self.assertEqual(len(re.findall(card, m["chain"])), 4)
+                self.assertEqual(m["chain"].count('class="ah back"'), 3)
+                self.assertEqual(sum(map(int, re.findall(r'data-n="(\d+)"', m["strip"]))), 48)
+                self.assertEqual(re.findall(r'data-ping="([\d.]+)"', m["chain"]), ["0.5"] * 3)
+                self.assertIn('data-total="1.5"', m["delay"])
+                self.assertIn("1 to 4: <b>0.8 ms</b> · there and back <b>1.5 ms</b> · links only", m["delay"])
+                self.assertIn("12 of 20", m["chain"])
+                self.assertIn("over by 7", m["chain"])
+                self.assertEqual(m["chain"].count('<span class="hold">12 layers</span>'), 2)
+                self.assertNotIn("<i>PC", json.dumps(m))
+                self.assertIn(">4 PCs · room 25 · needs 48<", m["totals"])
+
+    def test_the_map_counts_the_pool_and_breaks_a_link_to_a_silent_pc(self):
+        """The totals add up the approved PCs' VRAM, RAM and room; a PC that stops answering is not counted and its
+        link reads Broken, and the delay line says so instead of a sum."""
+        p = pool_state()
+        p["pcs"][0]["room"], p["pcs"][1]["room"] = 48, 13
+        m = self.map(p)
+        vram = sum(g["vram_mib"] for pc in p["pcs"] for g in pc["gpus"])
+        ram = sum(pc["ram_mib"] for pc in p["pcs"])
+        self.assertIn(f'data-pcs="3" data-vram="{vram}" data-ram="{ram}" data-room="61"', m["totals"])
+        self.assertIn(">3 PCs · 46 GB VRAM · 126 GB RAM · 172 GB in all · room 61 · needs 48<", m["totals"])
+        self.assertIn("1 to 2: <b>0.2 ms</b> · there and back <b>0.4 ms</b>", m["delay"])
+        self.assertEqual(re.findall(r'data-n="(\d+)"', m["strip"]), ["30", "18"])
+        self.assertIn("30 of 48", m["chain"])
+        self.assertIn("over by 5", m["chain"])
+        p["pcs"][1]["online"] = False
+        m = self.map(p)
+        self.assertIn('title="Server 2 not answering, not counted">2 PCs', m["totals"])
+        self.assertIn(">Broken<", m["chain"])
+        self.assertIn("1 to 2: a link is broken", m["delay"])
 
     def test_the_test_buttons_sit_where_they_test(self):
         p = pool_state()
