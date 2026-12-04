@@ -1075,6 +1075,70 @@ class MeasuredTest(unittest.TestCase):
         self.assertIn(f"Server 3 has no measured figure as the worker yet: reason of {S3}", log.getvalue())
         self.assertNotIn(f"reason of {S2}", log.getvalue())
 
+    def test_rows_are_priced_as_apply_would_run_the_layout(self):
+        """Server 2 off the LAN gets bf16 rows, as apply would write them, and on the LAN fp32, even when the facts
+        were read with bf16.  A format set in the run config is kept either way, unless it is a bf16 that start wrote
+        itself ("pool_rows")."""
+        p = self.server()
+        self.answer(p)
+        row = {"rows": [{"pcs": [S1, S2], "cuts": [28]}]}
+        bf16_env = {"STRATA_REMOTE_ROWS": "bf16"}
+        for host, cfg, facts, bf16 in (("100.64.0.2", {}, {}, True), ("192.0.2.10", {}, {}, False),
+                                       ("192.0.2.10", {}, {"row_bytes": 25608, "prompt_row_bytes": 20480}, False),
+                                       ("100.64.0.2", {"env": {"STRATA_REMOTE_ROWS": "fp32"}}, {}, False),
+                                       ("192.0.2.10", {"env": bf16_env}, {}, True),
+                                       ("192.0.2.10", {"env": bf16_env, "pool_rows": "bf16"}, {}, False),
+                                       ("100.64.0.2", {"env": bf16_env, "pool_rows": "bf16"}, {}, True)):
+            with self.subTest(host=host, cfg=cfg, facts=facts):
+                self.g["pcs"][1] = (S2, "Server 2", {"agent": "", "host": host}, True)
+                p.written, p.facts = {**p.config, "env": {}, **cfg}, {**MODEL, **facts}
+                calls = self.what_if(p, row)[2]
+                self.assertTrue(calls)
+                self.assertEqual({"prompt_row_bytes=20480" in text for text in calls}, {bf16})
+
+    def test_each_host_name_is_looked_up_once_per_call_and_refresh(self):
+        """Three rows and then a refresh with two drafts: each PC's name is looked up once each time, and the
+        address it gives (off the LAN) prices the rows as bf16."""
+        p = self.with_server_3()
+        self.g["pcs"][1] = (S2, "Server 2", {"agent": "", "host": "pc2.example"}, True)
+        self.g["pcs"][2] = (S3, "Server 3", {"agent": "", "host": "pc3.example"}, True)
+        looked = []
+
+        def lookup(host, *a, **k):
+            looked.append(host)
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("100.64.0.2", 0))]
+        rows = [{"pcs": [S1, S2], "cuts": [28]}, {"pcs": [S1, S2], "cuts": [26]}, {"pcs": [S1, S3], "cuts": [30]}]
+        with mock.patch.object(stage_tune.socket, "getaddrinfo", lookup), mock.patch.object(p, "read_all"):
+            calls = self.what_if(p, {"rows": rows})[2]
+            self.assertEqual(sorted(looked), ["pc2.example", "pc3.example"])
+            self.assertTrue(all("prompt_row_bytes=20480" in text for text in calls))
+            looked.clear()
+            self.g["pools"] += [{"name": n, "model": "m", "pcs": r["pcs"], "cuts": r["cuts"], "path": "chain"}
+                                for n, r in zip(("A2", "A3"), rows[1:])]
+            p.asked_at = 0.0
+            self.answer(p)
+        self.assertEqual(sorted(looked), ["pc2.example", "pc3.example"])
+
+    def test_the_serving_layout_is_priced_with_the_facts_it_started_with(self):
+        """GET /pool's estimate and the serving layout's what-if row keep the saved facts' row sizes, on or off the
+        LAN."""
+        p = self.server()
+        self.answer(p)
+        p.facts = {**MODEL, "prompt_row_bytes": 12345}
+        for host in ("192.0.2.10", "100.64.0.2"):
+            with self.subTest(host=host):
+                self.g["pcs"][1] = (S2, "Server 2", {"agent": "", "host": host}, True)
+                calls, p.asked_at = [], 0.0
+
+                def planner(exe, path, timeout=None):
+                    calls.append(Path(path).read_text(encoding="utf-8"))
+                    return fake_planner(exe, path)
+                with mock.patch.object(p, "read_all"):
+                    self.answer(p, planner)
+                calls += self.what_if(p, {"rows": [{"pcs": [S1, S2]}]})[2]
+                self.assertTrue(calls)
+                self.assertTrue(all("prompt_row_bytes=12345" in text for text in calls))
+
     def test_this_pcs_keep_comes_from_the_main_block(self):
         """The cluster file's "main" block holds this PC's ram_keep_mib."""
         p = self.server()

@@ -1381,10 +1381,13 @@ estimate and the draft's are the same numbers; the Layout page asks for its own 
 change, since both move with every new measured prompt. It is made only while no request is served: until then a draft
 keeps the estimate it had, or has none, and a served request never waits on it. A pool without an approved PC has none.
 Its planner facts give each pair of the pool's PCs with a measured link its own speeds and delay, so a slow hop between
-two LAN pairs is priced at its own speed. No run of three or more PCs was measured, so such a pool's estimate lists
-"three or more PCs" in its `"untested"`. The protection the page shows is only what this build does: TLS 1.3 with
-pinned certificates on every link, a relayed link that carries only encrypted data, the API key when the server has one,
-and `control` and `invite` only while the members' own reports prove them (see [Members](#members-post-poolmembers)).
+two LAN pairs is priced at its own speed. A layout other than the serving one has its rows priced in the format it
+would run with once applied: bf16 where an apply would write `STRATA_REMOTE_ROWS=bf16` for its PCs, else what the run
+config's env sets, leaving out a bf16 that `start` wrote itself (`"pool_rows"`). The serving layout keeps the facts its
+engine was started with. No run of three or more PCs was measured, so such a pool's estimate lists "three or more PCs"
+in its `"untested"`. The protection the page shows is only what this build does: TLS 1.3 with pinned certificates on
+every link, a relayed link that carries only encrypted data, the API key when the server has one, and `control` and
+`invite` only while the members' own reports prove them (see [Members](#members-post-poolmembers)).
 The answer holds no address, URL, path or error text. A PC goes by the name the cluster file gives it, which for a PC
 that joined with `stage_join.py` is `PC 2`, `PC 3` and so on until it is renamed (`stage_join.py rename`).
 
@@ -1502,7 +1505,9 @@ straight back to the main; the engine has only the chain, so a ring row is a pre
   replaces a measured link of the same pair for this answer, is always untested, and a typed link between neighbours
   adds `typed link` to `"assumed"`. Every pair of a row needs a link, measured or typed, else the row reads
   "needs test" with the pair in `"untested"` (not the serving layout with nothing made up, which is read as
-  `GET /pool` reads it).
+  `GET /pool` reads it). A typed link never changes the row format: apply decides that from the PCs' addresses, and
+  a made-up PC has none, so a made-up PC behind a typed `relayed` link is priced in the format the row's real PCs give
+  (fp32 unless the run config's env sets bf16).
 - **Memory.** In a what-if row each PC's RAM room is its RAM less the cluster file's `ram_keep_mib` for it, else 6144
   MiB (what a worker was measured to take besides its experts and K/V, plus the engine's own floor), and the pinned K/V
   copies count against it (`kv_host_layer`, which `stage_tune.py start` saves as the run config's

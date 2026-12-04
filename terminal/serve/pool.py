@@ -49,6 +49,7 @@ from pathlib import Path
 import pool_check
 import pool_estimate
 import stage_node
+import stage_tune
 from serve import members, oomd_pacer, stages
 from strata_control import speed_switches
 
@@ -73,6 +74,7 @@ LAYOUT = ("--layer-split", "--split-device", "--remote-stage")
 NEW_ID = re.compile(r"[A-Za-z0-9._-]{1,32}")
 KINDS = ("lan", "direct", "relayed")
 RAM_KEEP_MIB = 6144
+ROW_KEYS = ("row_bytes", "prompt_row_bytes", "drafter_row_bytes")
 MAX_ROWS, MAX_NEW, MAX_PCS = 12, 7, 8
 BAD_ESTIMATE = ('send {"rows": [{"pcs": [IDS], "cuts": [CUTS]}], "new": [{"id", "gpu", "vram_mib", "ram_mib"}], '
                 '"links": [{"a", "b", "ping_ms", "mbit": [A_TO_B, B_TO_A], "kind"}]}: 1 to 12 rows of 1 to 8 approved '
@@ -766,6 +768,26 @@ class Pool:
                 "standby": standby, "approved": {p[0] for p in pcs if p[3]},
                 "results": pool_check.read_results(self.file.parent / "check.json")}
 
+    def facts_for(self, layout: dict, g: dict, off: dict) -> dict:
+        """self.facts with the row sizes `layout` would run with once applied.  The run config's env decides, less a
+        bf16 that start wrote itself (noted as "pool_rows"), plus bf16 rows where apply would add them for the layout's
+        PCs (stage_tune.off_lan_rows).  So a format the person set stays theirs, and the row sizes the facts were read
+        with do not carry over to another layout.  `off` keeps each host's answer, since off_lan_rows may look a name
+        up, so one estimate call or refresh asks about each host once.  Not for the serving layout, which is priced
+        with self.facts, the facts its engine was started with."""
+        env = self.written.get("env") if isinstance(self.written.get("env"), dict) else {}
+        if env.get("STRATA_REMOTE_ROWS") == self.written.get("pool_rows"):
+            env = {k: v for k, v in env.items() if k != "STRATA_REMOTE_ROWS"}
+        hosts = [spec["host"] for pid, _, spec, _ in g["pcs"]
+                 if pid in layout["pcs"] and isinstance(spec, dict) and spec.get("host")]
+        for host in hosts:
+            if host not in off:
+                off[host] = stage_tune.off_lan_rows(env, [host])
+        if any(off[host] for host in hosts):
+            env = {**env, "STRATA_REMOTE_ROWS": "bf16"}
+        return {**{k: v for k, v in self.facts.items() if k not in ROW_KEYS},
+                **pool_estimate.row_facts({**os.environ, **env})}
+
     def applied(self, pool: dict, g: dict) -> bool:
         """Whether `pool` is the layout that serves."""
         return pool["model"] == self.svc.model and layout_of(pool, g["approved"]) == layout_of(g["serving"],
@@ -1177,7 +1199,7 @@ class Pool:
         if not self.facts:
             return
         exe, _, _, _ = self.spawn()
-        now, current, names = int(time.time()), self.current(g), {p[0]: p[1] for p in g["pcs"]}
+        now, current, names, off = int(time.time()), self.current(g), {p[0]: p[1] for p in g["pcs"]}, {}
         for pool in [*g["pools"], {"name": "The serving layout", "model": self.svc.model, **g["serving"]}]:
             if pool["model"] != self.svc.model:
                 continue
@@ -1188,17 +1210,18 @@ class Pool:
             line, _ = gathered(self.lines, self.key(main, "main"), now, current.get(main),
                                {"pcs": layout["pcs"], "cuts": layout["cuts"]})
             self.seen[key] = seen(line["sums"]) if line else None
-            inputs = json.dumps([layout, self.facts, g["results"], got, current, now // 3600, self.applied(pool, g)],
+            facts = self.facts if self.applied(pool, g) else self.facts_for(layout, g, off)
+            inputs = json.dumps([layout, facts, g["results"], got, current, now // 3600, self.applied(pool, g)],
                                 sort_keys=True)
             if self.estimates.get(key, (None,))[0] == inputs or not layout["pcs"]:
                 continue
             try:
                 if self.applied(pool, g):
-                    est = pool_estimate.estimate(exe, self.facts, layout, g["results"], got, now, current)
+                    est = pool_estimate.estimate(exe, facts, layout, g["results"], got, now, current)
                     if assumed_gpus(est, got, layout["pcs"]) and est["ok"]:
                         est = {**est, "assumed": est.get("assumed", []) + [SAME_GPU]}
                 else:
-                    status, answer = self.what_if_rows(g, {}, [], [layout])
+                    status, answer = self.what_if_rows(g, {}, [], [layout], off)
                     if status != 200:
                         continue
                     est = answer["estimates"][0]
@@ -1321,8 +1344,10 @@ class Pool:
         self.asked_at = 0.0
         return 200, {"ok": True}
 
-    def what_if_rows(self, g: dict, made: dict, typed: list, layouts: list) -> tuple[int, dict]:
-        """The rows of what_if, (status, body)."""
+    def what_if_rows(self, g: dict, made: dict, typed: list, layouts: list,
+                     off: dict | None = None) -> tuple[int, dict]:
+        """The rows of what_if, (status, body); `off` as facts_for takes it, a new one when not given."""
+        off = {} if off is None else off
         if not self.node_facts:
             self.say('what-if rows leave out the K/V copies: the run config has no "pool_node_facts" until '
                      "stage_tune.py start writes it again")
@@ -1347,14 +1372,15 @@ class Pool:
             for p, room in rooms.items():
                 got.setdefault("pcs", {}).setdefault(p, {}).update(room)
             holes = [] if plain or best else gaps(pcs, results["links"])
-            est = pool_estimate.estimate("" if holes else run, self.facts, layout, results, got, now, current)
+            facts = self.facts if plain else self.facts_for(layout, g, off)
+            est = pool_estimate.estimate("" if holes else run, facts, layout, results, got, now, current)
             if holes:
                 est = {**est, "why": "needs test" if est["why"] == pool_estimate.FAILED else est["why"],
                        "untested": est["untested"] + holes}
             elif plain:
                 est = {**est, "why": "needs test"} if pool_estimate.unfit({"estimate": est}) else est
             elif not best:
-                est = probed(run, self.facts, layout, results, est, rooms, now, current)
+                est = probed(run, facts, layout, results, est, rooms, now, current)
             failed = failed or est["why"] == pool_estimate.FAILED
             kept = est.get("layout", layout)["pcs"]
             donors = assumed_gpus(est, got, kept)
