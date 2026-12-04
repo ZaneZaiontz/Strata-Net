@@ -4054,7 +4054,7 @@ bool Verifier::defer_ok(int T, std::string* why) const {
     if (tap_on_) return no("the DFlash2 taps (--draft dflash2, STRATA_TAP_FILE)");
     if (ar_on()) return no("every expert of the stage is in VRAM: no CPU rows");
 #ifdef STRATA_WITH_LOOP
-    if (loop_adapter().loaded()) return no("the looped core (--loop-adapter): its steps do not follow the layer order");
+    if (strata::kernels::loop_adapter().loaded()) return no("the looped core (--loop-adapter): its steps do not follow the layer order");
 #endif
     // record_window's deferred(): not the stage's last layer, nor layer 0 under the PLE block
     const bool ple_layer0 = lb_ == 0 && ss_->ple.ready() && ple_stage();
