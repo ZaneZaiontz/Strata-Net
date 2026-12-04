@@ -30,7 +30,6 @@ tools/docker/compose/* text eol=lf
 terminal/serve/web/vendor/** -text
 engine/third_party/strata-ggml/** text eol=lf
 engine/third_party/strata-gguf-py/** text eol=lf
-engine/third_party/strata-llama/** text eol=lf
 # vcpkg overlay ports keep vcpkg's own bytes (its repository: * -text; the patches apply byte for byte)
 .github/vcpkg-ports/** -text
 
