@@ -15,14 +15,16 @@ BACK = ("192.0.2.12:7841", "30")
 
 
 class Job(Route):
-    """A serving pool of Main PC and Server 2 (Pool A) with PC 3 ready on standby.  The link test, the planner and
-    the steps are stand-ins that note each step in `order`; the planner picks the main PC and the last PC of the row
-    it is given, at cut 30.  `cancel_at` cancels the job when that step is reached."""
+    """A serving pool of Main PC and Server 2 (Pool A) with PC 3 ready on standby, every PC of `figured` with a
+    measured figure (all of them at first).  The link test, the planner and the steps are stand-ins that note each
+    step in `order` and what "fastest_run" said then in `said`; the planner picks the main PC and the last PC of the
+    row it is given, at cut 30.  `cancel_at` cancels the job when that step is reached, `cancel_on` at that note."""
 
     def setUp(self):
         super().setUp()
         self.p.live = {S2: {"ram_mib": 65536}, S3: {"ram_mib": 65536}}
-        self.order, self.cancel_at, self.pick = [], None, {"ok": True}
+        self.order, self.said, self.cancel_at, self.cancel_on, self.pick = [], [], None, None, {"ok": True}
+        self.figured = {HERE, S2, S3}
         apply, measure, skip = pool_apply.apply, pool_bench.measure, pool_fastest.skip
         for patch in (mock.patch.object(pool.Pool, "run_check", lambda p, g, wanted: self.mark(
                           "check", sorted(sorted(x) for x in wanted))),
@@ -30,14 +32,18 @@ class Job(Route):
                       mock.patch.object(pool_apply, "apply", lambda p, name, *a, **kw: (
                           self.mark("apply", name), apply(p, name, *a, **kw))[1]),
                       mock.patch.object(pool_bench, "measure", lambda *a: (self.mark("measure"), measure(*a))[1]),
-                      mock.patch.object(pool_fastest, "skip", lambda p: (self.mark("skip"), skip(p))[1])):
+                      mock.patch.object(pool_fastest, "skip", lambda p: (self.mark("skip"), skip(p))[1]),
+                      mock.patch.object(pool.Pool, "figure_of", lambda p, pc, role, *a: (
+                          {"role": role, "layers": 1}, {"sums": {}}, "") if pc in self.figured else
+                          (None, None, "nothing measured"))):
             patch.__enter__()
             self.addCleanup(patch.__exit__, None, None, None)
 
     def mark(self, *what) -> None:
-        """A step noted, and the job cancelled when it is in step `cancel_at`."""
+        """A step noted, and the job cancelled when it is in step `cancel_at` or at the note `cancel_on`."""
         self.order.append(what)
-        if self.p.fastest_state["step"] == self.cancel_at:
+        self.said.append(pool_fastest.shown(self.p)["doing"])
+        if self.p.fastest_state["step"] == self.cancel_at or what == self.cancel_on:
             pool_fastest.cancel(self.p)
 
     def rows(self, g, made, typed, layouts, off=None, now=None):
@@ -75,10 +81,10 @@ class StepsTest(Job):
         bench = self.call("/pool")[1]["bench"]
         got = self.found()
         self.assertEqual(self.order, [("check", sorted(sorted(x) for x in ([S2, S3], [HERE, S2], [HERE, S3]))),
-                                      ("skip",),
                                       ("estimate", [[HERE, S2, S3]], [None], int), ("apply", "Fastest setup"),
                                       ("measure",), ("skip",)])
-        self.assertEqual(got, {"running": False, "step": 6, "doing": None, "skipped": [2, 6], "result": "ok",
+        self.assertEqual(got, {"running": False, "step": 6, "doing": None, "skipped": [6],
+                               "measuring": {"pc": None, "n": 0, "of": 0, "skipped": 2}, "result": "ok",
                                "line": pool_fastest.DONE, "setup": {"pcs": [HERE, S3], "cuts": [30]},
                                "measured": EXPECTED, "at": got["at"], "seconds": None})
         self.assertEqual(self.applies(), [PICKED])
@@ -94,11 +100,11 @@ class StepsTest(Job):
         for step in range(1, 6):
             with self.subTest(step=step):
                 self.setUp()
-                self.cancel_at = step
+                self.cancel_at, self.figured = step, {HERE, S2}
                 got = self.found()
                 self.assertEqual((got["result"], got["step"], got["line"]),
                                  ("cancelled", step, f"Cancelled at step {step}. Pool A serves, as before."))
-                self.assertEqual(self.applies(), [PICKED, BACK] if step >= 4 else [])
+                self.assertEqual(self.applies(), [PICKED, BACK] if step >= 2 else [])
                 self.assertEqual(self.p.gather()["serving"]["pcs"], [HERE, S2])
                 self.free()
                 self.doCleanups()
@@ -111,9 +117,13 @@ class StepsTest(Job):
             self.agents.say[("PC 3", "/start")] = {"ok": False, "error": "no model"}
 
         def broken():
-            patch = mock.patch.object(pool_bench, "collected", side_effect=[None, RuntimeError()])
+            patch = mock.patch.object(pool_bench, "collected", side_effect=[None, None, RuntimeError()])
             patch.start()
             self.addCleanup(patch.stop)
+
+        def no_pair():
+            self.figured = {HERE, S2}
+            no_worker()
 
         def gone():
             patch = mock.patch.object(pool_fastest, "tested", lambda p: p.live.clear())
@@ -121,6 +131,7 @@ class StepsTest(Job):
             self.addCleanup(patch.stop)
 
         rows = [
+            (no_pair, 2, "Main PC and PC 3 could not start: PC 3's worker did not start.", [BACK]),
             (gone, 3, pool_fastest.FEW, []),
             (no_setup, 3, "No setup could be worked out: needs test.", []),
             (no_worker, 4, "Fastest setup could not start: PC 3's worker did not start.", [BACK]),
@@ -155,7 +166,7 @@ class StepsTest(Job):
         self.requests.hang = {2}
         self.assertEqual(self.call("/pool/fastest", {}), (202, {"ok": True}))
         got = self.ran(lambda s: s["doing"] == "Measuring it: request 2 of 12")
-        self.assertEqual((got["running"], got["step"], got["skipped"], type(got["seconds"])), (True, 5, [2], int))
+        self.assertEqual((got["running"], got["step"], got["skipped"], type(got["seconds"])), (True, 5, [], int))
         busy = (409, {"error": {"type": "fastest_running", "message": pool.FASTEST_RUNNING}})
         for path, body in (("/pool/fastest", {}), ("/pool/apply", {"name": "Pool B", "pcs": [HERE, S2], "cuts": [32]}),
                            ("/pool/bench", {}), ("/pool/check", {})):
@@ -172,19 +183,75 @@ class StepsTest(Job):
         self.free()
 
     def test_the_same_inputs_ask_for_the_same_layouts(self):
-        """The cluster file lists the PCs in another order the second time."""
+        """The cluster file lists the PCs in another order the second time.  Neither PC has a figure, so each gets a
+        run of its own first."""
         seen = []
         for flip in (False, True):
+            self.doCleanups()
             self.setUp()
+            self.figured = {HERE}
             if flip:
                 cluster = json.loads((self.tmp / "cluster.json").read_text())
                 cluster["nodes"].reverse()
                 (self.tmp / "cluster.json").write_text(json.dumps(cluster))
             got = self.found()
-            seen.append(([x for x in self.order if x[0] == "estimate"], got["setup"], self.applies()))
+            seen.append(([x for x in self.order if x[0] in ("estimate", "apply")], got["setup"], self.applies()))
             self.doCleanups()
         self.assertEqual(seen[0], seen[1])
         self.assertEqual(seen[0][1], {"pcs": [HERE, S3], "cuts": [30]})
+
+
+class EachTest(Job):
+    """Step 2: a run of the main PC and each PC without a figure, in id order."""
+
+    def test_only_the_pcs_without_a_figure_get_a_run_in_id_order(self):
+        self.figured = {HERE}
+        got = self.found()
+        steps = [(x, said) for x, said in zip(self.order, self.said) if x[0] in ("apply", "measure")]
+        self.assertEqual(steps, [(("apply", "Main PC and Server 2"), "Measuring each PC: Server 2, PC 1 of 2"),
+                                 (("measure",), "Measuring each PC: Server 2, PC 1 of 2"),
+                                 (("apply", "Main PC and PC 3"), "Measuring each PC: PC 3, PC 2 of 2"),
+                                 (("measure",), "Measuring each PC: PC 3, PC 2 of 2"),
+                                 (("apply", "Fastest setup"), "Loading it"), (("measure",), "Measuring it")])
+        self.assertEqual((got["result"], got["measuring"]), ("ok", {"pc": None, "n": 2, "of": 2, "skipped": 0}))
+        self.assertEqual(self.applies(), [PICKED])
+        rows = [json.loads(x) for x in (self.tmp / pool_bench.ROWS_FILE).read_text().splitlines()]
+        self.assertEqual([(r["pool"], r["layout"]) for r in rows],
+                         [("Measuring each PC", {"pcs": [HERE, S2], "cuts": [30]}),
+                          ("Measuring each PC", {"pcs": [HERE, S3], "cuts": [30]}),
+                          ("Fastest setup", {"pcs": [HERE, S3], "cuts": [30]})])
+        self.free()
+
+    def test_a_pc_with_a_twins_figure_is_skipped(self):
+        card = {"name": "NVIDIA GeForce RTX 3080", "vram_mib": 10240}
+        for other, runs in ((card, []), ({**card, "name": "NVIDIA GeForce RTX 3070"}, ["Main PC and PC 3"])):
+            with self.subTest(other=other["name"]):
+                self.doCleanups()
+                self.setUp()
+                self.figured = {HERE, S2}
+                self.p.live = {S2: {"ram_mib": 65536, "gpus": [card]}, S3: {"ram_mib": 65536, "gpus": [other]}}
+                got = self.found()
+                self.assertEqual([x[1] for x in self.order if x[0] == "apply"], [*runs, "Fastest setup"])
+                self.assertEqual(got["measuring"], {"pc": None, "n": len(runs), "of": len(runs),
+                                                    "skipped": 2 - len(runs)})
+                self.doCleanups()
+
+    def test_a_cancel_in_the_middle_puts_the_old_layout_back(self):
+        self.figured, self.cancel_on = {HERE}, ("apply", "Main PC and PC 3")
+        got = self.found()
+        self.assertEqual((got["result"], got["step"], got["line"], got["measuring"]),
+                         ("cancelled", 2, "Cancelled at step 2. Pool A serves, as before.",
+                          {"pc": "PC 3", "n": 2, "of": 2, "skipped": 0}))
+        self.assertEqual(self.applies(), [PICKED, BACK])
+        self.assertEqual(self.p.gather()["serving"]["pcs"], [HERE, S2])
+        self.free()
+
+    def test_the_cut_keeps_the_main_pcs_layers_unless_the_pc_cannot_hold_the_rest(self):
+        g, kept = self.p.gather(), {"cuts": [30]}
+        for arena, cut in (("1", 30), (str(2**31), 30), (str(2**32), 34), (str(2**36), 47)):
+            with self.subTest(arena=arena):
+                self.p.facts = {**self.p.facts, "layer_arena_bytes": arena}
+                self.assertEqual(pool_fastest.cut(self.p, g, S3, kept), cut)
 
 
 class RefusalTest(Job):
