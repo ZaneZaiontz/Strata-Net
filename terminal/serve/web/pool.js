@@ -1686,8 +1686,21 @@ async function saveLayout() {
     return;
   }
   const model = layoutModel().name;
-  const body = {v: 1, pools: w.pools.map((x) => ({name: x.name.trim(), model, pcs: x.pcs, cuts: x.cuts.map(Number), path: sentPath(x)})),
-                standby: layoutStandby()};
+  const line = await postLayout({v: 1, pools: w.pools.map((x) => ({name: x.name.trim(), model, pcs: x.pcs, cuts: x.cuts.map(Number), path: sentPath(x)})),
+                                 standby: layoutStandby()});
+  if (poolLayout !== w) return;
+  layoutNote(line || (layoutServes(w.pools[w.selected]) ? LAY_SAVED_SERVES : LAY_SAVED), !line);
+  if (!line) {
+    poolAskedAt = 0;
+    loadPoolState();
+  }
+}
+
+/**
+ * Sends one POST pool/layout with body, marking the save in flight meanwhile, and returns "" once it is saved, else the
+ * line to show: the reload line when stale, the server's own line for another 409 or a 400, else that it was not saved.
+ */
+async function postLayout(body) {
   poolSaving = true;
   poolButtons();
   let line = LAY_NOT_SAVED;
@@ -1702,12 +1715,7 @@ async function saveLayout() {
   }
   poolSaving = false;
   poolButtons();
-  if (poolLayout !== w) return;
-  layoutNote(line || (layoutServes(w.pools[w.selected]) ? LAY_SAVED_SERVES : LAY_SAVED), !line);
-  if (!line) {
-    poolAskedAt = 0;
-    loadPoolState();
-  }
+  return line;
 }
 
 /** Returns whether a pool of the Layout is the layout that serves now (its approved PCs, cuts and path are GET pool's serving ones), never while nothing serves. */
@@ -1749,14 +1757,17 @@ function layoutUnsaved(w, p) {
  * nothing serves); else "".
  */
 function applyRefusal(w, p) {
-  if (poolBenching()) return BENCH_BUSY;
-  if (poolApplying()) return LAY_APPLYING;
-  if (poolRunning) return LAY_TESTING;
-  if (poolSaving) return LAY_SAVING;
+  const busy = applyBusy();
+  if (busy) return busy;
   if (!w.pools[w.selected]) return LAY_NO_POOL;
   if (layoutUnsaved(w, p)) return LAY_UNSAVED;
   const pool = p.pools[w.selected];
   return neverLines(p, pool)[0] || (pool.applied && !servesNothing(p) ? LAY_SERVES : "");
+}
+
+/** Returns why no apply can start now (a benchmark, an apply, a link test or a save in flight), else "". */
+function applyBusy() {
+  return poolBenching() ? BENCH_BUSY : poolApplying() ? LAY_APPLYING : poolRunning ? LAY_TESTING : poolSaving ? LAY_SAVING : "";
 }
 
 /**
@@ -1792,13 +1803,14 @@ function openApply() {
  * the progress shows; any other answer keeps the dialog open with its line (nothing was changed), and every button is
  * usable again. With no answer the server may still start it after its checks, so GET pool is asked at once, and the
  * dialog closes when that shows the apply running. A line for a dialog that was closed meanwhile (Chrome lets a second
- * Escape through) goes under the Layout's buttons.
+ * Escape through), or never opened, goes to say: under the Layout's buttons unless named. Returns that line, "" once
+ * the apply started.
  */
-async function sendApply(pool) {
-  if (poolSending) return;
+async function sendApply(pool, say = layoutNote) {
+  if (poolSending) return LAY_APPLYING;
   if (poolApplying()) {
     $("pool-apply-note").innerHTML = LAY_APPLYING;
-    return;
+    return LAY_APPLYING;
   }
   poolSending = true;
   poolButtons();
@@ -1815,15 +1827,16 @@ async function sendApply(pool) {
   }
   poolSending = false;
   $("pool-apply-note").innerHTML = line;
-  if (line && !$("pool-apply").open) layoutNote(line);
+  if (line && !$("pool-apply").open) say(line);
   if (!line) {
     poolState.apply = {running: true, pool: pool.name, step: null};
     poolPollsAtStart = poolPolls;
   }
   showPoolApply(poolState.apply);
-  if (line && answered) return;
+  if (line && answered) return line;
   poolAskedAt = 0;
   await loadPoolState();
+  return line;
 }
 
 /**
