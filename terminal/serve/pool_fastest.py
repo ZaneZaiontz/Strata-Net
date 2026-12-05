@@ -83,10 +83,16 @@ def log(msg: str) -> None:
 
 
 def ready(p, g: dict) -> list[str]:
-    """The PCs of `g` (Pool.gather's) the job may use: the main PC, then every approved PC whose agent answered at the
-    last look and that is not getting the model (members.getting), sorted by id."""
-    return [g["here"], *sorted(pid for pid, _, spec, ok in g["pcs"]
-                               if spec is not None and ok and p.live.get(pid) and not members.getting(p, pid))]
+    """The PCs of `g` (Pool.gather's) the job may use: the main PC, then every approved PC that holds the model (bare),
+    whose agent answered at the last look and that is not getting the model (members.getting), sorted by id."""
+    return [g["here"], *sorted(pid for pid, _, spec, ok in g["pcs"] if spec is not None and ok and pid not in bare(g)
+                               and p.live.get(pid) and not members.getting(p, pid))]
+
+
+def bare(g: dict) -> list[str]:
+    """The approved members of `g` whose cluster entry names no model, sorted by id: an apply refuses them
+    (pool_apply.OWN_MODEL), so the job leaves them out."""
+    return sorted(pid for pid, _, spec, ok in g["pcs"] if spec is not None and ok and not spec.get("model"))
 
 
 def fetching(p, g: dict) -> tuple[int, dict] | None:
@@ -237,8 +243,8 @@ def each(p, run: pool_bench.Run) -> None:
     holds a layer, run with the main PC alone: loaded with the layers `given` gives it, benchmarked and what it
     measured gathered (benchmarked, its row named as the step, since a row keeps no PC's name).  "measuring" in GET
     /pool's "fastest_run" names the PC being measured ("pc"), its place ("n" of "of") and how many PCs get no run
-    ("skipped": they have a figure, or hold no layer, which the planner then says).  Stop when the job was cancelled,
-    or with the reason no figure can be gathered (Pool.blocked).  While the main PC serves alone, the pool gets its
+    ("skipped": they have a figure, hold no layer, which the planner then says, or hold no model, bare).  Stop when
+    the job was cancelled, or with the reason no figure can be gathered (Pool.blocked).  While the main PC serves alone, the pool gets its
     first layout before anything is gathered (first)."""
     if run.alone:
         first(p, run)
@@ -250,7 +256,7 @@ def each(p, run: pool_bench.Run) -> None:
             raise Stop(p.blocked + ".")
         figs = p.measured({"pcs": pcs, "cuts": None}, now, p.current(g), names, p.twins(g)).get("pcs", {})
     todo = [pid for pid in pcs[1:] if pid not in figs and given(p, g, pid, p.facts["layers"])]
-    state = {"pc": None, "n": 0, "of": len(todo), "skipped": len(pcs) - 1 - len(todo)}
+    state = {"pc": None, "n": 0, "of": len(todo), "skipped": len(pcs) - 1 - len(todo) + len(bare(g))}
     for n, pid in enumerate(todo, 1):
         if run.cancel.is_set():
             raise Stop(None)
@@ -316,10 +322,10 @@ def worked_out(p, run: pool_bench.Run) -> dict:
     planner's pick {"pcs", "cuts"}, "est": its estimate, "own": whether that rests on the pick's own lines
     (pool_bench.own_lines), "near": the two rows of nearest whose estimates give the most prose tok/s (the planner's
     figure; a row that is not ok is left out, a tie keeps nearest's order) as (layout, estimate, own), and what reasons
-    reads: "choice" (the main PC, then every approved PC sorted by id), "ready", "rows" (each ready PC outside the
-    pick: the estimate of its row of nearest), "rooms" (theirs, pool.room's), "speeds" (each tested pair: its slower
-    way in Mbit/s, None without both) and "layers" (the model's)}.  Stop with the planner's reason when it gives no
-    setup."""
+    reads: "choice" (the main PC, then every approved PC sorted by id), "ready", "bare", "rows" (each ready PC outside
+    the pick: the estimate of its row of nearest), "rooms" (theirs, pool.room's), "speeds" (each tested pair: its
+    slower way in Mbit/s, None without both) and "layers" (the model's)}.  Stop with the planner's reason when it gives
+    no setup."""
     pool_bench.collected(p)
     g, now, pcs = p.gather(), int(time.time()), run.ready
     with pool_bench.alone(p), p.estimating:
@@ -342,7 +348,7 @@ def worked_out(p, run: pool_bench.Run) -> dict:
     return {"pick": pick, "est": est, "own": pool_bench.own_lines(p, g, pick),
             "near": [(listed[i], rows[i], pool_bench.own_lines(p, g, listed[i])) for i in order[:2]],
             "choice": [g["here"], *sorted(pid for pid, _, spec, ok in g["pcs"] if spec is not None and ok)],
-            "ready": pcs, "rows": outside, "speeds": speeds, "layers": p.facts.get("layers"),
+            "ready": pcs, "bare": bare(g), "rows": outside, "speeds": speeds, "layers": p.facts.get("layers"),
             "rooms": {pid: pools.room((g["results"]["pcs"].get(pid) or {}).get("info") or {}, spec, p.facts,
                                       p.node_facts, True) for pid, _, spec, _ in g["pcs"] if pid in outside}}
 
@@ -418,14 +424,14 @@ def reasons(found: dict, setups: list[dict], best: int, before: dict | None = No
     "measured_slower" (a setup with it measured slower in step 6; figure: the same), "estimated_slower" (the setup
     with it was estimated below the ones tried; figure: its estimated prose tok/s), "does_not_fit" (the planner said
     the setup with it does not fit; figure: its room, pool.room's), "no_figure" (the setup with it has no estimate: a
-    figure or a link test is missing; no figure), "not_answering" (approved, but its agent did not answer at step 1's
-    look; no figure)."""
+    figure or a link test is missing; no figure), "no_model" (approved, but it holds no model, bare; no figure),
+    "not_answering" (approved, but its agent did not answer at step 1's look; no figure)."""
     if before:
         setups, best = [before, *setups], 0
     setup, prose = setups[best], [s["prose_tok_s"] or 0 for s in setups]
     pick, out = setups[0]["pcs"], {}
     for pid in found["choice"]:
-        code, figure, other = "not_answering", None, None
+        code, figure, other = "no_model" if pid in found.get("bare", ()) else "not_answering", None, None
         if pid in setup["pcs"]:
             i = setup["pcs"].index(pid)
             links = {q: found["speeds"].get(frozenset((setup["pcs"][i - 1], q)))

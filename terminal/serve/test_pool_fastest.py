@@ -432,6 +432,20 @@ class NearTest(Job):
                                     S2: {"code": "picked", "figure": 66.67, "pc": None},
                                     S3: {"code": "not_answering", "figure": None, "pc": None}}))
 
+    def test_a_pc_that_holds_no_model_is_left_out(self):
+        """PC 3's cluster entry names no model, so it is not measured or tried: it counts as skipped, its reason says
+        so, and the job ends as it does without it."""
+        cluster = json.loads((self.tmp / "cluster.json").read_text())
+        del cluster["nodes"][1]["model"]
+        (self.tmp / "cluster.json").write_text(json.dumps(cluster))
+        self.figured = {HERE}
+        got = self.found()
+        self.assertEqual((got["result"], got["line"], got["measuring"]),
+                         ("ok", "The fastest setup serves now. There was no other setup to try.",
+                          {"pc": None, "n": 1, "of": 1, "skipped": 1}))
+        self.assertNotIn(("apply", "Main PC and PC 3"), self.order)
+        self.assertEqual(self.kept()["reasons"][S3], {"code": "no_model", "figure": None, "pc": None})
+
     def test_a_cancel_while_the_winner_loads_puts_the_old_layout_back(self):
         self.fourth()
         self.near, self.prose = {(HERE, S3): {"prose_tok_s": [80.0, 80.0]}}, {(HERE, S3): 75.0, (HERE, S2): 60.0}

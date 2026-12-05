@@ -958,10 +958,11 @@ class Pool:
         """The answer of GET /pool, None when there is no pool data.  "serving" is the layout that serves now, in a
         pool's shape without a name, also when no saved pool equals it, with what the members' agents say of its
         workers (workers).  Each PC's "room" is room's, from its check.json facts as the fit check at apply reads
-        them, its "network" the name of its network (network), and its "fetch" is its model download
-        (members.fetch_view).  "other_models" are the other models this PC holds (held), with each PC's room for one
-        by the same rule from its experts' sizes alone (no pinned K/V copies), or "rooms" null when its file does not
-        give those.  "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's
+        them, its "network" the name of its network (network), "has_model" whether it can serve the model (this PC,
+        or a member whose cluster entry names it; an apply refuses any other, pool_apply.OWN_MODEL), and its "fetch"
+        is its model download (members.fetch_view).  "other_models" are the other models this PC holds (held), with
+        each PC's room for one by the same rule from its experts' sizes alone (no pinned K/V copies), or "rooms" null
+        when its file does not give those.  "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's
         shown) and "fastest" is the setup it last found, or None (its saved)."""
         from serve import pool_apply, pool_bench, pool_fastest
         g = self.gather()
@@ -982,7 +983,7 @@ class Pool:
                 "pcs": [{**pc_view(pid, name, g["results"]["pcs"].get(pid), live.get(pid), ok,
                                    pid == here or live.get(pid) is not None, now),
                          "room": room(*facts[pid], self.facts, self.node_facts, pid != here),
-                         "network": network(facts[pid][1]),
+                         "network": network(facts[pid][1]), "has_model": spec is None or bool(spec.get("model")),
                          "fetch": members.fetch_view(self, pid)} for pid, name, spec, ok in g["pcs"]],
                 "links": [link_view(e, self.kind_now(e, here), now) for e in self.links(g)],
                 "models": [{"name": self.svc.model, "layers": self.facts.get("layers"),

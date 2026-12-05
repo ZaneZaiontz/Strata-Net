@@ -2098,21 +2098,24 @@ class MembersTest(unittest.TestCase):
         self.assertEqual(entry["model"]["dir"], "owner--Model-GGUF")
 
     def test_a_start_that_fails_leaves_the_pc_approved_with_its_line(self):
-        """An agent that refuses downloads and one that does not answer: each PC is approved and says why."""
+        """An agent that refuses downloads holds no model on purpose, so nothing failed; one that does not answer says
+        why.  Both PCs are approved."""
         self.agent("a")
         p = self.pool(["a"])
         self.served()
         pool_members.add_waiting(self.cluster, self.main, self.pem["c"], self.agent("c")[len("https://"):])
         pool_members.add_waiting(self.cluster, self.main, self.pem["h"], f"127.0.0.1:{self.free_port()}")
         with self.fetching(403):
-            for name in ("c", "h"):
-                self.assertEqual(self.act(p, {"approve": self.id[name]})[0], 200)
-                self.until(lambda: p.fetches[self.id[name]]["state"] == "failed")
+            self.assertEqual(self.act(p, {"approve": self.id["c"]})[0], 200)
+            self.until(lambda: self.id["c"] not in p.fetches)
+            self.assertEqual(self.act(p, {"approve": self.id["h"]})[0], 200)
+            self.until(lambda: p.fetches[self.id["h"]]["state"] == "failed")
             got = self.look(p)
         self.assertEqual([n["fingerprint"] for n in json.loads(self.cluster.read_text())["nodes"]],
                          [self.fp["a"], self.fp["c"], self.fp["h"]])
         self.assertEqual((self.fetch_of(got)[self.id["c"]], self.fetch_of(got)[self.id["h"]]),
-                         ({"state": "failed", "line": members.NO_FETCH}, {"state": "failed", "line": members.NO_AGENT}))
+                         (None, {"state": "failed", "line": members.NO_AGENT}))
+        self.assertEqual([x["has_model"] for x in got["pcs"]], [True, False, False, False])
 
     def test_a_download_is_read_from_the_agent_and_not_started_again(self):
         """A server started while PC 3 downloads shows its job and sends no /fetch; once done its model is named, and
@@ -2158,6 +2161,9 @@ class MembersTest(unittest.TestCase):
         self.agent("a")
         self.agent("b")
         p = self.pool(["a", "b"])
+        cluster = json.loads(self.cluster.read_text())
+        cluster["nodes"] = [{**n, "model": {"dir": "x"}} for n in cluster["nodes"]]
+        self.cluster.write_text(json.dumps(cluster))
         with self.fetching():
             self.jobs["b"] = {"state": "running", "files": {}}
             self.look(p)

@@ -52,8 +52,6 @@ REMOVED = "{} removed. Engines started before now still accept it until they res
 AGAIN = "then run the download command its approval gave."
 STARTING = {"state": "getting", "done_bytes": 0, "total_bytes": None}
 NO_AGENT = "The model did not start: its agent did not answer. Start its agent, " + AGAIN
-NO_FETCH = ("The model did not start: that PC does not allow downloads (its node.json \"allow_fetch\" or "
-            "STRATA_NO_ACQUIRE). Allow them, " + AGAIN)
 NOT_STARTED = "The model did not start: the server's log says why. Fix that, " + AGAIN
 NO_DISK = "The model did not download: that PC has too little free disk space. Free some, " + AGAIN
 NOT_DONE = "The model did not download: fetch.log in that PC's log folder says why. Fix that, " + AGAIN
@@ -442,8 +440,10 @@ def get_model(p, keys: Path, pid: str, name: str) -> None:
     holds every file of this PC's model, whole or as parts shipped from the same copy (stage_ship.covers over its
     /ranges for the layers from 1 up, where a part may lack some layers' bytes: an apply checks the layers it gives),
     gets no download and no call to Hugging Face, only its model named (name_model).  Meanwhile p.fetches holds
-    STARTING; after it, nothing when the agent took the download (p.jobs then holds its job), else a failed state with
-    one line (NO_AGENT, NO_FETCH or NOT_STARTED, why in the log).  Never raises."""
+    STARTING; after it, nothing when the agent took the download (p.jobs then holds its job) or when no download can
+    start (the run config names no Hugging Face model, or the agent answers 403: downloads are off there), so the PC
+    holds no model on purpose; else a failed state with one line (NO_AGENT or NOT_STARTED).  Why is in the log.  Never
+    raises."""
     try:
         spec = next(n for n in pool_members.read_nodes(p.file) if pool_members.node_fp(n)[:16] == pid)
         src = served_source(p)
@@ -461,20 +461,24 @@ def get_model(p, keys: Path, pid: str, name: str) -> None:
             name_model(p, keys, spec, model)
             return
         if src["source"] is None:
-            raise ValueError("the main PC's run config does not name a Hugging Face model's files")
-        body = stage_fetch.start_body(src["source"], [src["shards"]], src["pack"].name, src["pack_args"],
-                                      src["profile"].name)
-        got = n.call("/fetch", body, timeout=stages.AGENT_TIMEOUT_S)
+            got = {"ok": False, "none": "the main PC's run config names no Hugging Face model to download"}
+        else:
+            body = stage_fetch.start_body(src["source"], [src["shards"]], src["pack"].name, src["pack_args"],
+                                          src["profile"].name)
+            got = n.call("/fetch", body, timeout=stages.AGENT_TIMEOUT_S)
     except Exception as e:
         got = {"ok": False, "error": repr(e)}
     if got.get("ok"):
         p.jobs[pid] = got.get("fetch")
         p.fetches.pop(pid, None)
         return
-    why = str(got.get("error"))
-    line = NO_AGENT if got.get("unanswered") else NO_FETCH if why.startswith("HTTP 403") else NOT_STARTED
+    why = str(got.get("none") or got.get("error"))
+    if got.get("none") or why.startswith("HTTP 403"):
+        print(f"[strata] pool: {name} holds no model and gets none: {stage_fetch.printable(why)}", flush=True)
+        p.fetches.pop(pid, None)
+        return
     print(f"[strata] pool: {name}'s model did not start: {stage_fetch.printable(why)}", flush=True)
-    p.fetches[pid] = {"state": "failed", "line": line}
+    p.fetches[pid] = {"state": "failed", "line": NO_AGENT if got.get("unanswered") else NOT_STARTED}
 
 
 def name_model(p, keys: Path, spec: dict, model: dict) -> None:
