@@ -75,8 +75,7 @@ NEW_ID = re.compile(r"[A-Za-z0-9._-]{1,32}")
 KINDS = ("lan", "direct", "relayed")
 RAM_KEEP_MIB = 6144
 ROW_KEYS = ("row_bytes", "prompt_row_bytes", "drafter_row_bytes")
-SHARD = re.compile(r"(.*)-(\d{5})-of-(\d{5})\.gguf")
-EXPERTS = re.compile(r"blk\.(\d+)\.ffn_(gate|up|down)_exps\.weight")
+SHARD, EXPERTS = stage_node.SHARD, stage_node.EXPERTS
 MAX_ROWS, MAX_NEW, MAX_PCS = 12, 7, 8
 BAD_ESTIMATE = ('send {"rows": [{"pcs": [IDS], "cuts": [CUTS]}], "new": [{"id", "gpu", "vram_mib", "ram_mib"}], '
                 '"links": [{"a", "b", "ping_ms", "mbit": [A_TO_B, B_TO_A], "kind"}]}: 1 to 12 rows of 1 to 8 approved '

@@ -340,8 +340,10 @@ def known(d, keys) -> dict | None:
 
 def pc_entry(info: dict, now: int) -> dict:
     """A `pcs` entry (its "name" aside) from an agent's /info: what a result rests on, never the PC's host name.  A
-    member sent it, so only the shapes /info really has are kept (checked by number and text), anything else is None."""
+    member sent it, so only the shapes /info really has are kept (checked by number and text), anything else is None.
+    "limit" is the most VRAM and RAM the PC's lender lends (stage_node.lent), None from an agent too old to say."""
     gpus, ram, cpu, drive = info.get("gpus"), info.get("ram"), info.get("cpu"), info.get("drive")
+    lent = info.get("limit")
     return {"at": now, "info": {"system": text(info.get("system")), "engine": text(info.get("engine")),
                                 "cpu": {"model": text(cpu.get("model")), "cores": number(cpu.get("cores"))}
                                 if isinstance(cpu, dict) else None,
@@ -349,7 +351,9 @@ def pc_entry(info: dict, now: int) -> dict:
                                          for g in gpus if isinstance(g, dict)] if isinstance(gpus, list) else [],
                                 "ram_mib": number(ram.get("total_mib")) if isinstance(ram, dict) else None,
                                 "drive": {**known(drive, DRIVE), "read": known(drive.get("read"), DRIVE_READ)}
-                                if isinstance(drive, dict) else None}}
+                                if isinstance(drive, dict) else None,
+                                "limit": {k: number(lent.get(k)) for k in ("vram_mib", "ram_mib")}
+                                if isinstance(lent, dict) else None}}
 
 
 def entry_ok(e) -> bool:

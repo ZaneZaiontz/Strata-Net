@@ -544,11 +544,13 @@ def invite_command(address: str | None, node_json: Path, cluster: Path, exe: Pat
         srv.server_close()
 
 
-def node_settings(data_dir: Path | None, download: bool) -> dict:
+def node_settings(data_dir: Path | None, download: bool, max_vram: float | None = None,
+                  max_ram: float | None = None) -> dict:
     """The node.json fields a join sets from the join tool's options: "data_dir" when given, "allow_fetch" false when
-    downloads are off."""
+    downloads are off, and the most VRAM and RAM this PC lends in GB, "max_vram_gb" and "max_ram_gb", when given."""
     return {**({"data_dir": str(Path(data_dir).resolve())} if data_dir else {}),
-            **({} if download else {"allow_fetch": False})}
+            **({} if download else {"allow_fetch": False}),
+            **({"max_vram_gb": max_vram} if max_vram else {}), **({"max_ram_gb": max_ram} if max_ram else {})}
 
 
 def new_node(node_json: Path, d: Path, exe: Path, bind: str, settings: dict) -> dict:

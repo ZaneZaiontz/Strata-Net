@@ -3,6 +3,9 @@ strata-net-join.cmd (Windows) or strata-net-join.sh (Linux) in the Strata-Net fo
 
     strata-net-join INVITE [--address HOST]   join the pool, start the agent now and each time you log in
         [--data-dir DIR] [--no-download]      where this PC keeps models, and no downloads onto it (node.json)
+        [--max-vram GB] [--max-ram GB]        the most VRAM and RAM this PC lends the pool (node.json)
+    strata-net-join limit [--max-vram GB] [--max-ram GB]
+                                              change those later (0 takes a limit away), or show them
     strata-net-join pause                     stop the agent, and its start at login
     strata-net-join resume                    start it again, now and at login
     strata-net-join leave                     pause, and stop taking orders from the pool's main PC
@@ -199,6 +202,35 @@ def pause(dry: bool, node: Path) -> None:
         systemctl(dry, "daemon-reload")
 
 
+def limit(dry: bool, node: Path, max_vram: float | None, max_ram: float | None) -> None:
+    """Sets the most VRAM and RAM this PC lends in node.json, "max_vram_gb" and "max_ram_gb" (0 takes one away), or
+    says them when neither is given.  The agent reads them again at each worker start (stage_node.lent), so it needs
+    no restart; a worker running now keeps its size until it starts again."""
+    cfg = stage_join.node_paths(node)[0]
+    if cfg is None:
+        sys.exit(f"strata-net-join: this PC is in no pool yet: run {tool()} with the pool owner's line")
+    new = dict(cfg)
+    for key, gb in (("max_vram_gb", max_vram), ("max_ram_gb", max_ram)):
+        if gb == 0:
+            new.pop(key, None)
+        elif gb:
+            new[key] = gb
+    said = ", ".join(f"{word} {new[key]:g} GB" if key in new else f"{word} no limit"
+                     for word, key in (("VRAM", "max_vram_gb"), ("RAM", "max_ram_gb")))
+    if new == cfg:
+        print(f"This PC lends the pool at most: {said}.")
+        return
+    step(dry, f"write {node}: lend the pool at most {said}", lambda: stage_join.write_json(node, new))
+
+
+def gb(text: str) -> float:
+    """A --max-vram or --max-ram value: GB, 0 or more."""
+    value = float(text)
+    if not 0 <= value < 1e6:
+        raise argparse.ArgumentTypeError("GB from 0 up")
+    return value
+
+
 def join(line: str, address: str | None, dry: bool, node: Path, settings: dict) -> None:
     """Checks setup and the card, joins with `settings` (stage_join.node_settings) in node.json, prints the firewall
     rule on Windows, starts the agent and says how to pause or leave.  A PC without a card the engine can use (the
@@ -243,16 +275,20 @@ def leave(dry: bool, node: Path) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(prog=tool(), description=__doc__.split("\n\n")[0])
-    ap.add_argument("what", help="the line from the pool's owner (strata-net:...), or pause, resume or leave")
+    ap.add_argument("what", help="the line from the pool's owner (strata-net:...), or limit, pause, resume or leave")
     ap.add_argument("--address", help="HOST the other PCs reach this one at (stage_join.py join --address)")
     ap.add_argument("--data-dir", type=Path, help="DIR this PC keeps its models in (node.json data_dir)")
     ap.add_argument("--no-download", action="store_true",
                     help="never download a model onto this PC (node.json allow_fetch false)")
+    ap.add_argument("--max-vram", type=gb, metavar="GB", help="the most VRAM this PC lends (node.json max_vram_gb)")
+    ap.add_argument("--max-ram", type=gb, metavar="GB", help="the most RAM this PC lends (node.json max_ram_gb)")
     ap.add_argument("--dry-run", action="store_true", help="print each step instead of doing it")
     a = ap.parse_args()
     node = node_json()
     try:
-        if a.what == "pause":
+        if a.what == "limit":
+            limit(a.dry_run, node, a.max_vram, a.max_ram)
+        elif a.what == "pause":
             pause(a.dry_run, node)
             print(f"\nPaused: the agent is stopped and does not start at login. To come back: {tool()} resume")
         elif a.what == "resume":
@@ -262,7 +298,8 @@ def main() -> None:
         elif a.what == "leave":
             leave(a.dry_run, node)
         else:
-            join(a.what, a.address, a.dry_run, node, stage_join.node_settings(a.data_dir, not a.no_download))
+            join(a.what, a.address, a.dry_run, node,
+                 stage_join.node_settings(a.data_dir, not a.no_download, a.max_vram, a.max_ram))
     except (OSError, ValueError) as e:
         sys.exit(f"strata-net-join: {e}")
 

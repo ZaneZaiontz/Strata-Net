@@ -351,6 +351,49 @@ class SessionDirTest(unittest.TestCase):
         self.assertIn("stage_session_dir", str(got.exception))
 
 
+class LentTest(unittest.TestCase):
+    """node.json's "max_vram_gb" and "max_ram_gb": read again at each start, a worker's expert cache stops at the
+    VRAM one, and a start whose layers' experts need more RAM is refused before anything runs."""
+
+    setUp, tearDown, workers, argv_of = (SessionDirTest.setUp, SessionDirTest.tearDown, SessionDirTest.workers,
+                                         SessionDirTest.argv_of)
+    BASE = SessionDirTest.BASE
+
+    def node(self, **fields) -> dict:
+        """A worker config whose node.json file holds `fields`, over a model of four layers of experts (96 bytes each)."""
+        node = Path(self.tmp.name, "node.json")
+        node.write_text(json.dumps(fields))
+        names = tuple(f"blk.{b}.ffn_{p}_exps.weight" for b in range(4) for p in ("gate", "up", "down"))
+        write_gguf(Path(self.tmp.name, "m.gguf"), names)
+        return {"_path": str(node), "native": str(Path(self.tmp.name, "m.gguf"))}
+
+    def test_the_lent_figures_and_info(self):
+        self.assertEqual(sn.lent(self.node(max_vram_gb=8, max_ram_gb=0.5)), {"vram_mib": 8192, "ram_mib": 512})
+        self.assertEqual(sn.lent(self.node(max_vram_gb=0, max_ram_gb="9")), {"vram_mib": None, "ram_mib": None})
+        self.assertEqual(sn.lent({}), {"vram_mib": None, "ram_mib": None})
+
+    def test_a_start_over_the_ram_limit_is_refused(self):
+        cfg = self.node(max_ram_gb=1)
+        self.assertEqual(sn.experts_mib(cfg["native"], 1, 3) * 2**20, 192)
+        self.assertEqual(sn.experts_mib(cfg["native"], 2, None) * 2**20, 192)
+        w = self.workers(**cfg)
+        need = mock.patch.object(sn, "experts_mib", side_effect=lambda native, begin, end: 2000 if end else 500)
+        with need, mock.patch.object(sn.subprocess, "Popen", side_effect=AssertionError("started")):
+            self.assertIn("need 2.0 GB of RAM, and this PC lends at most 1 GB",
+                          w.start({"begin": 0, "end": 3, "next": "x:1"})["error"])
+        with need:
+            self.assertEqual(self.argv_of(w, {"begin": 2})[:6], self.BASE[:4] + ["--stage-begin", "2"])
+
+    def test_the_vram_limit_is_a_reserve(self):
+        cfg = self.node(max_vram_gb=6)
+        with mock.patch.object(sn, "gpu_info", return_value=[{"vram_mib": 4096}, {"vram_mib": 10240, "cuda": 0}]):
+            argv = self.argv_of(self.workers(**cfg), {"begin": 40})
+            self.assertEqual(argv[len(self.BASE):], ["--vram-reserve-mib", "4096"])
+            argv = self.argv_of(self.workers(**cfg), {"begin": 40, "extra": ["--vram-reserve-mib", "5000"]})
+            self.assertEqual(argv[-2:], ["--vram-reserve-mib", "5000"])
+        self.assertEqual(sn.vram_reserve([], 6144, []), [])
+
+
 @unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")
 class EnvTest(unittest.TestCase):
     def test_node_json_env_goes_into_the_agents_environment(self):

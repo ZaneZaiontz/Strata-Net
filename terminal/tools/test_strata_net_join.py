@@ -150,6 +150,23 @@ class DryRunTest(ToolCase):
         self.assertIn("downloads off, models in x\n", out)
         self.assertEqual(json.loads(self.node.read_text()), {"bind": "192.0.2.11", "data_dir": "x"})
 
+    def test_the_limits_go_into_node_json_and_limit_changes_them(self):
+        with self.windows(True):
+            out = self.main("--dry-run", "--max-vram", "8", "--max-ram", "12.5", INVITE)
+        self.assertIn("\n    max_vram_gb: 8.0\n    max_ram_gb: 12.5\n", out)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            self.main("--max-ram", "-1", INVITE)
+        self.runs.reset_mock()
+        self.node.parent.mkdir()
+        self.node.write_text(json.dumps({"bind": "x", "max_ram_gb": 16}))
+        self.assertIn("at most: VRAM no limit, RAM 16 GB.", self.main("limit"))
+        out = self.main("limit", "--dry-run", "--max-vram", "6", "--max-ram", "0")
+        self.assertIn(f"(dry run): write {self.node}: lend the pool at most VRAM 6 GB, RAM no limit", out)
+        self.assertEqual(json.loads(self.node.read_text()), {"bind": "x", "max_ram_gb": 16})
+        self.main("limit", "--max-vram", "6", "--max-ram", "0")
+        self.assertEqual(json.loads(self.node.read_text()), {"bind": "x", "max_vram_gb": 6.0})
+        self.assertEqual(self.runs.call_args_list, [])
+
     def test_linux_says_the_lingering_line_until_it_is_on(self):
         with self.windows(False):
             out = self.main("--dry-run", INVITE)
