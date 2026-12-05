@@ -2082,10 +2082,12 @@ class MembersTest(unittest.TestCase):
 
     def test_a_pc_with_shipped_parts_of_the_model_gets_no_download(self):
         """A PC that holds the model's files as parts of the same copy gets its model named and no call to Hugging
-        Face."""
+        Face, also in a pool started from the page, whose cluster file has no "main" block."""
         self.agent("a")
         p = self.pool(["a"])
-        self.served()
+        p.written = json.loads(self.served().read_text())
+        self.cluster.write_text(json.dumps({k: v for k, v in json.loads(self.cluster.read_text()).items()
+                                            if k != "main"}))
         pool_members.add_waiting(self.cluster, self.main, self.pem["h"], self.agent("h")[len("https://"):])
         with self.fetching():
             self.lacking = ["models/x/m.gguf" + stage_ship.LACKS]

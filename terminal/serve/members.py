@@ -416,19 +416,24 @@ def act(p, req) -> tuple[int, dict]:
 
 
 def fetch_of(p, keys: Path, w: dict) -> str:
-    """The download command for the approved waiting entry `w` (stage_join.fetch_command) with the run config the
-    cluster file's "main" block names, or with placeholders when that cannot be read or used, so an approve that
-    succeeded always answers as one."""
+    """The download command for the approved waiting entry `w` (stage_join.fetch_command) with served_run's run
+    config, or with placeholders when that cannot be read or used, so an approve that succeeded always answers as
+    one."""
     try:
-        run = stage_join.default_run(json.loads(p.file.read_text(encoding="utf-8")))
-        return stage_join.fetch_command(w["agent"], keys, p.file, run)
+        return stage_join.fetch_command(w["agent"], keys, p.file, served_run(p))
     except Exception:
         return stage_join.fetch_command(w["agent"], keys, p.file, {})
 
 
+def served_run(p) -> dict:
+    """The run config the cluster file's "main" block names, else this server's own (a pool started from the Pools
+    page has no "main" block)."""
+    return stage_join.default_run(json.loads(p.file.read_text(encoding="utf-8"))) or p.written
+
+
 def served_source(p) -> dict | None:
-    """stage_join.fetch_source of the run config the cluster file's "main" block names: what fetch_of downloads."""
-    return stage_join.fetch_source(stage_join.default_run(json.loads(p.file.read_text(encoding="utf-8"))))
+    """stage_join.fetch_source of served_run: what fetch_of downloads."""
+    return stage_join.fetch_source(served_run(p))
 
 
 def get_model(p, keys: Path, pid: str, name: str) -> None:
