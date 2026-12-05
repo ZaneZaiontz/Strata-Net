@@ -359,6 +359,24 @@
 .pmap .join-line code { flex: 1; min-width: 0; padding: 10px 12px; border-radius: var(--st-r-sm); background: var(--st-code-bg); color: var(--st-code-ink);
                         font: 400 12.5px/1.45 var(--st-font-mono); overflow-wrap: anywhere; user-select: all; }
 .pmap .join-line .st-btn { height: auto; }
+.pmap .join-files { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.pmap .firsts { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0 0 var(--st-s-4); padding: 0; list-style: none; font-size: var(--st-fs-sm); color: var(--st-ink-soft); }
+.pmap .firsts:empty { display: none; }
+.pmap .firsts li { display: flex; gap: 8px; align-items: center; }
+.pmap .firsts .n { flex: none; width: 22px; height: 22px; box-sizing: border-box; border-radius: 50%; display: grid; place-items: center;
+                   border: 1.5px solid var(--st-ink-muted); color: var(--st-ink); font-weight: 700; font-size: var(--st-fs-xs); }
+.pmap .firsts .n svg { width: 14px; height: 14px; }
+.pmap .firsts li[data-done="true"] { color: var(--st-ink); }
+.pmap .firsts li[data-done="true"] .n { background: var(--st-accent); border-color: var(--st-accent-text); color: var(--st-accent-ink); }
+.pmap .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.pmap .ticked { align-self: flex-start; margin-top: var(--st-s-2); }
+.pmap .group > p { margin: var(--st-s-2) 0 0; }
+.pmap .chip__top input { width: 16px; height: 16px; margin: 0; flex: none; accent-color: var(--st-accent); }
+.pmap .long > summary { cursor: pointer; font-size: var(--st-fs-xs); color: var(--st-ink-soft); }
+.pmap .st-progress, .pmap .st-progress__bar { display: block; }
+.pmap .st-progress.busy .st-progress__bar { width: 40%; animation: pmap-busy 1.4s var(--st-ease) infinite; }
+@keyframes pmap-busy { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+@media (prefers-reduced-motion: reduce) { .pmap .st-progress.busy .st-progress__bar { animation: none; width: 100%; opacity: .5; } }
 
 .pmap .shelf-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .pmap .shelf-head h2 { margin: 0 auto 0 0; }

@@ -641,18 +641,20 @@ class PoolTab(unittest.TestCase):
         self.assertIn("<dt>Size</dt><dd>88 GB</dd>", model)
         self.assertIn("Its RAM holds no layer of Model A.", silent)
         self.assertIn(">Not answering<", silent)
-        self.assertIn(f'Approve if it printed<code class="big-code">{W4}</code>', waiting)
+        self.assertIn(f'Approve if its screen shows<code class="code">{W4}</code>', waiting)
 
     def test_the_map_buttons_send_what_the_older_pages_send(self):
-        """Approve and Remove through the Members dialog, Refuse, Add PCs, Close, Test again, Try again and Benchmark
-        send the bodies the Members, PCs and Overview pages send; the invite's line shows as text with Copy."""
+        """Approve at once, Remove through the Members dialog, Refuse, Close, Test again, Try again and Benchmark send
+        the bodies the Members, PCs and Overview pages send, Add PCs opens an invite for 30 minutes; the invite's line
+        shows as text with Copy, and an approve's line has no download command, since the server starts it."""
         p = members_state(invite=None)
         els = self.map_page(f"""const sent = []; $('pool-map-copy').focus = () => {{}};
             globalThis.fetch = async (url, opts) => {{ if (url === 'pool') return {{ok: false, status: 500}};
               sent.push([url, JSON.parse(opts.body)]); const answer = url === 'pool/check' ? {{ok: true, pairs: 1}}
-                : JSON.parse(opts.body).invite ? {{ok: true, invite: {json.dumps(INVITE)}, until: {UNTIL}}} : {{ok: true, message: 'done'}};
+                : JSON.parse(opts.body).invite ? {{ok: true, invite: {json.dumps(INVITE)}, until: {UNTIL}}}
+                : {{ok: true, message: 'done', fetch: 'python tools/stage_fetch.py start'}};
               return {{ok: true, status: url === 'pool/bench' ? 202 : 200, json: async () => answer}}; }};
-            press('[data-act]', {{act: 'approve', id: '{W4}'}}); await $('pool-mem-go').onclick();
+            press('[data-act]', {{act: 'approve', id: '{W4}'}}); await settle(); els.approved = {{innerHTML: $('pool-map-note').innerHTML}};
             press('[data-act]', {{act: 'refuse', id: '{W4}'}}); await settle();
             press('[data-act]', {{act: 'remove', id: '{PC3}'}}); await $('pool-mem-go').onclick();
             press('[data-act]', {{act: 'invite'}}); await settle(); els.line = {{innerHTML: $('pool-map-line').textContent}};
@@ -663,10 +665,161 @@ class PoolTab(unittest.TestCase):
             els.sent = {{innerHTML: sent}};""", p)
         self.assertEqual(els["sent"]["innerHTML"], [
             ["pool/members", {"approve": W4}], ["pool/members", {"refuse": W4}], ["pool/members", {"remove": PC3}],
-            ["pool/members", {"invite": {}}], ["pool/members", {"cancel": True}], ["pool/check", {"pair": [S1, S2]}],
+            ["pool/members", {"invite": {"minutes": 30}}], ["pool/members", {"cancel": True}], ["pool/check", {"pair": [S1, S2]}],
             ["pool/check", {"pcs": [PC3]}], ["pool/bench", {}]])
         self.assertEqual(els["line"]["innerHTML"], f"python tools/stage_join.py join {INVITE}")
         self.assertNotIn(INVITE, els["pool-map-invite"]["innerHTML"])
+        self.assertEqual(els["approved"]["innerHTML"], "done")
+
+    def test_the_add_pcs_box_keeps_one_line_open_for_many_pcs(self):
+        """The box of an invite for many PCs says until when and how many joined (the count alone changes nothing
+        else), with +30 min, Close, the line, Copy, the join files and the line on sending it privately; +30 min moves
+        the end and keeps the line, Close empties the box."""
+        later = UNTIL + 1800
+        els = self.map_page(f"""const sent = [], seen = (k) => els[k] = {{innerHTML: $('pool-map-invite').innerHTML,
+              line: $('pool-map-line').textContent, joined: $('pool-map-joined').textContent}};
+            $('pool-map-copy').focus = () => {{}}; els.when = {{innerHTML: [clock({UNTIL}), clock({later})]}};
+            globalThis.fetch = async (url, opts) => {{ if (url === 'pool') return {{ok: false, status: 500}};
+              const body = JSON.parse(opts.body); sent.push(body);
+              const answer = body.invite ? {{ok: true, invite: {json.dumps(INVITE)}, until: {UNTIL}}} : body.more ? {{ok: true, until: {later}}} : {{ok: true, message: 'closed'}};
+              return {{ok: true, status: 200, json: async () => answer}}; }};
+            press('[data-act]', {{act: 'invite'}}); await settle(); seen('open');
+            poolState.invite.joined = 2; drawMap(poolState); seen('two');
+            press('[data-act]', {{act: 'more'}}); await settle(); seen('more');
+            press('[data-act]', {{act: 'cancel'}}); await settle(); seen('closed');
+            els.sent = {{innerHTML: sent}};""", members_state(invite=None))
+        now, later_text = els["when"]["innerHTML"]
+        self.assertEqual(els["sent"]["innerHTML"], [{"invite": {"minutes": 30}}, {"more": 30}, {"cancel": True}])
+        box = " ".join(els["open"]["innerHTML"].split())
+        for text in (">Add PCs</h3>", f"Open until {now}<", ">+30 min</button>", 'data-act="cancel"', ">Copy</button>",
+                     "Send privately: it lets PCs ask to join.",'data-save="cmd"', 'data-save="sh"'):
+            self.assertIn(text, box)
+        self.assertEqual(els["open"]["line"], f"python tools/stage_join.py join {INVITE}")
+        self.assertEqual((els["open"]["joined"], els["two"]["joined"]), ("0 joined", "2 joined"))
+        self.assertEqual(els["two"]["innerHTML"], els["open"]["innerHTML"])
+        self.assertIn(f"Open until {later_text}<", els["more"]["innerHTML"])
+        self.assertEqual(els["more"]["line"], els["open"]["line"])
+        self.assertEqual(els["closed"]["innerHTML"], "")
+
+    def test_after_a_reload_the_map_asks_for_the_line_again(self):
+        """An invite for many PCs the Map does not hold is asked for once with show and then drawn; one that cannot be
+        shown is not asked for again; a one-PC invite is never asked for; a line of another shape gets no join file."""
+        many = {"until": UNTIL, "many": True, "joined": 1}
+        for name, answer, invite in (("shown", f"{{ok: true, invite: {json.dumps(INVITE)}, until: {UNTIL}}}", many),
+                                     ("refused", "{ok: false, error: {message: 'closed'}}", many),
+                                     ("odd", f"{{ok: true, invite: 'strata-net:a b', until: {UNTIL}}}", many),
+                                     ("one", "{}", {"until": UNTIL})):
+            with self.subTest(name=name):
+                els = self.map_page(f"""const sent = [];
+                    globalThis.fetch = async (url, opts) => {{ sent.push(JSON.parse(opts.body)); const answer = {answer};
+                      return {{ok: answer.ok, status: answer.ok ? 200 : 409, json: async () => answer}}; }};
+                    mapShowing = false; drawMap(poolState); await settle(); drawMap(poolState); await settle();
+                    els.sent = {{innerHTML: sent}}; els.line = {{innerHTML: $('pool-map-line').textContent}};""",
+                                    members_state(invite=invite))
+                self.assertEqual(els["sent"]["innerHTML"], [] if name == "one" else [{"show": True}])
+                box = els["pool-map-invite"]["innerHTML"]
+                self.assertEqual(els["line"]["innerHTML"], {"shown": f"python tools/stage_join.py join {INVITE}",
+                                                            "odd": "python tools/stage_join.py join strata-net:a b"}.get(name, ""))
+                self.assertEqual("data-save" in box, name == "shown")
+                self.assertEqual("Shown once" in box, name == "one")
+
+    def test_leaving_the_page_forgets_the_line_without_asking_again(self):
+        """pagehide forgets the line and takes it off the Map with no show (a reload asks once, from the new page);
+        the Members page says the Map shows the line of an invite for many PCs again."""
+        many = {"until": UNTIL, "many": True, "joined": 1}
+        els = self.map_page(f"""const sent = [];
+            globalThis.fetch = async (url, opts) => {{ sent.push(JSON.parse(opts.body)); return {{ok: true, status: 200,
+              json: async () => ({{ok: true, invite: {json.dumps(INVITE)}, until: {UNTIL}}})}}; }};
+            mapShowing = false; poolInvite = {{text: {json.dumps(INVITE)}, until: {UNTIL}}}; drawMap(poolState);
+            handlers.pagehide(); await settle(); els.sent = {{innerHTML: sent}};""", members_state(invite=many))
+        self.assertEqual(els["sent"]["innerHTML"], [])
+        self.assertNotIn("data-save", els["pool-map-invite"]["innerHTML"])
+        self.assertEqual(els["pool-inv-until"]["textContent"],
+                         f"An invite for many PCs is open until {self.run_page(f'els.c = {{innerHTML: clock({UNTIL})}};')['c']['innerHTML']}. "
+                         "The Map shows its line again.")
+
+    def test_the_join_files_run_the_join_with_the_invite_inside(self):
+        """The Windows file goes to its own folder, runs today's join command with the invite and waits so the code stays
+        on screen; the Linux file does the same with python3."""
+        els = self.run_page(f"els.f = {{innerHTML: [joinFile('cmd', {json.dumps(INVITE)}), joinFile('sh', {json.dumps(INVITE)})]}};")
+        say = ("Joins this PC to the pool. Put it in the Strata-Net terminal folder and run it. Keep it private: whoever has "
+               "it can ask to join.")
+        self.assertEqual(els["f"]["innerHTML"], [
+            {"name": "strata-join.cmd", "body": f'@echo off\r\nrem {say}\r\ncd /d "%~dp0"\r\npython tools/stage_join.py join {INVITE}\r\npause\r\n'},
+            {"name": "strata-join.sh", "body": f"#!/bin/sh\n# {say}\ncd \"$(dirname \"$0\")\" || exit 1\nexec python3 tools/stage_join.py join '{INVITE}'\n"}])
+
+    def test_a_waiting_pc_shows_its_code_and_approve_ticked_sends_each(self):
+        """A waiting PC with a code shows it large with its long id behind "Show the long id", one without its long id;
+        one line above the group says what to compare. Approve ticked sends nothing with none ticked, then one approve
+        per ticked PC and no other; Approve and Refuse send at once."""
+        w5, w6 = "6a7b8c9d0e1f2a3b", "7b8c9d0e1f2a3b4c"
+        p = members_state(waiting=[{"id": W4, "name": "PC 4", "at": UNTIL, "code": "amber-kite-42"},
+                                   {"id": w5, "name": "PC 5", "at": UNTIL, "code": None},
+                                   {"id": w6, "name": "PC 6", "at": UNTIL, "code": "cedar-moon-17"}])
+        els = self.map_page(f"""const sent = [];
+            globalThis.fetch = async (url, opts) => {{ if (url === 'pool') return {{ok: false, status: 500}};
+              sent.push(JSON.parse(opts.body)); return {{ok: true, status: 200, json: async () => ({{ok: true, message: 'done'}})}}; }};
+            els.shelf = {{innerHTML: $('pool-shelf-groups').innerHTML}};
+            press('[data-ticked]', {{}}); await settle();
+            const tick = (id, checked) => mapClick({{target: {{closest: (s) => (s === '[data-tick]' ? {{dataset: {{tick: id}}, checked}} : null)}}}});
+            tick('{W4}', true); tick('{w5}', true); tick('{w6}', true); tick('{w5}', false); els.count = {{innerHTML: $('pool-map-ticked').textContent}};
+            press('[data-ticked]', {{}}); await settle(50);
+            press('[data-act]', {{act: 'approve', id: '{w5}'}}); await settle();
+            press('[data-act]', {{act: 'refuse', id: '{w5}'}}); await settle();
+            els.sent = {{innerHTML: sent}};""", p)
+        shelf = " ".join(els["shelf"]["innerHTML"].split())
+        self.assertIn('<span class="big-code">amber-kite-42</span>', shelf)
+        self.assertIn(f'<summary>Show the long id</summary><code class="code">{W4}</code>', shelf)
+        self.assertIn(f'<code class="code">{w5}</code>', shelf)
+        self.assertEqual(shelf.count("Show the long id"), 2)
+        self.assertEqual(shelf.count("Approve when codes match."), 1)
+        self.assertEqual(re.findall(r'data-tick="(\w+)"', shelf), [W4, w5, w6])
+        self.assertIn('aria-disabled="true">Approve ticked (0)</button>', shelf)
+        self.assertEqual(els["count"]["innerHTML"], "Approve ticked (2)")
+        self.assertEqual(els["sent"]["innerHTML"], [{"approve": W4}, {"approve": w6}, {"approve": w5}, {"refuse": w5}])
+        one = self.map_page("", members_state(waiting=[{"id": W4, "name": "PC 4", "at": UNTIL, "code": "amber-kite-42"}]))
+        self.assertNotIn("data-tick", one["pool-shelf-groups"]["innerHTML"])
+        self.assertNotIn("Approve ticked", one["pool-shelf-groups"]["innerHTML"])
+
+    def test_an_approved_pc_gets_ready_one_state_at_a_time(self):
+        """After approval a PC is under Getting ready: the model as a bar and "18 of 29 GB", only the bytes so far while
+        the total is not known, a failed download's line (it stays there), or testing its link while a test runs and it
+        has no tested link; then it is on standby. Its panel says the same state."""
+        p = members_state(waiting=[])
+        p["pcs"][2]["online"] = True
+        fetches = [{"state": "getting", "done_bytes": 18 * 2**30 + 5, "total_bytes": 29 * 2**30},
+                   {"state": "getting", "done_bytes": 18 * 2**30, "total_bytes": None},
+                   {"state": "failed", "line": "Free some disk space on PC 7, then try again."}, {"state": "done"}]
+        ids = [f"{k:016x}" for k in range(5, 9)]
+        p["pcs"] += [dict(p["pcs"][2], id=i, name=f"PC {k + 5}", fetch=f) for k, (i, f) in enumerate(zip(ids, fetches))]
+        els = self.map_page(f"""const shelf = () => $('pool-shelf-groups').innerHTML;
+            poolRunning = true; drawMap(poolState); els.testing = {{innerHTML: shelf()}};
+            mapChoose('pc:{ids[0]}'); els.getting = {{innerHTML: $('pool-map-side').innerHTML}};
+            mapChoose('pc:{ids[2]}'); els.failed = {{innerHTML: $('pool-map-side').innerHTML}};
+            poolRunning = false; mapChoose(null); els.after = {{innerHTML: shelf()}};""", p)
+        groups = lambda html: {g.split('"')[0]: re.findall(r'data-choose="pc:(\w+)"', g) for g in html.split('data-group="')[1:]}
+        self.assertEqual(groups(els["testing"]["innerHTML"]), {"prep": ids, "ready": [PC3]})
+        self.assertEqual(groups(els["after"]["innerHTML"]), {"prep": ids[:3], "ready": [PC3, ids[3]]})
+        shelf = " ".join(els["testing"]["innerHTML"].split())
+        for text in ('Model 18 of 29 GB</span> <span class="st-progress" data-tone="info" aria-hidden="true"><span class="st-progress__bar" style="width:62%">',
+                     'Model, 18 GB so far</span> <span class="st-progress busy"', '<span class="chip__why bad">Free some disk space on PC 7, then try again.</span>',
+                     '<span class="chip__why">Testing link</span><span class="st-progress busy"'):
+            self.assertIn(text, shelf)
+        self.assertIn('st-badge--reading">Getting the model<', els["getting"]["innerHTML"])
+        self.assertIn('st-badge--error">Model not downloaded<', els["failed"]["innerHTML"])
+        self.assertNotIn("Use it anyway", els["getting"]["innerHTML"])
+
+    def test_the_first_steps_show_until_the_pool_serves_on_two_pcs(self):
+        """Three marks while the main PC serves alone: Add PCs done once another PC joined, Approve them once none
+        waits; none once two PCs serve."""
+        alone, waiting, approved = chain_state(1), chain_state(1), chain_state(1)
+        waiting["waiting"] = [{"id": W4, "name": "PC 4", "at": UNTIL, "code": None}]
+        approved["pcs"].append(dict(approved["pcs"][0], id=PC3, name="PC 3"))
+        for p, done in ((alone, ["false"] * 3), (waiting, ["true", "false", "false"]), (approved, ["true", "true", "false"])):
+            firsts = self.map_page("", p)["pool-map-firsts"]["innerHTML"]
+            self.assertEqual(re.findall(r'data-done="(\w+)"', firsts), done)
+            self.assertEqual(re.findall(r"</span>([\w ]+)", firsts), ["Add PCs", "Approve them", "Find fastest"])
+        self.assertEqual(self.map_page("", chain_state(2))["pool-map-firsts"]["innerHTML"], "")
 
     def test_the_draft_rules(self):
         """The half rule takes from the PC placed after only, at least one and at most the new PC's room; taking out gives
