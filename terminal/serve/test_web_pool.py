@@ -927,7 +927,8 @@ class PoolTab(unittest.TestCase):
     def test_the_draft_rules(self):
         """The half rule takes from the PC placed after only, at least one and at most the new PC's room; taking out gives
         the PC before what fits; a border keeps both PCs at one layer; sharing out fills the most room left first; only
-        a PC over its room is over; Undo steps back one change at a time."""
+        a PC over its room is over; one layer fewer goes to the next PC, the last PC's to the one before; Undo steps
+        back one change at a time."""
         els = self.run_page("""const rooms = {m: null, a: 20, b: 10, c: 0};
             els.r = {innerHTML: [draftInsert([['m', 30], ['a', 18]], 'b', undefined, rooms), draftInsert([['m', 30], ['a', 18]], 'b', 1, rooms),
               draftInsert([['m', 47], ['a', 1]], 'b', undefined, rooms), draftInsert([['m', 30], ['a', 18]], 'c', undefined, rooms),
@@ -937,6 +938,7 @@ class PoolTab(unittest.TestCase):
               draftShare([['m', 24], ['a', 12]], {m: 25, a: 20}, 48), draftShare([['m', 20], ['a', 10]], {m: null, a: 20}, 48),
               draftOvers([['m', 30], ['a', 18], ['b', 0]], {m: 25, a: 20, b: null}), draftOvers([['m', 48]], {m: 10}),
               draftPlus([['m', 30], ['a', 18]], 1, 48), draftPlus([['m', 30], ['a', 17]], 1, 48), draftMinus([['m', 30], ['a', 1]], 1),
+              draftMinus([['m', 30], ['a', 18]], 1), draftMinus([['m', 30], ['a', 18]], 0),
               draftMove([['m', 1], ['a', 2], ['b', 3]], 2, 1), draftCuts([['m', 20], ['a', 16], ['b', 12]])]};
             const d = draftWith(draftWith({rows: [['m', 48]], undo: []}, [['m', 30], ['a', 18]]), [['m', 29], ['a', 19]]);
             els.u = {innerHTML: [draftBack(d).rows, draftBack(draftBack(d)).rows, draftBack(draftBack(draftBack(d))).rows]};""")
@@ -944,7 +946,8 @@ class PoolTab(unittest.TestCase):
             [["m", 30], ["a", 9], ["b", 9]], [["m", 20], ["b", 10], ["a", 18]], None, None, [["m", 15], ["x", 15], ["a", 3]],
             [["m", 24], ["b", 12]], [["m", 48]], [["m", 20], ["a", 27], ["b", 1]], [["m", 1], ["a", 35], ["b", 12]],
             [["m", 25], ["a", 20]], [["m", 38], ["a", 10]], [["m", 5]], [],
-            [["m", 29], ["a", 19]], [["m", 30], ["a", 18]], [["m", 30], ["a", 1]], [["m", 1], ["b", 3], ["a", 2]], [20, 36]])
+            [["m", 29], ["a", 19]], [["m", 30], ["a", 18]], [["m", 30], ["a", 1]], [["m", 31], ["a", 17]], [["m", 29], ["a", 19]],
+            [["m", 1], ["b", 3], ["a", 2]], [20, 36]])
         self.assertEqual(els["u"]["innerHTML"], [[["m", 30], ["a", 18]], [["m", 48]], [["m", 48]]])
 
     def draft_page(self, after: str, apply=(202, {"ok": True}), p: dict | None = None) -> dict:
@@ -994,8 +997,8 @@ class PoolTab(unittest.TestCase):
         serving layout changed under it; Undo steps back; a ninth PC is refused."""
         els = self.draft_page(f"""press('[data-edit]', {{edit: 'earlier:{S2}'}}); seen('head');
             press('[data-edit]', {{edit: 'plus:{S2}'}}); seen('over'); press('[data-edit]', {{edit: 'apply:'}}); seen('refused');
-            press('[data-edit]', {{edit: 'minus:{S2}'}}); seen('left'); press('[data-edit]', {{edit: 'share:'}}); seen('back');
-            press('[data-edit]', {{edit: 'minus:{S1}'}}); press('[data-edit]', {{edit: 'minus:{S1}'}});
+            mapEdit([['{S1}', 29], ['{S2}', 18]]); seen('left'); press('[data-edit]', {{edit: 'share:'}}); seen('back');
+            mapEdit([['{S1}', 29], ['{S2}', 18]]); mapEdit([['{S1}', 28], ['{S2}', 18]]);
             renderPoolState({{...poolState, check: {{running: false}}}}); seen('kept');
             press('[data-edit]', {{edit: 'undo:'}}); seen('undo'); press('[data-edit]', {{edit: 'undo:'}}); seen('start');
             press('[data-edit]', {{edit: 'minus:{S1}'}}); renderPoolState({{...poolState, pools: [{{...poolState.pools[0], cuts: [24]}}]}}); seen('moved');""")
@@ -1047,7 +1050,7 @@ class PoolTab(unittest.TestCase):
             self.assertIn(text, ask)
         self.assertNotIn("model's facts", ask)
         self.assertEqual(els["sent"]["innerHTML"], [["pool/fastest", {}]])
-        self.assertEqual(json.loads(els["store"]["innerHTML"]["strata.poolMapKept"]), [[S1, 30], [S2, 17]])
+        self.assertEqual(json.loads(els["store"]["innerHTML"]["strata.poolMapKept"]), [[S1, 31], [S2, 17]])
         self.assertNotIn('class="draft', els["started"]["innerHTML"])
         self.assertIn('data-fast="ask"', els["started"]["side"])
         refused = {"error": {"type": "fastest_refused", "message": "The main PC serves <alone>."}}

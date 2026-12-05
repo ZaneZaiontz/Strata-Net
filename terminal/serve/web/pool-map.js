@@ -1173,9 +1173,10 @@ function draftPlus(rows, i, total) {
   return out;
 }
 
-/** Returns the layout with one layer fewer at place i, which keeps one at least; the layer is left to place. */
+/** Returns the layout with one layer fewer at place i, which keeps one at least: it goes to the next PC, the last PC's to the one before. */
 function draftMinus(rows, i) {
-  return rows.map((r, k) => (k === i && r[1] > 1 ? [r[0], r[1] - 1] : r));
+  const to = i + 1 < rows.length ? i + 1 : i - 1;
+  return rows[i][1] > 1 && rows[to] ? rows.map((r, k) => (k === i ? [r[0], r[1] - 1] : k === to ? [r[0], r[1] + 1] : r)) : rows;
 }
 
 /** Returns the layout with the PC at place from moved to place to, its layers with it. */
