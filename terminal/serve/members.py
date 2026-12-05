@@ -33,12 +33,14 @@ ONLY_HERE = "Members are managed on the main PC itself: open this page there (lo
 LOCAL_HOST = re.compile(r"(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?")
 FORWARDED = ("Forwarded", "X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP")
 MAX_MINUTES = 120
+MAX_OPEN_MINUTES = 240
 BAD_BODY = ('send one of {"invite": {"address": "HOST[:PORT]", "minutes": 1 to 120}}, {"more": 1 to 120}, '
             '{"show": true}, {"cancel": true}, {"approve": ID}, {"refuse": ID}, {"refuse_all": true}, {"remove": ID}, '
             '{"rename": ID, "name": NAME}')
 OPEN = "An invite is already open. Cancel it first."
 NO_INVITE = "No invite is open."
 ONE_PC = "This invite is for one PC: it cannot be made longer or shown again."
+LONGEST = f"An invite stays open {MAX_OPEN_MINUTES // 60} hours at most: close it and add PCs again for a new line."
 CANCELLED = "The invite is cancelled."
 BAD_ADDRESS = "Not an address the new PC can reach: give an IPv4 address or a name, with :PORT if not 7839."
 IN_USE = "Port {} is in use on this PC (another invite?)."
@@ -555,7 +557,7 @@ def invite(p, keys: Path, address: str | None, minutes: int | None = None) -> tu
     threading.Thread(target=srv.serve_forever, daemon=True, name="pool-join").start()
     watch = threading.Thread(target=listen, args=(p, srv, inv, stop), daemon=True, name="pool-invite")
     p.invite = {"until": int(inv.deadline), "stop": stop, "thread": watch, "inv": inv,
-                "text": text if inv.many else None}
+                "text": text if inv.many else None, "latest": time.time() + MAX_OPEN_MINUTES * 60}
     watch.start()
     print(f"[strata] pool: an invite is open until {time.strftime('%H:%M', time.localtime(inv.deadline))}", flush=True)
     return 200, {"ok": True, "invite": text, "until": int(inv.deadline)}
@@ -601,8 +603,9 @@ def cancel(p) -> tuple[int, dict]:
 
 
 def window(p, more: int | None) -> tuple[int, dict]:
-    """The open invite for many PCs: its deadline `more` minutes later, never past MAX_MINUTES from now, or with
-    `more` None the invite shown again.  Refused for a one-PC invite and once the invite closed."""
+    """The open invite for many PCs: its deadline `more` minutes later, never past MAX_MINUTES from now nor
+    MAX_OPEN_MINUTES after it opened (LONGEST once it is there), or with `more` None the invite shown again.  Refused
+    for a one-PC invite and once the invite closed."""
     held = p.invite
     if held is None:
         return 409, refused(NO_INVITE)
@@ -613,7 +616,9 @@ def window(p, more: int | None) -> tuple[int, dict]:
         if time.time() >= inv.deadline:
             return 409, refused(NO_INVITE)
         if more is not None:
-            inv.deadline = min(inv.deadline + more * 60, time.time() + MAX_MINUTES * 60)
+            if inv.deadline >= held["latest"]:
+                return 409, refused(LONGEST)
+            inv.deadline = min(inv.deadline + more * 60, time.time() + MAX_MINUTES * 60, held["latest"])
             held["until"] = int(inv.deadline)
     if more is None:
         return 200, {"ok": True, "invite": held["text"], "until": held["until"]}

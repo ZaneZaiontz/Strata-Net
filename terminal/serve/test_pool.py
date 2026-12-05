@@ -1872,6 +1872,17 @@ class MembersTest(unittest.TestCase):
         status, answer = self.act(p, {"approve": self.id["c"], "code": sj.short_code("bb" * 16, self.fp["c"], main)})
         self.assertEqual((status, answer["message"].split(":")[0]), (200, "PC 2 approved"))
 
+    def test_more_time_stops_at_the_invites_longest(self):
+        """+30 min never moves the end past MAX_OPEN_MINUTES after the invite opened; there it is refused."""
+        p = self.pool([])
+        self.assertEqual(self.act(p, {"invite": {"address": f"127.0.0.1:{self.free_port()}", "minutes": 30}})[0], 200)
+        self.addCleanup(self.act, p, {"cancel": True})
+        latest = p.invite["latest"]
+        self.assertAlmostEqual(latest, time.time() + members.MAX_OPEN_MINUTES * 60, delta=5)
+        p.invite["latest"] = p.invite["inv"].deadline + 600
+        self.assertEqual(self.act(p, {"more": 30}), (200, {"ok": True, "until": int(p.invite["latest"])}))
+        self.assertEqual(self.act(p, {"more": 30}), (409, {"error": {"type": "members_refused", "message": members.LONGEST}}))
+
     def test_refuse_all_drops_every_waiting_pc(self):
         p = self.pool([])
         for name in ("c", "h"):

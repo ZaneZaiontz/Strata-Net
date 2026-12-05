@@ -1954,7 +1954,8 @@ give an IPv4 address or a name, with :PORT if not 7839." A join, the expiry or `
 
 **An invite for many PCs** is one with `"minutes"` (1 to 120): any number of PCs may join on it until it closes,
 each one only a waiting PC, as with any invite. `{"more": N}` moves its end N minutes later (1 to 120), never past two
-hours from now, and answers `{"ok": true, "until": EPOCH}`. `{"show": true}` gives the invite again,
+hours from now nor four hours after it opened, and answers `{"ok": true, "until": EPOCH}`; at four hours it is refused
+with 409 "An invite stays open 4 hours at most: close it and add PCs again for a new line." `{"show": true}` gives the invite again,
 `{"ok": true, "invite": "strata-net:...", "until": EPOCH}`: the server keeps this invite in memory while it is open,
 for this route alone, never for the log or `GET /pool`. Both are refused with 409 "No invite is open." once it closed,
 and with "This invite is for one PC: it cannot be made longer or shown again." for an invite without `"minutes"`. The
