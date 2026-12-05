@@ -467,6 +467,26 @@ class ListenerTest(ListenerCase):
                         break
                 self.assertLess(time.monotonic() - start, 4)
 
+    def test_a_stalled_body_holds_up_no_other_join(self):
+        """A token holder sends its headers and no body: another join is answered at once.  When the invite closes
+        before the stalled body comes, that join is refused."""
+        other = (make_keys(Path(self.tmp.name) / "other", "other") / "cert.pem").read_text()
+        body = json.dumps({"cert": other, "agent": "127.0.0.1:7841"}).encode()
+        self.inv.many = True
+        s = sj.client_context(self.fp).wrap_socket(socket.create_connection(("127.0.0.1", self.port), timeout=10))
+        self.addCleanup(s.close)
+        s.sendall(f"POST /join HTTP/1.0\r\nAuthorization: Bearer {self.inv.token}\r\nContent-Length: {len(body)}\r\n"
+                  "\r\n".encode())
+        time.sleep(0.5)
+        start = time.monotonic()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.post(self.inv.token), (200, {"ok": True}))
+        self.assertLess(time.monotonic() - start, 3)
+        self.inv.deadline = 0
+        s.sendall(body)
+        self.assertIn(b" 403 ", s.recv(4096))
+        self.assertEqual([w["fingerprint"] for w in self.waiting()], [sj.fingerprint(self.member_pem)])
+
     def test_a_wrong_fingerprint_is_refused(self):
         with self.assertRaisesRegex(ssl.SSLError, "is not this PC's"):
             self.post(self.inv.token, fp="0" * 64)

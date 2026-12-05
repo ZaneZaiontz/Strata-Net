@@ -341,8 +341,7 @@ def make_join_handler(d: Path, invite: Invite, cluster: Path, joined=None):
             self.wfile.write(body)
 
         def do_POST(self):
-            with invite.lock:
-                why = self.admit()
+            why = self.admit()
             if why:
                 if self.client_address[0] not in refused and len(refused) < MAX_REFUSED_SHOWN:
                     refused.add(self.client_address[0])
@@ -369,8 +368,10 @@ def make_join_handler(d: Path, invite: Invite, cluster: Path, joined=None):
 
         def admit(self) -> str | None:
             """Writes the request's PC as waiting for approval (pool_members.add_waiting) and answers; else why it
-            was refused."""
-            if self.path != "/join" or not invite.admits(self.headers.get("Authorization", "")):
+            was refused.  The body is read before the invite's lock, so a sender that stalls holds up no other join;
+            the invite is asked again under the lock, so a join read while it closed is refused."""
+            header = self.headers.get("Authorization", "")
+            if self.path != "/join" or not invite.admits(header):
                 return "no valid invite (wrong, used or expired)"
             n = self.headers.get("Content-Length", "")
             if not n.isdigit() or not 0 < int(n) <= MAX_BODY:
@@ -384,27 +385,32 @@ def make_join_handler(d: Path, invite: Invite, cluster: Path, joined=None):
             except (ValueError, KeyError, TypeError, OSError) as e:
                 return f"a bad request ({e})"
             value = secrets.token_bytes(16).hex() if req.get("code") == 1 else None
-            try:
-                ok, said = pool_members.add_waiting(cluster, d, pem, agent, value, invite.id if invite.many else None)
-            except (OSError, ValueError) as e:
-                sys.stderr.write(f"stage_join: a PC was not let in and nothing of it was kept: {e}\n")
-                self.answer(500, {"ok": False, "error": "the inviting PC could not save the join"})
-                return None
-            if not ok:
-                return said
-            pc_id = fingerprint(pem)[:16]
-            if joined is not None:
-                joined(pc_id)
-            else:
-                code = value and short_code(value, fingerprint(pem),
-                                            fingerprint((d / "cert.pem").read_text(encoding="ascii")))
-                shown = f"{pc_id}, code {code}" if code else pc_id
-                print(f"stage_join: {said} joined and waits for approval (id {shown}, agent https://{agent}). "
-                      f"Check the {'code' if code else 'id'} with its owner, then: "
-                      + command_line([sys.executable, Path(__file__).resolve(), "approve", pc_id, cluster]), flush=True)
-            invite.joins += 1
-            if not invite.many:
-                invite.done.set()
+            with invite.lock:
+                if not invite.admits(header):
+                    return "no valid invite (wrong, used or expired)"
+                try:
+                    ok, said = pool_members.add_waiting(cluster, d, pem, agent, value,
+                                                        invite.id if invite.many else None)
+                except (OSError, ValueError) as e:
+                    sys.stderr.write(f"stage_join: a PC was not let in and nothing of it was kept: {e}\n")
+                    self.answer(500, {"ok": False, "error": "the inviting PC could not save the join"})
+                    return None
+                if not ok:
+                    return said
+                pc_id = fingerprint(pem)[:16]
+                if joined is not None:
+                    joined(pc_id)
+                else:
+                    code = value and short_code(value, fingerprint(pem),
+                                                fingerprint((d / "cert.pem").read_text(encoding="ascii")))
+                    shown = f"{pc_id}, code {code}" if code else pc_id
+                    print(f"stage_join: {said} joined and waits for approval (id {shown}, agent https://{agent}). "
+                          f"Check the {'code' if code else 'id'} with its owner, then: "
+                          + command_line([sys.executable, Path(__file__).resolve(), "approve", pc_id, cluster]),
+                          flush=True)
+                invite.joins += 1
+                if not invite.many:
+                    invite.done.set()
             self.answer(200, {"ok": True, **({"value": value} if value else {})})
             return None
 
