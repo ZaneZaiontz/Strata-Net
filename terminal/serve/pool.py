@@ -43,11 +43,11 @@ import sys
 import threading
 import time
 import types
-import unicodedata
 from pathlib import Path
 
 import pool_check
 import pool_estimate
+import pool_members
 import stage_node
 import stage_tune
 from serve import members, oomd_pacer, stages
@@ -84,8 +84,7 @@ BAD_ESTIMATE = ('send {"rows": [{"pcs": [IDS], "cuts": [CUTS]}], "new": [{"id", 
 ESTIMATING = "An estimate is already being worked out."
 NO_FACTS = 'the run config has no "pool_facts" until stage_tune.py start writes it'
 SAME_GPU, TYPED_LINK = "same GPU", "typed link"
-MAX_POOLS, NAME_MAX = 8, 32
-DIRECTION_MARKS = {"\u200e", "\u200f", *map(chr, range(0x202A, 0x202F)), *map(chr, range(0x2066, 0x206A))}
+MAX_POOLS, NAME_MAX = 8, pool_members.NAME_MAX
 BAD_LAYOUT = ('send {"v": 1, "pools": [{"name", "model", "pcs": [IDS], "cuts": [CUTS], "path"}], "standby": [IDS]}: '
               '1 to 8 pools, each named once in 1 to 32 characters, with 1 to 8 PCs, rising cuts inside the model '
               'one fewer than its approved PCs and "chain" or "ring", and no PC twice')
@@ -555,6 +554,12 @@ def room(info: dict, spec, facts: dict, node_facts: dict, member: bool) -> int |
     return sum(max(sums[i + k] - sums[i] for i in range(n - k + 1)) <= limit for k in range(1, n + 1))
 
 
+def network(spec) -> str | None:
+    """The name of a PC's network, its cluster file entry's (`spec`) "network" text, else None."""
+    name = spec.get("network") if isinstance(spec, dict) else None
+    return name if isinstance(name, str) else None
+
+
 def probed(exe: str, model: dict, layout: dict, results: dict, est: dict, rooms: dict, now: int,
            current: dict) -> dict:
     """`est`, the estimate of `layout`, with the planner's own reason why the layout does not fit when it read "needs
@@ -645,8 +650,8 @@ def what_if_body(req, g: dict) -> tuple[dict, list, list] | None:
 
 def layout_body(req, g: dict, model: str, layers) -> tuple[int, dict | None]:
     """A POST /pool/layout body as (200, pools.json's content), or (400, None) when it is not {"v": 1, "pools": [1 to
-    MAX_POOLS {"name": 1 to NAME_MAX characters once trimmed, none a control character (line breaks included) or one
-    of DIRECTION_MARKS, since a name reaches the server's log; used once; "model"; "pcs": 1 to MAX_PCS ids; "cuts": one
+    MAX_POOLS {"name": plain once trimmed (pool_members.plain: 1 to NAME_MAX characters, no control character or
+    direction mark, since a name reaches the server's log); used once; "model"; "pcs": 1 to MAX_PCS ids; "cuts": one
     fewer than the pool's approved PCs (none without one), rising, from 1 to `layers` - 1 when `layers` is known;
     "path": "chain" or "ring"}], "standby": [ids]} with no id twice, or (409, None) when a pool's model is not `model`
     or an id is not a PC of `g` (Pool.gather's): the page read an older pool.  A PC that is not approved may be in a
@@ -663,9 +668,7 @@ def layout_body(req, g: dict, model: str, layers) -> tuple[int, dict | None]:
             return 400, None
         name, pcs, cuts = p.get("name"), p.get("pcs"), p.get("cuts")
         name = name.strip() if type(name) is str else ""
-        if not 1 <= len(name) <= NAME_MAX or name in names \
-                or any(unicodedata.category(c) == "Cc" or c in DIRECTION_MARKS for c in name) \
-                or type(p.get("model")) is not str \
+        if not pool_members.plain(name) or name in names or type(p.get("model")) is not str \
                 or not isinstance(pcs, list) or not 1 <= len(pcs) <= MAX_PCS or not all(type(x) is str for x in pcs) \
                 or not isinstance(cuts, list) or not all(type(c) is int for c in cuts) \
                 or p.get("path") not in ("chain", "ring"):
@@ -886,9 +889,9 @@ class Pool:
         """The answer of GET /pool, None when there is no pool data.  "serving" is the layout that serves now, in a
         pool's shape without a name, also when no saved pool equals it, with what the members' agents say of its
         workers (workers).  Each PC's "room" is room's, from its check.json facts as the fit check at apply reads
-        them, and its "fetch" is its model download (members.fetch_view).  "fastest_run" follows the job of "Test and
-        find the fastest setup" (serve/pool_fastest.py's shown) and "fastest" is the setup it last found, or None (its
-        saved)."""
+        them, its "network" the name of its network (network), and its "fetch" is its model download
+        (members.fetch_view).  "fastest_run" follows the job of "Test and find the fastest setup"
+        (serve/pool_fastest.py's shown) and "fastest" is the setup it last found, or None (its saved)."""
         from serve import pool_apply, pool_bench, pool_fastest
         g = self.gather()
         if g is None:
@@ -899,12 +902,13 @@ class Pool:
             self.first.wait(FIRST_WAIT_S)
         now, live, here, invite = int(time.time()), dict(self.live), g["here"], self.invite
         serving = {"model": self.svc.model, **g["serving"]}
+        facts = {pid: ((g["results"]["pcs"].get(pid) or {}).get("info") or {}, g.get("main") if spec is None else spec)
+                 for pid, _, spec, _ in g["pcs"]}
         return {"v": 1, "self": here, "check": dict(self.check),
                 "pcs": [{**pc_view(pid, name, g["results"]["pcs"].get(pid), live.get(pid), ok,
                                    pid == here or live.get(pid) is not None, now),
-                         "room": room((g["results"]["pcs"].get(pid) or {}).get("info") or {},
-                                      g.get("main") if spec is None else spec, self.facts, self.node_facts,
-                                      pid != here),
+                         "room": room(*facts[pid], self.facts, self.node_facts, pid != here),
+                         "network": network(facts[pid][1]),
                          "fetch": members.fetch_view(self, pid)} for pid, name, spec, ok in g["pcs"]],
                 "links": [link_view(e, self.kind_now(e, here), now) for e in self.links(g)],
                 "models": [{"name": self.svc.model, "layers": self.facts.get("layers"),

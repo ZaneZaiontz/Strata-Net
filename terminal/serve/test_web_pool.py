@@ -571,6 +571,47 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(runs["back"], [{"net": 0, "ids": ids[:1]}, {"net": 1, "ids": ids[1:2]}, {"net": 0, "ids": ids[2:3]}])
         self.assertEqual(runs["one"], [])
 
+    def test_each_outline_carries_the_name_most_of_its_pcs_have(self):
+        """Two networks: the unnamed one reads "Network 1", the other the name two of its three PCs have, escaped; a tie
+        takes the first PC's name."""
+        p = chain_state(5)
+        p["links"][1]["kind"] = "direct"
+        for pc, name in zip(p["pcs"][2:], ("<b>Home</b>", "Away", "<b>Home</b>")):
+            pc["network"] = name
+        els = self.render_state(p, "const runs = mapNets(poolState.links, poolState.pcs.map((pc) => pc.id));"
+                                   "els.names = {innerHTML: runs.map((run) => mapNetName(poolState, run))};"
+                                   "els.tags = {innerHTML: runs.map((run, i) => netTagHtml({...run, name: mapNetName(poolState, run)}, i))};"
+                                   "delete poolState.pcs[4].network; els.tie = {innerHTML: mapNetName(poolState, runs[1])};")
+        self.assertEqual(els["names"]["innerHTML"], ["", "<b>Home</b>"])
+        first, second = els["tags"]["innerHTML"]
+        self.assertIn('title="Rename this network">Network 1</button>', first)
+        self.assertIn(">&lt;b&gt;Home&lt;/b&gt;</button>", second)
+        self.assertNotIn("<b>", second)
+        self.assertEqual(els["tie"]["innerHTML"], "<b>Home</b>")
+
+    def test_renaming_a_network_sends_each_of_its_pcs_and_the_name(self):
+        """Its name opens a field holding the name, for every PC on that network; Enter sends the trimmed name for those
+        PCs, Escape leaves and sends nothing."""
+        p = chain_state(4)
+        p["links"][1]["kind"] = "direct"
+        p["pcs"][2]["network"] = "Home"
+        ids = [pc["id"] for pc in p["pcs"]]
+        els = self.map_page("""const sent = [];
+            globalThis.fetch = async (url, opts) => { if (url === 'pool') return {ok: false, status: 500};
+              sent.push(JSON.parse(opts.body)); return {ok: true, status: 200, json: async () => ({ok: true, message: 'done'})}; };
+            const runs = mapNets(poolState.links, mapIds), field = (value) => ({closest: (s) => (s === 'input[data-rename]'
+              ? {dataset: {ids: netTagHtml(runs[1], 1).match(/data-ids="([^"]+)"/)[1]}, value} : null)});
+            press('button[data-rename]', {rename: '1', name: 'Home'}); els.open = {innerHTML: [mapNaming, netTagHtml(runs[1], 1)]};
+            handlers.keydown({key: 'Escape', target: field('Away')}); els.left = {innerHTML: mapNaming};
+            press('button[data-rename]', {rename: '1', name: 'Home'});
+            handlers.keydown({key: 'Enter', target: field(" Sam's home "), preventDefault() {}}); await settle();
+            els.sent = {innerHTML: sent};""", p)
+        naming, field = els["open"]["innerHTML"]
+        self.assertEqual(naming, {"i": 1, "value": "Home"})
+        self.assertIn(f'data-ids="{",".join(ids[2:])}" maxlength="32" value="Home"', field)
+        self.assertIsNone(els["left"]["innerHTML"])
+        self.assertEqual(els["sent"]["innerHTML"], [{"network": ids[2:], "name": "Sam's home"}])
+
     def test_the_map_counts_the_pool_and_breaks_a_link_to_a_silent_pc(self):
         """The totals add up the approved PCs' VRAM, RAM and room; a PC that stops answering is not counted and its
         link reads Broken, and the delay line says so instead of a sum."""

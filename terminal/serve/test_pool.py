@@ -2389,6 +2389,23 @@ class MembersTest(unittest.TestCase):
                          (409, {"error": {"type": "members_refused", "message": members.KEYS}}))
 
 
+    def test_a_network_name_is_kept_on_each_of_its_pcs(self):
+        """{"network": IDS, "name": NAME} names this PC and a member alike and GET /pool shows it on both; a name with a
+        line break and an id of no PC are refused with the cluster file left as it was, and "" takes a name away."""
+        p = self.pool(["a", "b"])
+        self.assertEqual(self.act(p, {"network": [self.here, self.id["a"]], "name": " Sam's home "}),
+                         (200, {"ok": True, "message": "The network is Sam's home now."}))
+        self.assertEqual([x["network"] for x in self.look(p)["pcs"]], ["Sam's home", "Sam's home", None])
+        before = self.cluster.read_text()
+        self.assertEqual(self.act(p, {"network": [self.here], "name": "Home\nAway"}),
+                         (409, {"error": {"type": "members_refused", "message": pool_members.NETWORK_RULE}}))
+        self.assertEqual(self.act(p, {"network": [self.id["c"]], "name": "Home"})[0], 409)
+        self.assertEqual(self.act(p, {"network": self.here, "name": "Home"})[0], 400)
+        self.assertEqual(self.cluster.read_text(), before)
+        self.assertEqual(self.act(p, {"network": [self.id["a"]], "name": ""})[0], 200)
+        self.assertEqual([x["network"] for x in self.look(p)["pcs"]], ["Sam's home", None, None])
+
+
 class ReadyLineTest(unittest.TestCase):
     def test_a_pool_server_prints_the_pools_page(self):
         with tempfile.TemporaryDirectory() as d:

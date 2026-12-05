@@ -189,7 +189,11 @@
 .pmap .nets .o { fill: var(--net); }
 .pmap .nets .i { fill: var(--st-surface); }
 .pmap .net-tag { position: absolute; z-index: 2; transform: translateY(-50%); padding: 0 6px; background: var(--st-surface); color: var(--net);
-                 font: 700 var(--st-fs-xs)/16px var(--st-font); white-space: nowrap; pointer-events: none; }
+                 font: 700 var(--st-fs-xs)/16px var(--st-font); white-space: nowrap; border: 0; border-radius: 4px; cursor: pointer; }
+.pmap .net-tag:hover { text-decoration: underline; }
+.pmap .net-tag:focus-visible { outline: 2px solid var(--st-focus); outline-offset: 1px; }
+.pmap .net-name { width: 18ch; padding: 0 6px; border: 1px solid var(--net); cursor: text; }
+.pmap .net-name::placeholder { color: var(--st-ink-muted); }
 .pmap [data-k]:focus-visible { outline: 2px solid var(--st-focus); outline-offset: -2px; }
 .pmap .lk:focus-visible { border-radius: 6px; }
 .pmap.focus [data-k] { transition: filter var(--st-dur), background var(--st-dur); }

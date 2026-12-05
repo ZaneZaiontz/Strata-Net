@@ -36,7 +36,7 @@ MAX_MINUTES = 120
 MAX_OPEN_MINUTES = 240
 BAD_BODY = ('send one of {"invite": {"address": "HOST[:PORT]", "minutes": 1 to 120}}, {"more": 1 to 120}, '
             '{"show": true}, {"cancel": true}, {"approve": ID}, {"refuse": ID}, {"refuse_all": true}, {"remove": ID}, '
-            '{"rename": ID, "name": NAME}')
+            '{"rename": ID, "name": NAME}, {"network": [IDS], "name": NAME}')
 OPEN = "An invite is already open. Cancel it first."
 NO_INVITE = "No invite is open."
 ONE_PC = "This invite is for one PC: it cannot be made longer or shown again."
@@ -300,11 +300,15 @@ def keys_of(p, g: dict) -> Path | None:
 
 
 def members_body(req) -> tuple[str, object] | None:
-    """A POST /pool/members body as (action, its argument), None for any other shape."""
+    """A POST /pool/members body as (action, its argument), None for any other shape.  {"network": [IDS], "name": NAME}
+    names the network of those PCs (pool_members.name_network)."""
     if not isinstance(req, dict):
         return None
     if set(req) == {"rename", "name"}:
         return ("rename", (req["rename"], req["name"])) if all(type(v) is str for v in req.values()) else None
+    if set(req) == {"network", "name"}:
+        ok = texts(req["network"]) and req["network"] and type(req["name"]) is str
+        return ("network", (req["network"], req["name"])) if ok else None
     if set(req) == {"approve", "code"}:
         ok = type(req["approve"]) is str and (req["code"] is None or type(req["code"]) is str)
         return ("approve", (req["approve"], req["code"] or "")) if ok else None
@@ -375,6 +379,8 @@ def act(p, req) -> tuple[int, dict]:
             ok, said = pool_members.refuse_all(p.file)
         elif kind == "remove":
             ok, said = pool_members.remove(p.file, keys, arg, set(g["serving"]["pcs"]))
+        elif kind == "network":
+            ok, said = pool_members.name_network(p.file, keys, *arg)
         else:
             ok, said = pool_members.rename(p.file, *arg)
     except (OSError, ValueError) as e:

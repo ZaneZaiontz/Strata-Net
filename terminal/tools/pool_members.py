@@ -5,6 +5,8 @@ invite (tools/stage_join.py) and wait for an admin's approval, and the fingerpri
                           "value": HEX, "invite": ID}],
      "removed": [FP, ...]}
 
+A network's name (name_network) is kept in the cluster file itself, as the "network" of each PC on that network.
+
 "value" is the random value of the PC's last join (stage_join.short_code), absent for a PC too old to show a code.
 "invite" is the id of the invite for many PCs it joined on (stage_join.Invite), absent for a one-PC invite: its
 entries go when that invite closes (refuse_all).
@@ -32,6 +34,7 @@ import os
 import re
 import ssl
 import time
+import unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -51,6 +54,9 @@ HEX16 = re.compile(r"[0-9A-Fa-f]{16}")
 NOT_WAITING = "No PC with this id is waiting."
 BAD_ID = "An id is 16 hex characters (stage_join.py list shows them)."
 NAME_RULE = "A name is 1 to 32 letters, digits, spaces, dots, dashes or underscores."
+NAME_MAX = 32
+DIRECTION_MARKS = {"‎", "‏", *map(chr, range(0x202A, 0x202F)), *map(chr, range(0x2066, 0x206A))}
+NETWORK_RULE = f"A network's name is 1 to {NAME_MAX} characters, with no line break."
 MAX_WAITING = 32
 FULL = f"{MAX_WAITING} PCs wait for approval already"
 CHANGED = "This PC joined again since its code was shown: compare the new code, then approve."
@@ -354,6 +360,35 @@ def rename(cluster: Path, pc_id: str, name: str) -> tuple[bool, str]:
             cl["nodes"] = nodes
             stage_join.write_json(cluster, cl)
     return True, f"{target[0]} is now {name}. A --members list with the old name stops working."
+
+
+def plain(name: str) -> bool:
+    """1 to NAME_MAX characters, none a control character (line breaks included) or one of DIRECTION_MARKS, since a
+    name reaches the server's log: the rule for a layout's name and a network's."""
+    return 1 <= len(name) <= NAME_MAX and not any(unicodedata.category(c) == "Cc" or c in DIRECTION_MARKS for c in name)
+
+
+def name_network(cluster: Path, d: Path, ids: list[str], name: str) -> tuple[bool, str]:
+    """A network's name, trimmed, as the "network" of each PC of `ids`: this PC's in the cluster file's "main", a
+    member's on its entry; "" takes it away.  Refused for a name that is not plain and when an id is neither this PC's
+    nor a member's."""
+    name, ids = name.strip(), {i.lower() for i in ids}
+    if name and not plain(name):
+        return False, NETWORK_RULE
+    with locked(cluster):
+        cl = json.loads(cluster.read_text(encoding="utf-8"))
+        nodes, here = stage_join.cluster_nodes(cl), stage_node.own_id(d)
+        if not ids <= {node_fp(n)[:16] for n in nodes} | {here}:
+            return False, "No PC has one of these ids."
+        if here in ids and not isinstance(cl.get("main"), dict):
+            cl["main"] = {}
+        for entry in [n for n in nodes if node_fp(n)[:16] in ids] + ([cl["main"]] if here in ids else []):
+            if name:
+                entry["network"] = name
+            else:
+                entry.pop("network", None)
+        stage_join.write_json(cluster, cl)
+    return True, f"The network is {name} now." if name else "The network has no name now."
 
 
 def recover(cluster: Path, d: Path) -> list[str]:

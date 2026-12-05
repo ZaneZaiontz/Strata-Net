@@ -31,7 +31,7 @@ const MAP_WHY = {
   no_figure: () => "out, a figure or link test is missing",
   not_answering: () => "out, not answering at the test",
 };
-let mapFast = {confirm: false, sending: false, stopping: false, seen: false, say: "", stopSay: ""}, mapRunHtml = "", mapWhyOpen = false;
+let mapFast = {confirm: false, sending: false, stopping: false, seen: false, say: "", stopSay: ""}, mapRunHtml = "", mapWhyOpen = false, mapNaming = null;
 
 /**
  * Draws the Map from one GET pool answer: the fastest setup's run card, the head with the model and Add PCs, the totals,
@@ -43,7 +43,7 @@ let mapFast = {confirm: false, sending: false, stopping: false, seen: false, say
  */
 function drawMap(p) {
   const {pool, model} = servingOf(p), rows = mapRows(p), el = $("pool-map-chain"), page = $("pool-page-map"), a = document.activeElement;
-  const keep = a && page.contains(a) && ["edit", "edge", "k", "choose", "tick"].map((k) => a.dataset?.[k] != null && `[data-${k}="${CSS.escape(a.dataset[k])}"]`).find(Boolean);
+  const keep = a && page.contains(a) && ["edit", "edge", "k", "choose", "tick", "rename"].map((k) => a.dataset?.[k] != null && `[data-${k}="${CSS.escape(a.dataset[k])}"]`).find(Boolean);
   if (estimatesOf(p) !== mapEstOf) {
     mapEstOf = estimatesOf(p);
     mapFigures.clear();
@@ -62,13 +62,15 @@ function drawMap(p) {
   el.innerHTML = mapView === "stops" ? stopsHtml(p, rows) : rowsHtml(p, rows, perRow(rows.length, el.clientWidth || 0));
   $("pool-map-delay").innerHTML = delayHtml(p, rows) + legendHtml(p, rows);
   $("pool-map-strip").innerHTML = stripHtml(rows, model.layers, mapEditable(p));
-  drawNets(el.querySelector(".chain"), mapNets(p.links || [], mapIds));
+  drawNets(el.querySelector(".chain"), mapNets(p.links || [], mapIds).map((run) => ({...run, name: mapNetName(p, run)})));
   drawRun(p);
   drawDraft(p);
   drawShelf(p);
   drawSide(p);
   mapFocus();
-  if (keep) (page.querySelector(`${keep}:is([tabindex], button, input)`) || page.querySelector(`${keep} button`))?.focus();
+  const back = keep ? page.querySelector(`${keep}:is([tabindex], button, input)`) || page.querySelector(`${keep} button`) : null;
+  back?.focus();
+  if (back?.matches("input[data-rename]")) back.setSelectionRange(back.value.length, back.value.length);
   mapWidth = el.clientWidth;
   mapSize ||= new ResizeObserver(() => el.clientWidth !== mapWidth && mapAgain());
   mapSize.observe(el);
@@ -80,20 +82,31 @@ function drawMap(p) {
   el.ondragleave = (e) => el.contains(e.relatedTarget) || el.classList.remove("drop-on");
   $("pool-map-strip").onpointerdown = mapBorderDown;
   $("pool-shelf-q").oninput = () => drawShelf(poolState);
+  page.oninput = (e) => {
+    if (mapNaming && e.target.matches("input[data-rename]")) mapNaming.value = e.target.value;
+  };
   mapAskSoon(p);
 }
 
 /**
- * Handles a click on the Map page: the draft's buttons, the fastest setup's, Rows or Stops, the actions (the older pages'
- * own: tests, the benchmark and members; Approve at once, since the code shows beside it), the invite (open for 30
- * minutes on the server's own address, +30 min, Copy, a join file), a tick, Approve ticked, Refuse all, the sheet's buttons, and
- * choosing a PC, a link or the model.
+ * Handles a click on the Map page: a network's name (opens its field; a click anywhere else leaves an open one), the draft's
+ * buttons, the fastest setup's, Rows or Stops, the actions (the older pages' own: tests, the benchmark and members; Approve at
+ * once, since the code shows beside it), the invite (open for 30 minutes on the server's own address, +30 min, Copy, a join
+ * file), a tick, Approve ticked, Refuse all, the sheet's buttons, and choosing a PC, a link or the model.
  */
 function mapClick(e) {
   const t = e.target, view = t.closest("[data-view]"), test = t.closest("[data-check]"), act = t.closest("[data-act]");
   const pick = t.closest("[data-choose], #pool-mapcard [data-k]"), edit = t.closest("[data-edit]"), fast = t.closest("[data-fast]");
-  const tick = t.closest("[data-tick]"), save = t.closest("[data-save]"), does = act && act.dataset.act;
-  if (tick) {
+  const tick = t.closest("[data-tick]"), save = t.closest("[data-save]"), does = act && act.dataset.act, rename = t.closest("button[data-rename]");
+  if (mapNaming && !t.closest("input[data-rename]")) {
+    mapNaming = null;
+    drawMap(poolState);
+  }
+  if (rename) {
+    mapNaming = {i: Number(rename.dataset.rename), value: rename.dataset.name};
+    drawMap(poolState);
+    $("pool-page-map").querySelector("input[data-rename]")?.focus();
+  } else if (tick) {
     mapTick(tick.dataset.tick, tick.checked);
   } else if (t.closest("[data-ticked]")) {
     approveTicked();
@@ -149,7 +162,15 @@ addEventListener("keydown", (e) => {
   if (poolShown !== "map" || document.querySelector("dialog[open]")) return;
   const card = ["Enter", " "].includes(e.key) && e.target.closest?.("#pool-mapcard [data-k][tabindex]");
   const edge = ["ArrowLeft", "ArrowRight"].includes(e.key) && e.target.closest?.("[data-edge]");
-  if (edge) {
+  const naming = e.target.closest?.("input[data-rename]");
+  if (naming) {
+    if (e.key === "Enter") e.preventDefault();
+    if (e.key === "Enter" && !e.repeat && !e.isComposing) nameNetwork(naming.dataset.ids.split(","), naming.value);
+    if (e.key === "Escape") {
+      mapNaming = null;
+      drawMap(poolState);
+    }
+  } else if (edge) {
     e.preventDefault();
     const i = Number(edge.dataset.edge), rows = mapPairs(poolState);
     mapEdit(draftBorder(rows, i, draftRanges(rows)[i][1] + (e.key === "ArrowLeft" ? 0 : 2)));
@@ -678,8 +699,7 @@ function drawNets(el, runs) {
     return `<g style="--net:${MAP_NETS[net % MAP_NETS.length]}" data-net="${net}" data-pcs="${ids.join(",")}">${parts.map((q) =>
       `<rect class="o" ${grow(q, pad, 14)}/>`).join("")}${parts.map((q) => `<rect class="i" ${grow(q, pad - line, 12)}/>`).join("")}</g>`;
   });
-  el.insertAdjacentHTML("afterbegin", `<svg class="nets" width="${el.scrollWidth}" height="${el.scrollHeight}" aria-hidden="true">${shapes.join("")}</svg>${runs.map(({net}) =>
-    `<span class="net-tag" style="--net:${MAP_NETS[net % MAP_NETS.length]}">Network ${net + 1}</span>`).join("")}`);
+  el.insertAdjacentHTML("afterbegin", `<svg class="nets" width="${el.scrollWidth}" height="${el.scrollHeight}" aria-hidden="true">${shapes.join("")}</svg>${runs.map(netTagHtml).join("")}`);
   const words = [...el.querySelectorAll(".lk .ln, .lk .lab")].map((n) => n.getBoundingClientRect()).filter((r) => r.width > 4);
   el.querySelectorAll(".net-tag").forEach((tag, i) => {
     const w = tag.offsetWidth, h = tag.offsetHeight;
@@ -690,6 +710,44 @@ function drawNets(el, runs) {
     const [x, y, right] = spots[i].find(clear) || spots[i][0];
     Object.assign(tag.style, {left: `${x - (right ? w : 0)}px`, top: `${y}px`});
   });
+}
+
+/**
+ * Returns a network's name on its outline: a button that renames it, or while it is renamed the field for its new name,
+ * which Enter saves and Escape leaves. Without a name it reads "Network N".
+ */
+function netTagHtml(run, i) {
+  const style = `--net:${MAP_NETS[run.net % MAP_NETS.length]}`, ids = esc(mapNetwork(poolState, run.ids[0]).join(",")), label = `Network ${run.net + 1}`;
+  return mapNaming && mapNaming.i === i
+    ? `<input class="net-tag net-name" style="${style}" data-rename="${i}" data-ids="${ids}" maxlength="32" value="${esc(mapNaming.value)}"
+        placeholder="${label}" aria-label="Name of this network" autocomplete="off">`
+    : `<button class="net-tag" type="button" style="${style}" data-rename="${i}" data-name="${esc(run.name)}"
+        aria-label="Rename ${esc(run.name || label)}" title="Rename this network">${esc(run.name || label)}</button>`;
+}
+
+/** Returns the PCs of GET pool on the network of the PC id, it among them: PCs joined by LAN links, through others too. */
+function mapNetwork(p, id) {
+  const on = new Set([id]);
+  let size;
+  do {
+    size = on.size;
+    for (const l of p.links || []) if (l.kind === "lan" && on.has(l.a) !== on.has(l.b)) on.add(on.has(l.a) ? l.b : l.a);
+  } while (on.size !== size);
+  return p.pcs.filter((pc) => on.has(pc.id)).map((pc) => pc.id);
+}
+
+/** Returns the name most PCs on the network of a run have (the first of them on a tie), "" when none has one. */
+function mapNetName(p, run) {
+  const names = mapNetwork(p, run.ids[0]).map((id) => pcOf(p.pcs, id).network).filter(Boolean);
+  const count = (name) => names.filter((n) => n === name).length;
+  return names.reduce((best, name) => (count(name) > count(best) ? name : best), names[0] || "");
+}
+
+/** Saves a network's name for each of its PCs (POST pool/members; "" takes the name away) and leaves its field. */
+function nameNetwork(ids, name) {
+  mapNaming = null;
+  drawMap(poolState);
+  sendMembers({network: ids, name: name.trim()});
 }
 
 /**
