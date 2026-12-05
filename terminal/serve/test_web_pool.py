@@ -1023,7 +1023,7 @@ class PoolTab(unittest.TestCase):
             press('[data-edit]', {{edit: 'minus:{S2}'}}); press('[data-fast]', {{fast: 'go'}}); await settle(); seen('started');""")
         self.assertIn('data-fast="ask" aria-disabled="false">Test and find the fastest setup</button>', els["idle"]["side"])
         ask = " ".join(els["ask"]["side"].split())
-        for word in ("Links", "PCs", "Plan", "Load", "Measure", "Compare"):
+        for word in ("Check", "PCs", "Plan", "Load", "Measure", "Compare"):
             self.assertIn(f'<span aria-hidden="true">{word}</span>', ask)
         for text in ("Measures the layout now, then each new PC (about 6 min each), then a few minutes more.",
                      'Clients get "try again" until it ends.', "Your layout stays unless another is over 2% faster.",

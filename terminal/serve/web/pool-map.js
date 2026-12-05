@@ -17,7 +17,7 @@ let mapSending = false, mapAskAfter = 0, mapTicked = new Map(), mapLong = new Se
 const MAP_JOIN = {line: "strata-net-join", cmd: "call strata-net-join.cmd", sh: "sh ./strata-net-join.sh"};
 const MAP_MEMBER_BODIES = {invite: {invite: {minutes: 30}}, more: {more: 30}, refuse_all: {refuse_all: true}};
 const MAP_JOIN_SAY ="Joins this PC to the pool. Put it in the Strata-Net folder and run it. Keep it private: whoever has it can ask to join.";
-const MAP_STEPS = [["Links", "Test every link"], ["PCs", "Measure each PC"], ["Plan", "Work out the fastest setup"], ["Load", "Load it"],
+const MAP_STEPS = [["Check", "Test every link, measure the layout now"], ["PCs", "Measure each PC"], ["Plan", "Work out the fastest setup"], ["Load", "Load it"],
                    ["Measure", "Measure it"], ["Compare", "Try the two nearest setups, keep the fastest"]];
 const MAP_ENDS = {ok: "", cancelled: "", failed: "back", "not restored": "down", "cut off": "down"};
 const MAP_WHY = {
