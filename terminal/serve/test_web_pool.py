@@ -1058,7 +1058,8 @@ class PoolTab(unittest.TestCase):
 
     def test_the_run_card_while_the_test_runs(self):
         """Six marks with the step's state, the server's words, the seconds and Cancel, which sends {}; editing is off
-        with one line, a draft waits, the PC being measured is marked, and the apply's banner stays hidden."""
+        with one line, a draft waits, the PC being measured is marked, the apply's banner stays hidden, and Add PCs is off
+        (the server refuses members actions meanwhile)."""
         p = fastest_state(running=True, step=2, doing="Measuring each PC: <PC 3>", seconds=400,
                           measuring={"pc": "Server 2", "n": 1, "of": 1, "skipped": 0})
         p["apply"] = {**NO_APPLY, "running": True, "pool": "Server 1 and Server 2", "step": "worker", "pc": "Server 2"}
@@ -1079,6 +1080,7 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(re.findall(r'data-n="(\d+)"', els["run"]["strip"]), ["30", "18"])
         self.assertIn('<span class="pc__st now">Measuring</span>', els["run"]["chain"])
         self.assertEqual(" ".join(els["run"]["side"].split()), "<h2>Serving now</h2>")
+        self.assertIn('data-act="invite" aria-disabled="true"', self.map_page("", p)["pool-map-head"]["innerHTML"])
 
     def test_each_end_of_the_test(self):
         """"ok" shows nothing loud and the measured figure; "cancelled" its line once seen from this page; "failed" its

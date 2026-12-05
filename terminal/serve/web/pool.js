@@ -2524,9 +2524,10 @@ function memberButtonHtml(act, pc, text, primary = false) {
     aria-label="${text} ${esc(pc.name)}" aria-disabled="${memberBlocked(act)}">${text}</button>`;
 }
 
-/** Returns why the server refuses every members action but Cancel invite now (a benchmark, an apply or a link test runs), or "". */
+/** Returns why the server refuses every members action but Cancel invite now (a benchmark, the fastest setup's test, an apply or a link test runs), or "". */
 function membersRefusal() {
-  return poolBenching() ? BENCH_BUSY : poolApplying() ? LAY_APPLYING : poolRunning ? MEM_TESTING : "";
+  return poolBenching() ? BENCH_BUSY : poolState?.fastest_run?.running ? POOL_BUSY.fastest_running : poolApplying() ? LAY_APPLYING
+    : poolRunning ? MEM_TESTING : "";
 }
 
 /** Returns whether a Members page button that does act is disabled: while a members request is out, and while the pool is busy unless it closes the invite or adds time to it. */
