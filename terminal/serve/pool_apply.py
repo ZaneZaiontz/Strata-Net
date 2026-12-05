@@ -323,7 +323,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     line = neighbours(p, g, members, infos, local, lambda pid: node(specs[pid], names[pid]))
     if line:
         return line, None
-    spawn = respawned(p.svc.engine.spawn, cfg)
+    spawn = respawned(p.svc.engine.spawn, cfg, pools.LAYOUT + (("--prefill", "--max-context") if alone else ()))
     if alone:
         spawn[4].update({k: cfg["env"][k] for k in ("STRATA_STAGE_TLS", "STRATA_REMOTE_TIMING")})
     return None, {"pool": pool, "cfg": cfg, "reqs": reqs, "old": old, "strays": strays, "ctx": ctx, "outdir": outdir,
@@ -477,18 +477,20 @@ def ended(p, result: str, line: str) -> tuple[str, str]:
     return result, line
 
 
-def respawned(spawn: tuple, cfg: dict) -> tuple:
-    """The engine's `spawn` with only the layout flags changed: every copy of pool.LAYOUT dropped from its args and
-    the run config `cfg`'s added after them, and STRATA_REMOTE_ROWS as `cfg`'s env has it."""
+def respawned(spawn: tuple, cfg: dict, swap: tuple = pools.LAYOUT) -> tuple:
+    """The engine's `spawn` with only the layout flags changed: every copy of pool.LAYOUT (or of the flags `swap`
+    names) dropped from its args and the run config `cfg`'s added after them, and STRATA_REMOTE_ROWS as `cfg`'s env
+    has it.  A first layout also swaps --prefill and --max-context, which stage_tune.prepare may set, so the engine
+    runs on what its workers, its facts and its next start get."""
     args, out, i = list(spawn[1]), [], 0
     while i < len(args):
-        if args[i] in pools.LAYOUT:
+        if args[i] in swap:
             i += 2
         else:
             out.append(args[i])
             i += 1
     given = pools.flags(cfg["args"])
-    out += [x for f in pools.LAYOUT if f in given for x in (f, str(given[f]))]
+    out += [x for f in swap if f in given for x in (f, str(given[f]))]
     env = dict(os.environ if spawn[4] is None else spawn[4])
     env.pop("STRATA_REMOTE_ROWS", None)
     rows = (cfg.get("env") or {}).get("STRATA_REMOTE_ROWS")

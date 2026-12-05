@@ -110,6 +110,19 @@ class FirstApplyTest(First):
         self.assertEqual(next(c[2]["prefill"] for c in self.calls if c[1] == "/start"), 2048)
         self.assertEqual(pool.flags(json.loads(self.run.read_text())["args"])["--prefill"], "2048")
 
+    def test_the_engine_runs_on_the_chunk_and_context_its_workers_and_files_get(self):
+        bare = ["--native", "m.gguf", "--pack", "pk", "--expert-profile", "p.bin", "--prefill", "auto"]
+        self.engine.spawn = ("strata", bare + ["--draft-costs", "1"], str(self.tmp), None, {}, False, None)
+        self.started_on({**self.one, "args": bare}, None)
+        self.assertEqual(self.applied(), ("applied", "Pool C serves now."))
+        want = {"--prefill": "2048", "--max-context": "131072"}
+        start = next(c[2] for c in self.calls if c[1] == "/start")
+        self.assertEqual((start["prefill"], start["extra"][-2:]), (2048, ["--max-context", "131072"]))
+        run = json.loads(self.run.read_text())
+        for args in (self.calls[-1][2][0], next(c[2][1] for c in self.calls if c[1] == "probe"), run["args"],
+                     run["pool_args"]):
+            self.assertEqual({f: pool.flags(args)[f] for f in want}, want)
+
     def test_a_probe_that_fails_leaves_this_pc_serving_alone(self):
         real = pool_check.write_results
 
