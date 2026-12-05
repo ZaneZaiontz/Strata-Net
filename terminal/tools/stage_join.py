@@ -552,9 +552,10 @@ def node_settings(data_dir: Path | None, download: bool) -> dict:
 
 
 def new_node(node_json: Path, d: Path, exe: Path, bind: str, settings: dict) -> dict:
-    """The node.json a join writes when there is none: the engine and its library folders (engine_libs), `bind`, port
-    AGENT_PORT, the logs beside it, the key folder `d`, a data_dir and downloads on, then `settings` (node_settings)."""
-    return {"exe": str(exe), "lib_dirs": engine_libs(exe), "bind": bind, "agent_port": AGENT_PORT,
+    """The node.json a join writes when there is none: the engine and its library folders (engine_libs), an empty "env"
+    for what the engine needs in its environment on this PC, `bind`, port AGENT_PORT, the logs beside it, the key
+    folder `d`, a data_dir and downloads on, then `settings` (node_settings)."""
+    return {"exe": str(exe), "lib_dirs": engine_libs(exe), "env": {}, "bind": bind, "agent_port": AGENT_PORT,
             "log_dir": str(node_json.parent), "tls_dir": str(d), "data_dir": str(node_json.parent / "shipped"),
             "allow_fetch": True, **settings}
 

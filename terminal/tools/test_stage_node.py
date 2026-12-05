@@ -351,6 +351,23 @@ class SessionDirTest(unittest.TestCase):
         self.assertIn("stage_session_dir", str(got.exception))
 
 
+@unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")
+class EnvTest(unittest.TestCase):
+    def test_node_json_env_goes_into_the_agents_environment(self):
+        """node.json's "env" is set in the agent's environment, which its workers inherit; a malformed one stops it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            node = Path(tmp, "node.json")
+            for bad in ({"A B": "1"}, {"A": 1}, ["A=1"]):
+                node.write_text(json.dumps({"env": bad, "tls_dir": tmp}))
+                with self.subTest(env=bad), self.assertRaisesRegex(SystemExit, "env must be"):
+                    sn.load_config(str(node))
+            keys = make_keys(Path(tmp, "k"), "pc")
+            node.write_text(json.dumps({"env": {"HSA_ENABLE_SDMA": "0"}, "tls_dir": str(keys)}))
+            with mock.patch.dict(os.environ, {"STRATA_STAGE_TLS": ""}):
+                sn.load_config(str(node))
+                self.assertEqual(os.environ["HSA_ENABLE_SDMA"], "0")
+
+
 class ModelTest(unittest.TestCase):
     """/start's "model": a model shipped under data_dir, by plain names."""
 

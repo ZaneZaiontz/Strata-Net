@@ -8,6 +8,8 @@ node.json (paths are this PC's):
     {
       "exe": "/srv/stage/bin/strata",              the engine (strata.exe on Windows)
       "lib_dirs": ["/srv/stage/bin"],              added to LD_LIBRARY_PATH (PATH on Windows)
+      "env": {"HSA_ENABLE_SDMA": "0"},             optional: set in the agent's environment, which the workers it
+                                                   starts inherit (what this PC's engine needs)
       "bind": "192.0.2.11",                        the address the workers (and the agent) listen on
       "agent_bind": "0.0.0.0",                     optional: the agent's own (default: bind) - "0.0.0.0" also on a
                                                    second NIC, so the tuner's link test runs over the stage link
@@ -148,6 +150,7 @@ EXTRA_ALLOWED = {"--max-context", "--stage-bind", "--vram-reserve-mib", "--vram-
                  "--adapt-decay", "--spec-min-p", "--lookup-max-t",
                  "--vision"}   # a main process that reads images needs its workers' position tables (no file named)
 PLAIN_NAME = re.compile(r"[A-Za-z0-9._-]+")   # a /start's model names: no separator, no drive, no space
+ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 DEVICE_NAME = re.compile(r"(CON|PRN|AUX|NUL|COM\d|LPT\d)(\..*)?", re.I)   # a Windows device in any directory
 LISTEN_TIMEOUT_S = 600     # loading a worker's experts: up to ~30 GB from disk on a cold cache
 LISTEN_POLL_S = 1.0        # how often a /start reads the worker's log for "listening on"
@@ -474,6 +477,16 @@ def peer_name(sock: ssl.SSLSocket) -> str:
 SERVICE_ACTIONS = ("start", "stop", "status")
 SERVICE_TIMEOUT_S = 300.0      # a service command's default limit ("timeout_s", at most SERVICE_TIMEOUT_MAX_S)
 SERVICE_TIMEOUT_MAX_S = 3600.0
+
+
+def check_env(value) -> dict:
+    """node.json's "env": {NAME: value} (both text, NAME a variable's name) -> the same, checked (ValueError)."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict) or not all(isinstance(k, str) and ENV_NAME.fullmatch(k) and isinstance(v, str)
+                                              for k, v in value.items()):
+        raise ValueError("env must be an object of NAME: \"value\" texts")
+    return value
 
 
 def check_services(value) -> dict:
@@ -811,11 +824,14 @@ def session_args(cfg: dict) -> list[str] | None:
 
 
 def load_config(path: str) -> dict:
+    """node.json read and checked; its "env" goes into this agent's environment, so every worker it starts and every
+    figure it reads (amd_gpu_info's reserve) has it."""
     cfg = json.loads(Path(path).read_text(encoding="utf-8"))
     if cfg.get("token_file"):
         sys.stderr.write("stage_node: node.json's token_file is not used any more (tls_dir instead)\n")
     try:
         cfg["_services"] = check_services(cfg.get("services"))
+        os.environ.update(check_env(cfg.get("env")))
         session_args(cfg)
     except ValueError as e:
         sys.exit(f"stage_node: node.json: {e}")

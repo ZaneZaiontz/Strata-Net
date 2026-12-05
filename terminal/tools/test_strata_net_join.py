@@ -146,7 +146,7 @@ class DryRunTest(ToolCase):
         self.node.write_text(json.dumps({"bind": "192.0.2.11", "data_dir": "x"}))
         with self.windows(True):
             out = self.main("--dry-run", "--no-download", INVITE)
-        self.assertIn(f"keep {self.node}, exe: {self.exe}, allow_fetch: False, bind:", out)
+        self.assertIn(f"keep {self.node}, exe: {self.exe}, env: none, allow_fetch: False, bind:", out)
         self.assertIn("downloads off, models in x\n", out)
         self.assertEqual(json.loads(self.node.read_text()), {"bind": "192.0.2.11", "data_dir": "x"})
 
@@ -205,10 +205,12 @@ class DryRunTest(ToolCase):
         self.runs.side_effect = lambda argv, **kw: mock.Mock(returncode=0 if argv[0] == str(built) else 127,
                                                             stdout="", stderr="libcuda.so.1: cannot open")
         with mock.patch.object(snj, "BUILT", built.parent), self.windows(False):
-            self.assertIn(f"\n    exe: {built}\n", self.main("--dry-run", INVITE))
+            out = self.main("--dry-run", INVITE)
+            self.assertIn(f"\n    exe: {built}\n", out)
+            self.assertIn("\n    env: none\n", out)
             self.node.parent.mkdir()
-            self.node.write_text(json.dumps({"exe": str(self.exe)}))
-            self.assertIn(f"keep {self.node}, exe: {self.exe}", self.main("--dry-run", INVITE))
+            self.node.write_text(json.dumps({"exe": str(self.exe), "env": {"HSA_ENABLE_SDMA": "0"}}))
+            self.assertIn(f"keep {self.node}, exe: {self.exe}, env: HSA_ENABLE_SDMA=0", self.main("--dry-run", INVITE))
 
     def test_the_firewall_rule_names_the_tailnet_for_a_tailnet_address(self):
         self.node.parent.mkdir()

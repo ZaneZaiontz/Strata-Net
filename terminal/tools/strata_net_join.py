@@ -162,6 +162,13 @@ def start(dry: bool, node: Path) -> None:
               f"    sudo loginctl enable-linger {user}\n")
 
 
+def field_text(key: str, value) -> str:
+    """A node.json field as the dry run says it: a list joined, "env" as NAME=value pairs ("none" when empty)."""
+    if key == "env":
+        return ", ".join(f"{k}={v}" for k, v in value.items()) or "none"
+    return ", ".join(value) if isinstance(value, list) else str(value)
+
+
 def node_plan(node: Path, settings: dict, exe: Path | None = None) -> list[str]:
     """What a join writes on this PC, for the dry run, in its order: the key, then node.json with each field (the
     fields it changes and the engine it names when there is one), then whether downloads are on and where models go.
@@ -170,11 +177,11 @@ def node_plan(node: Path, settings: dict, exe: Path | None = None) -> list[str]:
     key = f"{'keep' if (d / 'cert.pem').exists() else 'make'} this PC's key in {d}"
     if cfg is None:
         fields = stage_join.new_node(node, d, exe, "the address the join goes out on", settings)
-        said = f"write {node}:" + "".join(f"\n    {k}: {', '.join(v) if isinstance(v, list) else v}"
-                                          for k, v in fields.items())
+        said = f"write {node}:" + "".join(f"\n    {k}: {field_text(k, v)}" for k, v in fields.items())
     else:
         fields = {**cfg, **settings}
-        said = (f"keep {node}, exe: {exe}" + "".join(f", {k}: {v}" for k, v in settings.items())
+        said = (f"keep {node}, exe: {exe}, env: {field_text('env', cfg.get('env') or {})}"
+                + "".join(f", {k}: {v}" for k, v in settings.items())
                 + ", bind: the address the join goes out on, when it names another")
     downloads = "off" if fields.get("allow_fetch", True) is False else "on"
     return [key, said, f"downloads {downloads}, models in {fields.get('data_dir') or node.parent / 'shipped'}"]
