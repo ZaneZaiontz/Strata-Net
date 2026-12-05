@@ -10,6 +10,7 @@ const MAP_CUT = `<svg class="cut" viewBox="0 0 24 24" aria-hidden="true"><path d
 const MAP_NETS = ["var(--net-1)", "var(--net-2)", "var(--net-3)"];
 const MAP_BACK = `<button class="panel__back" type="button" data-choose="">Back to the pool</button>`;
 const MAP_HEAD = "The main PC stays first: it holds the head.";
+const MAP_FEW = "A second ready PC is needed.";
 let mapView = null, mapWidth = 0, mapIds = [], mapHover = null, mapSize = null, mapChosen = null, mapFold = {}, mapInvite = "";
 let mapDraft = null, mapFigures = new Map(), mapEstOf = "", mapAsking = false, mapAskTimer = null, mapDragging = null, mapBorderDrag = null;
 let mapSending = false, mapAskAfter = 0, mapTicked = new Map(), mapLong = new Set(), mapShowing = false, mapShowFail = 0;
@@ -328,7 +329,12 @@ function poolSide(p) {
       <p class="small muted">This layout: ${totalsHtml({...p, pcs: mapRows(p).map((r) => r.pc)}, model)}</p></details>
     ${benchRefusal(p, pool) ? "" : `<div class="btns"><button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-bench
       aria-disabled="${poolBenching() || poolBenchSending}">Benchmark</button></div>`}
-    ${whyHtml(p)}${keptHtml(p)}${autoHtml()}`;
+    ${whyHtml(p)}${keptHtml(p)}${autoHtml(p)}`;
+}
+
+/** Returns whether two PCs are ready for "Test and find the fastest setup": approved, answering and not getting the model. */
+function fastReady(p) {
+  return mapCounted(p).filter((pc) => (pc.fetch || {}).state !== "getting").length > 1;
 }
 
 /** Returns whether the job of "Test and find the fastest setup" runs, as GET pool says. */
@@ -369,15 +375,18 @@ function stepperHtml(step) {
 }
 
 /**
- * Returns "Test and find the fastest setup", or its confirm step (the steps, what it costs, the promise, Start and Not
- * now), and the line of a start that was refused.
+ * Returns "Test and find the fastest setup", off with why until a second PC is ready, or its confirm step (the steps,
+ * what it costs, what it keeps, the promise, Start and Not now), and the line of a start that was refused.
  */
-function autoHtml() {
-  const say = mapFast.say ? `<p class="say" role="status">${mapFast.say}</p>` : "";
-  if (!mapFast.confirm) return `<button class="st-btn st-btn--primary auto-btn" type="button" data-fast="ask">Test and find the fastest setup</button>${say}`;
+function autoHtml(p) {
+  const say = mapFast.say ? `<p class="say" role="status">${mapFast.say}</p>` : "", ready = fastReady(p);
+  if (!mapFast.confirm) {
+    return `<button class="st-btn st-btn--primary auto-btn" type="button" data-fast="ask" aria-disabled="${!ready}"${ready ? "" : ` title="${MAP_FEW}"`}>Test and find the fastest setup</button>${say}`;
+  }
   return `<section class="auto" aria-labelledby="pool-fast-title"><h3 id="pool-fast-title">Test and find the fastest setup</h3>${stepperHtml(null)}
-    <p>Measures each new PC once, about 6 min each, then a few minutes more. Clients get "try again" meanwhile. Your layout is kept and can be brought back.</p>
-    <p class="promise">Same PCs, same test results: same setup.</p>
+    <p>Measures the layout now, then each new PC (about 6 min each), then a few minutes more.${mapLive(p).length < 2 ? " From one PC it first reads the model's facts." : ""}
+      Clients get "try again" until it ends. Your layout stays unless another is over 2% faster.</p>
+    <p class="promise">Same PCs, test results and starting point: same setup.</p>
     <div class="btns"><button class="st-btn st-btn--primary pool-btn-sm" type="button" data-fast="go" aria-disabled="${mapFast.sending}">${mapFast.sending ? "Starting…" : "Start"}</button>
       <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-fast="notnow">Not now</button></div></section>${say}`;
 }
@@ -433,6 +442,7 @@ function drawRun(p) {
 /** Handles a button of the fastest setup: open or close its confirm step, start, cancel, go back to a setup or layout, the notice. */
 function mapFastClick(act) {
   const p = poolState;
+  if (act === "ask" && !fastReady(p)) return;
   if (act === "ask" || act === "notnow" || act === "again") {
     mapFast = {...mapFast, confirm: act !== "notnow", say: ""};
     if (act === "again") mapChosen = null;

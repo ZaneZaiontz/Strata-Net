@@ -1021,14 +1021,15 @@ class PoolTab(unittest.TestCase):
         the layout on the Map (a draft, which is dropped) for later; a refused start shows its line."""
         els = self.fast_page(f"""seen('idle'); press('[data-fast]', {{fast: 'ask'}}); seen('ask');
             press('[data-edit]', {{edit: 'minus:{S2}'}}); press('[data-fast]', {{fast: 'go'}}); await settle(); seen('started');""")
-        self.assertIn('data-fast="ask">Test and find the fastest setup</button>', els["idle"]["side"])
+        self.assertIn('data-fast="ask" aria-disabled="false">Test and find the fastest setup</button>', els["idle"]["side"])
         ask = " ".join(els["ask"]["side"].split())
         for word in ("Links", "PCs", "Plan", "Load", "Measure", "Compare"):
             self.assertIn(f'<span aria-hidden="true">{word}</span>', ask)
-        for text in ("Measures each new PC once, about 6 min each, then a few minutes more.", 'Clients get "try again" meanwhile.',
-                     "Your layout is kept and can be brought back.", '<p class="promise">Same PCs, same test results: same setup.</p>',
-                     'data-fast="go"', 'data-fast="notnow"'):
+        for text in ("Measures the layout now, then each new PC (about 6 min each), then a few minutes more.",
+                     'Clients get "try again" until it ends.', "Your layout stays unless another is over 2% faster.",
+                     '<p class="promise">Same PCs, test results and starting point: same setup.</p>', 'data-fast="go"', 'data-fast="notnow"'):
             self.assertIn(text, ask)
+        self.assertNotIn("model's facts", ask)
         self.assertEqual(els["sent"]["innerHTML"], [["pool/fastest", {}]])
         self.assertEqual(json.loads(els["store"]["innerHTML"]["strata.poolMapKept"]), [[S1, 30], [S2, 17]])
         self.assertNotIn('class="draft', els["started"]["innerHTML"])
@@ -1038,6 +1039,22 @@ class PoolTab(unittest.TestCase):
                              start=(409, refused))
         self.assertIn('<p class="say" role="status">The main PC serves &lt;alone&gt;.</p>', els["no"]["side"])
         self.assertNotIn("strata.poolMapKept", els["store"]["innerHTML"])
+
+    def test_the_fastest_button_from_one_pc(self):
+        """From the main PC alone the confirm step says it reads the model's facts first; a refusal that the record
+        could not be written shows the server's line; without a second ready PC the button is off and opens nothing."""
+        p = fastest_state()
+        p["serving"] = {**p["serving"], "pcs": [S1], "cuts": []}
+        not_recorded = {"error": {"message": "Nothing was run: fastest-run.json could not be written beside the cluster file."}}
+        els = self.fast_page("press('[data-fast]', {fast: 'ask'}); seen('ask'); press('[data-fast]', {fast: 'go'}); await settle(); seen('no');",
+                             p, start=(500, not_recorded))
+        self.assertIn("From one PC it first reads the model's facts.", els["ask"]["side"])
+        self.assertIn(not_recorded["error"]["message"] + "</p>", els["no"]["side"])
+        for pc in p["pcs"][1:]:
+            pc["online"] = False
+        els = self.fast_page("press('[data-fast]', {fast: 'ask'}); seen('off');", p)
+        self.assertIn('data-fast="ask" aria-disabled="true" title="A second ready PC is needed."', els["off"]["side"])
+        self.assertNotIn('data-fast="go"', els["off"]["side"])
 
     def test_the_run_card_while_the_test_runs(self):
         """Six marks with the step's state, the server's words, the seconds and Cancel, which sends {}; editing is off
