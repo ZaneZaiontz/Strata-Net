@@ -130,7 +130,9 @@ def start(p, req, local: bool = False) -> tuple[int, dict]:
 def job(p, run: pool_bench.Run, kept: dict) -> None:
     """The six steps in order, waited for, then the flag cleared and the pool freed (pool_bench.released).  A cancel
     is seen between steps, before each PC of step 2 and inside the requests of steps 2, 5 and 6; an apply or a link test
-    is never cut.  run.serves follows the layout that serves."""
+    is never cut.  run.serves follows the layout that serves.  An apply that ends with nothing serving ends the job "not
+    restored", but from one PC, after a layout of the job served, the main PC is still taken back alone (stopped),
+    since that needs no other PC, unless an engine start could not be ended (pool_apply.NO_RESTART)."""
     run.serves = kept
     try:
         try:
@@ -148,7 +150,9 @@ def job(p, run: pool_bench.Run, kept: dict) -> None:
             setup, measured = tried(p, run, found, part["measured"])
             return ended(p, "ok", DONE + MORE[len(found["near"])], setup, measured)
         except Down as e:
-            return ended(p, "not restored", FAILED.format(step=p.fastest_state["step"], why=e.args[0]))
+            if not run.alone or run.serves is kept or pool_apply.NO_RESTART in e.args[0]:
+                return ended(p, "not restored", FAILED.format(step=p.fastest_state["step"], why=e.args[0]))
+            why = unserved(e.args[0])
         except Stop as e:
             why = e.args[0]
         except Exception as e:
@@ -162,6 +166,14 @@ def job(p, run: pool_bench.Run, kept: dict) -> None:
     finally:
         pool_bench.released(p, run)
         p.fastest_run = None
+
+
+def unserved(line: str) -> str:
+    """Apply's "down" line without what it says to do now that nothing serves, the PCs a worker may still run on
+    kept."""
+    head, _, tail = line.partition(" Nothing serves now")
+    left = pool_apply.LEFT.split("{")[0]
+    return head + tail[tail.find(left):] if left in tail else head
 
 
 def at(p, run: pool_bench.Run, step: int) -> None:

@@ -616,6 +616,35 @@ class AloneTest(Job, First):
         self.restarted()
         self.assertEqual(self.p.view()["apply"]["line"], pool.FIRST_CUT_OFF + pool.FIRST_LEFT.format(pcs="PC 3"))
 
+    def test_nothing_serving_after_a_layout_of_the_job_ends_on_one_pc(self):
+        """Step 2's run of PC 3 fails and Main PC and Server 2 do not come back: the job takes Main PC back alone.  When
+        an engine start could not be ended, it does not start the engine again."""
+        def broken(stuck):
+            if stuck:
+                self.engine.stuck = 1
+                self.addCleanup(self.engine.freed.set)
+                return
+            for pc in ("PC 3", "Server 2"):
+                self.agents.say[(pc, "/start")] = {"ok": False, "error": "no model"}
+
+        why = "Main PC and PC 3 could not start, and the old layout did not come back either: "
+        rows = [(False, "failed", f"{why}PC 3's worker did not start. Main PC serves alone again."),
+                (True, "not restored", pool_apply.STUCK.format(pool="Main PC and PC 3", why=pool_apply.WHY_UNLOAD))]
+        for stuck, result, line in rows:
+            with self.subTest(stuck=stuck), mock.patch.object(pool_apply, "MAIN_READY_S", 0.3), \
+                    mock.patch.object(pool_apply, "END_S", 0.3):
+                self.setUp()
+                self.figured = {HERE}
+                self.hooks[("apply", "Main PC and PC 3")] = lambda: broken(stuck)
+                got = self.found()
+                self.assertEqual((got["result"], got["step"], got["line"]), (result, 2, f"Step 2 failed: {line}"))
+                if stuck:
+                    self.assertEqual((self.engine.up, [x for x in self.done() if x[0] == "restart"][-1]),
+                                     (False, ("restart", self.PC3)))
+                else:
+                    self.alone_now()
+                self.doCleanups()
+
     def test_a_server_stop_leaves_what_the_next_start_clears_up(self):
         """In the first layout's apply and in the way back, apply.json is a first layout's record; between two
         applies the files hold the job's layout of the moment, which the server then starts on."""

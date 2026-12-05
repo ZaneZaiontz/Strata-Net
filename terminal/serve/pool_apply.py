@@ -54,17 +54,17 @@ BACK = "{pool} could not start: {why}." + OLD_SERVES
 RESTART = ("start the agent of every worker that does not answer, then start the old workers with stage_tune.py apply "
            "(the server's log gives the whole command), then send a request")
 DOWN = "{pool} could not start, and the old layout did not come back either: {why}. Nothing serves now: " + RESTART + "."
-STUCK = ("{pool} could not start, and the old layout did not come back either: {why}. Nothing serves now, and the "
-         "engine cannot start again until this server is restarted: start the agent of every worker that does not "
-         "answer, then start the old workers with stage_tune.py apply (the server's log gives the whole command), "
-         "then restart the server. Its files still hold the old layout, so it comes up on it.")
+NO_RESTART = "the engine cannot start again until this server is restarted"
+STUCK = ("{pool} could not start, and the old layout did not come back either: {why}. Nothing serves now, and "
+         + NO_RESTART + ": start the agent of every worker that does not answer, then start the old workers with "
+         "stage_tune.py apply (the server's log gives the whole command), then restart the server. Its files still "
+         "hold the old layout, so it comes up on it.")
 ALONE_SERVES = f" {pool_check.MAIN} serves alone again."
 ALONE_BACK = "{pool} could not start: {why}." + ALONE_SERVES
 NOT_ALONE = (f"{{pool}} could not start, and {pool_check.MAIN} did not come back serving alone either: {{why}}. "
              "Nothing serves now")
 SEND = ": send a request, which starts this PC's engine again."
-RESTART_ALONE = (", and the engine cannot start again until this server is restarted: restart it. Its run config "
-                 "still serves this PC alone.")
+RESTART_ALONE = ", and " + NO_RESTART + ": restart it. Its run config still serves this PC alone."
 ALONE_DOWN = NOT_ALONE + SEND
 ALONE_STUCK = NOT_ALONE + RESTART_ALONE
 ALONE_POOL = f"{pool_check.MAIN} alone"
