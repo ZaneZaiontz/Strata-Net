@@ -11,12 +11,14 @@ strata-net-join.cmd (Windows) or strata-net-join.sh (Linux) in the Strata-Net fo
 It checks that setup ran here (the engine and its libraries), joins as tools/stage_join.py join does, and starts the
 agent (tools/stage_node.py ~/strata-node/node.json) without an administrator: from a .cmd file in the user's Startup
 folder (%APPDATA%/Microsoft/Windows/Start Menu/Programs/Startup) on Windows, from a systemd user unit
-($XDG_CONFIG_HOME/systemd/user, else ~/.config/systemd/user) on Linux.  The Windows firewall rule needs an
-administrator, so it is only printed, for the user to run.
+($XDG_CONFIG_HOME/systemd/user, else ~/.config/systemd/user) on Linux.  The Windows firewall rule and Linux's
+lingering (without it the user unit stops at logout) need an administrator, so they are only printed, for the user
+to run.
 """
 from __future__ import annotations
 
 import argparse
+import getpass
 import ipaddress
 import os
 import subprocess
@@ -31,6 +33,7 @@ UNIT = "strata-net-agent.service"
 LAUNCHER = "Strata-Net agent.cmd"
 WORKER_PORT = 7841
 TAILNET = ipaddress.ip_network("100.64.0.0/10")
+LINGER_DIR = Path("/var/lib/systemd/linger")
 
 
 def tool() -> str:
@@ -121,7 +124,8 @@ def firewall_line(node: Path) -> str:
 
 
 def start(dry: bool, node: Path) -> None:
-    """Makes the agent start at login, then starts it now (a running one is stopped first, so it reads node.json)."""
+    """Makes the agent start at login, then starts it now (a running one is stopped first, so it reads node.json).  On
+    Linux without lingering the user unit stops at logout, so the line that turns it on is printed (it needs root)."""
     f = autostart_file()
     step(dry, f"start the agent each time you log in: write {f}",
          lambda: (f.parent.mkdir(parents=True, exist_ok=True),
@@ -129,9 +133,13 @@ def start(dry: bool, node: Path) -> None:
     if WINDOWS:
         step(dry, "stop the agent if it runs", lambda: stop_windows(node))
         step(dry, "start the agent now, in a minimized window", lambda: os.startfile(f))
-    else:
-        for args in (("daemon-reload",), ("enable", UNIT), ("restart", UNIT)):
-            systemctl(dry, *args)
+        return
+    for args in (("daemon-reload",), ("enable", UNIT), ("restart", UNIT)):
+        systemctl(dry, *args)
+    user = getpass.getuser()
+    if not (LINGER_DIR / user).exists():
+        print(f"\nLinux: the agent stops when you log out. To keep it running, once, as root:\n"
+              f"    sudo loginctl enable-linger {user}\n")
 
 
 def node_plan(node: Path, settings: dict) -> list[str]:

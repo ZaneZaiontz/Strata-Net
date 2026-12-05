@@ -48,6 +48,10 @@ class ToolCase(unittest.TestCase):
         self.run = mock.patch.object(snj.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="", stderr=""))
         self.runs = self.run.start()
         self.addCleanup(self.run.stop)
+        for patch in (mock.patch.object(snj, "LINGER_DIR", self.root / "linger"),
+                      mock.patch.object(snj.getpass, "getuser", return_value="someone")):
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def windows(self, on: bool):
         return mock.patch.object(snj, "WINDOWS", on)
@@ -145,6 +149,17 @@ class DryRunTest(ToolCase):
         self.assertIn(f"keep {self.node}, allow_fetch: False, bind:", out)
         self.assertIn("downloads off, models in x\n", out)
         self.assertEqual(json.loads(self.node.read_text()), {"bind": "192.0.2.11", "data_dir": "x"})
+
+    def test_linux_says_the_lingering_line_until_it_is_on(self):
+        with self.windows(False):
+            out = self.main("--dry-run", INVITE)
+            self.assertIn("\nLinux: the agent stops when you log out. To keep it running, once, as root:\n"
+                          "    sudo loginctl enable-linger someone\n", out)
+            (self.root / "linger").mkdir()
+            (self.root / "linger" / "someone").touch()
+            self.assertNotIn("enable-linger", self.main("--dry-run", INVITE))
+        with self.windows(True):
+            self.assertNotIn("enable-linger", self.main("--dry-run", INVITE))
 
     def test_a_pc_without_setup_gets_one_line(self):
         self.exe.unlink()
