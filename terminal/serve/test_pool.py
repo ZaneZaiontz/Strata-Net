@@ -1748,9 +1748,12 @@ class MembersTest(unittest.TestCase):
             self.assertEqual((status, sent.get("Cache-Control")), (200, "no-store"))
             token = sj.parse_invite(answer["invite"])["token"]
             got = p.view()
-            self.assertEqual((got["invite"], got["waiting"]), ({"until": answer["until"]}, []))
+            self.assertEqual((got["invite"], got["waiting"]), ({"until": answer["until"], "many": False, "joined": 0}, []))
             self.assertEqual(p.manage_members({"invite": {"address": f"127.0.0.1:{self.free_port()}"}}),
                              (409, {"error": {"type": "members_refused", "message": members.OPEN}}))
+            for body in ({"show": True}, {"more": 30}):
+                self.assertEqual(p.manage_members(body), (409, {"error": {"type": "members_refused",
+                                                                          "message": members.ONE_PC}}))
             self.assertEqual(self.join(answer["invite"]), 200)
             t0 = time.time()
             while p.invite is not None and time.time() - t0 < 10:
@@ -1781,6 +1784,32 @@ class MembersTest(unittest.TestCase):
             socket.create_connection(("127.0.0.1", port), timeout=2).close()
         self.assertEqual(self.act(p, {"invite": {"address": "[::1]:7839"}}),
                          (400, {"error": {"message": members.BAD_ADDRESS}}))
+
+    def test_an_invite_for_many_pcs_is_open_until_it_is_closed(self):
+        """Two PCs join on one line and both wait, the same certificate again makes no second waiting PC, "+30 min"
+        moves the deadline (never past two hours from now), the line is shown again on this route and never in GET
+        /pool, and after Close nobody joins on it."""
+        p, port = self.pool([]), self.free_port()
+        status, answer = self.act(p, {"invite": {"address": f"127.0.0.1:{port}", "minutes": 30}})
+        self.assertEqual(status, 200)
+        self.assertAlmostEqual(answer["until"], time.time() + 1800, delta=5)
+        self.assertEqual([self.join(answer["invite"], n) for n in ("c", "h", "c")], [200, 200, 403])
+        got = p.view()
+        self.assertEqual(([w["id"] for w in got["waiting"]], got["invite"]),
+                         ([self.id["c"], self.id["h"]], {"until": answer["until"], "many": True, "joined": 2}))
+        self.assertNotIn(sj.parse_invite(answer["invite"])["token"], json.dumps(got))
+        self.assertEqual(self.act(p, {"show": True}), (200, {"ok": True, **answer}))
+        self.assertEqual(self.act(p, {"more": 30}), (200, {"ok": True, "until": answer["until"] + 1800}))
+        self.assertEqual(p.view()["invite"]["until"], answer["until"] + 1800)
+        self.assertLessEqual(self.act(p, {"more": 120})[1]["until"], time.time() + 7200)
+        for body in ({"more": 0}, {"more": 121}, {"more": True}, {"invite": {"minutes": "30"}}, {"show": 1}):
+            self.assertEqual(self.act(p, body), (400, {"error": {"message": members.BAD_BODY}}), body)
+        self.assertEqual(self.act(p, {"cancel": True})[0], 200)
+        with self.assertRaises(OSError):
+            self.join(answer["invite"], "a")
+        self.assertEqual((self.act(p, {"show": True}), p.view()["invite"]),
+                         ((409, {"error": {"type": "members_refused", "message": members.NO_INVITE}}), None))
+        self.assertEqual(len(pool_members.load(self.cluster)["waiting"]), 2)
 
     def test_a_waiting_pc_gets_no_call(self):
         quiet = socket.socket()

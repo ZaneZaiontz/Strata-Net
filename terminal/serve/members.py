@@ -28,10 +28,13 @@ from serve import stages
 ONLY_HERE = "Members are managed on the main PC itself: open this page there (localhost) or through an ssh tunnel."
 LOCAL_HOST = re.compile(r"(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?")
 FORWARDED = ("Forwarded", "X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP")
-BAD_BODY = ('send one of {"invite": {"address": "HOST[:PORT]"}}, {"cancel": true}, {"approve": ID}, {"refuse": ID}, '
-            '{"remove": ID}, {"rename": ID, "name": NAME}')
+MAX_MINUTES = 120
+BAD_BODY = ('send one of {"invite": {"address": "HOST[:PORT]", "minutes": 1 to 120}}, {"more": 1 to 120}, '
+            '{"show": true}, {"cancel": true}, {"approve": ID}, {"refuse": ID}, {"remove": ID}, '
+            '{"rename": ID, "name": NAME}')
 OPEN = "An invite is already open. Cancel it first."
 NO_INVITE = "No invite is open."
+ONE_PC = "This invite is for one PC: it cannot be made longer or shown again."
 CANCELLED = "The invite is cancelled."
 BAD_ADDRESS = "Not an address the new PC can reach: give an IPv4 address or a name, with :PORT if not 7839."
 IN_USE = "Port {} is in use on this PC (another invite?)."
@@ -288,12 +291,20 @@ def members_body(req) -> tuple[str, object] | None:
     if len(req) != 1:
         return None
     (kind, arg), = req.items()
-    if kind == "cancel":
+    if kind in ("cancel", "show"):
         return (kind, None) if arg is True else None
+    if kind == "more":
+        return (kind, arg) if whole_minutes(arg) else None
     if kind == "invite":
-        ok = isinstance(arg, dict) and set(arg) <= {"address"} and type(arg.get("address", "")) is str
-        return (kind, arg.get("address")) if ok else None
+        ok = isinstance(arg, dict) and set(arg) <= {"address", "minutes"} and type(arg.get("address", "")) is str \
+            and ("minutes" not in arg or whole_minutes(arg["minutes"]))
+        return (kind, (arg.get("address"), arg.get("minutes"))) if ok else None
     return (kind, arg) if kind in ("approve", "refuse", "remove") and type(arg) is str else None
+
+
+def whole_minutes(x) -> bool:
+    """A whole number of minutes from 1 to MAX_MINUTES."""
+    return type(x) is int and 1 <= x <= MAX_MINUTES
 
 
 def refused(line: str) -> dict:
@@ -301,18 +312,21 @@ def refused(line: str) -> dict:
 
 
 def act(p, req) -> tuple[int, dict]:
-    """POST /pool/members: (status, body).  Every action but cancel is refused while the pool is busy (a link test, an
-    apply or another action, Pool.occupy), and takes it before it reads the pool (so the serving layout is the one an
-    apply left) and runs recover().  Approve and remove then look at every PC and hand the certificates out before
-    they answer, and remove says what still trusts the removed PC.  Approve's answer carries "fetch", the command
-    stage_join.py approve prints to download the model onto the new PC (fetch_of).  400 for another shape, 404
-    without a pool, 409 for a refusal (one plain line), 500 when a file cannot be written (why, in the log only)."""
+    """POST /pool/members: (status, body).  Every action but cancel, more and show (window) is refused while the pool is
+    busy (a link test, an apply or another action, Pool.occupy), and takes it before it reads the pool (so the serving
+    layout is the one an apply left) and runs recover().  Approve and remove then look at every PC and hand the
+    certificates out before they answer, and remove says what still trusts the removed PC.  Approve's answer carries
+    "fetch", the command stage_join.py approve prints to download the model onto the new PC (fetch_of).  400 for
+    another shape, 404 without a pool, 409 for a refusal (one plain line), 500 when a file cannot be written (why, in
+    the log only)."""
     asked = members_body(req)
     if asked is None:
         return 400, {"error": {"message": BAD_BODY}}
     kind, arg = asked
     if kind == "cancel":
         return cancel(p)
+    if kind in ("more", "show"):
+        return window(p, arg)
     token = p.occupy("members")
     if token is None:
         return p.busy_answer()
@@ -326,7 +340,7 @@ def act(p, req) -> tuple[int, dict]:
         for line in pool_members.recover(p.file, keys):
             print(f"[strata] pool: {line}", flush=True)
         if kind == "invite":
-            return invite(p, keys, arg)
+            return invite(p, keys, *arg)
         if kind == "approve":
             w = pool_members.waiting_entry(pool_members.load(p.file), arg)
             ok, said = pool_members.approve(p.file, keys, arg)
@@ -375,10 +389,12 @@ def fetch_of(p, keys: Path, w: dict) -> str:
         return stage_join.fetch_command(w["agent"], keys, p.file, {})
 
 
-def invite(p, keys: Path, address: str | None) -> tuple[int, dict]:
+def invite(p, keys: Path, address: str | None, minutes: int | None = None) -> tuple[int, dict]:
     """An invite to HOST:PORT (this PC's address on the default route when not given): this PC's overseers/ made when
-    it has none, as stage_join.py invite does, then stage_join's listener on PORT for one join.  The answer holds the
-    invite, the only place it ever is; the server keeps only its expiry time."""
+    it has none, as stage_join.py invite does, then stage_join's listener on PORT for one join within the hour, or,
+    with `minutes`, for any number of joins within that many minutes.  The answer holds the invite.  A one-PC invite is
+    never kept, so the answer is the only place it ever is; an invite for many PCs is kept in memory while it is open,
+    for show (window), and never put in GET /pool or the log."""
     if p.invite is not None:
         return 409, refused(OPEN)
     try:
@@ -388,7 +404,8 @@ def invite(p, keys: Path, address: str | None) -> tuple[int, dict]:
     except ValueError:
         return 400, {"error": {"message": BAD_ADDRESS}}
     stage_join.make_overseers(keys, "this PC")
-    inv, fp = stage_join.Invite(), stage_join.fingerprint((keys / "cert.pem").read_text("ascii"))
+    inv = stage_join.Invite() if minutes is None else stage_join.Invite(minutes / 60, many=True)
+    fp = stage_join.fingerprint((keys / "cert.pem").read_text("ascii"))
     try:
         ctx = stage_join.server_context(keys)
         srv = stage_join.JoinServer(("", port), stage_join.make_join_handler(keys, inv, p.file, joined), ctx)
@@ -400,7 +417,8 @@ def invite(p, keys: Path, address: str | None) -> tuple[int, dict]:
     stop = threading.Event()
     threading.Thread(target=srv.serve_forever, daemon=True, name="pool-join").start()
     watch = threading.Thread(target=listen, args=(p, srv, inv, stop), daemon=True, name="pool-invite")
-    p.invite = {"until": int(inv.deadline), "stop": stop, "thread": watch}
+    p.invite = {"until": int(inv.deadline), "stop": stop, "thread": watch, "inv": inv,
+                "text": text if inv.many else None}
     watch.start()
     print(f"[strata] pool: an invite is open until {time.strftime('%H:%M', time.localtime(inv.deadline))}", flush=True)
     return 200, {"ok": True, "invite": text, "until": int(inv.deadline)}
@@ -411,8 +429,9 @@ def joined(pc_id: str) -> None:
 
 
 def listen(p, srv, inv, stop: threading.Event) -> None:
-    """The invite's listener kept until a PC joins, the invite expires or it is cancelled (`stop`), then closed.  From
-    then on the invite admits nobody, also a join already under way (the join handler asks it under its lock)."""
+    """The invite's listener kept until a PC joins a one-PC invite, the invite expires (window may move its deadline)
+    or it is cancelled (`stop`), then closed.  From then on the invite admits nobody, also a join already under way
+    (the join handler asks it under its lock)."""
     while not stop.wait(0.2) and not inv.done.is_set() and time.time() < inv.deadline:
         pass
     with inv.lock:
@@ -434,3 +453,24 @@ def cancel(p) -> tuple[int, dict]:
     held["stop"].set()
     held["thread"].join(10)
     return 200, {"ok": True, "message": CANCELLED}
+
+
+def window(p, more: int | None) -> tuple[int, dict]:
+    """The open invite for many PCs: its deadline `more` minutes later, never past MAX_MINUTES from now, or with
+    `more` None the invite shown again.  Refused for a one-PC invite and once the invite closed."""
+    held = p.invite
+    if held is None:
+        return 409, refused(NO_INVITE)
+    inv = held["inv"]
+    if not inv.many:
+        return 409, refused(ONE_PC)
+    with inv.lock:
+        if time.time() >= inv.deadline:
+            return 409, refused(NO_INVITE)
+        if more is not None:
+            inv.deadline = min(inv.deadline + more * 60, time.time() + MAX_MINUTES * 60)
+            held["until"] = int(inv.deadline)
+    if more is None:
+        return 200, {"ok": True, "invite": held["text"], "until": held["until"]}
+    print(f"[strata] pool: the invite is open until {time.strftime('%H:%M', time.localtime(inv.deadline))}", flush=True)
+    return 200, {"ok": True, "until": held["until"]}

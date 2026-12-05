@@ -1883,10 +1883,13 @@ One PC alone is not benchmarked in this build, and nothing schedules a benchmark
 
 `POST /pool/members` does on the server what `stage_join.py invite`, `approve`, `refuse`, `remove` and `rename` do
 (see [Join with an invite](#join-with-an-invite)), with the same code, under the same `members.lock`, and each action
-but `cancel` first finishes a change a crash cut off, as the command line does. The body is one action:
+but `cancel`, `more` and `show` first finishes a change a crash cut off, as the command line does. The body is one action:
 
 ```json
 {"invite": {"address": "HOST[:PORT]"}}
+{"invite": {"address": "HOST[:PORT]", "minutes": 30}}
+{"more": 30}
+{"show": true}
 {"cancel": true}
 {"approve": "0123456789abcdef"}
 {"refuse": "0123456789abcdef"}
@@ -1911,7 +1914,8 @@ server with an API key whose holders are all trusted. The command line stays a s
 
 **The key folder.** The server's key folder (`STRATA_STAGE_TLS` in the engine's environment, the run config's `"env"`
 included, else the cluster file's `tls_dir`) must be the cluster file's `tls_dir`, as `invite` checks on the command
-line, so the join is checked against the `peers/` an approval writes to. Otherwise every action but `cancel` gets 409
+line, so the join is checked against the `peers/` an approval writes to. Otherwise every action but `cancel`, `more`
+and `show` gets 409
 and the log names both folders.
 
 **The answers.** 200 `{"ok": true, "message": LINE}` (an invite and a removal answer more, below, and an approval
@@ -1920,7 +1924,7 @@ adds `"fetch"`, the download command `approve` prints); 400 for another body; 40
 line ("No PC with this id is waiting.", "PC 3 serves now. Apply a layout without it first, then remove it.", "The main
 PC cannot be removed.", "That name is taken." and the others), or `check_running`, `apply_running`, `bench_running` or
 `members_running` ("The members are being changed. Try again in a moment.") while a link test, an apply, a benchmark or
-another action runs, since every action but `cancel` waits for none to run; 500 when a file cannot be written (why, in
+another action runs, since every action but `cancel`, `more` and `show` waits for none to run; 500 when a file cannot be written (why, in
 the log only). The route's own answers are sent with `Cache-Control: no-store` (the guard's refusals hold nothing to
 keep).
 
@@ -1934,6 +1938,15 @@ open gets 409 "An invite is already open. Cancel it first.", a port in use 409 "
 (another invite?).", and an address that is not `HOST[:PORT]`, or is IPv6, 400 "Not an address the new PC can reach:
 give an IPv4 address or a name, with :PORT if not 7839." A join, the expiry or `{"cancel": true}` closes the listener
 (the answer to a cancel comes after it closed: "The invite is cancelled.", or 409 "No invite is open.").
+
+**An invite for many PCs** is one with `"minutes"` (1 to 120): any number of PCs may join on it until it closes,
+each one only a waiting PC, as with any invite. `{"more": N}` moves its end N minutes later (1 to 120), never past two
+hours from now, and answers `{"ok": true, "until": EPOCH}`. `{"show": true}` gives the invite again,
+`{"ok": true, "invite": "strata-net:...", "until": EPOCH}`: the server keeps this invite in memory while it is open,
+for this route alone, never for the log or `GET /pool`. Both are refused with 409 "No invite is open." once it closed,
+and with "This invite is for one PC: it cannot be made longer or shown again." for an invite without `"minutes"`. The
+expiry or `{"cancel": true}` closes it. At most 32 PCs wait at once, whatever the invite: a join past that is refused
+as any other, nothing of it is kept, and the log says "32 PCs wait for approval already".
 
 **A waiting PC** is read from `members.json` alone. It is never in `"pcs"`, is not asked for `/info`, tested or
 looked up for a link kind: the main PC opens no connection to the address it gave.
@@ -1982,7 +1995,8 @@ handout, every member that may still trust the removed PC:
 `GET /pool` gains, for this:
 
 - `"waiting"`: `[{"id": ID, "name": "PC 3", "at": EPOCH}]`, the PCs that joined and wait, from `members.json` alone.
-- `"invite"`: `{"until": EPOCH}` while an invite is open, else `null`. Never the invite.
+- `"invite"`: `{"until": EPOCH, "many": BOOL, "joined": N}` while an invite is open (`"many"` for one with
+  `"minutes"`, `"joined"` the PCs that joined on it), else `null`. Never the invite.
 - Two lines of `"protection"`, each only while its proof holds, from each approved member's own `/info` (pinned, as
   above) at the last look, after `tls` and before `relay`:
   - `control`, "members take orders only from this PC and themselves": this PC's own agent takes orders from this PC

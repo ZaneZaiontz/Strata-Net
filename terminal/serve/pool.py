@@ -912,7 +912,8 @@ class Pool:
                 "fastest_run": pool_fastest.shown(self),
                 "fastest": pool_fastest.saved(self),
                 "waiting": members.waiting(self),
-                "invite": {"until": invite["until"]} if invite else None,
+                "invite": {"until": invite["until"], "many": invite["inv"].many,
+                           "joined": invite["inv"].joins} if invite else None,
                 "protection": ["tls", *members.proven(self, g), "relay", *(["api_key"] if self.svc.api_key else [])]}
 
     def occupy(self, what: str) -> dict | None:

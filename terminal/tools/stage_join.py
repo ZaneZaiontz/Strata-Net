@@ -201,14 +201,16 @@ def client_context(fp: str) -> ssl.SSLContext:
 
 
 class Invite:
-    """One invite: its token (kept as a SHA-256), its deadline, and whether a PC joined with it."""
+    """One invite: its token (kept as a SHA-256), its deadline, how many PCs joined with it, and whether it is used.
+    One join uses it, unless it is open to `many` PCs: then any number may join until its deadline."""
 
-    def __init__(self, hours: float = INVITE_HOURS):
+    def __init__(self, hours: float = INVITE_HOURS, many: bool = False):
         self.token = secrets.token_urlsafe(32)
         self.digest = hashlib.sha256(self.token.encode()).digest()
         self.deadline = time.time() + hours * 3600
         self.lock = threading.Lock()
         self.done = threading.Event()
+        self.many, self.joins = many, 0
 
     def admits(self, header: str) -> bool:
         """An Authorization header with this invite's token, before it is used or expired."""
@@ -357,7 +359,9 @@ def make_join_handler(d: Path, invite: Invite, cluster: Path, joined=None):
                 print(f"stage_join: {said} joined and waits for approval (id {pc_id}, agent https://{agent}). "
                       "Check the id with its owner, then: "
                       + command_line([sys.executable, Path(__file__).resolve(), "approve", pc_id, cluster]), flush=True)
-            invite.done.set()
+            invite.joins += 1
+            if not invite.many:
+                invite.done.set()
             self.answer(200, {"ok": True})
             return None
 

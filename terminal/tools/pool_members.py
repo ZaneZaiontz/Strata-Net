@@ -46,6 +46,7 @@ HEX16 = re.compile(r"[0-9A-Fa-f]{16}")
 NOT_WAITING = "No PC with this id is waiting."
 BAD_ID = "An id is 16 hex characters (stage_join.py list shows them)."
 NAME_RULE = "A name is 1 to 32 letters, digits, spaces, dots, dashes or underscores."
+MAX_WAITING = 32
 
 
 @contextlib.contextmanager
@@ -153,7 +154,8 @@ def next_name(nodes: list, waiting: list) -> str:
 
 def add_waiting(cluster: Path, d: Path, pem: str, agent: str) -> tuple[bool, str]:
     """A joined PC's waiting entry, named by next_name, and nothing else: (True, its name).  Refused when its
-    certificate is this PC's own, in peers/, waiting, removed or in the cluster file already."""
+    certificate is this PC's own, in peers/, waiting, removed or in the cluster file already, or when MAX_WAITING PCs
+    wait already."""
     fp = stage_join.fingerprint(pem)
     with locked(cluster):
         m, nodes = load(cluster), read_nodes(cluster)
@@ -162,7 +164,8 @@ def add_waiting(cluster: Path, d: Path, pem: str, agent: str) -> tuple[bool, str
                "its certificate is in peers/ already" if fp in trusted(d) else
                "it waits for approval already" if any(w["fingerprint"] == fp for w in m["waiting"]) else
                "it was removed from the pool" if fp in m["removed"] else
-               f"its certificate is in {cluster.name} already" if any(node_fp(n) == fp for n in nodes) else None)
+               f"its certificate is in {cluster.name} already" if any(node_fp(n) == fp for n in nodes) else
+               f"{MAX_WAITING} PCs wait for approval already" if len(m["waiting"]) >= MAX_WAITING else None)
         if why:
             return False, why
         name = next_name(nodes, m["waiting"])

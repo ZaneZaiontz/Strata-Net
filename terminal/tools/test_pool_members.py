@@ -143,6 +143,17 @@ class MembersTest(unittest.TestCase):
         self.cluster.write_text(json.dumps({"nodes": [{"fingerprint": self.fps[1].upper()}]}))
         self.assertEqual(self.wait(1), (False, "its certificate is in cluster.json already"))
 
+    def test_the_33rd_waiting_pc_is_refused_and_nothing_is_stored(self):
+        full = [{"fingerprint": f"{i:064x}", "name": f"PC {i + 2}", "agent": "192.0.2.9:7840", "at": 1}
+                for i in range(pm.MAX_WAITING)]
+        self.cluster.parent.mkdir()
+        pm.save(self.cluster, {"v": 1, "waiting": full, "removed": []})
+        before = self.cluster.with_name(pm.MEMBERS).read_bytes()
+        self.assertEqual(self.wait(), (False, "32 PCs wait for approval already"))
+        self.assertEqual(self.cluster.with_name(pm.MEMBERS).read_bytes(), before)
+        pm.save(self.cluster, {"v": 1, "waiting": full[1:], "removed": []})
+        self.assertEqual(self.wait()[0], True)
+
     def test_approve_and_refuse(self):
         """Approve: the cluster entry as a joined PC's, no host name, the certificate in peers/, the waiting entry
         gone.  Refuse: the waiting entry gone, nothing else."""

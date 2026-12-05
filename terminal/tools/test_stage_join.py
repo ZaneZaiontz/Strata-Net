@@ -191,6 +191,23 @@ class ListenerTest(ListenerCase):
         self.assertTrue(self.inv.done.is_set())
         self.assertEqual(self.post(self.inv.token), (403, {"ok": False, "error": "refused"}))
 
+    def test_an_invite_for_many_pcs_takes_joins_until_its_deadline(self):
+        """Each join waits and the invite stays open; the same certificate again and any join after the deadline get
+        the usual refusal.  An invite made as the command line makes it is for one PC, for an hour."""
+        other = (make_keys(Path(self.tmp.name) / "other", "other") / "cert.pem").read_text()
+        self.inv.many = True
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.post(self.inv.token), (200, {"ok": True}))
+            self.assertEqual(self.post(self.inv.token), (403, {"ok": False, "error": "refused"}))
+            self.assertEqual(self.post(self.inv.token, {"cert": other, "agent": "127.0.0.1:7841"}), (200, {"ok": True}))
+        self.assertEqual((len(self.waiting()), self.inv.joins, self.inv.done.is_set()), (2, 2, False))
+        self.inv.deadline = time.time() - 1
+        self.cluster.with_name(pm.MEMBERS).unlink()
+        self.assertEqual(self.post(self.inv.token), (403, {"ok": False, "error": "refused"}))
+        self.assertEqual(self.waiting(), [])
+        cli = sj.Invite()
+        self.assertEqual((cli.many, round(cli.deadline - time.time())), (False, 3600))
+
     def test_a_known_certificate_is_refused(self):
         """This PC's own, one in peers/, one waiting, one removed or in the cluster file: the usual refusal, nothing
         written and the invite still good."""
