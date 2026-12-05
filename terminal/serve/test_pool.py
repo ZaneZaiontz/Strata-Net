@@ -48,6 +48,13 @@ def wait_idle(p: pool.Pool) -> None:
         time.sleep(0.02)
 
 
+def wait_free(p: pool.Pool) -> None:
+    """Until the pool is busy with nothing (a check it started by itself ended)."""
+    t0 = time.time()
+    while p.doing is not None and time.time() - t0 < 60:
+        time.sleep(0.02)
+
+
 class PureTest(unittest.TestCase):
     """The parts of the answer that need no agent."""
 
@@ -581,6 +588,26 @@ class AnswerTest(unittest.TestCase):
             got = self.checked(p, {"pair": [self.here, self.id]})
         self.assertEqual((got["running"], got["error"]), (False, pool.STOPPED))
         self.assertIn("boom", log.getvalue())
+
+    def test_a_pc_approved_here_is_tested_by_itself_once(self):
+        """Not while an apply runs or a request is served, then once; a pair still untested after it (a failed test)
+        is not started again by itself."""
+        Path(self.tmp, "check.json").write_text(json.dumps({**self.check, "links": []}))
+        p = self.pool("https://127.0.0.1:1")
+        g = p.gather()
+        p.untested.add(self.id)
+        with mock.patch.object(pool.Pool, "run_check") as run:
+            p.doing = {"what": "apply"}
+            p.test_new(g)
+            p.doing, self.svc.status["busy"] = None, True
+            p.test_new(g)
+            self.svc.status["busy"] = False
+            self.assertEqual((run.call_count, p.untested), (0, {self.id}))
+            for _ in range(2):
+                p.test_new(g)
+                wait_free(p)
+        run.assert_called_once_with(g, {frozenset((self.here, self.id))})
+        self.assertEqual((p.untested, p.pairs_to_test({}, g)), (set(), {frozenset((self.here, self.id))}))
 
     def test_a_pc_that_needs_a_test_is_tested_with_its_links_current(self):
         self.check["pcs"][self.id]["at"] = self.now - 8 * 86400
@@ -1838,6 +1865,8 @@ class MembersTest(unittest.TestCase):
         self.assertEqual((self.link_test("a"), self.link_test("c")), ({self.id["c"]}, {self.id["a"]}))
         got = self.look(p)
         self.assertEqual((got["waiting"], got["protection"]), ([], ["tls", "control", "invite", "relay"]))
+        self.assertEqual((got["check"]["pairs"], p.untested), (2, set()))
+        wait_free(p)
         self.assertEqual(self.act(p, {"refuse": self.id["c"]}),
                          (409, {"error": {"type": "members_refused", "message": pool_members.NOT_WAITING}}))
 
@@ -2099,6 +2128,7 @@ class MembersTest(unittest.TestCase):
             status, answer = self.act(p, {"approve": self.id["c"]})
             self.assertEqual(status, 200)
             self.look(p)
+            wait_free(p)
 
     def test_control_needs_every_member_driven_by_this_pc_alone(self):
         self.agent("a")

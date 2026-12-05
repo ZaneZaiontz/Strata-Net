@@ -723,6 +723,7 @@ class Pool:
         self.check = dict(NO_CHECK)
         self.doing: dict | None = None
         self.invite: dict | None = None
+        self.untested: set[str] = set()
         self.reports: dict[str, dict | None] = {}
         self.clean: set[str] = set()
         self.removed_seen: tuple | None = None
@@ -1006,10 +1007,22 @@ class Pool:
             except Exception as e:
                 self.say(f"what the pool measured could not be gathered: {e!r}")
             self.make_estimates(g)
+            self.test_new(g)
         finally:
             with self.lock:
                 self.busy = False
             self.first.set()
+
+    def test_new(self, g: dict) -> None:
+        """The link test of the PCs approved here (self.untested), started by itself: every pair with one of them that
+        pairs_to_test({}) gives, as start_check starts it, so never while the pool is busy or a request is served.  A
+        PC leaves self.untested once its test started or it needs none, so a pair that keeps failing is not started
+        again by itself."""
+        new = self.untested & g["approved"]
+        if new:
+            wanted = {pair for pair in self.pairs_to_test({}, g) if pair & new}
+            if not wanted or self.begin_check(g, wanted)[0] == 200:
+                self.untested -= new
 
     def read_all(self, g: dict) -> None:
         """Every PC of `g` read at once (read_pc)."""
@@ -1318,6 +1331,11 @@ class Pool:
             return 400, {"error": {"message": BAD_CHECK}}
         if not wanted:
             return 200, {"ok": True, "pairs": 0}
+        return self.begin_check(g, wanted)
+
+    def begin_check(self, g: dict, wanted: set) -> tuple[int, dict]:
+        """The check of the pairs `wanted` started on a thread of its own: 200 at once, else the pool's busy answer or
+        a 409 while a request is being served."""
         with self.lock:
             if self.doing is not None:
                 return self.busy_answer()

@@ -315,10 +315,10 @@ def act(p, req) -> tuple[int, dict]:
     """POST /pool/members: (status, body).  Every action but cancel, more and show (window) is refused while the pool is
     busy (a link test, an apply or another action, Pool.occupy), and takes it before it reads the pool (so the serving
     layout is the one an apply left) and runs recover().  Approve and remove then look at every PC and hand the
-    certificates out before they answer, and remove says what still trusts the removed PC.  Approve's answer carries
-    "fetch", the command stage_join.py approve prints to download the model onto the new PC (fetch_of).  400 for
-    another shape, 404 without a pool, 409 for a refusal (one plain line), 500 when a file cannot be written (why, in
-    the log only)."""
+    certificates out before they answer, and remove says what still trusts the removed PC; an approved PC's links are
+    tested by the next look (Pool.test_new).  Approve's answer carries "fetch", the command stage_join.py approve
+    prints to download the model onto the new PC (fetch_of).  400 for another shape, 404 without a pool, 409 for a
+    refusal (one plain line), 500 when a file cannot be written (why, in the log only)."""
     asked = members_body(req)
     if asked is None:
         return 400, {"error": {"message": BAD_BODY}}
@@ -344,6 +344,8 @@ def act(p, req) -> tuple[int, dict]:
         if kind == "approve":
             w = pool_members.waiting_entry(pool_members.load(p.file), arg)
             ok, said = pool_members.approve(p.file, keys, arg)
+            if ok:
+                p.untested.add(w["fingerprint"][:16])
         elif kind == "refuse":
             ok, said = pool_members.refuse(p.file, arg)
         elif kind == "remove":

@@ -1951,6 +1951,10 @@ as any other, nothing of it is kept, and the log says "32 PCs wait for approval 
 **A waiting PC** is read from `members.json` alone. It is never in `"pcs"`, is not asked for `/info`, tested or
 looked up for a link kind: the main PC opens no connection to the address it gave.
 
+**After an approval** the next look at the PCs starts the link test of every pair with the new PC that needs one, by
+itself and once: only when no link test, apply, benchmark, members action or "fastest setup" job runs and no request
+is being served (else at a later look). It is not started again by itself, also when a pair fails; Test again does.
+
 **The handout.** Members test their links with each other's certificates in their `link-test/` folder, which allows
 link tests and nothing else (the agent's `POST /trust`). At every look at the PCs (while the page asks, at most every
 15 s), and right after an approval or a removal before the answer, the server reads each approved member's `/info`
