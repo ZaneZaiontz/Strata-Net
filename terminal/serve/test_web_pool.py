@@ -910,6 +910,20 @@ class PoolTab(unittest.TestCase):
         approved["fastest"] = fastest_state()["fastest"]
         self.assertEqual(self.map_page("", approved)["pool-map-firsts"]["innerHTML"], "")
 
+    def test_one_pc_can_be_laid_out_by_hand_once_the_layers_are_known(self):
+        """From one PC the Map offers Use it anyway once GET pool counts the model's layers, and the PC goes in with
+        half of them; while it does not, the main PC's card names no layers."""
+        p = chain_state(1)
+        p["pcs"].append(dict(p["pcs"][0], id=PC3, name="PC 3"))
+        els = self.map_page(f"""els.shelf = {{innerHTML: $('pool-shelf-groups').innerHTML}};
+            press('[data-edit]', {{edit: 'use:{PC3}'}}); els.strip = {{innerHTML: $('pool-map-strip').innerHTML}};""", p)
+        self.assertIn("Use it anyway", els["shelf"]["innerHTML"])
+        self.assertEqual(re.findall(r'data-n="(\d+)"', els["strip"]["innerHTML"]), ["24", "24"])
+        p["models"][0]["layers"] = None
+        els = self.map_page("", p)
+        self.assertNotIn("Layers 0 to", els["pool-map-chain"]["innerHTML"])
+        self.assertNotIn("Use it anyway", els["pool-shelf-groups"]["innerHTML"])
+
     def test_the_draft_rules(self):
         """The half rule takes from the PC placed after only, at least one and at most the new PC's room; taking out gives
         the PC before what fits; a border keeps both PCs at one layer; sharing out fills the most room left first; only

@@ -522,7 +522,7 @@ function roleText(p, pool, id) {
  */
 function layerRanges(pool, models, ids) {
   const model = models.find((m) => m.name === pool.model);
-  const bounds = [0, ...(pool.cuts || []), model ? model.layers : NaN].map(Number);
+  const bounds = [0, ...(pool.cuts || []), model?.layers ?? NaN].map(Number);
   if (bounds.length !== ids.length + 1) return [];
   return ids.map((_, i) => (Number.isInteger(bounds[i]) && Number.isInteger(bounds[i + 1]) ? [bounds[i], bounds[i + 1] - 1] : null));
 }
