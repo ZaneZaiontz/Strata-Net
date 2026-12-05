@@ -106,6 +106,8 @@ APPLY_FILE = "apply.json"
 CUT_OFF = ("An apply was cut off when the server stopped: the old layout's files are whole, but its workers may be "
            "down. Start the agent of every worker that does not answer, then start the old workers with stage_tune.py "
            "apply (the server's log gives the whole command).")
+FIRST_CUT_OFF = f"A first layout did not finish, so {pool_check.MAIN} serves alone, as its run config says."
+FIRST_LEFT = " A worker of that layout may still run on {pcs}: the next apply stops it."
 NO_WORKER = "No worker runs on {pcs}, so requests are not answered until the pool is started again: {how}."
 NO_ANSWER = ("No answer from {pcs}: the pool may not be serving. Check that the agent runs there (stage_node.py with "
              "its node.json).")
@@ -131,7 +133,9 @@ def cut_off(run_config: Path, cluster_file: Path) -> str | None:
     its new layout, only its delete failed, so it is removed and nothing was cut off (None); when the run config is
     still the old one but nodes.json is not, the old nodes.json is written back from it.  Otherwise an apply was cut
     off: one line in the log with the command that starts the old workers, and the line GET /pool shows (CUT_OFF and
-    the PCs whose workers of the new layout may still run).  No worker is started or stopped."""
+    the PCs whose workers of the new layout may still run).  A first layout's record (no old workers, the run config
+    still this PC's alone) writes no nodes.json, removes one that holds its new workers, and says FIRST_CUT_OFF, with
+    FIRST_LEFT for its PCs (first_left: the next apply stops their workers).  No worker is started or stopped."""
     record, nodes = run_config.parent / APPLY_FILE, run_config.parent / "nodes.json"
     if not record.exists():
         return None
@@ -154,6 +158,16 @@ def cut_off(run_config: Path, cluster_file: Path) -> str | None:
             return None
         except OSError as e:
             print(f"[strata] pool: {record} cannot be removed: {e}", flush=True)
+    pcs = [n["name"] for n in new.get("nodes") or [] if isinstance(n, dict) and isinstance(n.get("name"), str)]
+    if old.get("nodes") == [] and main == old.get("main"):
+        if held is not None and held == new.get("nodes"):
+            try:
+                nodes.unlink()
+            except OSError as e:
+                print(f"[strata] pool: {nodes} cannot be removed: {e}", flush=True)
+        print(f"[strata] pool: a first layout did not finish ({record}): this PC serves alone; workers of that layout "
+              f"may still run on {', '.join(pcs) or 'no PC'} until the next apply stops them", flush=True)
+        return FIRST_CUT_OFF + (FIRST_LEFT.format(pcs=", ".join(pcs)) if pcs else "")
     if old and main == old.get("main") and isinstance(old.get("nodes"), list) and held != old["nodes"]:
         try:
             pool_check.write_results(nodes, old["nodes"])
@@ -161,12 +175,25 @@ def cut_off(run_config: Path, cluster_file: Path) -> str | None:
                   f"{record}", flush=True)
         except OSError as e:
             print(f"[strata] pool: the old {nodes} cannot be written back: {e}", flush=True)
-    pcs = [n["name"] for n in new.get("nodes") or [] if isinstance(n, dict) and isinstance(n.get("name"), str)]
     still = f" Workers of the new layout may still run on {', '.join(pcs)}." if pcs else ""
     print(f"[strata] pool: an apply was cut off ({record}): the old layout's files are whole, but its workers may be "
           "down; start the agent of every worker that does not answer, then start them again with: "
           f"{restart_command(cluster_file, run_config.parent)}.{still}", flush=True)
     return CUT_OFF + still
+
+
+def first_left(folder: Path) -> list:
+    """The workers a first layout's apply.json in `folder` started or may have (the "to" nodes of a record whose "from"
+    names no worker), each with a name, an agent and a port: the ones that may still run because that apply did not
+    finish; [] without such a record."""
+    try:
+        saved = json.loads((folder / APPLY_FILE).read_text(encoding="utf-8-sig"))
+        if saved["from"]["nodes"] != []:
+            return []
+        return [n for n in saved["to"]["nodes"] if isinstance(n, dict) and isinstance(n.get("name"), str)
+                and isinstance(n.get("agent"), str) and type(n.get("port")) is int]
+    except (OSError, ValueError, TypeError, KeyError):
+        return []
 
 
 def flags(args) -> dict:

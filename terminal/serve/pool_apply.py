@@ -181,7 +181,9 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     each other in their peers/ (neighbours, which hands them the certificates when `local`).  While this PC serves
     alone (a first layout) there are no old workers, no nodes.json is read, the new run config keeps the model name
     clients use and the engine also gets its key folder and timing lines (STRATA_STAGE_TLS, STRATA_REMOTE_TIMING);
-    without saved facts the fit is left to the checks run asks again once probe read them.  Returns
+    without saved facts the fit is left to the checks run asks again once probe read them; the workers an unfinished
+    first layout may have left (pool.first_left) count as this pool's, and those still running on a port no new worker
+    takes are the plan's "strays", which forward stops.  Returns
     (that line, None), or (None, what the apply needs, the engine's new arguments included).  The agents are only
     asked, each call for at most ASK_S seconds; nothing is started or stopped, and nothing is written but what
     neighbours hands out once every other check passed."""
@@ -245,17 +247,23 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
             top = spec.get("end") or p.facts.get("layers")
             return NOT_HELD.format(pc=names[pid], layers=f"{spec['begin']} to {top - 1}" if top else
                                    f"from {spec['begin']}"), None
+    def runs(info: dict, port: int) -> bool:
+        state = (info.get("ports") or {}).get(str(port)) or {}
+        return any(state.get(k) for k in ("running", "supervised", "next_restart_at"))
+
+    left = pools.first_left(outdir) if alone else []
     try:
         old = [] if alone else json.loads((outdir / "nodes.json").read_text(encoding="utf-8"))
-        ours = {(s["agent"], s["port"]) for s in old}
+        ours = {(s["agent"], s["port"]) for s in old + left}
     except (OSError, ValueError, TypeError, KeyError) as e:
         log(f"the old nodes.json cannot be read: {e}")
         old, ours = None, set()
     for pid, spec in zip(members, reqs):
-        port = (infos[pid].get("ports") or {}).get(str(spec["port"])) or {}
-        if (spec["agent"], spec["port"]) not in ours and \
-                any(port.get(k) for k in ("running", "supervised", "next_restart_at")):
+        if (spec["agent"], spec["port"]) not in ours and runs(infos[pid], spec["port"]):
             return FOREIGN.format(pc=names[pid]), None
+    new = {(s["agent"], s["port"]) for s in reqs}
+    strays = [s for s in left if (s["agent"], s["port"]) not in new and
+              runs(member_node(g, s).call("/info", timeout=ASK_S), s["port"])]
     asked = {(spec["name"], spec["agent"]): infos[pid] for pid, spec in zip(members, reqs)}
     for s in old or []:
         n = member_node(g, s)
@@ -318,7 +326,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     spawn = respawned(p.svc.engine.spawn, cfg)
     if alone:
         spawn[4].update({k: cfg["env"][k] for k in ("STRATA_STAGE_TLS", "STRATA_REMOTE_TIMING")})
-    return None, {"pool": pool, "cfg": cfg, "reqs": reqs, "old": old, "ctx": ctx, "outdir": outdir,
+    return None, {"pool": pool, "cfg": cfg, "reqs": reqs, "old": old, "strays": strays, "ctx": ctx, "outdir": outdir,
                   "node": lambda s: member_node(g, s), "spawn": spawn}
 
 
@@ -661,10 +669,12 @@ def probe(p, plan: dict) -> tuple[str, str] | None:
 
 def forward(p, plan: dict, started: list) -> str | None:
     """The old workers stopped and the new ones started, the last first, each started one added to `started` (and one
-    whose start raised, as its port may have changed): the reason the first that failed gives, None when all went."""
+    whose start raised, as its port may have changed): the reason the first that failed gives, None when all went.
+    The workers an unfinished first layout left (refusal's "strays") are stopped too, but one that does not stop is
+    only named in the log."""
     olds = [(plan["node"](s), s["port"]) for s in plan["old"]]
     lines = stage_tune.stop_workers(olds, CALL_S)
-    for line in lines:
+    for line in lines + stage_tune.stop_workers([(plan["node"](s), s["port"]) for s in plan["strays"]], CALL_S):
         log(line)
     stuck = next((n.name for (n, _), line in zip(olds, lines) if not line.endswith(" stopped")), None)
     if stuck:
