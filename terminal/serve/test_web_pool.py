@@ -731,10 +731,11 @@ class PoolTab(unittest.TestCase):
     def test_the_add_pcs_box_keeps_one_line_open_for_many_pcs(self):
         """The box of an invite for many PCs says until when and how many joined (the count alone changes nothing
         else), with +30 min, Close, the line, Copy, the join files and the line on sending it privately; +30 min moves
-        the end and keeps the line, Close empties the box."""
+        the end and keeps the line, Close empties the box.  Other address, hidden while it is open, goes in the next
+        invite."""
         later = UNTIL + 1800
         els = self.map_page(f"""const sent = [], seen = (k) => els[k] = {{innerHTML: $('pool-map-invite').innerHTML,
-              line: $('pool-map-line').textContent, joined: $('pool-map-joined').textContent}};
+              line: $('pool-map-line').textContent, joined: $('pool-map-joined').textContent, addr: $('pool-map-addr').hidden}};
             $('pool-map-copy').focus = () => {{}}; els.when = {{innerHTML: [clock({UNTIL}), clock({later})]}};
             globalThis.fetch = async (url, opts) => {{ if (url === 'pool') return {{ok: false, status: 500}};
               const body = JSON.parse(opts.body); sent.push(body);
@@ -744,9 +745,12 @@ class PoolTab(unittest.TestCase):
             poolState.invite.joined = 2; drawMap(poolState); seen('two');
             press('[data-act]', {{act: 'more'}}); await settle(); seen('more');
             press('[data-act]', {{act: 'cancel'}}); await settle(); seen('closed');
+            $('pool-map-addr-in').value = ' 192.0.2.30:17839 '; press('[data-act]', {{act: 'invite'}}); await settle();
             els.sent = {{innerHTML: sent}};""", members_state(invite=None))
         now, later_text = els["when"]["innerHTML"]
-        self.assertEqual(els["sent"]["innerHTML"], [{"invite": {"minutes": 30}}, {"more": 30}, {"cancel": True}])
+        self.assertEqual(els["sent"]["innerHTML"], [{"invite": {"minutes": 30}}, {"more": 30}, {"cancel": True},
+                                                    {"invite": {"minutes": 30, "address": "192.0.2.30:17839"}}])
+        self.assertEqual((els["open"]["addr"], els["closed"]["addr"]), (True, False))
         box = " ".join(els["open"]["innerHTML"].split())
         for text in (">Add PCs</h3>", f"Open until {now}<", ">+30 min</button>", 'data-act="cancel"', ">Copy</button>",
                      "Send privately: it lets PCs ask to join.",'data-save="cmd"', 'data-save="sh"'):

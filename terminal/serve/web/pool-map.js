@@ -101,8 +101,8 @@ function drawMap(p) {
 /**
  * Handles a click on the Map page: a network's name (opens its field; a click anywhere else leaves an open one), the draft's
  * buttons, the fastest setup's, Rows or Stops, the actions (the older pages' own: tests, the benchmark and members; Approve at
- * once, since the code shows beside it), the invite (open for 30 minutes on the server's own address, +30 min, Copy, a join
- * file), a tick, Approve ticked, Refuse all, the sheet's buttons, and choosing a PC, a link or the model.
+ * once, since the code shows beside it), the invite (open for 30 minutes on the server's own address, or on the one typed
+ * under Other address, +30 min, Copy, a join file), a tick, Approve ticked, Refuse all, the sheet's buttons, and choosing a PC, a link or the model.
  */
 function mapClick(e) {
   const t = e.target, view = t.closest("[data-view]"), test = t.closest("[data-check]"), act = t.closest("[data-act]");
@@ -123,7 +123,8 @@ function mapClick(e) {
   } else if (save) {
     saveJoinFile(save.dataset.save);
   } else if (["invite", "more", "approve", "refuse_all"].includes(does)) {
-    if (!memberBlocked(does)) sendMembers(does === "approve" ? approveBody(act.dataset.id) : MAP_MEMBER_BODIES[does]);
+    const address = does === "invite" && $("pool-map-addr-in").value.trim();
+    if (!memberBlocked(does)) sendMembers(does === "approve" ? approveBody(act.dataset.id) : address ? {invite: {minutes: 30, address}} : MAP_MEMBER_BODIES[does]);
   } else if (edit) {
     mapEditClick(...edit.dataset.edit.split(":"));
   } else if (fast) {
@@ -643,7 +644,7 @@ function fitText(p, m) {
 }
 
 /**
- * Draws the Add PCs box while an invite is open: until when, how many PCs joined on it, +30 min and Close, and the join
+ * Draws the Add PCs box while an invite is open (Other address hidden meanwhile): until when, how many PCs joined on it, +30 min and Close, and the join
  * command to copy or save as a join file while the Map holds the invite (as text only). An invite for many PCs that
  * the Map does not hold (after a reload) is asked for again while the Pools tab shows it, unless not ask (leaving the page
  * forgets the line and must not ask for it); a one-PC invite from the Members page is shown once. Drawn
@@ -651,6 +652,7 @@ function fitText(p, m) {
  */
 function drawMapInvite(p, ask = true) {
   const open = p && p.invite, text = open && poolInvite && poolShown === "map" ? poolInvite.text : "";
+  $("pool-map-addr").hidden = Boolean(open);
   if (open && open.many && !text && ask && poolShown === "map" && !$("view-pool").hidden) showMapInvite(open.until);
   const key = JSON.stringify([open && {...open, joined: 0}, text]);
   if (key !== mapInvite) {

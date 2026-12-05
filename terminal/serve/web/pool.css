@@ -377,7 +377,9 @@
 .pmap .ticked { align-self: flex-start; margin-top: var(--st-s-2); }
 .pmap .group > p { margin: var(--st-s-2) 0 0; }
 .pmap .chip__top input { width: 16px; height: 16px; margin: 0; flex: none; accent-color: var(--st-accent); }
-.pmap .long > summary { cursor: pointer; font-size: var(--st-fs-xs); color: var(--st-ink-soft); }
+.pmap .long > summary, .pmap .addr > summary { cursor: pointer; font-size: var(--st-fs-xs); color: var(--st-ink-soft); }
+.pmap .addr { margin: -6px 0 var(--st-s-3); }
+.pmap .addr .st-input { width: min(100%, 260px); margin-top: 4px; }
 .pmap .st-progress, .pmap .st-progress__bar { display: block; }
 .pmap .st-progress.busy .st-progress__bar { width: 40%; animation: pmap-busy 1.4s var(--st-ease) infinite; }
 @keyframes pmap-busy { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
