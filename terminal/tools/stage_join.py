@@ -618,7 +618,8 @@ def join_command(text: str, node_json: Path, exe: Path | None = None, address: s
         sys.exit("stage_join: the pool has too many PCs waiting for approval: ask its owner to approve or refuse some, "
                  "then join again")
     if status != 200:
-        sys.exit("stage_join: the invite was refused (used, expired or cancelled): ask for a new one")
+        sys.exit(f"stage_join: the invite was refused (used, expired or cancelled): ask for a new one. A PC removed "
+                 f"from this pool joins again only with a new key: delete {d}, then join again")
     make_overseers(d, "the PC that sent the invite")
     for folder in ("peers", "overseers"):
         write_cert(d / folder, admin, "overseer")

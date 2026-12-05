@@ -48,7 +48,8 @@ KEYS = ("This PC's key folder is not the cluster file's \"tls_dir\" (STRATA_STAG
         "config's \"env\"): make both the same folder, so an approval trusts a PC in the folder its join was checked "
         "in.")
 NOT_SAVED = "The members could not be changed: the server's log says why."
-REMOVED = "{} removed. Engines started before now still accept it until they restart."
+REMOVED = ("{} removed. Engines started before now still accept it until they restart. It can rejoin only with a new "
+           "key.")
 AGAIN = "then run the download command its approval gave."
 STARTING = {"state": "getting", "done_bytes": 0, "total_bytes": None}
 NO_AGENT = "The model did not start: its agent did not answer. Start its agent, " + AGAIN

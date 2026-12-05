@@ -289,7 +289,7 @@ and check that PC's firewall. If the join changed its `node.json`, restart the a
 
 **`stage_join: the invite was refused (used, expired or cancelled): ask for a new one`**: the main PC is waiting on
 a different invite, or this PC already joined or was removed. Ask for a new invite. A removed PC cannot
-join again with the same certificate.
+join again with the same certificate: delete the key folder the message names, and the join makes a new key.
 
 **`stage_join: the pool has too many PCs waiting for approval`**: 32 PCs already wait on the main PC. Its owner
 approves or refuses some, then this PC joins again with the same line while the invite is open.
