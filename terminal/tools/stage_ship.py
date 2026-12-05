@@ -52,6 +52,7 @@ from gguf_reader import GGUFFile  # noqa: E402
 
 PIECE = 64 << 20
 READ_AHEAD = 2   # pieces read and hashed ahead of the senders
+LACKS = " lacks bytes these layers need"
 
 
 class Item:
@@ -162,7 +163,7 @@ def covers(ask, native: Path, pack_dir: Path, profile: Path, model: dict, lo: in
             elif have["recorded"] and have.get("fp") not in (None, it.fp):
                 out.append(f"{rel} is part of another copy")
             elif have["recorded"] and subtract(it.ranges, merge(have.get("ranges") or [])):
-                out.append(f"{rel} lacks bytes these layers need")
+                out.append(rel + LACKS)
         except (ValueError, TypeError, AttributeError, http.client.HTTPException) as e:
             return [f"its agent's answer for {rel} cannot be read: {e}"]
     return out

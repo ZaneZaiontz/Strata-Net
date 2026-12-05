@@ -434,25 +434,31 @@ def served_source(p) -> dict | None:
 def get_model(p, keys: Path, pid: str, name: str) -> None:
     """The model's download onto the just approved PC `pid`, through its agent's /fetch with the body
     tools/stage_fetch.py start sends for fetch_of's command (served_source, stage_fetch.start_body).  A PC that already
-    holds every file the model's layers from 1 up need (stage_ship.covers over its /ranges, as an apply checks it) gets
-    no download, only its model named (name_model).  Meanwhile p.fetches holds STARTING; after it, nothing when the
-    agent took the download (p.jobs then holds its job), else a failed state with one line (NO_AGENT, NO_FETCH or
-    NOT_STARTED, why in the log).  Never raises."""
+    holds every file of this PC's model, whole or as parts shipped from the same copy (stage_ship.covers over its
+    /ranges for the layers from 1 up, where a part may lack some layers' bytes: an apply checks the layers it gives),
+    gets no download and no call to Hugging Face, only its model named (name_model).  Meanwhile p.fetches holds
+    STARTING; after it, nothing when the agent took the download (p.jobs then holds its job), else a failed state with
+    one line (NO_AGENT, NO_FETCH or NOT_STARTED, why in the log).  Never raises."""
     try:
         spec = next(n for n in pool_members.read_nodes(p.file) if pool_members.node_fp(n)[:16] == pid)
         src = served_source(p)
-        if src is None or src["source"] is None:
-            raise ValueError("the main PC's run config does not name a Hugging Face model's files")
-        body = stage_fetch.start_body(src["source"], [src["shards"]], src["pack"].name, src["pack_args"],
-                                      src["profile"].name)
-        n, model = node(str(keys), spec), stage_fetch.member_model(body)
+        if src is None:
+            raise ValueError("the main PC's run config does not name the model's files")
+        n = node(str(keys), spec)
+        model = {"dir": src["native"].parent.name, "native": src["native"].name, "pack": src["pack"].name,
+                 "profile": src["profile"].name}
         layers = stage_tune.model_layers(str(src["native"]))[0]
-        if not stage_ship.covers(lambda rel: n.call(f"/ranges?path={urllib.parse.quote(rel)}",
-                                                    timeout=stages.AGENT_TIMEOUT_S),
-                                 src["native"], src["pack"], src["profile"], model, 1, layers):
+        lacking = stage_ship.covers(lambda rel: n.call(f"/ranges?path={urllib.parse.quote(rel)}",
+                                                       timeout=stages.AGENT_TIMEOUT_S),
+                                    src["native"], src["pack"], src["profile"], model, 1, layers)
+        if all(line.endswith(stage_ship.LACKS) for line in lacking):
             p.fetches.pop(pid, None)
             name_model(p, keys, spec, model)
             return
+        if src["source"] is None:
+            raise ValueError("the main PC's run config does not name a Hugging Face model's files")
+        body = stage_fetch.start_body(src["source"], [src["shards"]], src["pack"].name, src["pack_args"],
+                                      src["profile"].name)
         got = n.call("/fetch", body, timeout=stages.AGENT_TIMEOUT_S)
     except Exception as e:
         got = {"ok": False, "error": repr(e)}

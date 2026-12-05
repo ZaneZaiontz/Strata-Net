@@ -2080,6 +2080,21 @@ class MembersTest(unittest.TestCase):
         self.assertEqual(entry["model"], {"dir": "owner--Model-GGUF", "native": "Model-Q4-00001-of-00002.gguf",
                                           "pack": "p1", "profile": "expert-profile.bin"})
 
+    def test_a_pc_with_shipped_parts_of_the_model_gets_no_download(self):
+        """A PC that holds the model's files as parts of the same copy gets its model named and no call to Hugging
+        Face."""
+        self.agent("a")
+        p = self.pool(["a"])
+        self.served()
+        pool_members.add_waiting(self.cluster, self.main, self.pem["h"], self.agent("h")[len("https://"):])
+        with self.fetching():
+            self.lacking = ["models/x/m.gguf" + stage_ship.LACKS]
+            self.assertEqual(self.act(p, {"approve": self.id["h"]})[0], 200)
+            self.until(lambda: self.id["h"] not in p.fetches)
+        self.assertEqual((self.posts, self.resolved), ({}, []))
+        entry = next(n for n in json.loads(self.cluster.read_text())["nodes"] if n["fingerprint"] == self.fp["h"])
+        self.assertEqual(entry["model"]["dir"], "owner--Model-GGUF")
+
     def test_a_start_that_fails_leaves_the_pc_approved_with_its_line(self):
         """An agent that refuses downloads and one that does not answer: each PC is approved and says why."""
         self.agent("a")
