@@ -103,6 +103,12 @@ class FirstApplyTest(First):
         self.calls.clear()
         self.assertEqual(self.applied(), ("unchanged", pool_apply.SERVES))
 
+    def test_the_next_apply_keeps_the_model_name(self):
+        self.assertEqual(self.applied(), ("applied", "Pool C serves now."))
+        self.agents.ports["Server 2"] = {}
+        self.assertEqual(self.applied("Pool A", (HERE, S2)), ("applied", "Pool A serves now."))
+        self.assertEqual(json.loads(self.run.read_text())["model_name"], "m")
+
     def test_a_run_config_with_prefill_auto_gets_a_number(self):
         auto = [("auto" if x == "2944" else x) for x in ALONE]
         self.engine.spawn = ("strata", auto + ["--draft-costs", "1"], str(self.tmp), None, {}, False, None)

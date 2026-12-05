@@ -178,9 +178,11 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     speed yet passes); a neighbour link never tested; a before_load command or model_control on this server; a member
     with a download running, or whose agent does not answer for it; no old nodes.json or a run config that is not a
     pool's; a run config whose file changed since the server started; last, two neighbouring members that do not hold
-    each other in their peers/ (neighbours, which hands them the certificates when `local`).  While this PC serves
-    alone (a first layout) there are no old workers, no nodes.json is read, the new run config keeps the model name
-    clients use and its own "log" (none when it had none), and the engine also gets its key folder and timing lines (STRATA_STAGE_TLS, STRATA_REMOTE_TIMING);
+    each other in their peers/ (neighbours, which hands them the certificates when `local`).  The new run config keeps
+    the run config's model name (stage_tune.prepare would add "-stages" to the one a first layout kept).  While this
+    PC serves alone (a first layout) there are no old workers, no nodes.json is read, the new run config keeps the
+    model name clients use and its own "log" (none when it had none), and the engine also gets its key folder and
+    timing lines (STRATA_STAGE_TLS, STRATA_REMOTE_TIMING);
     without saved facts, or with facts saved for other engine args than the new run config's (pool.args_differ with
     its "pool_args"), the fit is left to the checks run asks again once probe read them (the plan's "probe"); the
     workers an unfinished first layout may have left (pool.first_left) count as this pool's, and those still running
@@ -232,8 +234,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     except (SystemExit, OSError, ValueError, KeyError, TypeError) as e:
         log(f"the new run config could not be made: {e}")
         return NOT_MADE, None
+    cfg["model_name"] = p.svc.model if alone else p.written.get("model_name", cfg["model_name"])
     if alone:
-        cfg["model_name"] = p.svc.model
         cfg.pop("log")
         if "log" in p.written:
             cfg["log"] = p.written["log"]
