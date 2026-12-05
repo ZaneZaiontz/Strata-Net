@@ -47,6 +47,7 @@ NOW = "Measuring the layout that serves now"
 PUTTING_BACK = "Putting back the layout from before"
 BAD_FASTEST = "send {}"
 FEW = "Two ready PCs are needed: approve a PC and start its agent, then try again."
+NO_ROOM = "No ready PC has the RAM for one layer of this model."
 IDLE = "The fastest setup is not being looked for."
 CANCELLED = "Cancelled at step {step}."
 FAILED = "Step {step} failed: {why}"
@@ -230,14 +231,14 @@ def tested(p, run: pool_bench.Run) -> None:
 
 
 def each(p, run: pool_bench.Run) -> None:
-    """Step 2: what the server served so far gathered (pool_bench.collected), then each ready PC (ready, in id order)
-    without a figure as a worker, its own or one of a PC with its GPU (Pool.measured with Pool.twins), run with the
-    main PC alone: loaded with the layers `given` gives it, benchmarked and what it measured gathered (benchmarked, its
-    row named as the step, since a row keeps no PC's name).  "measuring" in GET /pool's "fastest_run" names the PC
-    being measured ("pc"), its
-    place ("n" of "of") and how many PCs had a figure ("skipped").  Stop when the job was cancelled, or with the reason
-    no figure can be gathered (Pool.blocked).  While the main PC serves alone, the pool gets its first layout before
-    anything is gathered (first)."""
+    """Step 2: what the server served so far gathered (pool_bench.collected), then each ready PC (run.ready, in id
+    order) without a figure as a worker, its own or one of a PC with its GPU (Pool.measured with Pool.twins), whose RAM
+    holds a layer, run with the main PC alone: loaded with the layers `given` gives it, benchmarked and what it
+    measured gathered (benchmarked, its row named as the step, since a row keeps no PC's name).  "measuring" in GET
+    /pool's "fastest_run" names the PC being measured ("pc"), its place ("n" of "of") and how many PCs get no run
+    ("skipped": they have a figure, or hold no layer, which the planner then says).  Stop when the job was cancelled,
+    or with the reason no figure can be gathered (Pool.blocked).  While the main PC serves alone, the pool gets its
+    first layout before anything is gathered (first)."""
     if run.alone:
         first(p, run)
     pool_bench.collected(p)
@@ -247,7 +248,7 @@ def each(p, run: pool_bench.Run) -> None:
         if p.blocked:
             raise Stop(p.blocked + ".")
         figs = p.measured({"pcs": pcs, "cuts": None}, now, p.current(g), names, p.twins(g)).get("pcs", {})
-    todo = [pid for pid in pcs[1:] if pid not in figs]
+    todo = [pid for pid in pcs[1:] if pid not in figs and given(p, g, pid, p.facts["layers"])]
     state = {"pc": None, "n": 0, "of": len(todo), "skipped": len(pcs) - 1 - len(todo)}
     for n, pid in enumerate(todo, 1):
         if run.cancel.is_set():
@@ -262,21 +263,25 @@ def each(p, run: pool_bench.Run) -> None:
 
 
 def first(p, run: pool_bench.Run) -> None:
-    """The pool's first layout while the main PC serves alone: the main PC and the first ready PC by id, which gets
+    """The pool's first layout while the main PC serves alone: the main PC and the first ready PC by id whose RAM
+    holds a layer (Stop with NO_ROOM when none does), which gets
     the layers step 2 gives it (given; the layers counted from the model's own file, as stage_tune.prepare checks a
     cut), loaded as step 2's run of that PC is named.  Apply reads the model's facts first (pool_apply.probe), so the
     steps after it find them, and the engine then runs with its timing lines.  When the apply was refused and the facts
     read meanwhile give that PC fewer layers (half did not fit its RAM), it is loaded once more with those."""
-    g, pcs = p.gather(), run.ready
+    g = p.gather()
     n, names = stage_tune.model_layers(str(p.model_file() or ""))[0], {pid: name for pid, name, _, _ in g["pcs"]}
-    name, layers = PAIR.format(main=pool_check.MAIN, pc=names[pcs[1]]), given(p, g, pcs[1], n)
+    pc = next((pid for pid in run.ready[1:] if given(p, g, pid, n)), None)
+    if pc is None:
+        raise Stop(NO_ROOM)
+    name, layers, pcs = PAIR.format(main=pool_check.MAIN, pc=names[pc]), given(p, g, pc, n), [g["here"], pc]
     try:
-        loaded(p, run, name, {"pcs": pcs[:2], "cuts": [n - layers]})
+        loaded(p, run, name, {"pcs": pcs, "cuts": [n - layers]})
     except Stop:
-        again = given(p, g, pcs[1], n)
+        again = given(p, g, pc, n)
         if again in (layers, 0):
             raise
-        loaded(p, run, name, {"pcs": pcs[:2], "cuts": [n - again]})
+        loaded(p, run, name, {"pcs": pcs, "cuts": [n - again]})
 
 
 def given(p, g: dict, pid: str, n: int) -> int:

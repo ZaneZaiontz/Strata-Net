@@ -312,6 +312,15 @@ class EachTest(Job):
                                                     "skipped": 2 - len(runs)})
                 self.doCleanups()
 
+    def test_a_pc_whose_ram_holds_no_layer_gets_no_run(self):
+        self.figured = {HERE}
+        self.p.facts = {**FACTS, "layer_arena_bytes": "2"}
+        self.facts[S3] = {"info": {"ram_mib": 6144}}
+        (self.tmp / "check.json").write_text(json.dumps({"v": 1, "pcs": self.facts, "links": self.links}))
+        got = self.found()
+        self.assertEqual([x[1] for x in self.order if x[0] == "apply"][:2], ["Main PC and Server 2", "Fastest setup"])
+        self.assertEqual(got["measuring"], {"pc": None, "n": 1, "of": 1, "skipped": 1})
+
     def test_a_cancel_in_the_middle_puts_the_old_layout_back(self):
         self.figured, self.cancel_on = {HERE}, ("apply", "Main PC and PC 3")
         got = self.found()
@@ -655,6 +664,23 @@ class AloneTest(Job, First):
         self.found()
         self.assertEqual(seen, [(pool_fastest.CUT_OFF + pool_fastest.ONE_FROM.format(pool="Main PC alone"),
                                  json.loads(self.before["strata-m.json"]))])
+
+    def test_the_first_layout_skips_a_pc_whose_ram_holds_no_layer(self):
+        for small, first in (((S2,), "Main PC and PC 3"), ((S2, S3), None)):
+            with self.subTest(small=small):
+                self.setUp()
+                self.p.facts = {**FACTS, "layer_arena_bytes": "2"}
+                for pid in small:
+                    self.facts[pid] = {"info": {"ram_mib": 6144}}
+                (self.tmp / "check.json").write_text(json.dumps({"v": 1, "pcs": self.facts, "links": self.links}))
+                got = self.found()
+                applies = [x[1] for x in self.order if x[0] == "apply"]
+                if first:
+                    self.assertEqual(applies[0], first)
+                else:
+                    self.assertEqual((applies, got["line"]), ([], f"Step 2 failed: {pool_fastest.NO_ROOM} Main PC "
+                                                                 "alone serves, as before."))
+                self.doCleanups()
 
     def test_main_pc_alone_stays_when_it_is_the_fastest(self):
         self.start_prose = 70.0
