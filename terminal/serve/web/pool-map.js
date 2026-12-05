@@ -346,10 +346,13 @@ function fastRows(p, s = p.fastest && p.fastest.setup) {
   return s.pcs.map((id, i) => [id, (s.cuts[i] ?? total) - (s.cuts[i - 1] ?? 0)]);
 }
 
-/** Returns the layout the Map showed when the test started, as [id, layers] pairs, or null when it no longer fits the pool. */
+/**
+ * Returns the layout the Map showed when the test started, as [id, layers] pairs, or null when it no longer fits the
+ * pool or is one PC, which no apply can bring back.
+ */
 function mapKept(p) {
   const rows = store.get("poolMapKept", null), total = servingOf(p).model.layers;
-  const fits = Array.isArray(rows) && rows.length > 0 && rows.every(([id, n]) => Number.isInteger(n) && p.pcs.some((pc) => pc.id === id && pc.approved));
+  const fits = Array.isArray(rows) && rows.length > 1 && rows.every(([id, n]) => Number.isInteger(n) && p.pcs.some((pc) => pc.id === id && pc.approved));
   return fits && draftLeft(rows, total) === 0 ? rows : null;
 }
 
@@ -502,15 +505,17 @@ function mapPcSet(p) {
 
 /**
  * Returns the quiet lines under the strip: while the test runs, that editing is off; else, when the layout shown
- * differs from the fastest setup, both figures with "Back to the fastest setup", and once the PCs differ from the set
- * the test chose from, that the fastest setup may differ, with Test again and Not now (kept until the set changes).
+ * differs from the fastest setup, both figures with "Back to the fastest setup" (for the main PC alone, which no
+ * apply can bring back, that it cannot be applied here), and once the PCs differ from the set the test chose from, that
+ * the fastest setup may differ, with Test again and Not now (kept until the set changes).
  */
 function fastLinesHtml(p) {
   if (fastRunning(p)) return `<p class="quiet">${icon("info")}<span>Editing is off meanwhile.</span></p>`;
   const f = p.fastest, rows = fastRows(p), set = mapPcSet(p), stat = !mapDraft && servingOf(p).pool && proseStat(servingOf(p).pool);
+  const one = rows && rows.length === 1 ? `, ${esc(pcOf(p.pcs, rows[0][0]).name)} alone. One PC cannot be applied here.` : "";
   const back = rows && mapEditable(p) && JSON.stringify(rows) !== JSON.stringify(mapPairs(p)) ? `<p class="quiet">${icon("gauge")}<span>${stat
-    ? `Your layout <b>${stat[0]}</b>${stat[1].endsWith("estimated") ? " estimated" : ""} · fastest` : "Fastest"} <b>${fmt(f.measured.prose_tok_s, 1)}</b> tok/s</span>
-    <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-fast="back">Back to the fastest setup</button></p>` : "";
+    ? `Your layout <b>${stat[0]}</b>${stat[1].endsWith("estimated") ? " estimated" : ""} · fastest` : "Fastest"} <b>${fmt(f.measured.prose_tok_s, 1)}</b> tok/s${one}</span>
+    ${one ? "" : `<button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-fast="back">Back to the fastest setup</button>`}</p>` : "";
   const nag = f && set !== [...f.pcs].sort().join() && store.get("poolMapNag", "") !== set ? `<p class="quiet">${icon("info")}<span>PCs changed, so the fastest setup may differ.</span>
     <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-fast="again" title="Test and find the fastest setup">Test again</button>
     <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-fast="later">Not now</button></p>` : "";
@@ -1246,9 +1251,10 @@ function mapUse(id, at) {
   }
 }
 
-/** Returns why the draft cannot be applied as it is, in a few words: a PC over its room, or layers left to place; else "". */
+/** Returns why the draft cannot be applied as it is, in a few words: one PC alone, a PC over its room, or layers left to place; else "". */
 function mapBlock(p) {
   const rows = mapPairs(p), [over] = draftOvers(rows, mapRooms(p)), left = draftLeft(rows, servingOf(p).model.layers);
+  if (rows.length < 2) return "One PC cannot be applied here.";
   return over ? `${esc(pcOf(p.pcs, over[0]).name)} is ${over[1]} over its room.` : left > 0 ? "Place every layer first." : "";
 }
 

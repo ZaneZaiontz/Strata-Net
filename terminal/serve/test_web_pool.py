@@ -1188,6 +1188,19 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(els["same"]["innerHTML"], "")
         self.assertNotIn("Bring back", els["same"]["side"])
 
+    def test_no_way_back_to_one_pc(self):
+        """A fastest setup of the main PC alone gets its figure and one line in place of the button, a kept layout of one PC
+        no "Bring back", and a draft of one PC an Apply that is off with why."""
+        p = fastest_state()
+        p["fastest"]["setup"] = {"pcs": [S1], "cuts": [], "path": "chain"}
+        els = self.fast_page(f"seen('one'); press('[data-edit]', {{edit: 'out:{S2}'}}); seen('out');", p,
+                             kept={"strata.poolMapKept": json.dumps([[S1, 48]])})
+        lines = " ".join(els["one"]["innerHTML"].split())
+        self.assertIn("Fastest <b>52.3</b> tok/s, Server 1 alone. One PC cannot be applied here.</span>", lines)
+        self.assertNotIn('data-fast="back"', lines)
+        self.assertNotIn("Bring back", els["one"]["side"])
+        self.assertIn('data-edit="apply:" aria-disabled="true" title="One PC cannot be applied here."', els["out"]["innerHTML"])
+
     def test_the_test_buttons_sit_where_they_test(self):
         p = pool_state()
         els = self.render_state(p, f"showPc({json.dumps(S1)});")
