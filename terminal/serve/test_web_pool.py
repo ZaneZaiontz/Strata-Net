@@ -135,6 +135,25 @@ def members_state(**kw) -> dict:
     return {**p, **kw}
 
 
+NO_FAST = {"running": False, "step": None, "doing": None, "skipped": [], "measuring": None, "trying": None, "seconds": None,
+           "result": None, "line": None, "setup": None, "measured": None, "at": None}
+
+
+def fastest_state(**run) -> dict:
+    """apply_state() with rooms 48, 18 and 16, the fastest setup kept as Server 1 and Server 2 at cut 32 (measured
+    52.3, PC 3 slower in step 6), and "fastest_run" idle updated by `run`."""
+    p = apply_state()
+    for pc, room in zip(p["pcs"], (48, 18, 16)):
+        pc["room"] = room
+    p["fastest_run"] = {**NO_FAST, **run}
+    p["fastest"] = {"v": 1, "at": 1764201600, "pcs": [S1, S2, PC3], "search": "every",
+                    "setup": {"pcs": [S1, S2], "cuts": [32], "path": "chain"}, "measured": dict(SEEN, prose_tok_s=52.3),
+                    "tried": [], "reasons": {S1: {"code": "head", "figure": 32, "pc": None},
+                                             S2: {"code": "fastest_link", "figure": 949.0, "pc": None},
+                                             PC3: {"code": "measured_slower", "figure": 40.25, "pc": None}}}
+    return p
+
+
 def esc(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;").replace("'", "&#39;")
 
@@ -740,6 +759,153 @@ class PoolTab(unittest.TestCase):
         p["pools"][0]["pcs"], p["pools"][0]["cuts"] = p["pools"][0]["pcs"][:8], [6, 12, 18, 24, 30, 36, 42]
         els = self.draft_page(f"press('[data-edit]', {{edit: 'use:{p['pcs'][8]['id']}'}}); seen('full');", p=p)
         self.assertEqual(els["full"]["say"], "A pool holds at most 8 PCs.")
+
+    def fast_page(self, after: str, p: dict | None = None, start=(202, {"ok": True}), kept: dict | None = None) -> dict:
+        """The Map of `p` (fastest_state() by default) with a stand-in localStorage holding `kept`, where every POST is
+        kept in `sent` and answered: POST pool/fastest with `start`, an estimate with prose 49 to 51, an apply with 202."""
+        return self.map_page(f"""globalThis.localStorage = {{data: {json.dumps(kept or {})}, getItem(k) {{ return k in this.data ? this.data[k] : null; }},
+              setItem(k, v) {{ this.data[k] = String(v); }}}};
+            const sent = [], seen = (k) => els[k] = {{innerHTML: $('pool-map-draft').innerHTML, side: $('pool-map-side').innerHTML,
+              run: $('pool-map-run').innerHTML, chain: $('pool-map-chain').innerHTML, strip: $('pool-map-strip').innerHTML, say: $('pool-map-say').innerHTML}};
+            globalThis.fetch = async (url, opts) => {{ if (url === 'pool') return {{ok: false, status: 500}};
+              const body = JSON.parse(opts.body); sent.push([url, body]);
+              const [status, answer] = url === 'pool/fastest' ? {json.dumps(list(start))} : url === 'pool/apply' ? [202, {{ok: true}}]
+                : url === 'pool/estimate' ? [200, {{v: 1, estimates: body.rows.map(() => ({{ok: true, prose_tok_s: [49, 51]}}))}}] : [200, {{ok: true}}];
+              return {{ok: status < 300, status, json: async () => answer}}; }};
+            drawMap(poolState); await settle();
+            {after}
+            els.sent = {{innerHTML: sent.filter(([url]) => url !== 'pool/estimate')}}; els.store = {{innerHTML: localStorage.data}};""", p or fastest_state())
+
+    def test_the_fastest_button_asks_first_then_starts(self):
+        """The button opens its confirm step with the six steps, what it costs and the promise; Start sends {} and keeps
+        the layout on the Map (a draft, which is dropped) for later; a refused start shows its line."""
+        els = self.fast_page(f"""seen('idle'); press('[data-fast]', {{fast: 'ask'}}); seen('ask');
+            press('[data-edit]', {{edit: 'minus:{S2}'}}); press('[data-fast]', {{fast: 'go'}}); await settle(); seen('started');""")
+        self.assertIn('data-fast="ask">Test and find the fastest setup</button>', els["idle"]["side"])
+        ask = " ".join(els["ask"]["side"].split())
+        for word in ("Links", "PCs", "Plan", "Load", "Measure", "Compare"):
+            self.assertIn(f'<span aria-hidden="true">{word}</span>', ask)
+        for text in ("Measures each new PC once, about 6 min each, then a few minutes more.", 'Clients get "try again" meanwhile.',
+                     "Your layout is kept and can be brought back.", '<p class="promise">Same PCs, same test results: same setup.</p>',
+                     'data-fast="go"', 'data-fast="notnow"'):
+            self.assertIn(text, ask)
+        self.assertEqual(els["sent"]["innerHTML"], [["pool/fastest", {}]])
+        self.assertEqual(json.loads(els["store"]["innerHTML"]["strata.poolMapKept"]), [[S1, 30], [S2, 17]])
+        self.assertNotIn('class="draft', els["started"]["innerHTML"])
+        self.assertIn('data-fast="ask"', els["started"]["side"])
+        refused = {"error": {"type": "fastest_refused", "message": "The main PC serves <alone>."}}
+        els = self.fast_page("press('[data-fast]', {fast: 'ask'}); press('[data-fast]', {fast: 'go'}); await settle(); seen('no');",
+                             start=(409, refused))
+        self.assertIn('<p class="say" role="status">The main PC serves &lt;alone&gt;.</p>', els["no"]["side"])
+        self.assertNotIn("strata.poolMapKept", els["store"]["innerHTML"])
+
+    def test_the_run_card_while_the_test_runs(self):
+        """Six marks with the step's state, the server's words, the seconds and Cancel, which sends {}; editing is off
+        with one line, a draft waits, the PC being measured is marked, and the apply's banner stays hidden."""
+        p = fastest_state(running=True, step=2, doing="Measuring each PC: <PC 3>", seconds=400,
+                          measuring={"pc": "Server 2", "n": 1, "of": 1, "skipped": 0})
+        p["apply"] = {**NO_APPLY, "running": True, "pool": "Server 1 and Server 2", "step": "worker", "pc": "Server 2"}
+        els = self.fast_page(f"""mapDraft = {{rows: [['{S1}', 29], ['{S2}', 19]], base: '', undo: [], confirm: false}}; drawMap(poolState);
+            showPoolApply(poolState.apply); seen('run'); els.time = {{innerHTML: $('pool-map-run-time').textContent}};
+            els.banner = {{innerHTML: $('pool-apply-map').hidden}}; press('[data-fast]', {{fast: 'cancel'}}); await settle(); seen('cancel');""", p)
+        run = els["run"]["run"]
+        self.assertEqual(re.findall(r'data-s="(\w+)"', run), ["done", "now", "wait", "wait", "wait", "wait"])
+        self.assertIn("Finding the fastest setup", run)
+        self.assertIn(">Measuring each PC: &lt;PC 3&gt;</p>", run)
+        self.assertEqual(els["time"]["innerHTML"], "6 min 40 s")
+        self.assertTrue(els["banner"]["innerHTML"])
+        self.assertEqual(els["sent"]["innerHTML"], [["pool/fastest/cancel", {}]])
+        self.assertIn('aria-disabled="true">Cancelling…', els["cancel"]["run"])
+        self.assertIn("Editing is off meanwhile.", els["run"]["innerHTML"])
+        for mark in ("data-edit", "data-edge", "draggable"):
+            self.assertNotIn(mark, els["run"]["innerHTML"] + els["run"]["chain"] + els["run"]["strip"])
+        self.assertEqual(re.findall(r'data-n="(\d+)"', els["run"]["strip"]), ["30", "18"])
+        self.assertIn('<span class="pc__st now">Measuring</span>', els["run"]["chain"])
+        self.assertEqual(" ".join(els["run"]["side"].split()), "<h2>Serving now</h2>")
+
+    def test_each_end_of_the_test(self):
+        """"ok" shows nothing loud and the measured figure; "cancelled" its line once seen from this page; "failed" its
+        line; "not restored" the loud line, the server's words as they come."""
+        def end(result, line, after=""):
+            return self.fast_page(after + "drawMap(poolState); seen('end');", fastest_state(result=result, line=line, at=UNTIL, step=4))["end"]
+        ok = fastest_state(result="ok", line="The fastest setup serves now.", at=UNTIL)
+        ok["serving"]["cuts"] = [32]
+        els = self.fast_page("seen('end');", ok)["end"]
+        self.assertEqual(els["run"], "")
+        self.assertIn("<strong>52.3</strong>", els["side"])
+        self.assertEqual(end("cancelled", "Cancelled at step 4.")["run"], "")
+        self.assertIn(": Cancelled at step 4.</p>", end("cancelled", "Cancelled at step 4.", "mapFast.seen = true;")["run"])
+        failed = end("failed", "Step 4 failed: <why>.")["run"]
+        self.assertIn('class="pool-banner back"', failed)
+        self.assertIn("Step 4 failed: &lt;why&gt;.</p>", failed)
+        line = "Step 4 failed: Pool A could not be put back. Main PC serves now."
+        loud = end("not restored", line)["run"]
+        self.assertIn('class="pool-banner down loud" role="alert"', loud)
+        self.assertTrue(loud.endswith(f": {line}</p>"))
+
+    def test_why_this_setup_has_a_short_line_for_every_reason(self):
+        """Closed by default; one line per PC, the setup's first, each reason eight words at most; a reason for a PC that
+        is gone is left out; the shortcut gets one line."""
+        p = fastest_state()
+        names = {"a": "PC A", "b": "PC B"}
+        p["pcs"] += [{**p["pcs"][2], "id": k, "name": v} for k, v in names.items()]
+        f = p["fastest"]
+        f["search"], f["pcs"] = "shortcut", [S1, S2, PC3, "a", "b", "gone"]
+        codes = [("won", 52.3, PC3), ("picked", 52.3, None), ("within_2pct", 53.0, None), ("estimated_slower", 48.04, None),
+                 ("does_not_fit", 0, None), ("no_figure", None, None), ("not_answering", None, None)]
+        expected = {"won": "beat PC 3 in step 6", "picked": "placed by the measured figures", "within_2pct": "out, under 2% faster at 53.0 tok/s",
+                    "estimated_slower": "out, estimated slower, 48.0 tok/s", "does_not_fit": "out, does not fit, room 0",
+                    "no_figure": "out, a figure or link test is missing", "not_answering": "out, not answering at the test"}
+        side = []
+        for code, figure, other in codes:
+            f["reasons"]["a"] = {"code": code, "figure": figure, "pc": other}
+            f["reasons"]["gone"] = {"code": code, "figure": figure, "pc": other}
+            side.append(self.fast_page("seen('why');", p)["why"]["side"])
+        why = block(side[0], '<details class="why"', "</details>")
+        self.assertNotIn(" open", why.split(">")[0])
+        lines = re.findall(r"<li><b>([^<]+):</b> ([^<]+)</li>", why)
+        self.assertEqual([n for n, _ in lines], ["Server 1", "Server 2", "PC 3", "PC A"])
+        self.assertEqual(lines[:3], [("Server 1", "holds the head, 32 layers"), ("Server 2", "fastest link, 949 Mbit/s"),
+                                     ("PC 3", "out, slower in step 6, 40.3 tok/s")])
+        self.assertIn("With four or more PCs, not every setup was tried.", why)
+        for (code, _, _), html in zip(codes, side):
+            text = dict(re.findall(r"<li><b>([^<]+):</b> ([^<]+)</li>", html))["PC A"]
+            self.assertEqual(text, expected[code])
+            self.assertLessEqual(len(text.split()), 8)
+        p["fastest"]["search"] = "every"
+        self.assertNotIn("not every setup", self.fast_page("seen('why');", p)["why"]["side"])
+
+    def test_back_to_the_fastest_setup_and_the_notice_that_pcs_changed(self):
+        """A layout other than the fastest setup gets one quiet line with both figures and the button, which goes through
+        the draft's confirm step and its save and apply bodies; the PCs changed line shows until Not now for that set;
+        "Bring back your last layout" makes the kept layout the draft; none of it shows on the fastest setup itself."""
+        p = fastest_state()
+        p["serving"]["measured"] = dict(SEEN)
+        p["pcs"].append({**p["pcs"][2], "id": W4, "name": "PC 4"})
+        kept = {"strata.poolMapKept": json.dumps([[S1, 34], [S2, 14]])}
+        els = self.fast_page("""seen('lines'); press('[data-fast]', {fast: 'back'}); seen('confirm'); press('[data-edit]', {edit: 'go:'});
+            await settle(20); press('[data-fast]', {fast: 'later'}); seen('later'); poolState.apply = {running: false};
+            press('[data-fast]', {fast: 'kept'}); seen('kept');""", p, kept=kept)
+        lines = " ".join(els["lines"]["innerHTML"].split())
+        self.assertIn("Your layout <b>46.2</b> · fastest <b>52.3</b> tok/s</span>", lines)
+        self.assertIn('data-fast="back">Back to the fastest setup</button>', lines)
+        self.assertIn("PCs changed, so the fastest setup may differ.", lines)
+        self.assertIn('data-fast="again"', lines)
+        self.assertIn('data-edit="go:"', els["confirm"]["innerHTML"])
+        self.assertIn("Bring back your last layout", els["lines"]["side"])
+        two = {"pcs": [S1, S2], "cuts": [32]}
+        self.assertEqual(els["sent"]["innerHTML"], [
+            ["pool/layout", {"v": 1, "pools": [{"name": "Pool B", "model": "Model A", "pcs": [PC3], "cuts": [], "path": "chain"},
+                                               {"name": "Pool A", "model": "Model A", **two, "path": "chain"}], "standby": [W4]}],
+            ["pool/apply", {"name": "Pool A", **two}]])
+        self.assertNotIn("PCs changed", els["later"]["innerHTML"])
+        self.assertEqual(els["store"]["innerHTML"]["strata.poolMapNag"], json.dumps(",".join(sorted([S1, S2, PC3, W4]))))
+        self.assertEqual(re.findall(r'data-n="(\d+)"', els["kept"]["strip"]), ["34", "14"])
+        self.assertIn('data-edit="go:"', els["kept"]["innerHTML"])
+        p["serving"]["cuts"], p["pcs"] = [32], p["pcs"][:3]
+        els = self.fast_page("seen('same');", p, kept={"strata.poolMapKept": json.dumps([[S1, 32], [S2, 16]])})
+        self.assertEqual(els["same"]["innerHTML"], "")
+        self.assertNotIn("Bring back", els["same"]["side"])
 
     def test_the_test_buttons_sit_where_they_test(self):
         p = pool_state()

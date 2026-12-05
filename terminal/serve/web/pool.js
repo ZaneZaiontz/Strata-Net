@@ -129,7 +129,7 @@ const POOL_ALONE = `This pool is only this PC. To add a PC, open <a href="#pool/
 const POOL_MAP_MAX = 8;
 const BENCH_BUSY = "A benchmark is running. Try again when it ends.";
 const POOL_BUSY = {check_running: "A check is already running.", request_running: "A request is being served. Try again in a moment.",
-                   bench_running: BENCH_BUSY};
+                   bench_running: BENCH_BUSY, fastest_running: "The fastest setup is being found. Try again when that ends."};
 const POOL_CANT = "Could not start the test.";
 const POOL_BOX = [116, 44];
 const POOL_OVERSEER = [96, 32];
@@ -156,7 +156,8 @@ let poolWhat = null, poolLayout = null, poolShown = "overview";
  * came is dropped, so it cannot draw the members as they were before that action.
  */
 async function loadPoolState() {
-  if (poolAsking || Date.now() - poolAskedAt < (poolRunning || poolApplying() || poolBenching() ? 1000 : 5000)) return;
+  const busy = poolRunning || poolApplying() || poolBenching() || Boolean(poolState && fastRunning(poolState));
+  if (poolAsking || Date.now() - poolAskedAt < (busy ? 1000 : 5000)) return;
   poolAsking = true;
   const asked = ++poolPolls;
   poolAskedAt = Date.now();
@@ -172,7 +173,8 @@ async function loadPoolState() {
     const p = text === null ? null : JSON.parse(text);
     $("pool-sec-stale").hidden = true;
     if (p && poolState && asked <= poolPollsAtStart) Object.assign(p, {apply: poolState.apply, bench: poolState.bench});
-    const key = p && typeof p === "object" ? JSON.stringify({...p, check: null, apply: null, bench: null, down: servesNothing(p)}) : text;
+    const key = p && typeof p === "object"
+      ? JSON.stringify({...p, check: null, apply: null, bench: null, fastest_run: p.fastest_run && {...p.fastest_run, seconds: null}, down: servesNothing(p)}) : text;
     if (key !== poolText) {
       poolText = key;
       renderPoolState(p);
@@ -180,10 +182,12 @@ async function loadPoolState() {
       poolState.check = p.check;
       poolState.apply = p.apply;
       poolState.bench = p.bench;
+      poolState.fastest_run = p.fastest_run;
     }
     showPoolCheck(poolState && poolState.check);
     showPoolApply(poolState && poolState.apply);
     showPoolBench(poolState && poolState.bench);
+    if (poolState) drawRun(poolState);
   } catch (e) {
     poolRunning = false;
     $("pool-sec-stale").hidden = false;
@@ -1867,7 +1871,7 @@ function applyText(a, p) {
  * Shows an apply's progress or result on the Layout page and as the Overview's and the Map's banner, coloured by its
  * result, and marks the buttons. The line is a live region written only when it changes, so a screen reader reads each
  * step once; the seconds tick beside it, outside the region. A running apply closes the Apply dialog unless its own
- * request is still out. The apply of a comparison's turn shows nothing (applyOfCompare).
+ * request is still out. The apply of a comparison's or the fastest setup's turn shows nothing (applyOfCompare).
  */
 function showPoolApply(a) {
   const shown = applyOfCompare(poolState) ? null : a;
@@ -1884,12 +1888,14 @@ function showPoolApply(a) {
 }
 
 /**
- * Returns whether GET pool's apply is a comparison's turn: one runs, or the last one ended no earlier than that apply
- * ended. An apply that left nothing serving (down, also a cut-off one) is taken for one only when the comparison ended
- * down too, since its banner then says the same.
+ * Returns whether GET pool's apply is a comparison's or the fastest setup's turn: one runs, or the last one ended no
+ * earlier than that apply ended. An apply that left nothing serving (down, also a cut-off one) is taken for a
+ * comparison's only when the comparison ended down too, since its banner then says the same; the fastest setup's run
+ * card always says it.
  */
 function applyOfCompare(p) {
-  const b = (p && p.bench) || {}, a = (p && p.apply) || {};
+  const b = (p && p.bench) || {}, a = (p && p.apply) || {}, f = (p && p.fastest_run) || {};
+  if (f.running || (a.at != null && f.at != null && a.at <= f.at)) return true;
   return b.kind === "compare" && (Boolean(b.running) || ((a.result !== "down" || b.result === "down") && a.at != null && b.at != null && a.at <= b.at));
 }
 

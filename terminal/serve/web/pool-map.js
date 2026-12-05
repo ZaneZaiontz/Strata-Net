@@ -13,10 +13,27 @@ const MAP_HEAD = "The main PC stays first: it holds the head.";
 let mapView = null, mapWidth = 0, mapIds = [], mapHover = null, mapSize = null, mapChosen = null, mapFold = {}, mapInvite = "";
 let mapDraft = null, mapFigures = new Map(), mapEstOf = "", mapAsking = false, mapAskTimer = null, mapDragging = null, mapBorderDrag = null;
 let mapSending = false, mapAskAfter = 0;
+const MAP_STEPS = [["Links", "Test every link"], ["PCs", "Measure each PC"], ["Plan", "Work out the fastest setup"], ["Load", "Load it"],
+                   ["Measure", "Measure it"], ["Compare", "Try the two nearest setups, keep the fastest"]];
+const MAP_ENDS = {cancelled: "", failed: "back", "not restored": "down"};
+const MAP_WHY = {
+  head: (r) => `holds the head, ${r.figure} layers`,
+  fastest_link: (r) => `fastest link, ${fmt(r.figure)} Mbit/s`,
+  won: (r, p) => `beat ${esc(pcOf(p.pcs, r.pc).name)} in step 6`,
+  picked: () => "placed by the measured figures",
+  within_2pct: (r) => `out, under 2% faster at ${fmt(r.figure, 1)} tok/s`,
+  measured_slower: (r) => `out, slower in step 6, ${fmt(r.figure, 1)} tok/s`,
+  estimated_slower: (r) => `out, estimated slower, ${fmt(r.figure, 1)} tok/s`,
+  does_not_fit: (r) => `out, does not fit${r.figure == null ? "" : `, room ${r.figure}`}`,
+  no_figure: () => "out, a figure or link test is missing",
+  not_answering: () => "out, not answering at the test",
+};
+let mapFast = {confirm: false, sending: false, stopping: false, seen: false, say: "", stopSay: ""}, mapRunHtml = "", mapWhyOpen = false;
 
 /**
- * Draws the Map from one GET pool answer: the head with the model and Add PCs, the totals, the invite, the chain with
- * its network outlines, the delay line and the layer strip, the draft bar, the shelf and the panel, lit up again for the
+ * Draws the Map from one GET pool answer: the fastest setup's run card, the head with the model and Add PCs, the totals,
+ * the invite, the chain with its network outlines, the delay line and the layer strip, the draft bar and the lines on
+ * the fastest setup, the shelf and the panel, lit up again for the
  * PC or link under the pointer or chosen. Rows or Stops is the one chosen last. A draft is drawn in place of the layout
  * that serves, and the element in focus keeps it in its new copy. Estimates kept from earlier answers are dropped when
  * the server worked its own out again, and the ones the Map lacks are asked for.
@@ -41,6 +58,7 @@ function drawMap(p) {
   $("pool-map-delay").innerHTML = delayHtml(p, rows) + legendHtml(p, rows);
   $("pool-map-strip").innerHTML = stripHtml(rows, model.layers, mapEditable(p));
   drawNets(el.querySelector(".chain"), mapNets(p.links || [], mapIds));
+  drawRun(p);
   drawDraft(p);
   drawShelf(p);
   drawSide(p);
@@ -61,15 +79,17 @@ function drawMap(p) {
 }
 
 /**
- * Handles a click on the Map page: the draft's buttons, Rows or Stops, the actions (the older pages' own: tests, the
- * benchmark, members and the invite, empty for the server's own address), the sheet's buttons, and choosing a PC, a
- * link or the model.
+ * Handles a click on the Map page: the draft's buttons, the fastest setup's, Rows or Stops, the actions (the older pages'
+ * own: tests, the benchmark, members and the invite, empty for the server's own address), the sheet's buttons, and
+ * choosing a PC, a link or the model.
  */
 function mapClick(e) {
   const t = e.target, view = t.closest("[data-view]"), test = t.closest("[data-check]"), act = t.closest("[data-act]");
-  const pick = t.closest("[data-choose], #pool-mapcard [data-k]"), edit = t.closest("[data-edit]");
+  const pick = t.closest("[data-choose], #pool-mapcard [data-k]"), edit = t.closest("[data-edit]"), fast = t.closest("[data-fast]");
   if (edit) {
     mapEditClick(...edit.dataset.edit.split(":"));
+  } else if (fast) {
+    mapFastClick(fast.dataset.fast);
   } else if (view) {
     mapView = view.dataset.view;
     store.set("poolMap", mapView);
@@ -129,6 +149,7 @@ addEventListener("keydown", (e) => {
 });
 addEventListener("toggle", (e) => {
   if (e.target.matches?.("#pool-shelf .group") && !$("pool-shelf-q").value.trim()) mapFold[e.target.dataset.group] = e.target.open;
+  if (e.target.matches?.("#pool-map-side .why")) mapWhyOpen = e.target.open;
 }, true);
 
 /**
@@ -189,19 +210,200 @@ function drawSide(p) {
 }
 
 /**
- * Returns the pool's panel: prose as measured while serving, else as estimated, the five figures and this layout's
- * totals behind a closed "All figures", and Benchmark when the pool can be benchmarked.
+ * Returns the pool's panel: prose as measured while serving (the fastest setup's figures while it serves), else as
+ * estimated, the five figures and this layout's totals behind a closed "All figures", Benchmark when the pool can be
+ * benchmarked, "Why this setup?", the way back to the layout from before the test, and the fastest setup's button.
+ * While the test runs only the pool's name.
  */
 function poolSide(p) {
-  const {pool, model} = servingOf(p);
+  const {pool, model} = servingOf(p), fast = fastRows(p);
   if (!pool) return "";
-  const serving = {applied: true, ...pool}, names = Object.fromEntries(p.pcs.map((pc) => [pc.id, pc.name])), stat = proseStat(pool);
-  return `<h2>${esc(pool.name || POOL_SERVING)}</h2>
+  const title = `<h2>${esc(pool.name || POOL_SERVING)}</h2>`;
+  if (fastRunning(p)) return title;
+  const mine = fast && JSON.stringify(fast) === JSON.stringify(mapLive(p)), seen = {...pool, measured: pool.measured || (mine ? p.fastest.measured : null)};
+  const serving = {applied: true, ...seen}, names = Object.fromEntries(p.pcs.map((pc) => [pc.id, pc.name])), stat = proseStat(seen);
+  return `${title}
     ${stat ? `<div class="stat"><strong>${stat[0]}</strong><span class="muted">${stat[1]}</span></div>` : ""}
     <details class="more"><summary>All figures</summary>${poolFiguresHtml(serving, noEstimateText(p, serving), names, benchOf(p, serving))}
       <p class="small muted">This layout: ${totalsHtml({...p, pcs: mapRows(p).map((r) => r.pc)}, model)}</p></details>
     ${benchRefusal(p, pool) ? "" : `<div class="btns"><button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-bench
-      aria-disabled="${poolBenching() || poolBenchSending}">Benchmark</button></div>`}`;
+      aria-disabled="${poolBenching() || poolBenchSending}">Benchmark</button></div>`}
+    ${whyHtml(p)}${keptHtml(p)}${autoHtml()}`;
+}
+
+/** Returns whether the job of "Test and find the fastest setup" runs, as GET pool says. */
+function fastRunning(p) {
+  return Boolean(p.fastest_run && p.fastest_run.running);
+}
+
+/** Returns the fastest setup GET pool keeps as [id, layers] pairs, or null without one or while one of its PCs is no longer approved. */
+function fastRows(p) {
+  const s = p.fastest && p.fastest.setup, total = servingOf(p).model.layers;
+  if (!s || !Number.isInteger(total) || !s.pcs.every((id) => p.pcs.some((pc) => pc.id === id && pc.approved))) return null;
+  return s.pcs.map((id, i) => [id, (s.cuts[i] ?? total) - (s.cuts[i - 1] ?? 0)]);
+}
+
+/** Returns the layout the Map showed when the test started, as [id, layers] pairs, or null when it no longer fits the pool. */
+function mapKept(p) {
+  const rows = store.get("poolMapKept", null), total = servingOf(p).model.layers;
+  const fits = Array.isArray(rows) && rows.length > 0 && rows.every(([id, n]) => Number.isInteger(n) && p.pcs.some((pc) => pc.id === id && pc.approved));
+  return fits && draftLeft(rows, total) === 0 ? rows : null;
+}
+
+/**
+ * Returns the six steps as one compact stepper: a numbered mark and a word each, the state by icon and colour, done
+ * before step, running at it and waiting after it (all waiting without a step).
+ */
+function stepperHtml(step) {
+  const said = {done: "done", now: "running", wait: "waiting"};
+  return `<ol class="stepper">${MAP_STEPS.map(([word, full], k) => {
+    const s = !step || k + 1 > step ? "wait" : k + 1 === step ? "now" : "done";
+    return `<li data-s="${s}" title="${k + 1}. ${full}" aria-label="${k + 1}. ${full}: ${said[s]}"><span class="k" aria-hidden="true">${s === "done" ? icon("check", "") : k + 1}</span><span aria-hidden="true">${word}</span></li>`;
+  }).join("")}</ol>`;
+}
+
+/**
+ * Returns "Test and find the fastest setup", or its confirm step (the steps, what it costs, the promise, Start and Not
+ * now), and the line of a start that was refused.
+ */
+function autoHtml() {
+  const say = mapFast.say ? `<p class="say" role="status">${mapFast.say}</p>` : "";
+  if (!mapFast.confirm) return `<button class="st-btn st-btn--primary auto-btn" type="button" data-fast="ask">Test and find the fastest setup</button>${say}`;
+  return `<section class="auto" aria-labelledby="pool-fast-title"><h3 id="pool-fast-title">Test and find the fastest setup</h3>${stepperHtml(null)}
+    <p>Measures each new PC once, about 6 min each, then a few minutes more. Clients get "try again" meanwhile. Your layout is kept and can be brought back.</p>
+    <p class="promise">Same PCs, same test results: same setup.</p>
+    <div class="btns"><button class="st-btn st-btn--primary pool-btn-sm" type="button" data-fast="go" aria-disabled="${mapFast.sending}">${mapFast.sending ? "Starting…" : "Start"}</button>
+      <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-fast="notnow">Not now</button></div></section>${say}`;
+}
+
+/**
+ * Returns "Why this setup?", closed by default: one short line per PC the test chose from, the setup's PCs first, from
+ * its reason code and figure; and one line when the planner took its shortcut. Nothing without a kept result.
+ */
+function whyHtml(p) {
+  const f = p.fastest;
+  if (!f) return "";
+  const ids = [...f.setup.pcs, ...f.pcs.filter((id) => !f.setup.pcs.includes(id))];
+  const lines = ids.map((id) => [p.pcs.find((pc) => pc.id === id), f.reasons[id]]).filter(([pc, r]) => pc && r && lookup(MAP_WHY, r.code));
+  return `<details class="why"${mapWhyOpen ? " open" : ""}><summary>Why this setup?</summary>
+    <ul>${lines.map(([pc, r]) => `<li><b>${esc(pc.name)}:</b> ${MAP_WHY[r.code](r, p)}</li>`).join("")}</ul>
+    ${f.search === "shortcut" ? `<p class="small">With four or more PCs, not every setup was tried.</p>` : ""}</details>`;
+}
+
+/** Returns "Bring back your last layout" once a test ran and the Map shows another layout than the one it started from. */
+function keptHtml(p) {
+  const rows = mapKept(p);
+  return p.fastest && rows && mapEditable(p) && JSON.stringify(rows) !== JSON.stringify(mapPairs(p))
+    ? `<button class="linkish" type="button" data-fast="kept">Bring back your last layout</button>` : "";
+}
+
+/**
+ * Draws the run card while the test runs: its seconds so far, Cancel, the stepper and the line of what it does now;
+ * after it, one line when it was cancelled (seen from this page) or failed, and the loud line when the layout from
+ * before was not put back. Written only when it changes, so Cancel keeps a click; the seconds tick on their own.
+ */
+function drawRun(p) {
+  const r = p.fastest_run || {}, tone = lookup(MAP_ENDS, r.result), loud = tone === "down";
+  mapFast.seen ||= Boolean(r.running);
+  if (!r.running) mapFast = {...mapFast, stopping: false, stopSay: ""};
+  const html = r.running ? `<section class="st-card pmap run" aria-labelledby="pool-run-title"><div class="run__head">
+      <h2 class="card-title" id="pool-run-title">Finding the fastest setup</h2><span class="small" id="pool-map-run-time"></span>
+      <button class="st-btn st-btn--danger pool-btn-sm" type="button" data-fast="cancel" aria-disabled="${mapFast.stopping}">${mapFast.stopping ? "Cancelling…" : "Cancel"}</button></div>
+      ${stepperHtml(r.step)}<p class="run__now" role="status">${esc(r.doing || "")}</p>${mapFast.stopSay ? `<p class="say">${mapFast.stopSay}</p>` : ""}</section>`
+    : tone == null || !r.line || (r.result === "cancelled" && !mapFast.seen) ? ""
+      : `<p ${loud ? 'class="pool-banner down loud" role="alert"' : `class="pool-banner ${tone}"`}>${loud ? icon("error") : ""}${r.at ? `At ${esc(clock(r.at))}: ` : ""}${esc(r.line)}</p>`;
+  if (html !== mapRunHtml) $("pool-map-run").innerHTML = mapRunHtml = html;
+  if (r.running) $("pool-map-run-time").textContent = durationText(r.seconds || 0);
+}
+
+/** Handles a button of the fastest setup: open or close its confirm step, start, cancel, go back to a setup or layout, the notice. */
+function mapFastClick(act) {
+  const p = poolState;
+  if (act === "ask" || act === "notnow" || act === "again") {
+    mapFast = {...mapFast, confirm: act !== "notnow", say: ""};
+    if (act === "again") mapChosen = null;
+    drawMap(p);
+    if (act === "again") openSheet(true);
+  } else if (act === "go") {
+    startFastest();
+  } else if (act === "cancel") {
+    cancelFastest();
+  } else if (act === "back" || act === "kept") {
+    mapEdit(act === "back" ? fastRows(p) : mapKept(p));
+    if (mapDraft) mapEditClick("apply");
+  } else if (act === "later") {
+    store.set("poolMapNag", mapPcSet(p));
+    drawDraft(p);
+  }
+}
+
+/**
+ * Sends POST pool/fastest once from the confirm step. Once it started, the layout on the Map is kept for "Bring back
+ * your last layout" and a draft is dropped; a refusal shows its line under the button.
+ */
+async function startFastest() {
+  if (mapFast.sending) return;
+  const kept = mapPairs(poolState);
+  mapFast.sending = true;
+  drawSide(poolState);
+  let line = WHAT_NO_ANSWER;
+  try {
+    const r = await fetch("pool/fastest", {method: "POST", headers: headers(true), body: "{}", signal: AbortSignal.timeout(30000)});
+    const got = await r.json().catch(() => ({}));
+    line = r.status === 202 ? "" : esc((got.error || {}).message || `The server could not start it (status ${r.status}).`);
+  } catch (e) {
+    console.error(e);
+  }
+  mapFast = {...mapFast, sending: false, confirm: false, say: line};
+  if (!line) {
+    store.set("poolMapKept", kept);
+    mapDraft = null;
+  }
+  poolAskedAt = 0;
+  await loadPoolState();
+  if (poolState && poolShown === "map") drawMap(poolState);
+}
+
+/** Sends POST pool/fastest/cancel once; Cancel then waits until the run ends, and a refusal shows its line in the run card. */
+async function cancelFastest() {
+  if (mapFast.stopping) return;
+  mapFast.stopping = true;
+  drawRun(poolState);
+  let line = WHAT_NO_ANSWER, ok = false;
+  try {
+    const r = await fetch("pool/fastest/cancel", {method: "POST", headers: headers(true), body: "{}", signal: AbortSignal.timeout(10000)});
+    const got = await r.json().catch(() => ({}));
+    ok = r.ok;
+    line = ok ? "" : esc((got.error || {}).message || `The server could not cancel it (status ${r.status}).`);
+  } catch (e) {
+    console.error(e);
+  }
+  mapFast = {...mapFast, stopping: ok, stopSay: line};
+  drawRun(poolState);
+  poolAskedAt = 0;
+  await loadPoolState();
+}
+
+/** Returns the main PC and every approved PC, sorted, as one text: the set a test chooses from. */
+function mapPcSet(p) {
+  return [...new Set([p.self, ...p.pcs.filter((pc) => pc.approved).map((pc) => pc.id)])].sort().join();
+}
+
+/**
+ * Returns the quiet lines under the strip: while the test runs, that editing is off; else, when the layout shown
+ * differs from the fastest setup, both figures with "Back to the fastest setup", and once the PCs differ from the set
+ * the test chose from, that the fastest setup may differ, with Test again and Not now (kept until the set changes).
+ */
+function fastLinesHtml(p) {
+  if (fastRunning(p)) return `<p class="quiet">${icon("info")}<span>Editing is off meanwhile.</span></p>`;
+  const f = p.fastest, rows = fastRows(p), set = mapPcSet(p), stat = !mapDraft && servingOf(p).pool && proseStat(servingOf(p).pool);
+  const back = rows && mapEditable(p) && JSON.stringify(rows) !== JSON.stringify(mapPairs(p)) ? `<p class="quiet">${icon("gauge")}<span>${stat
+    ? `Your layout <b>${stat[0]}</b>${stat[1].endsWith("estimated") ? " estimated" : ""} · fastest` : "Fastest"} <b>${fmt(f.measured.prose_tok_s, 1)}</b> tok/s</span>
+    <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-fast="back">Back to the fastest setup</button></p>` : "";
+  const nag = f && set !== [...f.pcs].sort().join() && store.get("poolMapNag", "") !== set ? `<p class="quiet">${icon("info")}<span>PCs changed, so the fastest setup may differ.</span>
+    <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-fast="again" title="Test and find the fastest setup">Test again</button>
+    <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-fast="later">Not now</button></p>` : "";
+  return back + nag;
 }
 
 /** Returns a pool's prose figure and its words, [figure, words]: as measured while serving, else as estimated, else null. */
@@ -414,15 +616,26 @@ function mapLive(p) {
   return ids.map((id, i) => [id, ranges[i] ? ranges[i][1] - ranges[i][0] + 1 : null]);
 }
 
-/** Returns the layout the Map shows as [id, layers] pairs: the draft's while there is one, else the one that serves. */
+/** Returns the layout the Map shows as [id, layers] pairs: the draft's while there is one and no test runs, else the one that serves. */
 function mapPairs(p) {
-  return mapDraft ? mapDraft.rows : mapLive(p);
+  return mapDraft && !fastRunning(p) ? mapDraft.rows : mapLive(p);
 }
 
-/** Returns whether the layout can be changed by hand: it has PCs with known layer counts, and the model's layers are known. */
+/**
+ * Returns whether the layout can be changed by hand: no test runs, it has PCs with known layer counts, and the model's
+ * layers are known.
+ */
 function mapEditable(p) {
   const live = mapLive(p);
-  return live.length > 0 && Number.isInteger(servingOf(p).model.layers) && live.every(([, n]) => Number.isInteger(n));
+  return !fastRunning(p) && live.length > 0 && Number.isInteger(servingOf(p).model.layers) && live.every(([, n]) => Number.isInteger(n));
+}
+
+/** Returns the PC the test works on now as {name: word}: the one measured in step 2, else the one an apply starts; else {}. */
+function mapBusy(p) {
+  const r = p.fastest_run || {}, a = p.apply || {};
+  if (!r.running) return {};
+  if (r.step === 2 && r.measuring && r.measuring.pc) return {[r.measuring.pc]: "Measuring"};
+  return a.running && ["worker", "main"].includes(a.step) ? {[a.step === "main" ? pcOf(p.pcs, p.self).name : a.pc]: "Loading"} : {};
 }
 
 /** Returns each PC's room in layers by id, null where GET pool gives none. */
@@ -475,13 +688,13 @@ function perRow(count, width) {
 
 /**
  * Returns one PC in the chain: its order, name, layers, how full it is ("N of ROOM" when GET pool gives its room, else
- * the layer count), and a status only when it is not answering or new in a draft. In Stops the layers are also a bar.
+ * the layer count), and a status only when it is not answering, being measured or loaded by the test, or new in a draft. In Stops the layers are also a bar.
  * A card can be dragged along the chain; the chosen one shows its controls in place of being a button itself.
  */
 function pcCard(row, i, rows, dir, stop) {
   const {pc, a, b, n} = row, alone = rows.length === 1, room = Number.isInteger(pc.room) ? pc.room : null, down = mapDown(pc);
   const edit = !alone && mapEditable(poolState), ctl = edit && mapChosen === `pc:${row.id}`;
-  const isNew = Boolean(mapDraft) && !mapLive(poolState).some(([id]) => id === row.id);
+  const isNew = Boolean(mapDraft) && !fastRunning(poolState) && !mapLive(poolState).some(([id]) => id === row.id), busy = mapBusy(poolState)[pc.name];
   const over = !alone && room != null && n > room;
   const full = Math.min(100, Math.round((n / Math.max(room || 1, 1)) * 100));
   const hold = alone || n == null ? "" : room == null ? `<span class="hold">${n} layers</span>`
@@ -492,7 +705,7 @@ function pcCard(row, i, rows, dir, stop) {
       data-n="${n ?? ""}" data-over="${over}" data-down="${down}"${edit ? ` draggable="true" data-drag="row:${esc(row.id)}"` : ""}>
     <div class="pc__top">${stop ? "" : `<span class="ord" aria-hidden="true">${i + 1}</span>`}<span class="pc__name">${esc(pc.name)}</span></div>
     ${n == null ? "" : `<span class="pc__layers">Layers ${a} to ${b}</span>`}${gantt}${hold}
-    ${down ? `<span class="pc__st bad">Not answering</span>` : isNew ? `<span class="pc__st new">New</span>` : ""}
+    ${down ? `<span class="pc__st bad">Not answering</span>` : busy ? `<span class="pc__st now">${busy}</span>` : isNew ? `<span class="pc__st new">New</span>` : ""}
     ${ctl ? `<div class="ctl" role="group" aria-label="${esc(pc.name)}">${editHtml(row, i, rows, false)}</div>` : ""}</div>`;
 }
 
@@ -813,10 +1026,10 @@ function mapBlock(p) {
  * Draws the draft bar while there is a draft: the PC over its room and by how much, else the layers left to place with
  * "Share out the rest", else the draft's estimate beside the figure of the layout that serves; a line when that layout
  * changed since the draft started; Undo, Discard and Apply (off with its reason in a title). Apply's confirm step says
- * what loading costs, with "Apply now" and "Not now".
+ * what loading costs, with "Apply now" and "Not now". Under it the lines on the fastest setup (fastLinesHtml).
  */
 function drawDraft(p) {
-  $("pool-map-draft").innerHTML = mapDraft ? draftBarHtml(p, mapDraft) : "";
+  $("pool-map-draft").innerHTML = (mapDraft && !fastRunning(p) ? draftBarHtml(p, mapDraft) : "") + fastLinesHtml(p);
 }
 
 /** Returns the draft bar for the draft d (drawDraft). */
