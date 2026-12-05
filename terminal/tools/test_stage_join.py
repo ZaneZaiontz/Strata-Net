@@ -71,6 +71,39 @@ class InviteStringTest(unittest.TestCase):
                 sj.split_address(bad)
 
 
+class ShortCodeTest(unittest.TestCase):
+    VALUE, PC, MAIN = "01" * 16, "cd" * 32, "ef" * 32
+
+    def test_each_input_changes_the_code_and_the_shape_is_word_word_nn(self):
+        code = sj.short_code(self.VALUE, self.PC, self.MAIN)
+        self.assertEqual(code, sj.short_code(self.VALUE, self.PC, self.MAIN))
+        self.assertRegex(code, r"^[a-z]{3,6}-[a-z]{3,6}-\d\d$")
+        others = {sj.short_code("02" * 16, self.PC, self.MAIN), sj.short_code(self.VALUE, "ce" * 32, self.MAIN),
+                  sj.short_code(self.VALUE, self.PC, "ee" * 32)}
+        self.assertEqual(len(others - {code}), 3)
+        for bad in (("01" * 15, self.PC, self.MAIN), (self.VALUE, self.PC[:-2], self.MAIN),
+                    (self.VALUE, self.PC, self.MAIN.upper())):
+            with self.assertRaises(ValueError):
+                sj.short_code(*bad)
+
+    def test_sent_value(self):
+        self.assertEqual([sj.sent_value(b) for b in (b'{"ok": true, "value": "' + b"ab" * 16 + b'"}', b'{"ok": true}',
+                                                      b'{"value": "AB"}', b"[]", b"not json")],
+                         ["ab" * 16, None, None, None, None])
+
+    def test_the_word_list(self):
+        """1,024 words of 3 to 6 lower-case letters, each once, no two one letter changed, added or taken apart."""
+        words = sj.join_words()
+        self.assertEqual((len(words), len(set(words))), (1024, 1024))
+        self.assertEqual([w for w in words if not re.fullmatch(r"[a-z]{3,6}", w)], [])
+        near, have = {}, set(words)
+        for w in words:
+            for i in range(len(w)):
+                near.setdefault(w[:i] + "?" + w[i + 1:], []).append(w)
+        self.assertEqual([ws for ws in near.values() if len(ws) > 1], [])
+        self.assertEqual([w for w in words for i in range(len(w)) if w[:i] + w[i + 1:] in have], [])
+
+
 class FetchCommandTest(unittest.TestCase):
     def test_whole_from_the_run_config_else_what_to_fill_in(self):
         """setup's <owner>--<name> folder, its pin and the pack's conversions.json give the whole command, quoted for
@@ -184,9 +217,10 @@ class ListenerTest(ListenerCase):
                          {"fingerprint": sj.fingerprint(self.member_pem), "name": "PC 3", "agent": "127.0.0.1:7840",
                           "pem": self.member_pem})
         self.assertNotIn("my-host", json.dumps(w))
+        self.assertNotIn("value", w)
         self.assertEqual(self.peers(), [])
         self.assertEqual(json.loads(self.cluster.read_text())["nodes"], [{"name": "PC 2", "fingerprint": "ab" * 32}])
-        self.assertIn(f"PC 3 joined and waits for approval (id {self.member_id}", out.getvalue())
+        self.assertIn(f"PC 3 joined and waits for approval (id {self.member_id}, agent", out.getvalue())
         self.assertIn(sj.command_line(["approve", self.member_id, self.cluster]), out.getvalue())
         self.assertTrue(self.inv.done.is_set())
         self.assertEqual(self.post(self.inv.token), (403, {"ok": False, "error": "refused"}))
@@ -207,6 +241,34 @@ class ListenerTest(ListenerCase):
         self.assertEqual(self.waiting(), [])
         cli = sj.Invite()
         self.assertEqual((cli.many, round(cli.deadline - time.time())), (False, 3600))
+
+    def test_a_join_with_code_gets_a_fresh_value_each_time(self):
+        """The value is 16 bytes from secrets, kept in the waiting entry and sent back; the same certificate again
+        gets a new one in its place, still one waiting PC.  Past MAX_JOINS the invite refuses."""
+        self.inv.many = True
+        body = {"cert": self.member_pem, "agent": "127.0.0.1:7840", "code": 1}
+        with contextlib.redirect_stdout(io.StringIO()) as out, \
+                mock.patch.object(sj.secrets, "token_bytes", wraps=sj.secrets.token_bytes) as rand:
+            first, again = self.post(self.inv.token, body), self.post(self.inv.token, body)
+        self.assertEqual([c.args for c in rand.call_args_list], [(16,), (16,)])
+        self.assertEqual((first[0], again[0], len(first[1]["value"])), (200, 200, 32))
+        self.assertNotEqual(first[1]["value"], again[1]["value"])
+        [w] = self.waiting()
+        self.assertEqual((w["name"], w["value"]), ("PC 2", again[1]["value"]))
+        code = sj.short_code(again[1]["value"], sj.fingerprint(self.member_pem), self.fp)
+        self.assertIn(f"PC 2 joined and waits for approval (id {self.member_id}, code {code}, agent", out.getvalue())
+        self.inv.joins = sj.MAX_JOINS
+        self.assertEqual(self.post(self.inv.token, body), (403, {"ok": False, "error": "refused"}))
+
+    def test_every_join_again_counts_toward_the_invites_joins(self):
+        """MAX_JOINS joins of one certificate with a code, each one a join again after the first: the next is refused,
+        so one invite never allows more tries at an entry's code."""
+        self.inv.many = True
+        body = {"cert": self.member_pem, "agent": "127.0.0.1:7840", "code": 1}
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual({self.post(self.inv.token, body)[0] for _ in range(sj.MAX_JOINS)}, {200})
+        self.assertEqual((self.inv.joins, len(self.waiting())), (sj.MAX_JOINS, 1))
+        self.assertEqual(self.post(self.inv.token, body), (403, {"ok": False, "error": "refused"}))
 
     def test_a_known_certificate_is_refused(self):
         """This PC's own, one in peers/, one waiting, one removed or in the cluster file: the usual refusal, nothing
@@ -437,7 +499,9 @@ class JoinCommandTest(ListenerCase):
         self.node_json = Path("strata node", "node.json")
         out = self.join()
         self.assertIn("made overseers/", out)
-        self.assertIn(f"this PC's id, for the admin to check: {self.member_id}", out)
+        code = sj.short_code(self.waiting()[0]["value"], sj.fingerprint(self.member_pem), self.fp)
+        self.assertIn(f"\n\n    {code}\n\nTell the pool's owner this code.\n", out)
+        self.assertIn(f"this PC's long id, if the owner asks for it: {self.member_id}", out)
         self.assertIn("start this PC's agent with: " + sj.command_line(
             [sys.executable, Path(sj.__file__).with_name("stage_node.py"), self.node_json.resolve()]), out)
         admin_pem = (self.admin / "cert.pem").read_text()
@@ -550,6 +614,13 @@ class JoinCommandTest(ListenerCase):
                     self.assertRaisesRegex(SystemExit, "answer was lost"):
                 self.join()
             self.assertTrue(self.inv.done.wait(5))
+
+    def test_an_older_inviting_pc_gets_the_long_id(self):
+        """A main PC that sends no value: the joining PC shows its long id as before, and no code."""
+        with mock.patch.object(http.client.HTTPResponse, "read", return_value=b'{"ok": true}'):
+            out = self.join()
+        self.assertIn(f"this PC's id, for the admin to check: {self.member_id}", out)
+        self.assertNotIn("Tell the pool's owner", out)
 
     def test_a_used_invite_changes_nothing(self):
         self.inv.done.set()

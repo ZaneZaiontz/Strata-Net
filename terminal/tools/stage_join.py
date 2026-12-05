@@ -27,7 +27,8 @@ this PC does not trust it until `approve` puts its certificate in peers/ and its
 certificate that is this PC's own, in peers/, waiting, removed or in FILE already is refused.
 
 `join` makes this PC's key if it has none and joins, giving its agent as the address the join went out on, or
---address HOST (what the other PCs reach it at, behind NAT), and prints this PC's id for the admin to check.  Only
+--address HOST (what the other PCs reach it at, behind NAT), and prints the short code for the admin to check (the
+long id when the inviting PC is too old to send its random value).  Only
 once the inviting PC said yes, its certificate goes into peers/ (its engine may link with this PC's) and overseers/
 (it drives this PC's agent), and NODE_JSON is written if there is none: the engine, the address the join went out on
 as "bind", port AGENT_PORT and a data_dir.  An existing NODE_JSON gets that address as its "bind" and "agent_bind"
@@ -39,8 +40,11 @@ nothing and is refused), or none with --not-serving, the caller's word that it s
 
 The join is HTTPS, TLS 1.3, with this PC's key.  The joining PC checks this PC's certificate against the invite's
 fingerprint and trusts nothing else; this PC asks for no client certificate.  A request shows the invite's token as
-"Authorization: Bearer TOKEN" and sends {"cert": PEM, "agent": "host:port"}.  The token is checked first (in constant
-time), the body only after; every refusal gets the same answer.
+"Authorization: Bearer TOKEN" and sends {"cert": PEM, "agent": "host:port", "code": 1}.  The token is checked first
+(in constant time), the body only after; every refusal gets the same answer.  With "code": 1 the answer carries
+"value", 16 random bytes picked once the certificate is read, kept in the PC's waiting entry and in no other place;
+both PCs show short_code of it.  The same certificate joining again with "code": 1 gets a new value, and an invite
+takes at most MAX_JOINS joins, so a code cannot be tried for more than that many times on one invite.
 """
 from __future__ import annotations
 
@@ -50,6 +54,7 @@ if sys.platform == "win32":
 
 import argparse
 import base64
+import functools
 import hashlib
 import hmac
 import http.client
@@ -84,9 +89,12 @@ MAX_PER_ADDRESS = 2
 JOIN_DEADLINE_S = 15
 KEYGEN_S = 60
 MAX_REFUSED_SHOWN = 16
+MAX_JOINS = 64
 DEFAULT_ROUTE_PROBE = ("192.0.2.1", 9)
 ADDRESS = re.compile(r"(\[[0-9A-Fa-f:.]{2,45}\]|[A-Za-z0-9.\-]{1,253})(?::(\d{1,5}))?")
 FINGERPRINT = re.compile(r"[0-9a-f]{64}")
+VALUE = re.compile(r"[0-9a-f]{32}")
+CODE_LABEL = b"strata-net join code 1\n"
 
 
 def split_address(addr: str, port: int = JOIN_PORT) -> tuple[str, int]:
@@ -158,6 +166,33 @@ def fingerprint(pem: str) -> str:
     return hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
 
 
+@functools.cache
+def join_words() -> list[str]:
+    """join_words.txt beside this file: 1,024 words, one per line."""
+    return Path(__file__).with_name("join_words.txt").read_text(encoding="ascii").split()
+
+
+def short_code(value: str, pc_fp: str, main_fp: str) -> str:
+    """The code both PCs show for one join, as word-word-NN: the SHA-256 of CODE_LABEL, then the 16 bytes of the main
+    PC's random value, the 32 bytes of the joining PC's fingerprint and the 32 of the main PC's, each given in hex.
+    The hash's first 20 bits pick the two words (10 bits each) and its bytes 3 to 6, as a number, give the digits
+    (mod 100).  ValueError for an input of another length."""
+    if not (VALUE.fullmatch(value) and FINGERPRINT.fullmatch(pc_fp) and FINGERPRINT.fullmatch(main_fp)):
+        raise ValueError("a short code needs a 32-hex value and two 64-hex fingerprints")
+    h = hashlib.sha256(CODE_LABEL + bytes.fromhex(value + pc_fp + main_fp)).digest()
+    n, words = int.from_bytes(h[:3], "big") >> 4, join_words()
+    return f"{words[n >> 10]}-{words[n & 1023]}-{int.from_bytes(h[3:7], 'big') % 100:02d}"
+
+
+def sent_value(raw: bytes) -> str | None:
+    """The random value in a join's answer, None when the inviting PC is too old to send one."""
+    try:
+        v = json.loads(raw).get("value")
+    except (ValueError, AttributeError):
+        return None
+    return v if isinstance(v, str) and VALUE.fullmatch(v) else None
+
+
 canonical_pem = stage_node.canonical_pem
 
 
@@ -202,7 +237,8 @@ def client_context(fp: str) -> ssl.SSLContext:
 
 class Invite:
     """One invite: its token (kept as a SHA-256), its deadline, how many PCs joined with it, and whether it is used.
-    One join uses it, unless it is open to `many` PCs: then any number may join until its deadline."""
+    One join uses it, unless it is open to `many` PCs: then up to MAX_JOINS may join (a PC joining again counts too)
+    until its deadline."""
 
     def __init__(self, hours: float = INVITE_HOURS, many: bool = False):
         self.token = secrets.token_urlsafe(32)
@@ -213,9 +249,10 @@ class Invite:
         self.many, self.joins = many, 0
 
     def admits(self, header: str) -> bool:
-        """An Authorization header with this invite's token, before it is used or expired."""
+        """An Authorization header with this invite's token, before it is used, full or expired."""
         given = hashlib.sha256(header.removeprefix("Bearer ").encode()).digest()
-        return hmac.compare_digest(given, self.digest) and not self.done.is_set() and time.time() < self.deadline
+        return hmac.compare_digest(given, self.digest) and not self.done.is_set() and self.joins < MAX_JOINS \
+            and time.time() < self.deadline
 
 
 def plain_name(name: str) -> str:
@@ -344,8 +381,9 @@ def make_join_handler(d: Path, invite: Invite, cluster: Path, joined=None):
                 split_address(agent)
             except (ValueError, KeyError, TypeError, OSError) as e:
                 return f"a bad request ({e})"
+            value = secrets.token_bytes(16).hex() if req.get("code") == 1 else None
             try:
-                ok, said = pool_members.add_waiting(cluster, d, pem, agent)
+                ok, said = pool_members.add_waiting(cluster, d, pem, agent, value)
             except (OSError, ValueError) as e:
                 sys.stderr.write(f"stage_join: a PC was not let in and nothing of it was kept: {e}\n")
                 self.answer(500, {"ok": False, "error": "the inviting PC could not save the join"})
@@ -356,13 +394,16 @@ def make_join_handler(d: Path, invite: Invite, cluster: Path, joined=None):
             if joined is not None:
                 joined(pc_id)
             else:
-                print(f"stage_join: {said} joined and waits for approval (id {pc_id}, agent https://{agent}). "
-                      "Check the id with its owner, then: "
+                code = value and short_code(value, fingerprint(pem),
+                                            fingerprint((d / "cert.pem").read_text(encoding="ascii")))
+                shown = f"{pc_id}, code {code}" if code else pc_id
+                print(f"stage_join: {said} joined and waits for approval (id {shown}, agent https://{agent}). "
+                      f"Check the {'code' if code else 'id'} with its owner, then: "
                       + command_line([sys.executable, Path(__file__).resolve(), "approve", pc_id, cluster]), flush=True)
             invite.joins += 1
             if not invite.many:
                 invite.done.set()
-            self.answer(200, {"ok": True})
+            self.answer(200, {"ok": True, **({"value": value} if value else {})})
             return None
 
     return Handler
@@ -487,10 +528,11 @@ def join_command(text: str, node_json: Path, exe: Path | None = None, address: s
         local, admin = c.sock.getsockname()[0], ssl.DER_cert_to_PEM_cert(c.sock.getpeercert(binary_form=True))
         warn_drivers(d, admin)
         body = {"cert": (d / "cert.pem").read_text(encoding="ascii"),
-                "agent": f"{reach or local}:{(cfg or {}).get('agent_port', AGENT_PORT)}"}
+                "agent": f"{reach or local}:{(cfg or {}).get('agent_port', AGENT_PORT)}", "code": 1}
         c.request("POST", "/join", json.dumps(body), {"Authorization": f"Bearer {inv['token']}"})
         sent = True
-        status = c.getresponse().status
+        r = c.getresponse()
+        status, value = r.status, sent_value(r.read(MAX_BODY))
     except OSError as e:
         if sent:
             sys.exit(f"stage_join: the request went out but its answer was lost ({e}): the invite may be used, ask "
@@ -524,8 +566,14 @@ def join_command(text: str, node_json: Path, exe: Path | None = None, address: s
     elif rebind(cfg, bind):
         write_json(node_json, cfg)
         print("stage_join: restart this PC's agent to listen there: it reads node.json only when it starts")
-    print(f"stage_join: joined. The inviting PC's admin must approve this PC before it is trusted there; this PC's "
-          f"id, for the admin to check: {stage_node.own_id(d)}")
+    if value is None:
+        print(f"stage_join: joined. The inviting PC's admin must approve this PC before it is trusted there; this "
+              f"PC's id, for the admin to check: {stage_node.own_id(d)}")
+    else:
+        print(f"stage_join: joined. The inviting PC's admin must approve this PC before it is trusted there.\n\n"
+              f"    {short_code(value, fingerprint(canonical_pem(body['cert'])), inv['fp'])}\n\n"
+              f"Tell the pool's owner this code.\n"
+              f"stage_join: this PC's long id, if the owner asks for it: {stage_node.own_id(d)}")
     print("stage_join: start this PC's agent with: "
           + command_line([sys.executable, Path(__file__).with_name("stage_node.py"), node_json]))
 

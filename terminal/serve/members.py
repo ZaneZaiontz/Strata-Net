@@ -112,12 +112,16 @@ def removed_fps(p) -> tuple[str, ...] | None:
         return None
 
 
-def waiting(p) -> list[dict]:
+def waiting(p, g: dict) -> list[dict]:
     """GET /pool's "waiting": each PC that joined and waits for approval, from members.json alone (its id, name and
-    join time)."""
+    join time) and this PC's certificate: its "code", the short code its last join showed (stage_join.short_code),
+    null for a PC too old to show one."""
     try:
-        return [{"id": w["fingerprint"][:16], "name": w["name"], "at": int(w["at"])}
-                for w in pool_members.load(p.file)["waiting"]]
+        ws = pool_members.load(p.file)["waiting"]
+        main = stage_join.fingerprint((Path(g["keys"]) / "cert.pem").read_text(encoding="ascii")) if ws else ""
+        return [{"id": w["fingerprint"][:16], "name": w["name"], "at": int(w["at"]),
+                 "code": stage_join.short_code(w["value"], w["fingerprint"], main) if "value" in w else None}
+                for w in ws]
     except (OSError, ValueError) as e:
         p.say(f"the waiting PCs cannot be read: {e}")
         return []

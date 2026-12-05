@@ -1,8 +1,11 @@
 """A pool's members: members.json, beside the cluster file (tools/stage_tune.py's), holds the PCs that joined with an
 invite (tools/stage_join.py) and wait for an admin's approval, and the fingerprints of the PCs removed from the pool:
 
-    {"v": 1, "waiting": [{"fingerprint": FP, "name": "PC 3", "agent": "HOST:PORT", "at": EPOCH_S, "pem": PEM}],
+    {"v": 1, "waiting": [{"fingerprint": FP, "name": "PC 3", "agent": "HOST:PORT", "at": EPOCH_S, "pem": PEM,
+                          "value": HEX}],
      "removed": [FP, ...]}
+
+"value" is the random value of the PC's last join (stage_join.short_code), absent for a PC too old to show a code.
 
 A waiting PC is in no folder of the key folder and not in the cluster file, so nothing here trusts it or calls it.
 Every change reads and writes the file whole while it holds members.lock beside it, the join listener and the command
@@ -76,11 +79,11 @@ def locked(cluster: Path):
 
 
 def well_formed(w) -> bool:
-    """A waiting entry with a fingerprint, a name, an agent address and a join time."""
+    """A waiting entry with a fingerprint, a name, an agent address, a join time and, when it has one, a value."""
     try:
         stage_join.split_address(w["agent"])
         return bool(stage_join.FINGERPRINT.fullmatch(w["fingerprint"])) and isinstance(w["name"], str) \
-            and type(w["at"]) in (int, float)
+            and type(w["at"]) in (int, float) and ("value" not in w or bool(stage_join.VALUE.fullmatch(w["value"])))
     except (KeyError, TypeError, ValueError):
         return False
 
@@ -152,26 +155,33 @@ def next_name(nodes: list, waiting: list) -> str:
     return f"PC {n}"
 
 
-def add_waiting(cluster: Path, d: Path, pem: str, agent: str) -> tuple[bool, str]:
-    """A joined PC's waiting entry, named by next_name, and nothing else: (True, its name).  Refused when its
-    certificate is this PC's own, in peers/, waiting, removed or in the cluster file already, or when MAX_WAITING PCs
-    wait already."""
+def add_waiting(cluster: Path, d: Path, pem: str, agent: str, value: str | None = None) -> tuple[bool, str]:
+    """A joined PC's waiting entry, named by next_name, with its join's random `value` (32 hex) when it has one, and
+    nothing else: (True, its name).  A PC that waits already and joins again with a value gets a new entry in place of
+    its old one, wholly from this join, so what an approve trusts always comes from the join whose code the owner sees.
+    Refused when its certificate is this PC's own, in peers/, waiting (and no value given), removed or in the cluster
+    file already, or when MAX_WAITING PCs wait already."""
     fp = stage_join.fingerprint(pem)
     with locked(cluster):
         m, nodes = load(cluster), read_nodes(cluster)
+        w = next((w for w in m["waiting"] if w["fingerprint"] == fp), None)
         why = ("it is this PC's own certificate"
                if fp in stage_node.fingerprints((d / "cert.pem").read_text(encoding="ascii")) else
                "its certificate is in peers/ already" if fp in trusted(d) else
-               "it waits for approval already" if any(w["fingerprint"] == fp for w in m["waiting"]) else
+               "it waits for approval already" if w is not None and value is None else
                "it was removed from the pool" if fp in m["removed"] else
                f"its certificate is in {cluster.name} already" if any(node_fp(n) == fp for n in nodes) else
-               f"{MAX_WAITING} PCs wait for approval already" if len(m["waiting"]) >= MAX_WAITING else None)
+               f"{MAX_WAITING} PCs wait for approval already" if w is None and len(m["waiting"]) >= MAX_WAITING
+               else None)
         if why:
             return False, why
-        name = next_name(nodes, m["waiting"])
-        m["waiting"].append({"fingerprint": fp, "name": name, "agent": agent, "at": int(time.time()), "pem": pem})
+        if w is not None:
+            m["waiting"].remove(w)
+        w = {"fingerprint": fp, "name": next_name(nodes, m["waiting"]), "agent": agent, "at": int(time.time()),
+             "pem": pem, **({"value": value} if value is not None else {})}
+        m["waiting"].append(w)
         save(cluster, m)
-    return True, name
+    return True, w["name"]
 
 
 def approve(cluster: Path, d: Path, pc_id: str) -> tuple[bool, str]:

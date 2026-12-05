@@ -267,20 +267,28 @@ python tools/stage_join.py join strata-net:...
 python tools/stage_node.py ~/strata-node/node.json
 ```
 
-`join` ends with the new PC's id, the first 16 hex characters of its certificate's fingerprint:
+`join` ends with a short code, and the new PC's id (the first 16 hex characters of its certificate's fingerprint)
+below it:
 
 ```
-stage_join: joined. The inviting PC's admin must approve this PC before it is trusted there; this PC's id, for the admin to check: 0123456789abcdef
+stage_join: joined. The inviting PC's admin must approve this PC before it is trusted there.
+
+    amber-kite-42
+
+Tell the pool's owner this code.
+stage_join: this PC's long id, if the owner asks for it: 0123456789abcdef
 ```
 
-The main PC prints the same id when the PC joins, with the name it gave it:
+The main PC prints the same code when the PC joins, with the id and the name it gave it:
 
 ```
-stage_join: PC 2 joined and waits for approval (id 0123456789abcdef, agent https://ADDRESS:7840). Check the id with its owner, then: python .../stage_join.py approve 0123456789abcdef pool/cluster.json
+stage_join: PC 2 joined and waits for approval (id 0123456789abcdef, code amber-kite-42, agent https://ADDRESS:7840). Check the code with its owner, then: python .../stage_join.py approve 0123456789abcdef pool/cluster.json
 ```
 
-Ask the new PC's owner for the id their screen shows. When the two match, approve it on the main PC; when they do not,
-someone else used the invite: refuse it and make a new invite.
+Ask the new PC's owner for the code their screen shows. When the two match, approve it on the main PC; when they do
+not, someone else used the invite: refuse it and make a new invite. The code comes from a random value the main PC
+picks only after it has the new PC's certificate, so nobody can make a key that gives a code they want; joining again
+gives a new code. When either PC is older and does not know codes, both print the id instead: compare that.
 
 ```
 python tools/stage_join.py list pool/cluster.json                       # the members and the waiting PCs
@@ -301,7 +309,8 @@ folder (or none), so the join checks the same `peers/` that `approve` writes to.
 `members.json` and `members.lock` belong to the folder, so two cluster files there would share them.
 
 **What waits where.** A PC that joined waits in `members.json`, beside the cluster file, as `"waiting"`: its name (`PC
-2`, `PC 3` and so on, never its host name), its certificate, its agent address and when it joined. Nothing else changes
+2`, `PC 3` and so on, never its host name), its certificate, its agent address, when it joined and its join's random
+value (what its code is made from). Nothing else changes
 on the main PC: its certificate is in no folder of the key folder and the PC is not in `cluster.json`, so no engine or
 agent here trusts it, and `stage_tune.py start` refuses it with one line. The join keeps the certificate as one plain
 copy, written again from its own bytes, and refuses one with bytes after it. `approve` checks that stored copy again,
@@ -310,7 +319,9 @@ writes the PC into `cluster.json`'s `nodes` (its name, its certificate's `finger
 waiting entry. It refuses a removed PC and a PC whose agent address is already a member's. `refuse` drops the waiting
 entry and nothing else; the refused PC keeps the main PC as its overseer until its owner deletes that certificate. A
 join is refused, with the listener's usual answer, when the certificate is the main PC's own, in its `peers/`, waiting
-already, removed, or in `cluster.json` already.
+already (unless the join asks for a code: then its entry is made again from this join alone, value, agent address,
+name and time, so an approve never trusts an address from an earlier join), removed, or in
+`cluster.json` already. One invite takes at most 64 joins, joins again included.
 
 The worker has the main PC's certificate in `peers/` and in `overseers/` as soon as it joined, so only the main PC
 drives its agent, and a `node.json` if it had none. A `node.json` it had keeps everything but a `bind` or
@@ -1998,7 +2009,9 @@ handout, every member that may still trust the removed PC:
 
 `GET /pool` gains, for this:
 
-- `"waiting"`: `[{"id": ID, "name": "PC 3", "at": EPOCH}]`, the PCs that joined and wait, from `members.json` alone.
+- `"waiting"`: `[{"id": ID, "name": "PC 3", "at": EPOCH, "code": "amber-kite-42"}]`, the PCs that joined and wait,
+  from `members.json` alone. `"code"` is the short code the PC showed when it joined, null for a PC too old to show
+  one (compare the id then).
 - `"invite"`: `{"until": EPOCH, "many": BOOL, "joined": N}` while an invite is open (`"many"` for one with
   `"minutes"`, `"joined"` the PCs that joined on it), else `null`. Never the invite.
 - Two lines of `"protection"`, each only while its proof holds, from each approved member's own `/info` (pinned, as

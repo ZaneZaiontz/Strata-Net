@@ -56,8 +56,8 @@ has it can join. It is good for one PC and one hour.
 python tools/stage_join.py join strata-net:...
 ```
 
-It ends with `this PC's id, for the admin to check: 0123456789abcdef` and writes `~/strata-node/node.json` if there
-is none.
+It ends with a short code such as `otter-maple-42`, with the line `Tell the pool's owner this code.`, and writes
+`~/strata-node/node.json` if there is none.
 
 **3. Start the agent** (other PC) with the command the join printed last, and keep it running. It is ready at
 `stage_node: listening on https://192.0.2.11:7840`. The main PC needs no agent.
@@ -67,9 +67,10 @@ python tools/stage_node.py ~/strata-node/node.json
 ```
 
 **4. Approve it** (main PC). The invite's window says `PC 2 joined and waits for approval (id 0123456789abcdef,
-...)`. Ask the other PC's owner which id their screen shows. The id comes from that PC's certificate, so matching ids
-mean the PC that joined is yours and not someone else who got the invite first. If they differ, run
-`stage_join.py refuse ID pool/cluster.json` and make a new invite.
+code otter-maple-42, ...)`. Ask the other PC's owner which code their screen shows. The code comes from that PC's
+certificate and a random value picked after it, so matching codes mean the PC that joined is yours and not someone
+else who got the invite first. If they differ, run `stage_join.py refuse ID pool/cluster.json` and make a new invite.
+When either PC is an older version, both show the 16-character id instead: compare that.
 
 ```
 python tools/stage_join.py approve 0123456789abcdef pool/cluster.json --config strata-MODEL.json

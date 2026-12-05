@@ -912,7 +912,7 @@ class Pool:
                 "bench": pool_bench.shown(self),
                 "fastest_run": pool_fastest.shown(self),
                 "fastest": pool_fastest.saved(self),
-                "waiting": members.waiting(self),
+                "waiting": members.waiting(self, g),
                 "invite": {"until": invite["until"], "many": invite["inv"].many,
                            "joined": invite["inv"].joins} if invite else None,
                 "protection": ["tls", *members.proven(self, g), "relay", *(["api_key"] if self.svc.api_key else [])]}

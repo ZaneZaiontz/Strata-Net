@@ -1767,6 +1767,18 @@ class MembersTest(unittest.TestCase):
                          (409, {"error": {"type": "members_refused", "message": members.NO_INVITE}}))
         self.assertEqual(self.post(b"[]", Authorization="Bearer k")[:2], (400, {"error": {"message": members.BAD_BODY}}))
 
+    def test_show_is_refused_to_any_other_caller(self):
+        """The open line goes only to this PC itself: a foreign Host or Origin gets 403 and no line."""
+        p = self.pool([])
+        status, answer = self.act(p, {"invite": {"address": f"127.0.0.1:{self.free_port()}", "minutes": 30}})
+        self.addCleanup(self.act, p, {"cancel": True})
+        self.svc.allowed_hosts = ["*"]
+        for extra in ({"Host": "evil.example"}, {"Origin": "http://evil.example"}):
+            got = self.post(json.dumps({"show": True}).encode(), **extra)
+            self.assertEqual(got[0], 403, extra)
+            self.assertNotIn(sj.parse_invite(answer["invite"])["token"], json.dumps(got[1]))
+        self.assertEqual(self.post(json.dumps({"show": True}).encode())[1]["invite"], answer["invite"])
+
     def test_an_invite_is_shown_once_and_a_join_waits(self):
         p, port = self.pool(["a"]), self.free_port()
         out = io.StringIO()
@@ -1787,7 +1799,7 @@ class MembersTest(unittest.TestCase):
                 time.sleep(0.05)
             got = p.view()
         self.assertEqual((got["invite"], got["waiting"]), (None, [{"id": self.id["c"], "name": "PC 3",
-                                                                   "at": got["waiting"][0]["at"]}]))
+                                                                   "at": got["waiting"][0]["at"], "code": None}]))
         self.assertNotIn(self.id["c"], [x["id"] for x in got["pcs"]])
         self.assertTrue((self.main / "overseers").is_dir())
         self.assertFalse((self.main / "peers" / f"PC3-{self.id['c']}.pem").exists())
@@ -1837,6 +1849,13 @@ class MembersTest(unittest.TestCase):
         self.assertEqual((self.act(p, {"show": True}), p.view()["invite"]),
                          ((409, {"error": {"type": "members_refused", "message": members.NO_INVITE}}), None))
         self.assertEqual(len(pool_members.load(self.cluster)["waiting"]), 2)
+
+    def test_a_waiting_pc_shows_the_code_of_its_join(self):
+        p = self.pool([])
+        pool_members.add_waiting(self.cluster, self.main, self.pem["c"], "192.0.2.12:7840", "ab" * 16)
+        main = sj.fingerprint((self.main / "cert.pem").read_text())
+        self.assertEqual([(w["id"], w["code"]) for w in p.view()["waiting"]],
+                         [(self.id["c"], sj.short_code("ab" * 16, sj.fingerprint(self.pem["c"]), main))])
 
     def test_a_waiting_pc_gets_no_call(self):
         quiet = socket.socket()
