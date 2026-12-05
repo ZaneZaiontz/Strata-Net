@@ -227,7 +227,8 @@ class StepsTest(Job):
         self.hooks[("apply", "Setup 2 of 2")] = lambda: seen.append(self.next_start())
         got = self.found()
         line = pool_fastest.CUT_OFF + pool_bench.CUT_FROM.format(pool="Pool A", pcs="Main PC, Server 2", cuts="30")
-        self.assertEqual((seen[0]["result"], seen[0]["line"]), ("cut off", line))
+        self.assertEqual((seen[0]["result"], seen[0]["line"], seen[0]["from"]),
+                         ("cut off", line, {"pcs": [HERE, S2], "cuts": [30]}))
         self.assertEqual((got["result"], pool_fastest.RECORD in self.files(), self.next_start()),
                          ("ok", False, pool_fastest.NO_RUN))
 
@@ -668,10 +669,11 @@ class AloneTest(Job, First):
     def test_a_server_stop_in_the_middle_names_main_pc_alone(self):
         seen = []
         self.hooks[("apply", "Setup 2 of 2")] = lambda: seen.append(
-            (self.next_start()["line"], json.loads((self.tmp / pool_fastest.RECORD).read_text())["main"]))
+            (self.next_start(), json.loads((self.tmp / pool_fastest.RECORD).read_text())["main"]))
         self.found()
-        self.assertEqual(seen, [(pool_fastest.CUT_OFF + pool_fastest.ONE_FROM.format(pool="Main PC alone"),
-                                 json.loads(self.before["strata-m.json"]))])
+        self.assertEqual([(s["line"], s["from"], main) for s, main in seen],
+                         [(pool_fastest.CUT_OFF + pool_fastest.ONE_FROM.format(pool="Main PC alone"),
+                           {"pcs": [HERE], "cuts": []}, json.loads(self.before["strata-m.json"]))])
 
     def test_the_first_layout_skips_a_pc_whose_ram_holds_no_layer(self):
         for small, first in (((S2,), "Main PC and PC 3"), ((S2, S3), None)):

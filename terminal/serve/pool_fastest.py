@@ -543,13 +543,20 @@ def cut_off(p) -> dict:
     """GET /pool's "fastest_run" at the server's start: a RECORD beside the cluster file means a run was cut off when
     the server stopped, or ended "not restored", so a layout it tried may serve; its line says so (CUT_OFF) and names
     the layout from before (pool_bench.left_from; ONE_FROM for the main PC alone, whose run config the record keeps),
-    as one line of the log does.  Nothing is applied and no other file is changed.  When the layout from before
-    serves, nothing is said and the record is removed."""
-    words = pool_bench.left_from(p, p.file.parent / RECORD, ONE_FROM)
+    as one line of the log does, and "from" gives that layout's "pcs" and "cuts" (None when the record cannot be
+    read), so the page can offer it as a draft.  Nothing is applied and no other file is changed.  When the layout
+    from before serves, nothing is said and the record is removed."""
+    path = p.file.parent / RECORD
+    words = pool_bench.left_from(p, path, ONE_FROM)
     if words is None:
         return dict(NO_RUN)
     log(f"{RECORD} was left by a run: {CUT_OFF + words} Nothing was changed.")
-    return {**NO_RUN, "result": "cut off", "line": CUT_OFF + words, "at": int(time.time())}
+    try:
+        was = json.loads(path.read_text(encoding="utf-8"))["from"]
+        layout = {"pcs": was["pcs"], "cuts": was["cuts"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        layout = None
+    return {**NO_RUN, "result": "cut off", "line": CUT_OFF + words, "at": int(time.time()), "from": layout}
 
 
 def cancel(p) -> tuple[int, dict]:
