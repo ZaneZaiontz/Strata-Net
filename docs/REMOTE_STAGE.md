@@ -445,6 +445,10 @@ python tools/stage_fetch.py start --agent https://worker.example:7840 --cluster 
 python tools/stage_tune.py start pool/cluster.json pool --layer-split 26 --config strata-MODEL.json   # main
 ```
 
+The Pools page does the same without a command once the server runs with a run config: **Start a pool**, then the
+Map's **+ Add PCs**, Approve (which starts the download) and **Test and find the fastest setup**, which gives the pool
+its first layout ([POOLS.md](POOLS.md#on-a-lan)).
+
 `stage_tune.py start` takes the split you give it instead of tuning one. It checks the split first (whole numbers,
 each above the one before, inside the model's layers, one for each member that serves) and that the run config names
 an engine. Then it asks each of those members' agents for `/info`, writes `pool/main.json` (the run config given with
@@ -1357,8 +1361,8 @@ never by its address; the server's own PC is "Main PC". From the cluster file's 
   list, every node of the cluster file while the engine has a `--remote-stage`, else none), with the run config's
   `"pool_cuts"` while its first cut equals the engine's last `--layer-split` (the one it uses), else that
   `--layer-split`. The other nodes are standby members, listed in
-  `"standby"`: the page draws them there, never as a stage, and says they hold no layers. The page's Layout page
-  writes the file through `POST /pool/layout` (below).
+  `"standby"`: the page draws them there, never as a stage, and says they hold no layers. The Layout page and
+  the Map's Apply write the file through `POST /pool/layout` (below).
 
 A saved pool is `"applied"` when it is the layout that serves: the same model, the same approved PCs in the same order,
 the same cuts, as a chain (a PC that is not approved is left out of both sides). Any other saved pool is a draft, which
@@ -1401,6 +1405,16 @@ every link, a relayed link that carries only encrypted data, the API key when th
 `invite` only while the members' own reports prove them (see [Members](#members-post-poolmembers)).
 The answer holds no address, URL, path or error text. A PC goes by the name the cluster file gives it, which for a PC
 that joined with `stage_join.py` is `PC 2`, `PC 3` and so on until it is renamed (`stage_join.py rename`).
+
+Each PC also has `"room"`, how many of the serving model's layers its RAM holds by the planner's RAM rule (the most
+layers of which any run fits, each its experts' arena plus its pinned K/V copies, within the RAM less the keep; a
+Windows member about half its RAM at most), null without a RAM figure or the model's facts, and `"network"`, the name
+of its network ([Members](#members-post-poolmembers)), else null. `"other_models"` lists the other models this PC
+holds, the GGUF models in the serving model's folder and, when that folder sits in a `models` folder, in the folders
+beside it: `[{"name", "layers", "bytes", "rooms": {ID: N or null}}]`, each PC's room for it by the same rule without
+the pinned K/V copies, `"rooms"` null when the shards' headers do not give every layer's experts (a dense model). Only
+the headers are read, on the background look, and kept until a shard changes. The page's Map draws all of it, and the
+fastest setup's job adds `"fastest_run"` and `"fastest"` ([The fastest setup](#the-fastest-setup-post-poolfastest)).
 
 While the page is open, the server gathers what a serving chain of two PCs measured: the requests it noted (it keeps the
 last 500) and the main engine's timing lines. That needs the timing lines on (`STRATA_REMOTE_TIMING=1`) and the run
@@ -1536,20 +1550,20 @@ without asking it again. Nothing is written, no agent is asked, and nothing it a
 other model than the serving one, searches for cuts only in a best row, and has no drive term (a made-up PC has no
 drive).
 
-`POST /pool/layout` saves the Layout page's pools as `pools.json` (JSON from the server's own page, with the API key
-when there is one). Its body is the file's shape, `{"v": 1, "pools": [{"name", "model", "pcs", "cuts", "path"}],
-"standby": [ID, ...]}`: 1 to 8 pools, each with a name of 1 to 32 characters (trimmed; no control character, line break
-or direction mark) that no other pool has, 1 to 8 PCs in chain order, cuts that rise from 1 (and go no higher than the
-model's layers less one, when the layer count is known) and number one fewer than the pool's approved PCs (none when it
-has none), and a path of `chain` or `ring`; no PC may be named twice. A PC that is not approved may be in a pool or on
-standby, and it holds no layers. A body of another shape gets 400. A pool of another model than the one served, or a PC
-that is not in the cluster file, gets 409: the page read an older pool and has to load it again. The file is written
-whole, through a temporary file beside it, with only those fields; the answer is `{"ok": true}`, and the next
-`GET /pool` works out the drafts' estimates. Two saves: the last one wins. Saving never touches an engine, an agent or
-the cluster file, and nothing serves differently until a layout is applied (below). A pool whose first PC is not this PC
-(which holds the first layers), or a ring, can be saved but can never be applied. While an apply or a comparison runs
-(below), a save gets 409 `apply_running` ("A layout is being applied. Try again when it ends.") or `bench_running` ("A
-benchmark is running. Try again when it ends.").
+`POST /pool/layout` saves the pools of the Layout page (or the Map's Apply) as `pools.json` (JSON from the server's own
+page, with the API key when there is one). Its body is the file's shape, `{"v": 1, "pools": [{"name", "model", "pcs",
+"cuts", "path"}], "standby": [ID, ...]}`: 1 to 8 pools, each with a name of 1 to 32 characters (trimmed; no control
+character, line break or direction mark) that no other pool has, 1 to 8 PCs in chain order, cuts that rise from 1 (and
+go no higher than the model's layers less one, when the layer count is known) and number one fewer than the pool's
+approved PCs (none when it has none), and a path of `chain` or `ring`; no PC may be named twice. A PC that is not
+approved may be in a pool or on standby, and it holds no layers. A body of another shape gets 400. A pool of another
+model than the one served, or a PC that is not in the cluster file, gets 409: the page read an older pool and has to
+load it again. The file is written whole, through a temporary file beside it, with only those fields; the answer is
+`{"ok": true}`, and the next `GET /pool` works out the drafts' estimates. Two saves: the last one wins. Saving never
+touches an engine, an agent or the cluster file, and nothing serves differently until a layout is applied (below). A
+pool whose first PC is not this PC (which holds the first layers), or a ring, can be saved but can never be applied.
+While an apply or a comparison runs (below), a save gets 409 `apply_running` ("A layout is being applied. Try again when
+it ends.") or `bench_running` ("A benchmark is running. Try again when it ends.").
 
 ### Applying a layout (`POST /pool/apply`)
 
@@ -1907,6 +1921,64 @@ keeps no hardware but `main_gpus`.
 
 One PC alone is not benchmarked in this build, and nothing schedules a benchmark: it runs only when asked.
 
+### The fastest setup (`POST /pool/fastest`)
+
+`POST /pool/fastest` runs the Map's **Test and find the fastest setup** (its six steps as the page shows them are in
+[POOLS.md, The Map](POOLS.md#the-map)). It is guarded like `POST /pool/apply` and takes `{}`.
+
+- **202** `{"ok": true}` once it holds the pool; it runs on a thread of its own. From then on clients get "try again"
+  (a benchmark's flag), and an apply, a benchmark, a link test or a members action gets 409 `fastest_running` ("The
+  fastest setup is being looked for. Try again when that ends.").
+- **400** for another body; **404** without a pool; **409** `fastest_refused` "Two ready PCs are needed: approve a PC
+  and start its agent, then try again." (ready: approved, its agent answers, not getting the model), the pool's busy
+  answer, `settings_saving`, the refusal Apply gives the layout that serves (the job must be able to put it back), a
+  ready PC that is downloading a model, or a benchmark's refusals; **500** "Nothing was run: fastest-run.json could not
+  be written beside the cluster file."
+
+Before the 202 it writes `fastest-run.json` beside the cluster file: the layout that serves and, while the main PC
+serves alone, its run config. The job removes it at its end, unless the end is "not restored".
+
+**The steps as the server runs them.** Step 1 asks every approved PC's agent for `/info` itself and fixes from the
+answers which PCs the whole job uses (it stops when fewer than two answer), tests each pair that needs it (as
+`POST /pool/check` with `{}`), then benchmarks the layout that serves, also the main PC alone. Step 2 gathers what was
+served, then takes each ready PC in id order that has no figure as a worker, its own or one of a PC with the same GPU,
+and whose RAM holds a layer: it applies the main PC and that PC, giving the PC as many layers as its room holds but at
+most half the model's, and benchmarks it. From the main PC alone it first applies the first such pair as the pool's
+first layout, which reads the model's facts ([Applying a layout](#applying-a-layout-post-poolapply)); when no ready PC
+holds a layer it stops with "No ready PC has the RAM for one layer of this model." Step 3 reads the pool once and asks
+one best row over the ready PCs, the main PC first and the others by id, with one `now` for every estimate. Steps 4 and
+5 apply and benchmark the planner's pick. Step 6 takes a fixed list near it (the pick without its last PC, and the pick
+with each other ready PC in place of its last PC, by id) and benchmarks the two the planner estimates fastest. The
+highest measured prose wins unless it is within 2% of the pick, and the winner serves only when it is more than 2%
+faster than what step 1 measured. Otherwise the layout from before is put back and the end gives both figures: "Main PC
+alone is still the fastest: 70.0 tok/s against 66.7 for the best one tried." or "Pool A stays: the best one tried was
+not more than 2% faster (66.7 against 66.0 tok/s)." Every benchmark of the job is saved as a row, as a benchmark's is.
+
+**Cancel.** `POST /pool/fastest/cancel` (the body is not read) answers 200 `{"ok": true}`, or 409 `fastest_idle` "The
+fastest setup is not being looked for." The request a benchmark runs stops at once; an apply or a link test is finished
+first. A cancel, or a step that fails, puts back the layout from before (from the main PC alone: its run config and
+engine from before), and the end says what serves. An apply of the job that leaves nothing serving ends it "not
+restored", except from the main PC alone, which is then taken back alone.
+
+**`GET /pool`'s `"fastest_run"`** follows it: `{"running", "step", "doing", "seconds", "measuring": {"pc", "n", "of",
+"skipped"}, "trying": {"n", "of"}, "result", "line", "setup", "measured", "at"}`. `"doing"` is the step's words with
+what it does now, for example "Testing the links: round 1 of 2", "Measuring the layout that serves now: request 3 of
+12", "Measuring each PC: reading the model's facts", "Loading it: PC 3" or "Putting back the layout from before".
+`"result"` is `ok`, `cancelled`, `failed`, `not restored` or `cut off`. A server that starts and finds
+`fastest-run.json` while the layout from before does not serve says "A search for the fastest setup was cut off or
+could not put back what served before it. What serves now is a layout it tried, not the one from before.", then names
+the layout from before, and gives it as `"from": {"pcs", "cuts"}`; nothing is applied, and the Map offers it as a
+draft when it has two PCs or more. When the layout from before serves, the file is removed and nothing is said.
+
+**`"fastest"`** is the last result, `fastest.json` beside the cluster file, or null (none, another shape, or removed
+because the next one could not be written): `{"v": 1, "at", "pcs" (the PCs it chose from), "search" ("every", or
+"shortcut" from four ready PCs on), "setup": {"pcs", "cuts", "path"}, "measured", "tried": [{"pcs", "cuts",
+"prose_tok_s"}], "before": {"pcs", "cuts", "prose_tok_s"}, "end", "reasons": {ID: {"code", "figure", "pc"}}}`.
+`"end"` is `new`, `before_faster` or `before_within_2pct`; the reason codes are `head`, `before`, `won`,
+`fastest_link`, `picked`, `within_2pct`, `measured_slower`, `estimated_slower`, `does_not_fit`, `no_figure` and
+`not_answering`. The setup can be the main PC alone (`"pcs": [MAIN], "cuts": []`). No apply brings a layout of one PC
+back, so the Map offers no way back to it.
+
 ### Members (`POST /pool/members`)
 
 `POST /pool/members` does on the server what `stage_join.py invite`, `approve`, `refuse`, `remove` and `rename` do
@@ -1925,6 +1997,7 @@ but `cancel`, `more` and `show` first finishes a change a crash cut off, as the 
 {"refuse_all": true}
 {"remove": "0123456789abcdef"}
 {"rename": "0123456789abcdef", "name": "Server 2"}
+{"network": ["0123456789abcdef", "9f2c41d07a3be118"], "name": "Home"}
 ```
 
 **Who may call it: the main PC itself.** On top of the guard of `POST /pool/check` (JSON from the server's own page,
@@ -1986,6 +2059,12 @@ wait for approval already". Only a join with the invite's token gets that far: a
 409 "This PC joined again since its code was shown: compare the new code, then approve." when the PC's entry now has
 another code, so a join again between the owner's look and the click is never approved unseen. The page always sends
 it; without it the approve goes by the id alone, as the command line's does.
+
+**A network's name** (`{"network": [IDS], "name": NAME}`, which the Map sends with every PC its LAN links join)
+is written as `"network"` on each of those PCs' cluster entries, the main PC's on the cluster file's `"main"`; `""`
+takes it away. A name follows the rule of a layout's name (1 to 32 characters, no control character or direction
+mark). An id that is not a PC of the pool, or a name that breaks the rule, gets 409 and changes nothing. The Map
+names an outline with the name most of its PCs have, else "Network 1", "Network 2".
 
 **A waiting PC** is read from `members.json` alone. It is never in `"pcs"`, is not asked for `/info`, tested or
 looked up for a link kind: the main PC opens no connection to the address it gave.
