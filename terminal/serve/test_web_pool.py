@@ -1083,6 +1083,29 @@ class PoolTab(unittest.TestCase):
         self.assertIn('class="pool-banner down loud" role="alert"', loud)
         self.assertTrue(loud.endswith(f": {line}</p>"))
 
+    def test_an_end_that_keeps_the_layout_from_before(self):
+        """An "ok" end that kept the layout from before shows the server's line calmly, a new setup's says nothing; "Why
+        this setup?" opens with how it ended, both figures, eight words at most."""
+        line = "Pool A is still the fastest: 70.0 tok/s against 66.7 for the best one tried."
+        p = fastest_state(result="ok", line=line, at=UNTIL)
+        f = p["fastest"]
+        f.update(before={"pcs": [S1, S2], "cuts": [30], "prose_tok_s": 70.0}, tried=[{"pcs": [S1, S2], "cuts": [32], "prose_tok_s": 66.7},
+                                                                                  {"pcs": [S1, PC3], "cuts": [32], "prose_tok_s": 61.0}])
+        whys = {}
+        for end in ("before_faster", "before_within_2pct", "new"):
+            f["end"] = end
+            got = self.fast_page("mapWhyOpen = true; drawMap(poolState); seen('end');", p)["end"]
+            whys[end] = re.search(r'<summary>Why this setup\?</summary><p class="small">([^<]+)</p>', got["side"]).group(1)
+            self.assertLessEqual(len(whys[end].split()), 8)
+            if end == "new":
+                self.assertEqual(got["run"], "")
+            else:
+                self.assertTrue(got["run"].startswith('<p class="pool-banner ">At ') and got["run"].endswith(f": {line}</p>"))
+        self.assertEqual(whys, {"before_faster": "Kept: 70.0 tok/s, best tried 66.7", "before_within_2pct": "Kept: 70.0 tok/s, 66.7 tried is within 2%",
+                                "new": "Faster than before: 52.3 against 70.0 tok/s"})
+        del f["before"]
+        self.assertNotIn("<summary>Why this setup?</summary><p class=", self.fast_page("seen('old');", p)["old"]["side"])
+
     def test_a_run_cut_off_by_a_restart(self):
         """The loud line as the server says it, with Put it back, which makes the layout from before the draft and opens
         Apply's confirm step; no button for a layout of one PC or one that already serves."""
@@ -1109,9 +1132,9 @@ class PoolTab(unittest.TestCase):
         p["pcs"] += [{**p["pcs"][2], "id": k, "name": v} for k, v in names.items()]
         f = p["fastest"]
         f["search"], f["pcs"] = "shortcut", [S1, S2, PC3, "a", "b", "gone"]
-        codes = [("won", 52.3, PC3), ("picked", 52.3, None), ("within_2pct", 53.0, None), ("estimated_slower", 48.04, None),
+        codes = [("won", 52.3, PC3), ("before", 70.0, None), ("picked", 52.3, None), ("within_2pct", 53.0, None), ("estimated_slower", 48.04, None),
                  ("does_not_fit", 0, None), ("no_figure", None, None), ("not_answering", None, None)]
-        expected = {"won": "beat PC 3 in step 6", "picked": "placed by the measured figures", "within_2pct": "out, under 2% faster at 53.0 tok/s",
+        expected = {"won": "beat PC 3 in step 6", "before": "in the layout from before, 70.0 tok/s", "picked": "placed by the measured figures", "within_2pct": "out, under 2% faster at 53.0 tok/s",
                     "estimated_slower": "out, estimated slower, 48.0 tok/s", "does_not_fit": "out, does not fit, room 0",
                     "no_figure": "out, a figure or link test is missing", "not_answering": "out, not answering at the test"}
         side = []

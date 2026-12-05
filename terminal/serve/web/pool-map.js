@@ -18,9 +18,10 @@ const MAP_MEMBER_BODIES = {invite: {invite: {minutes: 30}}, more: {more: 30}, re
 const MAP_JOIN_SAY ="Joins this PC to the pool. Put it in the Strata-Net folder and run it. Keep it private: whoever has it can ask to join.";
 const MAP_STEPS = [["Links", "Test every link"], ["PCs", "Measure each PC"], ["Plan", "Work out the fastest setup"], ["Load", "Load it"],
                    ["Measure", "Measure it"], ["Compare", "Try the two nearest setups, keep the fastest"]];
-const MAP_ENDS = {cancelled: "", failed: "back", "not restored": "down", "cut off": "down"};
+const MAP_ENDS = {ok: "", cancelled: "", failed: "back", "not restored": "down", "cut off": "down"};
 const MAP_WHY = {
   head: (r) => `holds the head, ${r.figure} layers`,
+  before: (r) => `in the layout from before, ${fmt(r.figure, 1)} tok/s`,
   fastest_link: (r) => `fastest link, ${fmt(r.figure)} Mbit/s`,
   won: (r, p) => `beat ${esc(pcOf(p.pcs, r.pc).name)} in step 6`,
   picked: () => "placed by the measured figures",
@@ -30,6 +31,11 @@ const MAP_WHY = {
   does_not_fit: (r) => `out, does not fit${r.figure == null ? "" : `, room ${r.figure}`}`,
   no_figure: () => "out, a figure or link test is missing",
   not_answering: () => "out, not answering at the test",
+};
+const MAP_END_WHY = {
+  new: (now, was) => `Faster than before: ${now} against ${was} tok/s`,
+  before_faster: (best, was) => `Kept: ${was} tok/s, best tried ${best}`,
+  before_within_2pct: (best, was) => `Kept: ${was} tok/s, ${best} tried is within 2%`,
 };
 let mapFast = {confirm: false, sending: false, stopping: false, seen: false, say: "", stopSay: ""}, mapRunHtml = "", mapWhyOpen = false, mapNaming = null;
 
@@ -374,15 +380,18 @@ function autoHtml() {
 }
 
 /**
- * Returns "Why this setup?", closed by default: one short line per PC the test chose from, the setup's PCs first, from
- * its reason code and figure; and one line when the planner took its shortcut. Nothing without a kept result.
+ * Returns "Why this setup?", closed by default: how it ended against the layout from before, with both figures (the
+ * new setup's, or the best one tried); one short line per PC the test chose from, the setup's PCs first, from its reason
+ * code and figure; and one line when the planner took its shortcut. Nothing without a kept result.
  */
 function whyHtml(p) {
   const f = p.fastest;
   if (!f) return "";
   const ids = [...f.setup.pcs, ...f.pcs.filter((id) => !f.setup.pcs.includes(id))];
   const lines = ids.map((id) => [p.pcs.find((pc) => pc.id === id), f.reasons[id]]).filter(([pc, r]) => pc && r && lookup(MAP_WHY, r.code));
-  return `<details class="why"${mapWhyOpen ? " open" : ""}><summary>Why this setup?</summary>
+  const best = f.end === "new" ? f.measured.prose_tok_s : Math.max(...(f.tried || []).map((t) => t.prose_tok_s || 0));
+  const end = f.before && lookup(MAP_END_WHY, f.end) ? `<p class="small">${MAP_END_WHY[f.end](fmt(best, 1), fmt(f.before.prose_tok_s, 1))}</p>` : "";
+  return `<details class="why"${mapWhyOpen ? " open" : ""}><summary>Why this setup?</summary>${end}
     <ul>${lines.map(([pc, r]) => `<li><b>${esc(pc.name)}:</b> ${MAP_WHY[r.code](r, p)}</li>`).join("")}</ul>
     ${f.search === "shortcut" ? `<p class="small">With four or more PCs, not every setup was tried.</p>` : ""}</details>`;
 }
@@ -396,12 +405,14 @@ function keptHtml(p) {
 
 /**
  * Draws the run card while the test runs: its seconds so far, Cancel, the stepper and the line of what it does now;
- * after it, one line when it was cancelled (seen from this page) or failed, and the loud line when the layout from
- * before was not put back or a restart cut the run off, the latter with "Put it back" while that layout has two PCs or
- * more and does not show. Written only when it changes, so Cancel keeps a click; the seconds tick on their own.
+ * after it, one line when it kept the layout from before (both figures), was cancelled (seen from this page) or failed,
+ * and the loud line when the layout from before was not put back or a restart cut the run off, the latter with "Put it
+ * back" while that layout has two PCs or more and does not show. Written only when it changes, so Cancel keeps a click;
+ * the seconds tick on their own.
  */
 function drawRun(p) {
   const r = p.fastest_run || {}, tone = lookup(MAP_ENDS, r.result), loud = tone === "down", from = r.result === "cut off" && fastRows(p, r.from);
+  const quiet = (r.result === "cancelled" && !mapFast.seen) || (r.result === "ok" && !String((p.fastest || {}).end).startsWith("before"));
   const put = from && from.length > 1 && mapEditable(p) && JSON.stringify(from) !== JSON.stringify(mapPairs(p))
     ? `<button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-fast="before">Put it back</button>` : "";
   mapFast.seen ||= Boolean(r.running);
@@ -410,7 +421,7 @@ function drawRun(p) {
       <h2 class="card-title" id="pool-run-title">Finding the fastest setup</h2><span class="small" id="pool-map-run-time"></span>
       <button class="st-btn st-btn--danger pool-btn-sm" type="button" data-fast="cancel" aria-disabled="${mapFast.stopping}">${mapFast.stopping ? "Cancelling…" : "Cancel"}</button></div>
       ${stepperHtml(r.step)}<p class="run__now" role="status">${esc(r.doing || "")}</p>${mapFast.stopSay ? `<p class="say">${mapFast.stopSay}</p>` : ""}</section>`
-    : tone == null || !r.line || (r.result === "cancelled" && !mapFast.seen) ? ""
+    : tone == null || !r.line || quiet ? ""
       : `<p ${loud ? 'class="pool-banner down loud" role="alert"' : `class="pool-banner ${tone}"`}>${loud ? icon("error") : ""}${r.at ? `At ${esc(clock(r.at))}: ` : ""}${esc(r.line)}${put}</p>`;
   if (html !== mapRunHtml) $("pool-map-run").innerHTML = mapRunHtml = html;
   if (r.running) $("pool-map-run-time").textContent = durationText(r.seconds || 0);
