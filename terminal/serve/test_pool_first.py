@@ -7,6 +7,7 @@ import copy
 import http.client
 import io
 import json
+import os
 from pathlib import Path
 from unittest import mock
 
@@ -122,6 +123,15 @@ class FirstApplyTest(First):
         for args in (self.calls[-1][2][0], next(c[2][1] for c in self.calls if c[1] == "probe"), run["args"],
                      run["pool_args"]):
             self.assertEqual({f: pool.flags(args)[f] for f in want}, want)
+
+    def test_the_probe_runs_as_the_engine_runs(self):
+        env = {"CUDA_VISIBLE_DEVICES": "1", "CUDA_DEVICE_ORDER": "PCI_BUS_ID", "PATH": "libs"}
+        self.engine.spawn = ("engine/strata", ALONE + ["--draft-costs", "1"], str(self.tmp), None, env, False, None)
+        seen = []
+        with mock.patch.object(stage_tune, "pool_facts", side_effect=lambda cfg: (seen.append(cfg), self.read)[1]):
+            self.assertEqual(self.applied(), ("applied", "Pool C serves now."))
+        self.assertEqual((seen[0]["exe"], {k: seen[0]["env"][k] for k in env}),
+                         (os.path.join(self.tmp, "engine/strata"), env))
 
     def test_a_probe_that_fails_leaves_this_pc_serving_alone(self):
         real = pool_check.write_results

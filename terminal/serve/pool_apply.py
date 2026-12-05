@@ -636,7 +636,8 @@ def run(p, plan: dict) -> tuple[str, str]:
 
 def probe(p, plan: dict) -> tuple[str, str] | None:
     """A first layout's facts, read as stage_tune.py start reads them (stage_tune.pool_facts on the new run config,
-    plan["cfg"]): requests waited for (drain), this PC's engine unloaded, since that probe takes a CUDA context and
+    plan["cfg"], run by the engine's own exe in the environment its new start gets: library folders, card selection
+    and the rest of server.child_env's): requests waited for (drain), this PC's engine unloaded, since that probe takes a CUDA context and
     VRAM, then started again on its own arguments (main_started), and the facts saved in the run config with the
     engine args they were read with.  None once they are saved and the engine serves again; else how the apply
     ended: this PC serving alone ("unchanged") or nothing serving ("down")."""
@@ -647,7 +648,7 @@ def probe(p, plan: dict) -> tuple[str, str] | None:
     facts = None
     try:
         svc.engine.unload()
-        facts, node = stage_tune.pool_facts(plan["cfg"])
+        facts, node = stage_tune.pool_facts({**plan["cfg"], "exe": p.spawn()[0], "env": plan["spawn"][4]})
     except Exception as e:
         log(f"the model's facts were not read: {e!r}")
     finally:
