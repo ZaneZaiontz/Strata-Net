@@ -30,10 +30,11 @@ certificate that is this PC's own, in peers/, waiting, removed or in FILE alread
 --address HOST (what the other PCs reach it at, behind NAT), and prints the short code for the admin to check (the
 long id when the inviting PC is too old to send its random value).  Only
 once the inviting PC said yes, its certificate goes into peers/ (its engine may link with this PC's) and overseers/
-(it drives this PC's agent), and NODE_JSON is written if there is none: the engine and its library folders
-(engine_libs), the address the join went out on as "bind", port AGENT_PORT and a data_dir.  An existing NODE_JSON
-gets that address as its "bind" and "agent_bind" where they named another one (not an empty one or 0.0.0.0), the
-rest kept.  A join over loopback (a tunnel) changes
+(it drives this PC's agent), and NODE_JSON is written if there is none (new_node): the engine and its library folders
+(engine_libs), the address the join went out on as "bind", port AGENT_PORT, a data_dir and downloads on.  An existing
+NODE_JSON gets that address as its "bind" and "agent_bind" where they named another one (not an empty one or
+0.0.0.0), the rest kept.  The join tool's --data-dir and --no-download go into it either way.  A join over loopback
+(a tunnel) changes
 nothing there without --address; with it, "bind" is that address when this PC can bind it, else 0.0.0.0.
 
 `remove` refuses a member that serves: one in RUN_CONFIG's "pool_members" (a run config without that list says
@@ -543,10 +544,25 @@ def invite_command(address: str | None, node_json: Path, cluster: Path, exe: Pat
         srv.server_close()
 
 
+def node_settings(data_dir: Path | None, download: bool) -> dict:
+    """The node.json fields a join sets from the join tool's options: "data_dir" when given, "allow_fetch" false when
+    downloads are off."""
+    return {**({"data_dir": str(Path(data_dir).resolve())} if data_dir else {}),
+            **({} if download else {"allow_fetch": False})}
+
+
+def new_node(node_json: Path, d: Path, exe: Path, bind: str, settings: dict) -> dict:
+    """The node.json a join writes when there is none: the engine and its library folders (engine_libs), `bind`, port
+    AGENT_PORT, the logs beside it, the key folder `d`, a data_dir and downloads on, then `settings` (node_settings)."""
+    return {"exe": str(exe), "lib_dirs": engine_libs(exe), "bind": bind, "agent_port": AGENT_PORT,
+            "log_dir": str(node_json.parent), "tls_dir": str(d), "data_dir": str(node_json.parent / "shipped"),
+            "allow_fetch": True, **settings}
+
+
 def join_command(text: str, node_json: Path, exe: Path | None = None, address: str | None = None,
-                 hint: bool = True) -> None:
+                 hint: bool = True, settings: dict | None = None) -> None:
     """Joins the pool of the invite `text`; `hint` False leaves out the last line, how to start the agent by hand (the
-    join tool, tools/strata_net_join.py, starts it)."""
+    join tool, tools/strata_net_join.py, starts it).  `settings` (node_settings) go into node.json, new or not."""
     inv, node_json = parse_invite(text), node_json.resolve()
     reach = split_address(address)[0] if address else None
     cfg, d, exe = node_paths(node_json, exe)
@@ -594,15 +610,13 @@ def join_command(text: str, node_json: Path, exe: Path | None = None, address: s
     make_overseers(d, "the PC that sent the invite")
     for folder in ("peers", "overseers"):
         write_cert(d / folder, admin, "overseer")
-    bind = bind_address(local, reach)
+    bind, settings = bind_address(local, reach), settings or {}
     if cfg is None:
         node_json.parent.mkdir(parents=True, exist_ok=True)
-        write_json(node_json, {
-            "exe": str(exe), "lib_dirs": engine_libs(exe), "bind": bind, "agent_port": AGENT_PORT,
-            "log_dir": str(node_json.parent), "tls_dir": str(d), "data_dir": str(node_json.parent / "shipped")})
-    elif rebind(cfg, bind):
-        write_json(node_json, cfg)
-        print("stage_join: restart this PC's agent to listen there: it reads node.json only when it starts")
+        write_json(node_json, new_node(node_json, d, exe, bind, settings))
+    elif rebind(cfg, bind) | any(cfg.get(k) != v for k, v in settings.items()):
+        write_json(node_json, {**cfg, **settings})
+        print("stage_join: restart this PC's agent: it reads node.json only when it starts")
     if value is None:
         print(f"stage_join: joined. The inviting PC's admin must approve this PC before it is trusted there; this "
               f"PC's id, for the admin to check: {stage_node.own_id(d)}")

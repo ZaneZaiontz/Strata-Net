@@ -2,10 +2,11 @@
 strata-net-join.cmd (Windows) or strata-net-join.sh (Linux) in the Strata-Net folder, where START-HERE.bat is:
 
     strata-net-join INVITE [--address HOST]   join the pool, start the agent now and each time you log in
+        [--data-dir DIR] [--no-download]      where this PC keeps models, and no downloads onto it (node.json)
     strata-net-join pause                     stop the agent, and its start at login
     strata-net-join resume                    start it again, now and at login
     strata-net-join leave                     pause, and stop taking orders from the pool's main PC
-    --dry-run                                 print each step instead of doing it
+    --dry-run                                 print each step, and what it writes, instead of doing it
 
 It checks that setup ran here (the engine and its libraries), joins as tools/stage_join.py join does, and starts the
 agent (tools/stage_node.py ~/strata-node/node.json) without an administrator: from a .cmd file in the user's Startup
@@ -133,6 +134,23 @@ def start(dry: bool, node: Path) -> None:
             systemctl(dry, *args)
 
 
+def node_plan(node: Path, settings: dict) -> list[str]:
+    """What a join writes on this PC, for the dry run, in its order: the key, then node.json with each field (the
+    fields it changes when there is one), then whether downloads are on and where models go."""
+    cfg, d, exe = stage_join.node_paths(node)
+    key = f"{'keep' if (d / 'cert.pem').exists() else 'make'} this PC's key in {d}"
+    if cfg is None:
+        fields = stage_join.new_node(node, d, exe, "the address the join goes out on", settings)
+        said = f"write {node}:" + "".join(f"\n    {k}: {', '.join(v) if isinstance(v, list) else v}"
+                                          for k, v in fields.items())
+    else:
+        fields = {**cfg, **settings}
+        said = (f"keep {node}" + "".join(f", {k}: {v}" for k, v in settings.items())
+                + ", bind: the address the join goes out on, when it names another")
+    downloads = "off" if fields.get("allow_fetch", True) is False else "on"
+    return [key, said, f"downloads {downloads}, models in {fields.get('data_dir') or node.parent / 'shipped'}"]
+
+
 def pause(dry: bool, node: Path) -> None:
     """Stops the agent and takes its start at login away."""
     f = autostart_file()
@@ -145,8 +163,9 @@ def pause(dry: bool, node: Path) -> None:
         systemctl(dry, "daemon-reload")
 
 
-def join(line: str, address: str | None, dry: bool, node: Path) -> None:
-    """Checks setup, joins, prints the firewall rule on Windows, starts the agent and says how to pause or leave."""
+def join(line: str, address: str | None, dry: bool, node: Path, settings: dict) -> None:
+    """Checks setup, joins with `settings` (stage_join.node_settings) in node.json, prints the firewall rule on
+    Windows, starts the agent and says how to pause or leave."""
     addr = stage_join.parse_invite(line)["addr"]
     why = missing(node)
     if why:
@@ -155,7 +174,13 @@ def join(line: str, address: str | None, dry: bool, node: Path) -> None:
         if not dry:
             sys.exit(f"strata-net-join: {said}")
         step(dry, f"stop here: {said}")
-    step(dry, f"join the pool at {addr}", lambda: stage_join.join_command(line, node, None, address, hint=False))
+    plan = node_plan(node, settings) if dry else []
+    for said in plan[:1]:
+        step(dry, said)
+    step(dry, f"join the pool at {addr}",
+         lambda: stage_join.join_command(line, node, None, address, hint=False, settings=settings))
+    for said in plan[1:]:
+        step(dry, said)
     if WINDOWS:
         print(f"\nWindows firewall: once, in PowerShell as administrator, let the pool reach this PC:\n"
               f"    {firewall_line(node)}\n")
@@ -181,6 +206,9 @@ def main() -> None:
     ap = argparse.ArgumentParser(prog=tool(), description=__doc__.split("\n\n")[0])
     ap.add_argument("what", help="the line from the pool's owner (strata-net:...), or pause, resume or leave")
     ap.add_argument("--address", help="HOST the other PCs reach this one at (stage_join.py join --address)")
+    ap.add_argument("--data-dir", type=Path, help="DIR this PC keeps its models in (node.json data_dir)")
+    ap.add_argument("--no-download", action="store_true",
+                    help="never download a model onto this PC (node.json allow_fetch false)")
     ap.add_argument("--dry-run", action="store_true", help="print each step instead of doing it")
     a = ap.parse_args()
     node = node_json()
@@ -195,7 +223,7 @@ def main() -> None:
         elif a.what == "leave":
             leave(a.dry_run, node)
         else:
-            join(a.what, a.address, a.dry_run, node)
+            join(a.what, a.address, a.dry_run, node, stage_join.node_settings(a.data_dir, not a.no_download))
     except (OSError, ValueError) as e:
         sys.exit(f"strata-net-join: {e}")
 

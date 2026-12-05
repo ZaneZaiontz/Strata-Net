@@ -117,10 +117,10 @@ class AutostartTest(ToolCase):
 
 class DryRunTest(ToolCase):
     def test_the_dry_run_lists_each_step_in_order_and_does_none(self):
-        for windows, steps in ((True, ["join the pool at 192.0.2.10:7839", "start the agent each time you log in",
-                                       "stop the agent if it runs", "start the agent now"]),
-                               (False, ["join the pool at 192.0.2.10:7839", "start the agent each time you log in",
-                                        "systemctl --user daemon-reload", "systemctl --user enable",
+        joins = ["make this PC's key in", "join the pool at 192.0.2.10:7839", f"write {self.node}:",
+                 f"downloads on, models in {self.node.parent / 'shipped'}", "start the agent each time you log in"]
+        for windows, steps in ((True, [*joins, "stop the agent if it runs", "start the agent now"]),
+                               (False, [*joins, "systemctl --user daemon-reload", "systemctl --user enable",
                                         "systemctl --user restart"])):
             with self.subTest(windows=windows), self.windows(windows):
                 out = self.main("--dry-run", INVITE)
@@ -131,6 +131,20 @@ class DryRunTest(ToolCase):
                 self.assertTrue(out.endswith(f"To leave:  {snj.tool()} leave\n"))
         self.runs.assert_not_called()
         self.assertFalse((self.root / "appdata").exists() or (self.root / "config").exists() or self.node.exists())
+
+    def test_the_dry_run_names_the_model_folder_and_downloads_off(self):
+        models = self.root / "models"
+        with self.windows(True):
+            out = self.main("--dry-run", "--data-dir", str(models), "--no-download", INVITE)
+        self.assertIn(f"\n    data_dir: {models}\n    allow_fetch: False\n", out)
+        self.assertIn(f"downloads off, models in {models}\n", out)
+        self.node.parent.mkdir()
+        self.node.write_text(json.dumps({"bind": "192.0.2.11", "data_dir": "x"}))
+        with self.windows(True):
+            out = self.main("--dry-run", "--no-download", INVITE)
+        self.assertIn(f"keep {self.node}, allow_fetch: False, bind:", out)
+        self.assertIn("downloads off, models in x\n", out)
+        self.assertEqual(json.loads(self.node.read_text()), {"bind": "192.0.2.11", "data_dir": "x"})
 
     def test_a_pc_without_setup_gets_one_line(self):
         self.exe.unlink()
@@ -176,6 +190,14 @@ class JoinTest(ListenerCase, ToolCase):
         self.assertIn(str(self.exe.parent), json.loads(self.node.read_text())["lib_dirs"])
         self.assertTrue(out.endswith("\nThis PC joins the pool whenever it is on and you are logged in.\n"
                                      "To pause:  strata-net-join pause\nTo leave:  strata-net-join leave\n"))
+
+    def test_the_options_go_into_node_json(self):
+        with self.windows(True), mock.patch.object(snj.os, "startfile", create=True):
+            self.main(sj.make_invite(f"127.0.0.1:{self.port}", self.fp, self.inv.token), "--no-download",
+                      "--data-dir", str(self.root / "models"))
+        node = json.loads(self.node.read_text())
+        self.assertEqual((node["data_dir"], node["allow_fetch"]), (str(self.root / "models"), False))
+
 
 
 if __name__ == "__main__":
