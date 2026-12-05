@@ -2290,6 +2290,11 @@ class StartTest(unittest.TestCase):
                                                                         (out / "main.json").resolve()])
                     + " (once it is up it prints the Pools page's address)"])
                 self.assertFalse(Path(out, "apply.json").exists())
+                Path(out, "main.json").rename(Path(out, "run.json"))
+                st.apply(cluster, Path(out, "run.json"))
+                self.assertEqual(say.call_args.args[0],
+                                 f"the workers run; serve {out / 'run.json'} (serve/server.py --engine strata --config ...)")
+                Path(out, "run.json").rename(Path(out, "main.json"))
                 answer = {"ok": False, "error": "node.json names no pack, native, expert_profile"}
                 with self.assertRaisesRegex(SystemExit, "by hand"):
                     st.start(cluster, out, "2", str(base))

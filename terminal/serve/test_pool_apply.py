@@ -648,10 +648,10 @@ class ApplyTest(Setup):
         self.agents.say[("Server 2", "/start")] = {"ok": False, "error": "no model"}
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(self.applied("Pool C")[0], "down")
-        command = pool.restart_command(self.tmp / "cluster.json", self.tmp)
+        command = pool.restart_command(self.tmp / "cluster.json", self.tmp / "main.json")
         self.assertIn("start the agent of every worker that does not answer, then run: " + command, out.getvalue())
         for part in (sys.executable, str(Path(pool_check.__file__).resolve().with_name("stage_tune.py")),
-                     f"apply {self.tmp / 'cluster.json'} {self.tmp}"):
+                     f"apply {self.tmp / 'cluster.json'} {self.tmp / 'main.json'}"):
             self.assertIn(part, command)
         self.assertEqual(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool A")), (pool_apply.OUTSIDE, None))
         self.engine.up = True
@@ -821,7 +821,7 @@ class ApplyTest(Setup):
         p, out = self.started()
         self.assertEqual(len(out.splitlines()), 1)
         self.assertIn("an apply was cut off", out)
-        self.assertIn(f"stage_tune.py apply {self.tmp / 'cluster.json'} {self.tmp}", out)
+        self.assertIn(f"stage_tune.py apply {self.tmp / 'cluster.json'} {self.tmp / 'main.json'}", out)
         got = p.view()["apply"]
         line = pool.CUT_OFF + " Workers of the new layout may still run on PC 3."
         self.assertEqual((got["running"], got["result"], got["line"]), (False, "down", line))

@@ -761,7 +761,7 @@ def back(p, plan: dict, started: list, old_spawn: tuple, why: str, workers: bool
         head = UNDONE.format(why=got or WHY_BROKEN) if undo else NOT_ALONE.format(pool=name, why=why)
         return ended(p, "down", head + (RESTART_ALONE if stuck else SEND) + still)
     log("to start the old workers, start the agent of every worker that does not answer, then run: "
-        f"{pools.restart_command(p.file, plan['outdir'])}")
+        f"{pools.restart_command(p.file, p.run_config)}")
     return ended(p, "down", (STUCK if stuck else DOWN).format(pool=name, why=why) + still)
 
 

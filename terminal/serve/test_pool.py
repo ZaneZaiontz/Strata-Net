@@ -387,7 +387,7 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual((got["workers"], got["line"]),
                          ({self.id: "gone"}, pool.NO_WORKER.format(pcs="Server 2", how=pool_apply.RESTART)))
         self.assertIn(f"no worker runs on Server 2: start the agent of every worker that does not answer, then run: "
-                      f"{pool.restart_command(p.file, Path(self.tmp))}", log.getvalue())
+                      f"{pool.restart_command(p.file, p.run_config)}", log.getvalue())
         for report, state, line in ((members.report({"workers": [7841]}), "runs", None),
                                     (members.report({"ok": True}), "unknown", None),
                                     (None, "silent", pool.NO_ANSWER.format(pcs="Server 2"))):

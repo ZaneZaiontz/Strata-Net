@@ -4,7 +4,9 @@ prompt chunk, and writes the configs that run them.
 
     python3 tools/stage_tune.py tune  cluster.json OUTDIR     measure, search, write OUTDIR/{main.json,nodes.json,report.md}
     python3 tools/stage_tune.py apply cluster.json OUTDIR     start the nodes' workers as OUTDIR/nodes.json says
-                                                              (then serve OUTDIR/main.json as any config)
+                                                              (then serve OUTDIR/main.json as any config); give
+                                                              the run config in place of OUTDIR when it is not
+                                                              OUTDIR/main.json (a pool started from the Pools page)
     python3 tools/stage_tune.py start cluster.json OUTDIR --layer-split K[,K2...] [--config RUN_CONFIG]
                                   [--members NAME[,NAME...]]
                                                               no tuning: start the nodes' workers for that split and
@@ -807,20 +809,22 @@ def plan(cluster: dict, out: Path, facts_only: bool) -> None:
 
 
 def apply(cluster: dict, outdir: Path, checked: bool = False) -> None:
-    """The workers OUTDIR/nodes.json names started (start_workers) once check_held passed on them and OUTDIR/main.json
-    (with `checked`, start ran it before writing them); the first that does not start ends the run with its
-    member's name and line.  When all run, a leftover OUTDIR/apply.json (the server's record of an apply that was cut
-    off) is removed: a start by hand is the way back from one."""
+    """The workers OUTDIR/nodes.json names started (start_workers) once check_held passed on them and the run config,
+    OUTDIR/main.json, or OUTDIR itself when it is a file (then its folder is OUTDIR) (with `checked`, start ran it
+    before writing them); the first that does not start ends the run with its member's name and line.  When all run, a
+    leftover OUTDIR/apply.json (the server's record of an apply that was cut off) is removed: a start by hand is the
+    way back from one."""
+    config, outdir = (outdir, outdir.parent) if outdir.is_file() else (outdir / "main.json", outdir)
     ctx = stage_node.client_context(stage_node.tls_dir(cluster.get("tls_dir"), "stage_tune"), "stage_tune")
     nodes = json.loads((outdir / "nodes.json").read_text(encoding="utf-8"))
     if not checked:
         named = any(s.get("model") for s in nodes)
-        check_held(ctx, json.loads((outdir / "main.json").read_text(encoding="utf-8")) if named else {}, nodes)
+        check_held(ctx, json.loads(config.read_text(encoding="utf-8")) if named else {}, nodes)
     failed = start_workers(ctx, nodes)
     if failed:
         sys.exit(f"{failed[0]}: {failed[1]}")
     (outdir / "apply.json").unlink(missing_ok=True)
-    say(f"the workers run; serve {outdir / 'main.json'} (serve/server.py --engine strata --config ...)")
+    say(f"the workers run; serve {config} (serve/server.py --engine strata --config ...)")
 
 
 def check_held(ctx, cfg: dict, nodes: list[dict], timeout: float = 60, node_of=None) -> None:

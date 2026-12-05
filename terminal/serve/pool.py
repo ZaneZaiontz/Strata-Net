@@ -119,11 +119,12 @@ def flag_kind(words: str) -> tuple[str, str]:
     return ("pool_benchmarking", "bench_running") if words == BENCH_WORDS else ("pool_applying", "apply_running")
 
 
-def restart_command(cluster_file: Path, folder: Path) -> str:
+def restart_command(cluster_file: Path, run_config: Path) -> str:
     """The command that starts the old workers again from any folder: the Python this server runs under and
-    stage_tune.py's full path, quoted for this system's shell."""
+    stage_tune.py's full path, quoted for this system's shell, given the run config itself, so it also works for a pool
+    started from the Pools page, whose folder has no main.json."""
     parts = [sys.executable, str(Path(pool_check.__file__).resolve().with_name("stage_tune.py")), "apply",
-             str(cluster_file), str(folder)]
+             str(cluster_file), str(run_config)]
     return subprocess.list2cmdline(parts) if os.name == "nt" else shlex.join(parts)
 
 
@@ -178,7 +179,7 @@ def cut_off(run_config: Path, cluster_file: Path) -> str | None:
     still = f" Workers of the new layout may still run on {', '.join(pcs)}." if pcs else ""
     print(f"[strata] pool: an apply was cut off ({record}): the old layout's files are whole, but its workers may be "
           "down; start the agent of every worker that does not answer, then start them again with: "
-          f"{restart_command(cluster_file, run_config.parent)}.{still}", flush=True)
+          f"{restart_command(cluster_file, run_config)}.{still}", flush=True)
     return CUT_OFF + still
 
 
@@ -949,7 +950,7 @@ class Pool:
         gone, silent = ([names[pid] for pid, state in out.items() if state == kind] for kind in ("gone", "silent"))
         if gone and self.run_config:
             self.say(f"no worker runs on {', '.join(gone)}: start the agent of every worker that does not answer, then "
-                     f"run: {restart_command(self.file, self.run_config.parent)}")
+                     f"run: {restart_command(self.file, self.run_config)}")
         lines = [NO_WORKER.format(pcs=", ".join(gone), how=pool_apply.RESTART) if gone else "",
                  NO_ANSWER.format(pcs=", ".join(silent)) if silent else ""]
         return {"workers": out, "line": " ".join(x for x in lines if x) or None}
