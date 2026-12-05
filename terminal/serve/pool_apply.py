@@ -14,7 +14,7 @@ new workers started (the last of the chain first), this PC's engine started with
 nodes.json, the run config and apply.json deleted, in that order.  When a step fails, the way back (back) stops every
 new worker, starts the old ones from the old nodes.json and starts the engine on its old arguments: the files were
 never changed.  When that fails too, nothing serves and apply.json stays.  A pool whose main PC serves alone gets
-its first layout the same way, with no old workers, once the model's facts are saved.  One agent call takes at most
+its first layout the same way, with no old workers, once probe read the model's facts.  One agent call takes at most
 CALL_S, the engine's READY at most MAIN_READY_S.  How each step goes is the Pool's apply_state (GET /pool's "apply").
 """
 from __future__ import annotations
@@ -64,6 +64,7 @@ NOT_ALONE = (f"{{pool}} could not start, and {pool_check.MAIN} did not come back
 ALONE_DOWN = NOT_ALONE + ": send a request, which starts this PC's engine again."
 ALONE_STUCK = (NOT_ALONE + ", and the engine cannot start again until this server is restarted: restart it. Its run "
                "config still serves this PC alone.")
+FACTS_LOST = "The model's facts could not be read or saved: the server's log says why." + ALONE_SERVES
 WHY_UNLOAD = f"{pool_check.MAIN}'s engine did not stop"
 WHY_STOP = "{pc}'s worker did not stop"
 WHY_START = "{pc}'s worker did not start"
@@ -179,9 +180,10 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     pool's; a run config whose file changed since the server started; last, two neighbouring members that do not hold
     each other in their peers/ (neighbours, which hands them the certificates when `local`).  While this PC serves
     alone (a first layout) there are no old workers, no nodes.json is read, the new run config keeps the model name
-    clients use and the engine also gets its key folder and timing lines (STRATA_STAGE_TLS, STRATA_REMOTE_TIMING).
-    Returns (that line, None), or (None, what the apply needs, the engine's new arguments included).  The agents are
-    only asked, each call for at most ASK_S seconds; nothing is started or stopped, and nothing is written but what
+    clients use and the engine also gets its key folder and timing lines (STRATA_STAGE_TLS, STRATA_REMOTE_TIMING);
+    without saved facts the fit is left to the checks run asks again once probe read them.  Returns
+    (that line, None), or (None, what the apply needs, the engine's new arguments included).  The agents are only
+    asked, each call for at most ASK_S seconds; nothing is started or stopped, and nothing is written but what
     neighbours hands out once every other check passed."""
     names = {pid: name for pid, name, _, _ in g["pcs"]}
     specs = {pid: spec for pid, _, spec, _ in g["pcs"]}
@@ -271,7 +273,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
         if f"{first.get('host')}:{old[0]['port']}" != pools.flags(p.spawn()[1]).get("--remote-stage"):
             log(f"the engine does not link to {old[0]['name']}, the first worker of nodes.json")
             return OUTSIDE, None
-    if not p.facts:
+    if not p.facts and not alone:
         return (NO_FACTS if "pool_members" in p.config else NO_LAYOUT), None
     rooms = {pid: pools.reserve((g["results"]["pcs"].get(pid) or {}).get("info") or {},
                                 g.get("main") if specs[pid] is None else specs[pid], p.node_facts)
@@ -281,7 +283,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
         return NO_RAM.format(pc=names[no_ram]), None
     layout = {"pcs": pool["pcs"], "cuts": pool["cuts"], "path": "chain"}
     why = pools.probed(p.spawn()[0], p.facts, layout, g["results"], {"why": "needs test"}, rooms, int(time.time()),
-                       p.current(g))["why"]
+                       p.current(g))["why"] if p.facts else "needs test"
     if why == pool_estimate.FAILED:
         log("the planner could not tell whether the layout fits")
         return FIT_UNKNOWN, None
@@ -544,9 +546,10 @@ def unrecord(outdir: Path) -> None:
 
 
 def run(p, plan: dict) -> tuple[str, str]:
-    """A claimed apply (claim's plan), waited for: requests drained (drain; past WAIT_S nothing is changed), the checks
-    asked again (checked_again: a refusal now changes nothing either), apply.json written, the engine unloaded, the old
-    workers stopped (one that does not stop counts as a failed start), the new ones started through
+    """A claimed apply (claim's plan), waited for: without saved facts (a first layout) those read first (probe), then
+    requests drained (drain; past WAIT_S nothing is changed), the checks asked again (checked_again: a refusal now
+    changes nothing either), apply.json written, the engine unloaded, the old workers stopped (one that does not stop
+    counts as a failed start), the new ones started through
     stage_tune.start_workers, the last first, the engine started on the new layout flags (main_started), then
     nodes.json, the run config (under the Settings' lock) and apply.json deleted, and the pool's cuts, members and run
     config follow, and so do the agents the Workers card asks (svc.stages.agents_cfg).  Any failure takes the way back
@@ -555,9 +558,12 @@ def run(p, plan: dict) -> tuple[str, str]:
     svc, engine, name, cfg, reqs = p.svc, p.svc.engine, plan["pool"]["name"], plan["cfg"], plan["reqs"]
     outdir, old_spawn = plan["outdir"], engine.spawn
     p.apply_state, p.step_at = {**pools.NO_APPLY, "running": True, "pool": name, "step": "waiting",
-                                "steps": 3 + len(reqs)}, time.time()
+                                "steps": 3 + len(reqs) + (not p.facts)}, time.time()
     started, why = [], None
     try:
+        got = None if p.facts else probe(p, plan)
+        if got:
+            return got
         if not drain(svc, WAIT_S):
             return ended(p, "unchanged", DRAINED)
         try:
@@ -616,6 +622,41 @@ def run(p, plan: dict) -> tuple[str, str]:
             with svc.status_lock:
                 svc.applying = None
             p.free(plan["token"])
+
+
+def probe(p, plan: dict) -> tuple[str, str] | None:
+    """A first layout's facts, read as stage_tune.py start reads them (stage_tune.pool_facts on the new run config,
+    plan["cfg"]): requests waited for (drain), this PC's engine unloaded, since that probe takes a CUDA context and
+    VRAM, then started again on its own arguments (main_started), and the facts saved in the run config with the
+    engine args they were read with.  None once they are saved and the engine serves again; else how the apply
+    ended: this PC serving alone ("unchanged") or nothing serving ("down")."""
+    svc, spawn, name = p.svc, p.svc.engine.spawn, plan["pool"]["name"]
+    if not drain(svc, WAIT_S):
+        return ended(p, "unchanged", DRAINED)
+    step(p, "facts")
+    facts = None
+    try:
+        svc.engine.unload()
+        facts, node = stage_tune.pool_facts(plan["cfg"])
+    except Exception as e:
+        log(f"the model's facts were not read: {e!r}")
+    finally:
+        svc.fifo.release()
+    why = main_started(svc, spawn)
+    if why:
+        return ended(p, "down", (ALONE_STUCK if why == WHY_UNLOAD else ALONE_DOWN).format(pool=name, why=why))
+    if not facts:
+        return ended(p, "unchanged", FACTS_LOST)
+    new = {**p.written, "pool_facts": facts, "pool_node_facts": node, "pool_args": list(plan["cfg"]["args"])}
+    try:
+        with svc.config_lock:
+            pool_check.write_results(p.run_config, new)
+    except Exception as e:
+        log(f"the model's facts cannot be saved in the run config: {e}")
+        return ended(p, "unchanged", FACTS_LOST)
+    kv = str(node.get("kv_host_layer"))
+    p.written, p.facts, p.node_facts = new, facts, {"kv_host_layer": kv} if kv.isdigit() else {}
+    return None
 
 
 def forward(p, plan: dict, started: list) -> str | None:

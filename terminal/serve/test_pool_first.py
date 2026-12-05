@@ -69,6 +69,83 @@ class First(Setup):
         self.assertEqual(self.p.gather()["serving"]["pcs"], [HERE])
 
 
+class FirstApplyTest(First):
+    """A first layout: the facts read with the engine down, then the apply as a pool's."""
+
+    def test_a_first_layout_reads_the_facts_then_serves(self):
+        self.assertEqual(self.applied(), ("applied", "Pool C serves now."))
+        self.assertEqual(self.done(), [("unload", MAIN), ("probe", False), ("restart", None), ("unload", MAIN),
+                                       ("/start", "PC 3"), ("restart", "192.0.2.13:7841")])
+        probed = next(c[2][1] for c in self.calls if c[1] == "probe")
+        self.assertEqual(pool.flags(probed)["--layer-split"], "30")
+        args, env, _ = self.calls[-1][2]
+        self.assertEqual(env, {"STRATA_STAGE_TLS": str(Path(self.tmp).resolve()), "STRATA_REMOTE_TIMING": "1"})
+        files = self.files()
+        self.assertNotIn("apply.json", files)
+        self.assertEqual([(r["name"], r["begin"]) for r in json.loads(files["nodes.json"])], [("PC 3", 30)])
+        run = json.loads(files["strata-m.json"])
+        self.assertEqual((run["pool_members"], run["pool_cuts"], run["pool_facts"], run["pool_node_facts"],
+                          run["pool_args"], run["model_name"]), ([S3], [30], FACTS, NODE, probed, "m"))
+        got = self.p.view()
+        self.assertEqual((got["apply"]["done"], got["apply"]["steps"], got["serving"]["pcs"]), (5, 5, [HERE, S3]))
+        self.assertEqual((self.svc.applying, self.p.doing, self.p.facts, self.p.node_facts), (None, None, FACTS, NODE))
+        self.calls.clear()
+        self.assertEqual(self.applied(), ("unchanged", pool_apply.SERVES))
+
+    def test_a_probe_that_fails_leaves_this_pc_serving_alone(self):
+        real = pool_check.write_results
+
+        def unsaved(path, data):
+            if Path(path).name == "strata-m.json":
+                raise OSError("disk full")
+            real(path, data)
+
+        def busy():
+            self.svc.status["busy"] = True
+            return mock.patch.object(pool_apply, "WAIT_S", 0.2)
+
+        probe = [("unload", MAIN), ("probe", False), ("restart", None)]
+        rows = [
+            ("no facts", lambda: setattr(self, "read", ({}, {})), probe, pool_apply.FACTS_LOST),
+            ("not saved", lambda: mock.patch.object(pool_check, "write_results", unsaved), probe,
+             pool_apply.FACTS_LOST),
+            ("no unload", lambda: mock.patch.object(self.engine, "unload", side_effect=RuntimeError("no")),
+             [("restart", None)], pool_apply.FACTS_LOST),
+            ("busy", busy, [], pool_apply.DRAINED),
+        ]
+        for name, change, calls, line in rows:
+            with self.subTest(name):
+                self.setUp()
+                before = self.files()
+                with change() or mock.MagicMock():
+                    self.assertEqual(self.applied(), ("unchanged", line))
+                self.svc.status["busy"] = False
+                self.assertEqual((self.done(), self.files(), self.p.facts), (calls, before, {}))
+                if calls:
+                    self.alone_again()
+                self.doCleanups()
+
+    def test_a_check_that_needs_the_facts_refuses_after_the_probe(self):
+        self.why = f"{S3}'s RAM cannot hold the experts"
+        self.assertEqual(self.applied(), ("unchanged", "This layout does not fit: PC 3's RAM cannot hold the experts."))
+        self.assertEqual(self.done(), [("unload", MAIN), ("probe", False), ("restart", None)])
+        self.assertEqual(json.loads(self.run.read_text())["pool_facts"], FACTS)
+        self.alone_again()
+
+    def test_an_engine_that_does_not_come_back_after_the_probe_says_so(self):
+        for how, line in (("fail", pool_apply.ALONE_DOWN.format(pool="Pool C", why=pool_apply.WHY_MAIN)),
+                          ("stuck", pool_apply.ALONE_STUCK.format(pool="Pool C", why=pool_apply.WHY_UNLOAD))):
+            with self.subTest(how):
+                self.setUp()
+                self.addCleanup(self.engine.freed.set)
+                setattr(self.engine, how, 1)
+                self.assertEqual(self.applied(), ("down", line))
+                self.assertEqual((self.engine.up, self.p.facts, self.svc.applying, self.p.doing),
+                                 (False, {}, None, None))
+                self.assertNotIn("nodes.json", self.files())
+                self.doCleanups()
+
+
 class FirstFailTest(First):
     """Each failure point of a first layout whose facts were read already: the way back to this PC alone."""
 
