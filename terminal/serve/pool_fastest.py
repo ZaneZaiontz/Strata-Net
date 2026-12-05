@@ -146,7 +146,7 @@ def job(p, run: pool_bench.Run, kept: dict) -> None:
             p.fastest_state = {**p.fastest_state, "doing": NOW}
             start = benchmarked(p, run, kept["name"], kept, None, False)["measured"]
             at(p, run, 2)
-            each(p, run, kept)
+            each(p, run)
             at(p, run, 3)
             found = worked_out(p)
             at(p, run, 4)
@@ -201,11 +201,12 @@ def tested(p) -> None:
             raise Stop(CHECK_STOPPED.format(error=p.check["error"]))
 
 
-def each(p, run: pool_bench.Run, kept: dict) -> None:
+def each(p, run: pool_bench.Run) -> None:
     """Step 2: what the server served so far gathered (pool_bench.collected), then each ready PC (ready, in id order)
     without a figure as a worker, its own or one of a PC with its GPU (Pool.measured with Pool.twins), run with the
-    main PC alone: loaded at `cut`, benchmarked and what it measured gathered (benchmarked, its row named as the step,
-    since a row keeps no PC's name).  "measuring" in GET /pool's "fastest_run" names the PC being measured ("pc"), its
+    main PC alone: loaded with the layers `given` gives it, benchmarked and what it measured gathered (benchmarked, its
+    row named as the step, since a row keeps no PC's name).  "measuring" in GET /pool's "fastest_run" names the PC
+    being measured ("pc"), its
     place ("n" of "of") and how many PCs had a figure ("skipped").  Stop when the job was cancelled, or with the reason
     no figure can be gathered (Pool.blocked).  While the main PC serves alone, the pool gets its first layout before
     anything is gathered (first)."""
@@ -224,36 +225,44 @@ def each(p, run: pool_bench.Run, kept: dict) -> None:
         if run.cancel.is_set():
             raise Stop(None)
         p.fastest_state = {**p.fastest_state, "measuring": {**state, "pc": names[pid], "n": n}}
+        layers = p.facts["layers"]
         name, pair = PAIR.format(main=pool_check.MAIN, pc=names[pid]), {"pcs": [g["here"], pid],
-                                                                         "cuts": [cut(p, g, pid, kept)]}
+                                                                         "cuts": [layers - given(p, g, pid, layers)]}
         loaded(p, run, name, pair)
         benchmarked(p, run, DOING[2], pair, None, False)
     p.fastest_state = {**p.fastest_state, "measuring": {**state, "n": len(todo)}}
 
 
 def first(p, run: pool_bench.Run) -> None:
-    """The pool's first layout while the main PC serves alone: the main PC and the first ready PC by id, the main PC
-    keeping every layer but the last (cut's rule from one PC; the layers counted from the model's own file, as
-    stage_tune.prepare checks a cut), loaded as step 2's run of that PC is named.  Apply reads the model's facts first
-    (pool_apply.probe), so the steps after it find them, and the engine then runs with its timing lines.  Stop with
+    """The pool's first layout while the main PC serves alone: the main PC and the first ready PC by id, which gets
+    the layers step 2 gives it (given; the layers counted from the model's own file, as stage_tune.prepare checks a
+    cut), loaded as step 2's run of that PC is named.  Apply reads the model's facts first (pool_apply.probe), so the
+    steps after it find them, and the engine then runs with its timing lines.  When the apply was refused and the facts
+    read meanwhile give that PC fewer layers (half did not fit its RAM), it is loaded once more with those.  Stop with
     FEW when fewer than two PCs are ready now."""
     g = p.gather()
     pcs = ready(p, g)
     if len(pcs) < 2:
         raise Stop(FEW)
     n, names = stage_tune.model_layers(str(p.model_file() or ""))[0], {pid: name for pid, name, _, _ in g["pcs"]}
-    loaded(p, run, PAIR.format(main=pool_check.MAIN, pc=names[pcs[1]]), {"pcs": pcs[:2], "cuts": [n - 1]})
+    name, layers = PAIR.format(main=pool_check.MAIN, pc=names[pcs[1]]), given(p, g, pcs[1], n)
+    try:
+        loaded(p, run, name, {"pcs": pcs[:2], "cuts": [n - layers]})
+    except Stop:
+        again = given(p, g, pcs[1], n)
+        if again in (layers, 0):
+            raise
+        loaded(p, run, name, {"pcs": pcs[:2], "cuts": [n - again]})
 
 
-def cut(p, g: dict, pid: str, kept: dict) -> int:
-    """The cut of step 2's run of the main PC and `pid`: the main PC keeps the layers it held before the job (all of
-    them when it served alone), so its own figure stays the one measured there, or more when `pid`'s RAM cannot hold
-    the rest (pool.room, the rule of apply's fit check); one layer at least is left to `pid`.  Apply's checks still
-    decide."""
-    n, spec = p.facts["layers"], next(s for q, _, s, _ in g["pcs"] if q == pid)
+def given(p, g: dict, pid: str, n: int) -> int:
+    """How many of the model's `n` layers step 2's run of the main PC and `pid`, and the first layout, give `pid`: as
+    many as its RAM holds (pool.room, the rule of apply's fit check), but at most half; the main PC keeps the rest.
+    Half while that room is not known (no RAM figure, or no facts before the first layout read them).  Apply's checks
+    still decide."""
+    spec = next(s for q, _, s, _ in g["pcs"] if q == pid)
     held = pools.room((g["results"]["pcs"].get(pid) or {}).get("info") or {}, spec, p.facts, p.node_facts, True)
-    before = (kept["cuts"] or [n])[0]
-    return min(before if held is None else max(before, n - held), n - 1)
+    return n // 2 if held is None else min(held, n // 2)
 
 
 def loaded(p, run: pool_bench.Run, name: str, layout: dict) -> None:

@@ -21,6 +21,7 @@ S4 = "88bb00cc11dd22ee"
 PICKED = ("192.0.2.13:7841", "30")
 BACK = ("192.0.2.12:7841", "30")
 FOURTH = ("192.0.2.14:7841", "30")
+HALF = ("192.0.2.13:7841", "24")
 PER_BENCH = 12
 
 
@@ -146,7 +147,8 @@ class StepsTest(Job):
                 got = self.found()
                 self.assertEqual((got["result"], got["step"], got["line"]),
                                  ("cancelled", step, f"Cancelled at step {step}. Pool A serves, as before."))
-                self.assertEqual(self.applies(), [PICKED, BACK] if step >= 2 else [])
+                self.assertEqual(self.applies(), [[], [HALF, BACK], [HALF, BACK], [HALF, PICKED, BACK],
+                                                  [HALF, PICKED, BACK]][step - 1])
                 self.assertEqual(self.p.gather()["serving"]["pcs"], [HERE, S2])
                 self.free()
                 self.doCleanups()
@@ -261,12 +263,12 @@ class EachTest(Job):
                                  (("measure",), "Measuring each PC: PC 3, PC 2 of 2"),
                                  (("apply", "Fastest setup"), "Loading it"), (("measure",), "Measuring it")])
         self.assertEqual((got["result"], got["measuring"]), ("ok", {"pc": None, "n": 2, "of": 2, "skipped": 0}))
-        self.assertEqual(self.applies(), [PICKED])
+        self.assertEqual(self.applies(), [(BACK[0], "24"), HALF, PICKED])
         rows = [json.loads(x) for x in (self.tmp / pool_bench.ROWS_FILE).read_text().splitlines()]
         self.assertEqual([(r["pool"], r["layout"]) for r in rows],
                          [("Pool A", {"pcs": [HERE, S2], "cuts": [30]}),
-                          ("Measuring each PC", {"pcs": [HERE, S2], "cuts": [30]}),
-                          ("Measuring each PC", {"pcs": [HERE, S3], "cuts": [30]}),
+                          ("Measuring each PC", {"pcs": [HERE, S2], "cuts": [24]}),
+                          ("Measuring each PC", {"pcs": [HERE, S3], "cuts": [24]}),
                           ("Fastest setup", {"pcs": [HERE, S3], "cuts": [30]})])
         self.free()
 
@@ -290,16 +292,17 @@ class EachTest(Job):
         self.assertEqual((got["result"], got["step"], got["line"], got["measuring"]),
                          ("cancelled", 2, "Cancelled at step 2. Pool A serves, as before.",
                           {"pc": "PC 3", "n": 2, "of": 2, "skipped": 0}))
-        self.assertEqual(self.applies(), [PICKED, BACK])
+        self.assertEqual(self.applies(), [(BACK[0], "24"), HALF, BACK])
         self.assertEqual(self.p.gather()["serving"]["pcs"], [HERE, S2])
         self.free()
 
-    def test_the_cut_keeps_the_main_pcs_layers_unless_the_pc_cannot_hold_the_rest(self):
-        g, kept = self.p.gather(), {"cuts": [30]}
-        for arena, cut in (("1", 30), (str(2**31), 30), (str(2**32), 34), (str(2**36), 47)):
+    def test_the_pc_gets_what_its_ram_holds_but_at_most_half(self):
+        g = self.p.gather()
+        for arena, layers in (("1", 24), (str(2**31), 24), (str(2**32), 14), (str(2**36), 0), (None, 24)):
             with self.subTest(arena=arena):
-                self.p.facts = {**self.p.facts, "layer_arena_bytes": arena}
-                self.assertEqual(pool_fastest.cut(self.p, g, S3, kept), cut)
+                self.p.facts = {**FACTS, "layer_arena_bytes": arena} if arena else {}
+                self.assertEqual(pool_fastest.given(self.p, g, S3, 48), layers)
+        self.assertEqual(pool_fastest.given(self.p, g, S3, 47), 23)
 
 
 class NearTest(Job):
@@ -584,7 +587,7 @@ class AloneTest(Job, First):
         starts = {(c[2]["begin"], c[2]["prefill"]) for c in self.calls if c[1] == "/start"}
         remote = {pool.flags(c[2][0])["--prefill"] for c in self.calls
                   if c[1] == "restart" and "--remote-stage" in c[2][0]}
-        self.assertEqual((starts, remote), ({(47, 2048), (30, 2048)}, {"2048"}))
+        self.assertEqual((starts, remote), ({(24, 2048), (30, 2048)}, {"2048"}))
         run, files = json.loads(self.run.read_text()), self.files()
         self.assertEqual((run["pool_members"], run["pool_cuts"], run["pool_facts"], run["model_name"]),
                          ([S3], [30], FACTS, "m"))
@@ -592,6 +595,19 @@ class AloneTest(Job, First):
                          (["PC 3"], False))
         self.assertEqual(self.call("/pool")[1]["fastest"]["setup"], {"pcs": [HERE, S3], "cuts": [30], "path": "chain"})
         self.free()
+
+    def test_a_first_layout_that_does_not_fit_is_loaded_again_with_what_the_pc_holds(self):
+        """The facts read by the first layout's probe say Server 2's RAM holds 14 layers, so half (24) is refused."""
+        self.figured, self.read = {HERE}, ({**FACTS, "layer_arena_bytes": str(2**32)}, {"kv_host_layer": "1024"})
+        unfit = f"{S2}'s RAM cannot hold its layers"
+        with mock.patch.object(pool, "probed", side_effect=lambda exe, facts, layout, *a: {
+                "why": unfit if layout["cuts"] == [24] else "needs test"}):
+            got = self.found()
+        self.assertEqual(got["result"], "ok")
+        self.assertEqual([x[1] for x in self.order if x[0] == "apply"][:4],
+                         ["Main PC and Server 2", "Main PC and Server 2", "Main PC and Server 2", "Main PC and PC 3"])
+        self.assertEqual(([c[2]["begin"] for c in self.calls if c[1] == "/start"][:2],
+                          [x for x in self.done() if x[0] == "probe"]), ([34, 34], [("probe", False)]))
 
     def test_main_pc_alone_stays_when_it_is_the_fastest(self):
         self.start_prose = 70.0
@@ -714,7 +730,7 @@ class AloneTest(Job, First):
         self.assertEqual(got["result"], "cancelled")
         self.alone_now()
         alone = json.loads(self.run.read_text())
-        for when, pc, begin in (("first layout", "Server 2", 47), ("way back", "Server 2", 30)):
+        for when, pc, begin in (("first layout", "Server 2", 24), ("way back", "Server 2", 30)):
             with self.subTest(when):
                 files, line = seen[when]
                 record = files.pop("apply.json")
