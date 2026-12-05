@@ -124,6 +124,15 @@ class FirstApplyTest(First):
                      run["pool_args"]):
             self.assertEqual({f: pool.flags(args)[f] for f in want}, want)
 
+    def test_the_engine_log_stays_where_the_run_config_had_it(self):
+        for log in (None, "logs/engine.log"):
+            with self.subTest(log=log):
+                self.setUp()
+                self.started_on({**self.one, **({"log": log} if log else {})}, None)
+                self.assertEqual(self.applied(), ("applied", "Pool C serves now."))
+                self.assertEqual(json.loads(self.run.read_text()).get("log"), log)
+                self.doCleanups()
+
     def test_the_probe_runs_as_the_engine_runs(self):
         env = {"CUDA_VISIBLE_DEVICES": "1", "CUDA_DEVICE_ORDER": "PCI_BUS_ID", "PATH": "libs"}
         self.engine.spawn = ("engine/strata", ALONE + ["--draft-costs", "1"], str(self.tmp), None, env, False, None)
