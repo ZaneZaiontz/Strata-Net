@@ -2800,8 +2800,8 @@ function drawSecurity(p) {
 }
 
 /**
- * Starts a pool of this PC alone (POST pool/start), then asks for GET pool and shows the new pool's Members page,
- * where the first invite is made, with the server's line on whether the run config keeps the pool (a warning when
+ * Starts a pool of this PC alone (POST pool/start), then asks for GET pool and shows the new pool's Map, where PCs
+ * are added, with the server's line on whether the run config keeps the pool (a warning when
  * it does not). A refusal's line, or a line for no answer, stays on the card.
  */
 async function startPool() {
@@ -2816,7 +2816,7 @@ async function startPool() {
       return;
     }
     line.textContent = "";
-    poolPage = "members";
+    poolPage = "map";
     poolAskedAt = 0;
     await loadPoolState();
     membersNote(esc(answer.line || ""), answer.saved);

@@ -40,7 +40,7 @@ the main PC and 192.0.2.11 for the other PC. `~` is your home folder.
 
 The steps use the command line. The Pools page can do step 1 instead: on a server with no pool it shows a
 **Start a pool** button, which makes this PC's key and `pool/cluster.json`, adds the pool to the server's run config so
-it is still there after a restart, and opens the Members page, where **Create invite** makes the invite. Press it on
+it is still there after a restart, and opens the Map, where **+ Add PCs** makes the invite. Press it on
 the main PC itself (localhost). Such a pool can skip steps 5 to 10: on the Map, **+ Add PCs** makes the invite (step
 1), the model download and the link test start by themselves after an approval, and **Test and find the fastest
 setup** gives the pool its first layout. **Apply** on a saved pool or a draft on the Map does that too, once the links

@@ -410,7 +410,7 @@ class PoolTab(unittest.TestCase):
                          "pool/cluster.json")
         self.assertEqual(card.count("pool/cluster.json"), 4)
 
-    def test_start_a_pool_shows_the_members_page_or_says_why_not(self):
+    def test_start_a_pool_shows_the_map_or_says_why_not(self):
         p = json.dumps(members_state(waiting=[], invite=None))
         els = self.run_page(
             "renderPoolState(null); const sent = [];\n"
@@ -422,9 +422,9 @@ class PoolTab(unittest.TestCase):
             "await $('pool-start').onclick(); els.sent = {innerHTML: sent.slice(0, 2)};")
         self.assertEqual(els["sent"]["innerHTML"], [["pool/start", "POST", "{}"], ["pool", None, None]])
         self.assertTrue(els["pool-none"]["hidden"])
-        self.assertFalse(els["pool-page-members"]["hidden"])
+        self.assertFalse(els["pool-page-map"]["hidden"])
         self.assertEqual(els["pool-start-line"]["textContent"], "")
-        self.assertEqual((els["pool-mem-note"]["innerHTML"], els["pool-mem-note"]["className"]),
+        self.assertEqual((els["pool-map-note"]["innerHTML"], els["pool-map-note"]["className"]),
                          ("Gone after a &lt;restart&gt;.", "pool-est-note"))
         els = self.run_page(
             "renderPoolState(null);\n"
