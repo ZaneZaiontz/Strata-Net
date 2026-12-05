@@ -1241,9 +1241,9 @@ class PoolTab(unittest.TestCase):
         self.assertNotIn("Bring back", els["same"]["side"])
 
     def test_a_pc_that_holds_no_model_is_shown_calmly_and_kept_out(self):
-        """PC 3 holds no model: the shelf and its panel say so calmly with no Use it anyway, its room is not counted, it
-        raises no "PCs changed" and does not make the button ready, Why says it was left out, and a draft with it is
-        stopped with one line."""
+        """PC 3 holds no model: the shelf and its panel say so calmly with no Use it anyway and no room figure, its room
+        is not counted, it raises no "PCs changed" and does not make the button ready, Why says it was left out, and a
+        draft with it is stopped with one line."""
         p = fastest_state()
         p["pcs"][2].update(has_model=False, online=True)
         p["fastest"]["reasons"][PC3] = {"code": "no_model", "figure": None, "pc": None}
@@ -1258,6 +1258,7 @@ class PoolTab(unittest.TestCase):
         self.assertIn("<b>PC 3:</b> out, holds no model", els["why"]["side"])
         self.assertIn('<span class="st-badge">No model</span>', els["panel"]["side"])
         self.assertIn("It holds no model, so it does no work.", els["panel"]["side"])
+        self.assertNotIn("<dt>Room</dt>", els["panel"]["side"])
         self.assertIn('<span class="why">PC 3 holds no model.</span>', els["draft"]["innerHTML"])
         p["pcs"] = p["pcs"][:1] + p["pcs"][2:]
         p["serving"]["pcs"], p["serving"]["cuts"] = [S1], []
