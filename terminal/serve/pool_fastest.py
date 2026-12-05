@@ -35,6 +35,7 @@ BEFORE = "The layout from before"
 NO_RUN = {"running": False, "step": None, "doing": None, "skipped": [], "measuring": None, "trying": None,
           "result": None, "line": None, "setup": None, "measured": None, "at": None}
 FILE = "fastest.json"
+RECORD = "fastest-run.json"
 KEEP = 1.02
 SHORTCUT = 4
 TRY = "Setup {n} of {of}"
@@ -56,6 +57,11 @@ AS_BEFORE = " {pool} serves, as before."
 NOT_BACK = " {pool} could not be put back: {line} {now} serves now."
 DONE = "The fastest setup serves now."
 MORE = {0: " There was no other setup to try.", 1: " There was only one other setup to try.", 2: ""}
+NOT_RECORDED = f"Nothing was run: {RECORD} could not be written beside the cluster file."
+CUT_OFF = ("A search for the fastest setup was cut off or could not put back what served before it. What serves now "
+           "is a layout it tried, not the one from before.")
+ONE_FROM = f" The layout from before was {{pool}}: its run config is kept as \"main\" in {RECORD} beside the cluster " \
+           "file."
 STILL = "{pool} is still the fastest: {was} tok/s against {new} for the best one tried."
 CLOSE = "{pool} stays: the best one tried was not more than 2% faster ({new} against {was} tok/s)."
 
@@ -98,8 +104,10 @@ def start(p, req, local: bool = False) -> tuple[int, dict]:
     instead, and the first apply checks the rest) and no ready PC is downloading a model; the job then runs on a
     thread of its own.  Else 404 without pool data, 400 BAD_FASTEST for a body that is not {}, 409 "fastest_refused"
     with FEW for fewer than two ready PCs, the pool's busy answer, "settings_saving" during a Settings save, or the
-    refusals of checked, fetching and flagged.  Nothing is started or written before the 202 but the chain
-    neighbours' certificates Apply's refusals hand out."""
+    refusals of checked, fetching and flagged, or 500 NOT_RECORDED.  Nothing is started or written before the 202 but
+    the chain neighbours' certificates Apply's refusals hand out, and last RECORD beside the cluster file: the layout
+    from before as "from" (and the one-PC run config as "main"), for cut_off after a server stop; the job removes it
+    at its end unless that is "not restored"."""
     g = p.gather()
     if g is None:
         return 404, {"error": {"message": "no pool data"}}
@@ -125,6 +133,13 @@ def start(p, req, local: bool = False) -> tuple[int, dict]:
         p.free(token)
         return answer
     run = pool_bench.Run(token)
+    try:
+        pool_check.write_results(p.file.parent / RECORD, {"v": 1, "from": kept, "at": int(run.started),
+                                                          **({"main": p.written} if alone else {})})
+    except OSError as e:
+        log(f"{RECORD} cannot be written: {e}")
+        pool_bench.released(p, run)
+        return 500, {"error": {"message": NOT_RECORDED}}
     run.local = local
     run.alone = (p.written, p.svc.engine.spawn) if alone else None
     p.fastest_run, p.fastest_state = run, {**NO_RUN, "running": True, "step": 1, "doing": DOING[1]}
@@ -170,6 +185,11 @@ def job(p, run: pool_bench.Run, kept: dict) -> None:
             log(f"the layout from before could not be put back: {e!r}")
             ended(p, "not restored", BROKEN_BACK.format(pool=kept["name"]))
     finally:
+        if p.fastest_state["result"] != "not restored":
+            try:
+                (p.file.parent / RECORD).unlink(missing_ok=True)
+            except OSError as e:
+                log(f"{RECORD} cannot be removed: {e}")
         pool_bench.released(p, run)
         p.fastest_run = None
 
@@ -507,6 +527,19 @@ def ended(p, result: str, line: str, setup: dict | None = None, measured: dict |
     p.fastest_state = {**p.fastest_state, "running": False, "doing": None, "result": result, "line": line,
                        "setup": setup, "measured": measured, "at": int(time.time())}
     log(line)
+
+
+def cut_off(p) -> dict:
+    """GET /pool's "fastest_run" at the server's start: a RECORD beside the cluster file means a run was cut off when
+    the server stopped, or ended "not restored", so a layout it tried may serve; its line says so (CUT_OFF) and names
+    the layout from before (pool_bench.left_from; ONE_FROM for the main PC alone, whose run config the record keeps),
+    as one line of the log does.  Nothing is applied and no other file is changed.  When the layout from before
+    serves, nothing is said and the record is removed."""
+    words = pool_bench.left_from(p, p.file.parent / RECORD, ONE_FROM)
+    if words is None:
+        return dict(NO_RUN)
+    log(f"{RECORD} was left by a run: {CUT_OFF + words} Nothing was changed.")
+    return {**NO_RUN, "result": "cut off", "line": CUT_OFF + words, "at": int(time.time())}
 
 
 def cancel(p) -> tuple[int, dict]:

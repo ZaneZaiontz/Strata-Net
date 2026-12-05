@@ -15,6 +15,7 @@ from serve.test_pool_apply import FACTS, HERE, S2, S3
 from serve.test_pool_bench import EST, EXPECTED, Route
 from serve.test_pool_first import ALONE, MAIN, First
 from serve import pool, pool_apply, pool_bench, pool_fastest
+import pool_check
 import stage_tune
 
 S4 = "88bb00cc11dd22ee"
@@ -32,13 +33,14 @@ class Job(Route):
     row it is given, at cut 30, and estimates other rows as EST with `near` for the row of those PCs put in; a
     benchmark measures EXPECTED, with `prose` for the PCs that serve as its prose, and `start_prose` in step 1 (the
     layout the job starts from, slower than the rest unless a test says otherwise).  `cancel_at` cancels the job when
-    that step is reached, `cancel_on` at that note."""
+    that step is reached, `cancel_on` at that note.  A note in `hooks` runs its function first."""
 
     def setUp(self):
         super().setUp()
         self.p.live = {S2: {"ram_mib": 65536}, S3: {"ram_mib": 65536}}
         self.order, self.said, self.cancel_at, self.cancel_on, self.pick = [], [], None, None, {"ok": True}
         self.figured, self.near, self.prose, self.nows, self.start_prose = {HERE, S2, S3}, {}, {}, [], 40.0
+        self.hooks = {}
         apply, measure = pool_apply.apply, pool_bench.measure
         for patch in (mock.patch.object(pool.Pool, "run_check", lambda p, g, wanted: self.mark(
                           "check", sorted(sorted(x) for x in wanted))),
@@ -55,6 +57,9 @@ class Job(Route):
 
     def mark(self, *what) -> None:
         """A step noted, and the job cancelled when it is in step `cancel_at` or at the note `cancel_on`."""
+        for note, hook in self.hooks.items():
+            if note == what:
+                hook()
         self.order.append(what)
         self.said.append(pool_fastest.shown(self.p)["doing"])
         if self.p.fastest_state["step"] == self.cancel_at or what == self.cancel_on:
@@ -108,6 +113,15 @@ class Job(Route):
 
     def free(self) -> None:
         self.assertEqual((self.svc.applying, self.p.doing, self.p.fastest_run), (None, None, None))
+
+    def next_start(self) -> dict:
+        """GET /pool's "fastest_run" of a server started now on a copy of the pool's folder."""
+        copy = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, copy, True)
+        shutil.copytree(self.tmp, copy, dirs_exist_ok=True)
+        run = copy / self.p.run_config.name
+        cfg = json.loads(run.read_text())
+        return pool.Pool(self.svc, copy / "cluster.json", None, cfg.get("pool_cuts"), cfg, cfg, run).fastest_state
 
 
 class StepsTest(Job):
@@ -204,7 +218,18 @@ class StepsTest(Job):
                          ("not restored", "Step 5 failed: Request 3 of 12 failed: the server's log says why. Pool A "
                                           f"could not be put back: {pool_apply.HOOKS} Fastest setup serves now."))
         self.assertEqual((self.applies(), self.p.gather()["serving"]["pcs"]), ([PICKED], [HERE, S3]))
+        self.assertEqual(self.next_start()["line"], pool_fastest.CUT_OFF + pool_bench.CUT_FROM.format(
+            pool="Pool A", pcs="Main PC, Server 2", cuts="30"))
         self.free()
+
+    def test_a_server_stop_in_the_middle_is_said_at_the_next_start(self):
+        seen = []
+        self.hooks[("apply", "Setup 2 of 2")] = lambda: seen.append(self.next_start())
+        got = self.found()
+        line = pool_fastest.CUT_OFF + pool_bench.CUT_FROM.format(pool="Pool A", pcs="Main PC, Server 2", cuts="30")
+        self.assertEqual((seen[0]["result"], seen[0]["line"]), ("cut off", line))
+        self.assertEqual((got["result"], pool_fastest.RECORD in self.files(), self.next_start()),
+                         ("ok", False, pool_fastest.NO_RUN))
 
     def test_while_it_runs_everything_else_waits_then_a_cancel_by_the_route(self):
         self.requests.hang = {PER_BENCH + 2}
@@ -486,6 +511,11 @@ class RefusalTest(Job):
         def refused(kind, line):
             return 409, {"error": {"type": kind, "message": line}}
 
+        def unwritable():
+            patch = mock.patch.object(pool_check, "write_results", side_effect=OSError("read-only"))
+            patch.start()
+            self.addCleanup(patch.stop)
+
         busy = [({}, refused(*pool.BUSY[what]), lambda what=what: setattr(self.p, "doing", {"what": what}))
                 for what in ("check", "apply", "members", "bench", "compare", "fastest")]
         rows = busy + [
@@ -497,6 +527,7 @@ class RefusalTest(Job):
             ({}, refused("bench_refused", pool_bench.NOT_LOADED), lambda: setattr(self.engine, "up", False)),
             ({}, refused("apply_refused", f"Pool A: {pool_apply.HOOKS}"),
              lambda: setattr(self.svc, "before_load", "x")),
+            ({}, (500, {"error": {"message": pool_fastest.NOT_RECORDED}}), unwritable),
             ({}, refused("apply_refused", "PC 3 is downloading a model: try again when it ends."),
              lambda: self.agents.say.__setitem__(("PC 3", "/fetch"), {"ok": True, "fetch": {"state": "running"}})),
         ]
@@ -517,7 +548,7 @@ class RefusalTest(Job):
 
 class AloneTest(Job, First):
     """The job started while Main PC serves alone, on First's run config and engine with --prefill auto (as setup
-    writes it), Server 2 and PC 3 ready and running no worker.  A step noted in `hooks` runs its function first."""
+    writes it), Server 2 and PC 3 ready and running no worker."""
 
     S2W, PC3 = "192.0.2.12:7841", "192.0.2.13:7841"
 
@@ -528,18 +559,12 @@ class AloneTest(Job, First):
         self.started_on({**self.one, "args": self.auto}, None)
         self.p.live = {S2: {"ram_mib": 65536}, S3: {"ram_mib": 65536}}
         self.agents.ports["Server 2"] = {}
-        self.before, self.hooks, self.reading = self.files(), {}, []
+        self.before, self.reading = self.files(), []
         patch = mock.patch.object(stage_tune, "pool_facts", side_effect=lambda cfg: (
             self.calls.append((MAIN, "probe", (self.engine.up, cfg["args"]))),
             self.reading.append((pool_fastest.shown(self.p)["doing"], self.svc.applying)), self.read)[2])
         patch.start()
         self.addCleanup(patch.stop)
-
-    def mark(self, *what) -> None:
-        for note, hook in self.hooks.items():
-            if note == what:
-                hook()
-        super().mark(*what)
 
     def alone_now(self, facts: bool = True) -> None:
         """Main PC serves alone on its engine and run config from before (with the model's facts, when the job read
@@ -608,6 +633,14 @@ class AloneTest(Job, First):
                          ["Main PC and Server 2", "Main PC and Server 2", "Main PC and Server 2", "Main PC and PC 3"])
         self.assertEqual(([c[2]["begin"] for c in self.calls if c[1] == "/start"][:2],
                           [x for x in self.done() if x[0] == "probe"]), ([34, 34], [("probe", False)]))
+
+    def test_a_server_stop_in_the_middle_names_main_pc_alone(self):
+        seen = []
+        self.hooks[("apply", "Setup 2 of 2")] = lambda: seen.append(
+            (self.next_start()["line"], json.loads((self.tmp / pool_fastest.RECORD).read_text())["main"]))
+        self.found()
+        self.assertEqual(seen, [(pool_fastest.CUT_OFF + pool_fastest.ONE_FROM.format(pool="Main PC alone"),
+                                 json.loads(self.before["strata-m.json"]))])
 
     def test_main_pc_alone_stays_when_it_is_the_fastest(self):
         self.start_prose = 70.0

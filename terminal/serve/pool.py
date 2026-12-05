@@ -805,7 +805,7 @@ class Pool:
         self.apply_state, self.step_at = dict(NO_APPLY), 0.0
         from serve import pool_bench, pool_fastest
         self.bench_state, self.bench_run = pool_bench.cut_off(self), None
-        self.fastest_state, self.fastest_run = dict(pool_fastest.NO_RUN), None
+        self.fastest_state, self.fastest_run = pool_fastest.cut_off(self), None
         line = cut_off(run_config, self.file) if run_config else None
         if line:
             self.apply_state = {**NO_APPLY, "result": "down", "line": line, "at": int(time.time())}
