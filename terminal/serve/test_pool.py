@@ -2155,6 +2155,20 @@ class MembersTest(unittest.TestCase):
                          (None, {"state": "failed", "line": members.NO_AGENT}))
         self.assertEqual([x["has_model"] for x in got["pcs"]], [True, False, False, False])
 
+    def test_a_model_shipped_after_the_approve_is_found(self):
+        """PC 3 held no model when it was approved; once its files are there, the next look names its model."""
+        self.agent("b")
+        p = self.pool(["b"])
+        self.served()
+        with self.fetching(), mock.patch.object(stage_tune, "model_layers", return_value=(2, [1, 1])):
+            self.lacking = []
+            self.assertEqual([x["has_model"] for x in self.look(p)["pcs"]], [True, False])
+            first = Path(self.tmp, "models", "owner--Model-GGUF", "Model-Q4-00001-of-00002.gguf")
+            first.parent.mkdir(parents=True)
+            first.write_bytes(b"x")
+            self.assertEqual([x["has_model"] for x in self.look(p)["pcs"]], [True, True])
+        self.assertEqual(self.posts, {})
+
     def test_a_download_is_read_from_the_agent_and_not_started_again(self):
         """A server started while PC 3 downloads shows its job and sends no /fetch; once done its model is named, and
         a failed job says why."""

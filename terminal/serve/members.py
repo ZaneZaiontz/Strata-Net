@@ -450,14 +450,8 @@ def get_model(p, keys: Path, pid: str, name: str) -> None:
         src = served_source(p)
         if src is None:
             raise ValueError("the main PC's run config does not name the model's files")
-        n = node(str(keys), spec)
-        model = {"dir": src["native"].parent.name, "native": src["native"].name, "pack": src["pack"].name,
-                 "profile": src["profile"].name}
-        layers = stage_tune.model_layers(str(src["native"]))[0]
-        lacking = stage_ship.covers(lambda rel: n.call(f"/ranges?path={urllib.parse.quote(rel)}",
-                                                       timeout=stages.AGENT_TIMEOUT_S),
-                                    src["native"], src["pack"], src["profile"], model, 1, layers)
-        if all(line.endswith(stage_ship.LACKS) for line in lacking):
+        n, model = node(str(keys), spec), model_of(src)
+        if holds(n, src, model):
             p.fetches.pop(pid, None)
             name_model(p, keys, spec, model)
             return
@@ -482,6 +476,38 @@ def get_model(p, keys: Path, pid: str, name: str) -> None:
     p.fetches[pid] = {"state": "failed", "line": NO_AGENT if got.get("unanswered") else NOT_STARTED}
 
 
+def model_of(src: dict) -> dict:
+    """A member's "model" for the files of served_source `src`."""
+    return {"dir": src["native"].parent.name, "native": src["native"].name, "pack": src["pack"].name,
+            "profile": src["profile"].name}
+
+
+def ranges(n, rel: str) -> dict:
+    """Agent `n`'s GET /ranges answer for data_dir/`rel`."""
+    return n.call(f"/ranges?path={urllib.parse.quote(rel)}", timeout=stages.AGENT_TIMEOUT_S)
+
+
+def holds(n, src: dict, model: dict) -> bool:
+    """Whether agent `n` holds every file of `model`, whole or as parts shipped from the same copy (stage_ship.covers
+    for the layers from 1 up, where a part may lack some layers' bytes: an apply checks the layers it gives)."""
+    layers = stage_tune.model_layers(str(src["native"]))[0]
+    lacking = stage_ship.covers(lambda rel: ranges(n, rel), src["native"], src["pack"], src["profile"], model, 1,
+                                layers)
+    return all(line.endswith(stage_ship.LACKS) for line in lacking)
+
+
+def look_again(p, keys: Path, spec: dict) -> None:
+    """A member whose entry names no model gets it named (name_model) once its agent holds the files (holds), as when
+    layers are shipped to it after its approve.  Its first shard is asked first, so a PC that holds none costs one
+    call."""
+    src = served_source(p)
+    if src is None:
+        return
+    n, model = node(str(keys), spec), model_of(src)
+    if ranges(n, f"models/{model['dir']}/{model['native']}").get("size") is not None and holds(n, src, model):
+        name_model(p, keys, spec, model)
+
+
 def name_model(p, keys: Path, spec: dict, model: dict) -> None:
     """`model` as the member's "model" in the cluster file (pool_members.set_model) when its entry names another."""
     if spec.get("model") != model:
@@ -492,13 +518,16 @@ def read_fetch(p, g: dict, pid: str, spec: dict) -> None:
     """A member's download as its agent's GET /fetch tells it, kept in p.jobs (None without an answer).  A running one
     replaces what get_model left in p.fetches; one that is done names its model (name_model) when it is the download
     fetch_of's command makes: the repository, its pinned commit, exactly the files of its shards (shard_names), the
-    pack, its options and the profile of served_source.  Never raises."""
+    pack, its options and the profile of served_source.  With no download there, a member whose entry names no model
+    is looked at again (look_again).  Never raises."""
     try:
         got = call(g["keys"], spec, "/fetch")
         job = got.get("fetch") if got.get("ok") else None
         p.jobs[pid] = job = job if isinstance(job, dict) else None
         if job and job.get("state") == "running":
             p.fetches.pop(pid, None)
+        if not job and not spec.get("model") and pid not in p.fetches:
+            look_again(p, Path(g["keys"]), spec)
         if not job or job.get("state") != "done":
             return
         src = served_source(p)
