@@ -204,6 +204,9 @@ and check that PC's firewall. If the join changed its `node.json`, restart the a
 a different invite, or this PC already joined or was removed. Ask for a new invite. A removed PC cannot
 join again with the same certificate.
 
+**`stage_join: the pool has too many PCs waiting for approval`**: 32 PCs already wait on the main PC. Its owner
+approves or refuses some, then this PC joins again with the same line while the invite is open.
+
 **"Members are managed on the main PC itself: open this page there (localhost) or through an ssh tunnel."**: open
 `http://localhost:8095/` on the main PC, or tunnel it from another PC with `ssh -N -L 8095:127.0.0.1:8095
 USER@192.0.2.10`.

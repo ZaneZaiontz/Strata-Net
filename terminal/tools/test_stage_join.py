@@ -292,6 +292,14 @@ class ListenerTest(ListenerCase):
                 f.unlink(missing_ok=True)
         self.assertFalse(self.inv.done.is_set())
 
+    def test_a_full_pool_is_told_only_to_the_token_holder(self):
+        """With MAX_WAITING PCs waiting, a join with the token gets 503 "full" and is not kept; without it, the usual
+        refusal."""
+        with mock.patch.object(pm, "MAX_WAITING", 0):
+            self.assertEqual(self.post(self.inv.token), (503, {"ok": False, "error": "full"}))
+            self.assertEqual(self.post("x" * 43), (403, {"ok": False, "error": "refused"}))
+        self.assertEqual((self.waiting(), self.peers(), self.inv.done.is_set()), ([], [], False))
+
     def test_odd_line_ends_cannot_break_peers_at_approve(self):
         """A certificate sent with \\r\\r\\n or \\r\\n line ends is kept and written with plain ones, and after the
         approve this PC's key folder still loads."""
@@ -625,6 +633,13 @@ class JoinCommandTest(ListenerCase):
     def test_a_used_invite_changes_nothing(self):
         self.inv.done.set()
         with self.assertRaisesRegex(SystemExit, "refused"):
+            self.join()
+        self.assertEqual(self.peers(self.keys / "peers"), [])
+        self.assertFalse(self.node_json.exists())
+
+    def test_a_full_pool_says_so_and_changes_nothing(self):
+        with mock.patch.object(pm, "MAX_WAITING", 0), \
+                self.assertRaisesRegex(SystemExit, "the pool has too many PCs waiting for approval: ask its owner"):
             self.join()
         self.assertEqual(self.peers(self.keys / "peers"), [])
         self.assertFalse(self.node_json.exists())

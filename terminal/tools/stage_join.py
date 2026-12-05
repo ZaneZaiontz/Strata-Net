@@ -350,7 +350,8 @@ def make_join_handler(d: Path, invite: Invite, cluster: Path, joined=None):
                     sys.stderr.write(f"stage_join: {self.client_address[0]} refused: {why} (its next refusals are "
                                      f"not shown{more})\n")
                 self.drain()
-                self.answer(403, {"ok": False, "error": "refused"})
+                full = why == pool_members.FULL
+                self.answer(503 if full else 403, {"ok": False, "error": "full" if full else "refused"})
 
         do_GET = do_POST
         unread = True
@@ -552,6 +553,9 @@ def join_command(text: str, node_json: Path, exe: Path | None = None, address: s
     if status == 500:
         sys.exit("stage_join: the inviting PC could not save the join, so this PC was not let in: ask its owner to "
                  "look at what it printed, then join again")
+    if status == 503:
+        sys.exit("stage_join: the pool has too many PCs waiting for approval: ask its owner to approve or refuse some, "
+                 "then join again")
     if status != 200:
         sys.exit("stage_join: the invite was refused (used, expired or cancelled): ask for a new one")
     make_overseers(d, "the PC that sent the invite")

@@ -50,6 +50,7 @@ NOT_WAITING = "No PC with this id is waiting."
 BAD_ID = "An id is 16 hex characters (stage_join.py list shows them)."
 NAME_RULE = "A name is 1 to 32 letters, digits, spaces, dots, dashes or underscores."
 MAX_WAITING = 32
+FULL = f"{MAX_WAITING} PCs wait for approval already"
 
 
 @contextlib.contextmanager
@@ -171,7 +172,7 @@ def add_waiting(cluster: Path, d: Path, pem: str, agent: str, value: str | None 
                "it waits for approval already" if w is not None and value is None else
                "it was removed from the pool" if fp in m["removed"] else
                f"its certificate is in {cluster.name} already" if any(node_fp(n) == fp for n in nodes) else
-               f"{MAX_WAITING} PCs wait for approval already" if w is None and len(m["waiting"]) >= MAX_WAITING
+               FULL if w is None and len(m["waiting"]) >= MAX_WAITING
                else None)
         if why:
             return False, why

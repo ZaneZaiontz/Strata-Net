@@ -1957,7 +1957,8 @@ hours from now, and answers `{"ok": true, "until": EPOCH}`. `{"show": true}` giv
 for this route alone, never for the log or `GET /pool`. Both are refused with 409 "No invite is open." once it closed,
 and with "This invite is for one PC: it cannot be made longer or shown again." for an invite without `"minutes"`. The
 expiry or `{"cancel": true}` closes it. At most 32 PCs wait at once, whatever the invite: a join past that is refused
-as any other, nothing of it is kept, and the log says "32 PCs wait for approval already".
+with 503 and nothing of it is kept. The joining PC says the pool has too many PCs waiting, and the log says "32 PCs
+wait for approval already". Only a join with the invite's token gets that far: any other is refused as before.
 
 **A waiting PC** is read from `members.json` alone. It is never in `"pcs"`, is not asked for `/info`, tested or
 looked up for a link kind: the main PC opens no connection to the address it gave.
