@@ -1,0 +1,182 @@
+"""Tests for tools/strata_net_join.py, the join tool.  Nothing here touches this PC: the Startup folder (%APPDATA%), the
+unit folder ($XDG_CONFIG_HOME) and the home folder point at a temporary folder, and every command the tool would run
+(systemctl, powershell, taskkill, the start of the agent) is a mock.
+
+    python -m unittest tools.test_strata_net_join
+"""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path, PurePosixPath
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import stage_join as sj  # noqa: E402
+import strata_net_join as snj  # noqa: E402
+from test_stage_join import OPENSSL, ListenerCase  # noqa: E402
+
+INVITE = sj.make_invite("192.0.2.10:7839", "ab" * 32, "t" * 43)
+
+
+class ToolCase(unittest.TestCase):
+    """A temporary home, Startup folder and unit folder, and an engine with its cuBLAS beside it."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        env = mock.patch.dict("os.environ", {"APPDATA": str(self.root / "appdata"), "USERPROFILE": str(self.root),
+                                             "HOME": str(self.root), "XDG_CONFIG_HOME": str(self.root / "config"),
+                                             "STRATA_STAGE_TLS": ""})
+        env.start()
+        self.addCleanup(env.stop)
+        self.exe = self.root / "engine" / "strata"
+        self.exe.parent.mkdir()
+        for f in (self.exe, self.exe.parent / "cublas64_13.dll", self.exe.parent / "libcublas.so.13"):
+            f.touch()
+        exe = mock.patch.object(sj, "default_exe", return_value=self.exe)
+        exe.start()
+        self.addCleanup(exe.stop)
+        self.node = self.root / "strata-node" / "node.json"
+        self.run = mock.patch.object(snj.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="", stderr=""))
+        self.runs = self.run.start()
+        self.addCleanup(self.run.stop)
+
+    def windows(self, on: bool):
+        return mock.patch.object(snj, "WINDOWS", on)
+
+    def main(self, *args: str) -> str:
+        with mock.patch.object(sys, "argv", ["strata_net_join.py", *args]), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            snj.main()
+        return out.getvalue()
+
+
+class AutostartTest(ToolCase):
+    def test_windows_writes_the_launcher_in_startup_and_pause_removes_it(self):
+        launcher = self.root / "appdata/Microsoft/Windows/Start Menu/Programs/Startup/Strata-Net agent.cmd"
+        self.runs.return_value.stdout = (f'41 "py.exe" stage_node.py "{self.node}"\n'
+                                         f'42 "python.exe" "C:\\x\\stage_node.py" "{self.node}"\n'
+                                         '43 "python.exe" "C:\\x\\stage_node.py" "C:\\other\\node.json"\n')
+        with self.windows(True), mock.patch.object(snj.os, "startfile", create=True) as started, \
+                contextlib.redirect_stdout(io.StringIO()):
+            snj.start(False, self.node)
+        stage_node = Path(snj.__file__).with_name("stage_node.py")
+        self.assertEqual(launcher.read_bytes().decode(), (
+            "@echo off\r\nrem Starts this PC's Strata-Net pool agent when you log in. \"strata-net-join pause\" "
+            "removes this file.\r\nchcp 65001 >nul\r\n"
+            f'start "Strata-Net agent" /min "{sys.executable}" "{stage_node}" "{self.node}"\r\n'))
+        started.assert_called_once_with(launcher)
+        kills = [c.args[0] for c in self.runs.call_args_list if c.args[0][0] == "taskkill"]
+        self.assertEqual(kills, [["taskkill", "/pid", p, "/t", "/f"] for p in ("41", "42")])
+        with self.windows(True):
+            out = self.main("pause")
+        self.assertFalse(launcher.exists())
+        self.assertIn("To come back: strata-net-join resume", out)
+
+    def test_linux_writes_an_enabled_user_unit_and_pause_removes_it(self):
+        unit = self.root / "config/systemd/user/strata-net-agent.service"
+        with self.windows(False), contextlib.redirect_stdout(io.StringIO()):
+            snj.start(False, self.node)
+        stage_node = Path(snj.__file__).with_name("stage_node.py")
+        quoted = " ".join('"' + str(a).replace("\\", "\\\\") + '"' for a in (sys.executable, stage_node, self.node))
+        self.assertEqual(unit.read_bytes().decode(), (
+            "[Unit]\nDescription=Strata-Net pool agent (\"./strata-net-join.sh pause\" removes it)\n\n[Service]\n"
+            f"ExecStart={quoted}\nRestart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n"))
+        with self.windows(False):
+            self.main("pause")
+        self.assertFalse(unit.exists())
+        self.assertEqual([c.args[0][2:] for c in self.runs.call_args_list], [
+            ["daemon-reload"], ["enable", snj.UNIT], ["restart", snj.UNIT],
+            ["disable", "--now", snj.UNIT], ["daemon-reload"]])
+
+    def test_a_unit_quotes_what_systemd_would_expand(self):
+        with self.windows(False):
+            text = snj.autostart_text(PurePosixPath('/home/a b/50% "x"/$HOME/node.json'))
+        self.assertIn(' "/home/a b/50%% \\"x\\"/$$HOME/node.json"\n', text)
+
+    def test_leave_drops_the_main_pcs_certificate_and_says_what_stays(self):
+        keys = self.node.parent / "stage-tls"
+        for f in ("overseers/overseer-0123.pem", "peers/overseer-0123.pem", "peers/pc-3.pem"):
+            (keys / f).parent.mkdir(parents=True, exist_ok=True)
+            (keys / f).write_text("x")
+        with self.windows(False):
+            out = self.main("leave")
+        self.assertEqual(sorted(str(p.relative_to(keys)) for p in keys.rglob("*")),
+                         ["overseers", "peers", str(Path("peers/pc-3.pem"))])
+        self.assertIn(f"Leaving the pool keeps on this PC: its key and node.json in {self.node.parent}", out)
+        self.assertIn(f"any model it downloaded in {self.node.parent / 'shipped'}", out)
+
+
+class DryRunTest(ToolCase):
+    def test_the_dry_run_lists_each_step_in_order_and_does_none(self):
+        for windows, steps in ((True, ["join the pool at 192.0.2.10:7839", "start the agent each time you log in",
+                                       "stop the agent if it runs", "start the agent now"]),
+                               (False, ["join the pool at 192.0.2.10:7839", "start the agent each time you log in",
+                                        "systemctl --user daemon-reload", "systemctl --user enable",
+                                        "systemctl --user restart"])):
+            with self.subTest(windows=windows), self.windows(windows):
+                out = self.main("--dry-run", INVITE)
+                said = [line.split(": ", 1)[1] for line in out.splitlines() if line.startswith("strata-net-join (dry")]
+                self.assertEqual(len(said), len(steps), out)
+                self.assertTrue(all(s.startswith(w) for s, w in zip(said, steps)), said)
+                self.assertEqual(("New-NetFirewallRule" in out), windows)
+                self.assertTrue(out.endswith(f"To leave:  {snj.tool()} leave\n"))
+        self.runs.assert_not_called()
+        self.assertFalse((self.root / "appdata").exists() or (self.root / "config").exists() or self.node.exists())
+
+    def test_a_pc_without_setup_gets_one_line(self):
+        self.exe.unlink()
+        with self.windows(True), self.assertRaises(SystemExit) as e:
+            self.main(INVITE)
+        self.assertEqual(str(e.exception), f"strata-net-join: Strata-Net is not set up on this PC yet (no engine at "
+                                           f"{self.exe}): run START-HERE.bat in this folder first, then run this "
+                                           "again.")
+        self.exe.touch()
+        for f in self.exe.parent.glob("*cublas*"):
+            f.unlink()
+        with self.windows(False), mock.patch.object(sj, "engine_libs", return_value=[str(self.exe.parent)]), \
+                self.assertRaisesRegex(SystemExit, r"\(no cuBLAS for the engine in .+\): run \./setup\.sh in this"):
+            self.main(INVITE)
+        self.assertFalse(self.node.exists())
+
+    def test_the_firewall_rule_names_the_tailnet_for_a_tailnet_address(self):
+        self.node.parent.mkdir()
+        for bind, remote in (("192.0.2.11", "LocalSubnet"), ("100.101.102.103", "100.64.0.0/10")):
+            self.node.write_text(json.dumps({"bind": bind, "agent_port": 7850}))
+            self.assertEqual(snj.firewall_line(self.node), "New-NetFirewallRule -DisplayName \"Strata-Net pool\" "
+                             "-Direction Inbound -Protocol TCP -LocalPort 7850,7841 -RemoteAddress "
+                             f"{remote} -Action Allow")
+
+
+@unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")
+class JoinTest(ListenerCase, ToolCase):
+    """The whole join against the fake listener of tools/test_stage_join.py."""
+
+    def setUp(self):
+        ListenerCase.setUp(self)
+        ToolCase.setUp(self)
+        shutil.copytree(self.member, self.node.parent / "stage-tls")
+
+    def test_joins_shows_the_code_and_starts_the_agent(self):
+        with self.windows(True), mock.patch.object(snj.os, "startfile", create=True) as started:
+            out = self.main(sj.make_invite(f"127.0.0.1:{self.port}", self.fp, self.inv.token))
+        code = sj.short_code(self.waiting()[0]["value"], sj.fingerprint(self.member_pem), self.fp)
+        self.assertIn(f"\n\n    {code}\n\nTell the pool's owner this code.\n", out)
+        self.assertNotIn("start this PC's agent with", out)
+        started.assert_called_once()
+        self.assertTrue(started.call_args.args[0].exists())
+        self.assertIn(str(self.exe.parent), json.loads(self.node.read_text())["lib_dirs"])
+        self.assertTrue(out.endswith("\nThis PC joins the pool whenever it is on and you are logged in.\n"
+                                     "To pause:  strata-net-join pause\nTo leave:  strata-net-join leave\n"))
+
+
+if __name__ == "__main__":
+    unittest.main()

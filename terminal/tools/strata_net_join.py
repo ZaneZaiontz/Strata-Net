@@ -1,0 +1,204 @@
+"""The join tool: lends this PC to someone's pool in one command (docs/POOLS.md, steps 2 and 3).  Run through
+strata-net-join.cmd (Windows) or strata-net-join.sh (Linux) in the Strata-Net folder, where START-HERE.bat is:
+
+    strata-net-join INVITE [--address HOST]   join the pool, start the agent now and each time you log in
+    strata-net-join pause                     stop the agent, and its start at login
+    strata-net-join resume                    start it again, now and at login
+    strata-net-join leave                     pause, and stop taking orders from the pool's main PC
+    --dry-run                                 print each step instead of doing it
+
+It checks that setup ran here (the engine and its libraries), joins as tools/stage_join.py join does, and starts the
+agent (tools/stage_node.py ~/strata-node/node.json) without an administrator: from a .cmd file in the user's Startup
+folder (%APPDATA%/Microsoft/Windows/Start Menu/Programs/Startup) on Windows, from a systemd user unit
+($XDG_CONFIG_HOME/systemd/user, else ~/.config/systemd/user) on Linux.  The Windows firewall rule needs an
+administrator, so it is only printed, for the user to run.
+"""
+from __future__ import annotations
+
+import argparse
+import ipaddress
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import stage_join  # noqa: E402
+
+WINDOWS = os.name == "nt"
+UNIT = "strata-net-agent.service"
+LAUNCHER = "Strata-Net agent.cmd"
+WORKER_PORT = 7841
+TAILNET = ipaddress.ip_network("100.64.0.0/10")
+
+
+def tool() -> str:
+    """How the user runs this tool from the Strata-Net folder."""
+    return "strata-net-join" if WINDOWS else "./strata-net-join.sh"
+
+
+def node_json() -> Path:
+    """The node.json stage_join.py join writes by default."""
+    return Path.home() / "strata-node" / "node.json"
+
+
+def autostart_file() -> Path:
+    """The file that starts the agent at login: the launcher in the Startup folder, or the systemd user unit."""
+    if WINDOWS:
+        return Path(os.environ["APPDATA"], "Microsoft", "Windows", "Start Menu", "Programs", "Startup", LAUNCHER)
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config", "systemd", "user", UNIT)
+
+
+def autostart_text(node: Path) -> str:
+    """The launcher (a minimized window titled "Strata-Net agent") or the unit that runs this PC's agent."""
+    argv = [sys.executable, str(Path(__file__).with_name("stage_node.py")), str(node)]
+    if WINDOWS:
+        quoted = " ".join(f'"{a}"'.replace("%", "%%") for a in argv)
+        return (f"@echo off\r\nrem Starts this PC's Strata-Net pool agent when you log in. \"{tool()} pause\" removes "
+                f"this file.\r\nchcp 65001 >nul\r\nstart \"Strata-Net agent\" /min {quoted}\r\n")
+    quoted = " ".join('"' + a.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$") + '"'
+                      for a in argv)
+    return (f"[Unit]\nDescription=Strata-Net pool agent (\"{tool()} pause\" removes it)\n\n[Service]\n"
+            f"ExecStart={quoted}\nRestart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n")
+
+
+def step(dry: bool, what: str, do=None) -> None:
+    """Says what this tool does next and does it (`do`), unless this is a dry run."""
+    print(f"strata-net-join{' (dry run)' if dry else ''}: {what}", flush=True)
+    if not dry and do is not None:
+        do()
+
+
+def run(argv: list[str]) -> None:
+    """Runs a command; one plain line and the end of this tool when it fails."""
+    r = subprocess.run(argv, capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(f"strata-net-join: {' '.join(argv)} failed: {(r.stderr or r.stdout).strip()}")
+
+
+def systemctl(dry: bool, *args: str) -> None:
+    step(dry, f"systemctl --user {' '.join(args)}", lambda: run(["systemctl", "--user", *args]))
+
+
+def agent_pids(node: Path) -> list[int]:
+    """Windows: the processes running the agent with node.json `node`, read from the command lines."""
+    r = subprocess.run(["powershell", "-NoProfile", "-Command",
+                        "Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | "
+                        "ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }"], capture_output=True, text=True)
+    return [int(line.split(" ", 1)[0]) for line in r.stdout.splitlines()
+            if "stage_node.py" in line and str(node) in line]
+
+
+def stop_windows(node: Path) -> None:
+    """Ends the agent and its workers.  A venv's python.exe runs the agent as its child, so a later pid can be gone
+    already: taskkill's answer is not read."""
+    for pid in agent_pids(node):
+        subprocess.run(["taskkill", "/pid", str(pid), "/t", "/f"], capture_output=True)
+
+
+def missing(node: Path) -> str | None:
+    """What setup has not put on this PC yet (the engine, its cuBLAS), None when nothing is missing."""
+    cfg, _, exe = stage_join.node_paths(node)
+    if not exe.exists():
+        return f"no engine at {exe}"
+    dirs = list(dict.fromkeys([*(cfg or {}).get("lib_dirs", []), *stage_join.engine_libs(exe)]))
+    if not any(next(Path(d).glob("cublas64_*.dll" if WINDOWS else "libcublas.so*"), None) for d in dirs):
+        return f"no cuBLAS for the engine in {', '.join(dirs)}"
+    return None
+
+
+def firewall_line(node: Path) -> str:
+    """The rule an administrator adds once on Windows so the pool reaches this PC's agent and worker."""
+    cfg = stage_join.node_paths(node)[0] or {}
+    try:
+        tailnet = ipaddress.ip_address(cfg.get("bind") or "0.0.0.0") in TAILNET
+    except ValueError:
+        tailnet = False
+    return (f"New-NetFirewallRule -DisplayName \"Strata-Net pool\" -Direction Inbound -Protocol TCP -LocalPort "
+            f"{cfg.get('agent_port', stage_join.AGENT_PORT)},{WORKER_PORT} -RemoteAddress "
+            f"{TAILNET if tailnet else 'LocalSubnet'} -Action Allow")
+
+
+def start(dry: bool, node: Path) -> None:
+    """Makes the agent start at login, then starts it now (a running one is stopped first, so it reads node.json)."""
+    f = autostart_file()
+    step(dry, f"start the agent each time you log in: write {f}",
+         lambda: (f.parent.mkdir(parents=True, exist_ok=True),
+                  f.write_text(autostart_text(node), encoding="utf-8", newline="")))
+    if WINDOWS:
+        step(dry, "stop the agent if it runs", lambda: stop_windows(node))
+        step(dry, "start the agent now, in a minimized window", lambda: os.startfile(f))
+    else:
+        for args in (("daemon-reload",), ("enable", UNIT), ("restart", UNIT)):
+            systemctl(dry, *args)
+
+
+def pause(dry: bool, node: Path) -> None:
+    """Stops the agent and takes its start at login away."""
+    f = autostart_file()
+    if WINDOWS:
+        step(dry, "stop the agent if it runs", lambda: stop_windows(node))
+    elif f.exists():
+        systemctl(dry, "disable", "--now", UNIT)
+    step(dry, f"remove {f}", lambda: f.unlink(missing_ok=True))
+    if not WINDOWS:
+        systemctl(dry, "daemon-reload")
+
+
+def join(line: str, address: str | None, dry: bool, node: Path) -> None:
+    """Checks setup, joins, prints the firewall rule on Windows, starts the agent and says how to pause or leave."""
+    addr = stage_join.parse_invite(line)["addr"]
+    why = missing(node)
+    if why:
+        said = (f"Strata-Net is not set up on this PC yet ({why}): run {'START-HERE.bat' if WINDOWS else './setup.sh'} "
+                "in this folder first, then run this again.")
+        if not dry:
+            sys.exit(f"strata-net-join: {said}")
+        step(dry, f"stop here: {said}")
+    step(dry, f"join the pool at {addr}", lambda: stage_join.join_command(line, node, None, address, hint=False))
+    if WINDOWS:
+        print(f"\nWindows firewall: once, in PowerShell as administrator, let the pool reach this PC:\n"
+              f"    {firewall_line(node)}\n")
+    start(dry, node)
+    print(f"\nThis PC joins the pool whenever it is on and you are logged in.\nTo pause:  {tool()} pause\n"
+          f"To leave:  {tool()} leave")
+
+
+def leave(dry: bool, node: Path) -> None:
+    """Pauses, and drops the certificates the join wrote, so the pool's main PC drives this PC no more."""
+    pause(dry, node)
+    cfg, d, _ = stage_join.node_paths(node)
+    for p in sorted((d / "overseers").glob("*.*")) if (d / "overseers").is_dir() else []:
+        if p.suffix in (".pem", ".crt"):
+            for q in (p, d / "peers" / p.name):
+                step(dry, f"remove {q}", lambda q=q: q.unlink(missing_ok=True))
+    print(f"\nLeaving the pool keeps on this PC: its key and node.json in {node.parent}, the agent's logs there, and "
+          f"any model it downloaded in {(cfg or {}).get('data_dir') or node.parent / 'shipped'}. Delete {node.parent} "
+          "to remove them. The pool's owner removes this PC on their side.")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(prog=tool(), description=__doc__.split("\n\n")[0])
+    ap.add_argument("what", help="the line from the pool's owner (strata-net:...), or pause, resume or leave")
+    ap.add_argument("--address", help="HOST the other PCs reach this one at (stage_join.py join --address)")
+    ap.add_argument("--dry-run", action="store_true", help="print each step instead of doing it")
+    a = ap.parse_args()
+    node = node_json()
+    try:
+        if a.what == "pause":
+            pause(a.dry_run, node)
+            print(f"\nPaused: the agent is stopped and does not start at login. To come back: {tool()} resume")
+        elif a.what == "resume":
+            if not node.exists():
+                sys.exit(f"strata-net-join: this PC is in no pool yet: run {tool()} with the pool owner's line")
+            start(a.dry_run, node)
+        elif a.what == "leave":
+            leave(a.dry_run, node)
+        else:
+            join(a.what, a.address, a.dry_run, node)
+    except (OSError, ValueError) as e:
+        sys.exit(f"strata-net-join: {e}")
+
+
+if __name__ == "__main__":
+    main()
