@@ -1034,8 +1034,9 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
     given = arg_value(main.base["args"], "--prefill") or ""
     chunk = int(given) if given.isdigit() else 2048
     if given and not given.isdigit():
-        say(f"the main's --prefill {given} is sized by the engine as it loads, and a pool's workers need a number: "
-            f"prompts are read in chunks of {chunk} (--prefill N in the run config sets another)")
+        say(f"--prefill {given} lets the engine size the prompt chunk itself, but every PC of a pool must use the same "
+            f"number, so this pool reads prompts in chunks of {chunk} tokens: to use another size, set --prefill to a "
+            "number in Settings (or in the run config)")
     max_context = int(arg_value(main.base["args"], "--max-context") or 131072)
     cfg = {**main.config(splits, chunk, nodes[0], True, max_context, park=True),
            "stage_agents": {n.stage_addr: n.agent for n in nodes}}

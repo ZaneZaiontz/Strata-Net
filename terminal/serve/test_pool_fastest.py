@@ -2,6 +2,8 @@
 requests of the benchmark tests (no hardware)."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import shutil
 import tempfile
@@ -522,7 +524,10 @@ class AloneTest(Job, First):
         """Step 2 first gives the pool its first layout, reading the model's facts, then runs each PC; every apply gets
         the prompt chunk of 2048 that --prefill auto becomes."""
         self.figured = {HERE}
-        got = self.found()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            got = self.found()
+        self.assertIn("chunks of 2048 tokens: to use another size, set --prefill to a number in Settings",
+                      out.getvalue())
         self.assertEqual([x[1] for x in self.order if x[0] == "apply"],
                          ["Main PC and Server 2", "Main PC and Server 2", "Main PC and PC 3", "Fastest setup",
                           "Setup 2 of 2", "Fastest setup"])
