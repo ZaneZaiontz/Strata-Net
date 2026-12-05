@@ -2664,6 +2664,21 @@ class PoolTab(unittest.TestCase):
                      "Lines about the members are what they reported at the server's last look."):
             self.assertIn(text, html)
 
+    def test_the_map_says_when_the_server_is_not_reachable(self):
+        """A GET pool that fails, or gets no answer, shows the Map's loud line and greys the Map out; the next answer
+        takes both back."""
+        els = self.run_page(
+            f"const body = {json.dumps(json.dumps(pool_state()))}; let answer = 'ok'; const seen = [];\n"
+            "globalThis.fetch = async () => { if (answer === 'down') throw new TypeError('network'); "
+            "return answer === 'ok' ? {ok: true, status: 200, text: async () => body} : {ok: false, status: answer}; };\n"
+            "$('pool-map-work').classList = {on: false, toggle(k, v) { this.on = v; }, contains() { return false; }};\n"
+            "for (const a of ['ok', 500, 'ok', 'down', 'ok']) { answer = a; poolAskedAt = 0; await loadPoolState(); "
+            "seen.push([els['pool-map-lost'].hidden, els['pool-map-work'].classList.on]); }\n"
+            "els.seen = {innerHTML: seen};")
+        self.assertEqual(els["seen"]["innerHTML"], [[True, False], [False, True], [True, False], [False, True], [True, False]])
+        html = " ".join((WEB / "index.html").read_text(encoding="utf-8").split())
+        self.assertIn('id="pool-map-lost" role="alert" hidden>Server not reachable. The Map shows its last answer.</p>', html)
+
     def test_what_the_protection_does_not_cover(self):
         """Always shown: what the server's callers can do first, said of anyone who reaches its port without an API key
         and of every key holder with one, then members are trusted, the plain HTTP of this server and the rest."""

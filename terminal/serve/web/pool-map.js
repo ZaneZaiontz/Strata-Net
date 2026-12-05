@@ -722,6 +722,12 @@ function firstsHtml(p) {
     `<li data-done="${done}"><span class="n" aria-hidden="true">${done ? icon("check", "") : i + 1}</span>${words}${done ? `<span class="sr"> (done)</span>` : ""}</li>`).join("");
 }
 
+/** Says on the Map that the server is not reachable and greys the Map out, or takes both back once it answers again. */
+function showMapLost(lost) {
+  $("pool-map-lost").hidden = !lost;
+  $("pool-map-work").classList.toggle("lost", lost);
+}
+
 /** Draws the Map again while it is shown, when the chain's width changes or once the page's font has loaded. */
 const mapAgain = () => poolState && poolShown === "map" && drawMap(poolState);
 document.fonts?.ready.then(mapAgain);

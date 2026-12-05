@@ -150,7 +150,8 @@ let poolWhat = null, poolLayout = null, poolShown = "overview";
  * benchmark runs (a check on a LAN takes about a second), one request at a time. The pages are drawn again only when
  * something other than the check, the apply or the benchmark changed, so focus and selection survive them, which only
  * update their lines. On a 404 the tab stays as it was, and any other failure keeps the last answer on the page, says
- * on the Security page that its lines may be out of date, and goes back to the 5 s pace (a running apply keeps the 1 s
+ * on the Security page that its lines may be out of date and on the Map that the server is not reachable (showMapLost),
+ * and goes back to the 5 s pace (a running apply keeps the 1 s
  * pace). An answer to a request sent before this page's apply or benchmark started keeps the page's own apply and
  * benchmark state, so it cannot show the old one again, and an answer to a request sent before the last members answer
  * came is dropped, so it cannot draw the members as they were before that action.
@@ -167,11 +168,13 @@ async function loadPoolState() {
     if (!r.ok && r.status !== 404) {
       poolRunning = false;
       $("pool-sec-stale").hidden = false;
+      showMapLost(true);
       return;
     }
     const text = r.ok ? await r.text() : null;
     const p = text === null ? null : JSON.parse(text);
     $("pool-sec-stale").hidden = true;
+    showMapLost(false);
     if (p && poolState && asked <= poolPollsAtStart) Object.assign(p, {apply: poolState.apply, bench: poolState.bench});
     const key = p && typeof p === "object"
       ? JSON.stringify({...p, check: null, apply: null, bench: null, fastest_run: p.fastest_run && {...p.fastest_run, seconds: null}, down: servesNothing(p)}) : text;
@@ -191,6 +194,7 @@ async function loadPoolState() {
   } catch (e) {
     poolRunning = false;
     $("pool-sec-stale").hidden = false;
+    showMapLost(true);
     console.error(e);
   } finally {
     poolAsking = false;
