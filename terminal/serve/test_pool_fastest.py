@@ -634,6 +634,18 @@ class AloneTest(Job, First):
         self.assertEqual(([c[2]["begin"] for c in self.calls if c[1] == "/start"][:2],
                           [x for x in self.done() if x[0] == "probe"]), ([34, 34], [("probe", False)]))
 
+    def test_a_worker_that_did_not_stop_on_the_way_back_is_stopped_by_the_next_run(self):
+        self.cancel_at = 3
+        self.agents.say[("Server 2", "/stop")] = {"ok": False, "error": "no answer"}
+        got = self.found()
+        self.assertEqual(got["line"], "Cancelled at step 3. Main PC serves alone again." +
+                         pool_apply.LEFT.format(pcs="Server 2"))
+        self.assertEqual(pool.first_left(self.tmp)[0]["name"], "Server 2")
+        del self.agents.say[("Server 2", "/stop")]
+        got = self.found()
+        self.assertEqual((got["result"], got["line"]), ("cancelled", "Cancelled at step 3. Main PC serves alone again."))
+        self.alone_now()
+
     def test_a_server_stop_in_the_middle_names_main_pc_alone(self):
         seen = []
         self.hooks[("apply", "Setup 2 of 2")] = lambda: seen.append(

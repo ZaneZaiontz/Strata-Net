@@ -723,9 +723,10 @@ def back(p, plan: dict, started: list, old_spawn: tuple, why: str, workers: bool
     nodes.json (`workers`: they were stopped), the engine started on `old_spawn` with one try (unless `restart` is
     false: a start that could not be ended is still going), or ended when the old workers did not start (it may still
     run on the new layout).  A new worker that does not stop is named in the log and in the line.  apply.json is deleted
-    when the old layout serves again ("back"), kept when it does not ("down", and the server's log names the command
-    that starts the old workers; the line is STUCK when a start of the engine could not be ended, which only a restart
-    of the server frees).  After a first layout (no old workers) the old layout is this PC alone, and the lines say so
+    when the old layout serves again ("back"; after a first layout or undone only when every new worker stopped, so
+    pool.first_left still names one that may run and the next apply stops it), kept when it does not ("down", and the
+    server's log names the command that starts the old workers; the line is STUCK when a start of the engine could not
+    be ended, which only a restart of the server frees).  After a first layout (no old workers) the old layout is this PC alone, and the lines say so
     (ALONE_BACK, ALONE_DOWN, ALONE_STUCK); after undone (plan["undo"]) they say only whether it serves alone again
     (ALONE_SERVES, UNDONE)."""
     name, alone, undo, got = plan["pool"]["name"], not plan["old"], plan.get("undo"), None
@@ -751,7 +752,8 @@ def back(p, plan: dict, started: list, old_spawn: tuple, why: str, workers: bool
     if not failed and restart:
         got = main_started(p.svc, old_spawn)
         if got is None:
-            unrecord(plan["outdir"])
+            if not (alone and left):
+                unrecord(plan["outdir"])
             line = ALONE_SERVES.lstrip() if undo else (ALONE_BACK if alone else BACK).format(pool=name, why=why)
             return ended(p, "back", line + still)
         stuck = got == WHY_UNLOAD
