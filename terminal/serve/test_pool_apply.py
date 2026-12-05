@@ -511,6 +511,19 @@ class ApplyTest(Setup):
         self.assertEqual(self.after_checks(), [(pool_check.MAIN, "unload", None), ("Server 2", "/stop", 7841),
                                                start("Server 2"), (pool_check.MAIN, "restart", "192.0.2.12:7841")])
 
+    def test_a_remote_stage_swaps_dflash2_for_the_run_configs_mtp(self):
+        """DFlash2 does not run beside a remote stage: a first layout from a main PC that runs it starts the MTP of the
+        run config instead, with its --spec; without a remote stage the drafter stays."""
+        alone = ["--native", "m.gguf", "--draft", "dflash2", "--draft-model", "p.bin", "--draft-fallback", "none",
+                 "--mtp-draft-vocab", "v.bin", "--spec", "6", "--draft-conf", "0.35", "--draft-costs", "1"]
+        spawn = ("strata", alone, str(self.tmp), None, {}, False, None)
+        written = ["--native", "m.gguf", "--mtp", "/d/mtp", "--spec", "4"]
+        cfg = {"args": written + ["--layer-split", "30", "--remote-stage", "192.0.2.12:7841"], "env": {}}
+        self.assertEqual(pool_apply.respawned(spawn, cfg)[1],
+                         ["--native", "m.gguf", "--draft-costs", "1", "--layer-split", "30", "--remote-stage",
+                          "192.0.2.12:7841", "--spec", "4", "--mtp", "/d/mtp"])
+        self.assertEqual(pool_apply.respawned(spawn, {"args": written, "env": {}})[1], alone)
+
     def test_bf16_rows_a_relayed_layout_got_go_on_the_lan(self):
         """A run config with the bf16 rows and the mark a relayed layout left: an apply to a LAN layout writes neither
         and starts the engine without them."""

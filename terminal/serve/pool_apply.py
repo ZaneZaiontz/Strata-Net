@@ -35,6 +35,7 @@ import stage_node
 import stage_tune
 from serve.members import held_certs, node as pinned_node, report
 from serve import pool as pools
+from strata_control import drafting
 
 WORDS = "The pool is changing its layout. Try again in a minute or two."
 WAIT_S = 300.0
@@ -500,16 +501,22 @@ def respawned(spawn: tuple, cfg: dict, swap: tuple = pools.LAYOUT) -> tuple:
     """The engine's `spawn` with only the layout flags changed: every copy of pool.LAYOUT (or of the flags `swap`
     names) dropped from its args and the run config `cfg`'s added after them, and STRATA_REMOTE_ROWS as `cfg`'s env
     has it.  A first layout also swaps --prefill and --max-context, which stage_tune.prepare may set, so the engine
-    runs on what its workers, its facts and its next start get."""
-    args, out, i = list(spawn[1]), [], 0
+    runs on what its workers, its facts and its next start get.  When the new layout has a remote stage and `spawn`
+    runs DFlash2 (the main PC's Auto picked it while it served alone), its drafter options and --spec are swapped for
+    the run config's MTP ones, as a server start on that run config decides (drafting.blocked_by: DFlash2 does not run
+    beside a remote stage, and the engine ends at once without an MTP to fall back on)."""
+    args, out, i, given, mtp = list(spawn[1]), [], 0, pools.flags(cfg["args"]), []
+    if "--remote-stage" in given and pools.flags(args).get("--draft") == "dflash2":
+        args, swap = drafting.strip_mtp_flags(drafting.strip_draft_flags(args)), swap + ("--spec",)
+        mtp = [x for f in drafting.MTP_ONLY_FLAGS if f in given
+               for x in ((f,) if given[f] is True else (f, str(given[f])))]
     while i < len(args):
         if args[i] in swap:
             i += 2
         else:
             out.append(args[i])
             i += 1
-    given = pools.flags(cfg["args"])
-    out += [x for f in swap if f in given for x in (f, str(given[f]))]
+    out += [x for f in swap if f in given for x in (f, str(given[f]))] + mtp
     env = dict(os.environ if spawn[4] is None else spawn[4])
     env.pop("STRATA_REMOTE_ROWS", None)
     rows = (cfg.get("env") or {}).get("STRATA_REMOTE_ROWS")
