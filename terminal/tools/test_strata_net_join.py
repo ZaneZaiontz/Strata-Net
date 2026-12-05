@@ -48,7 +48,8 @@ class ToolCase(unittest.TestCase):
         self.run = mock.patch.object(snj.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="", stderr=""))
         self.runs = self.run.start()
         self.addCleanup(self.run.stop)
-        for patch in (mock.patch.object(snj, "LINGER_DIR", self.root / "linger"),
+        for patch in (mock.patch.object(sj.stage_node, "gpu_info", return_value=[{"name": "GPU", "vram_mib": 8192}]),
+                      mock.patch.object(snj, "LINGER_DIR", self.root / "linger"),
                       mock.patch.object(snj.getpass, "getuser", return_value="someone")):
             patch.start()
             self.addCleanup(patch.stop)
@@ -160,6 +161,13 @@ class DryRunTest(ToolCase):
             self.assertNotIn("enable-linger", self.main("--dry-run", INVITE))
         with self.windows(True):
             self.assertNotIn("enable-linger", self.main("--dry-run", INVITE))
+
+    def test_a_pc_without_a_usable_card_is_told_and_still_joins(self):
+        with mock.patch.object(sj.stage_node, "gpu_info", return_value=[]), self.windows(True):
+            out = self.main("--dry-run", INVITE)
+        self.assertIn("strata-net-join: no graphics card here that the engine can use: this PC can join, but it "
+                      "cannot serve.\n", out)
+        self.assertIn("join the pool at 192.0.2.10:7839", out)
 
     def test_a_pc_without_setup_gets_one_line(self):
         self.exe.unlink()

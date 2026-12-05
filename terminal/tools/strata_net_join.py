@@ -172,8 +172,9 @@ def pause(dry: bool, node: Path) -> None:
 
 
 def join(line: str, address: str | None, dry: bool, node: Path, settings: dict) -> None:
-    """Checks setup, joins with `settings` (stage_join.node_settings) in node.json, prints the firewall rule on
-    Windows, starts the agent and says how to pause or leave."""
+    """Checks setup and the card, joins with `settings` (stage_join.node_settings) in node.json, prints the firewall
+    rule on Windows, starts the agent and says how to pause or leave.  A PC without a card the engine can use (the
+    agent's /info would list none) still joins: it is said once, plainly."""
     addr = stage_join.parse_invite(line)["addr"]
     why = missing(node)
     if why:
@@ -182,6 +183,8 @@ def join(line: str, address: str | None, dry: bool, node: Path, settings: dict) 
         if not dry:
             sys.exit(f"strata-net-join: {said}")
         step(dry, f"stop here: {said}")
+    if not stage_join.stage_node.gpu_info():
+        print("strata-net-join: no graphics card here that the engine can use: this PC can join, but it cannot serve.")
     plan = node_plan(node, settings) if dry else []
     for said in plan[:1]:
         step(dry, said)
