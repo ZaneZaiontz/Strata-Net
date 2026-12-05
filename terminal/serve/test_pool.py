@@ -890,6 +890,18 @@ class MeasuredTest(unittest.TestCase):
         self.answer(p)
         self.assertEqual(len(Path(self.tmp, pool.RESULTS).read_text(encoding="utf-8").splitlines()), 2)
 
+    def test_requests_from_before_the_engine_was_ready_are_not_counted(self):
+        """The same engine run, but every request started before its engine said READY (a layout from before): the
+        pool's own figure is absent, not mixed; started after it, they count."""
+        history = [{**r, "time": 1000.0} for r in RUN_2["history"]]
+        for ready, prose in ((2000.0, None), (500.0, 66.72)):
+            with self.subTest(ready=ready):
+                p = self.server(history=history)
+                p.svc.engine.ready_at = ready
+                got, _ = self.answer(p)
+                self.assertEqual((got["pools"][0]["measured"] or {}).get("prose_tok_s"), prose)
+                Path(self.tmp, pool.RESULTS).unlink(missing_ok=True)
+
     def test_a_member_that_serves_nothing_is_on_standby(self):
         """A member that joined but serves nothing (made-up ids): the cluster file lists Server 2 and PC 3, and
         stage_tune.py start started Server 2 alone.  Server 1 and Server 2 are the pool as before, measured and

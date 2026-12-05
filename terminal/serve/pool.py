@@ -1249,7 +1249,8 @@ class Pool:
         once per engine run), and only with the engine's timing lines on (STRATA_REMOTE_TIMING=1: said once per
         engine run when off) and the arguments the model's facts were read with (said once, with the flags that
         differ, when not): otherwise self.blocked says why and no figure is handed over.  The requests are the
-        server's history of this engine run not counted yet, the lines MainLog.take's.
+        server's history of this engine run not counted yet that started once it was ready (so none from before the
+        layout), the lines MainLog.take's.
 
         A line's sums: "windows", the decode windows of the requests that count (see windows); for the main "main"
         (ms: the sum over those requests of their window time less the planner's network and the worker's line at
@@ -1289,7 +1290,9 @@ class Pool:
             history = [r for r in self.svc.history if isinstance(r, dict)]
         self.svc.stages.poll(engine)
         t = self.svc.stages.main_log.take()
-        new = [r for r in history if r.get("gen") == getattr(engine, "gen", None) and r.get("id") not in self.counted]
+        ready = getattr(engine, "ready_at", None) or 0
+        new = [r for r in history if r.get("gen") == getattr(engine, "gen", None) and r.get("id") not in self.counted
+               and (r.get("time") or 0) >= ready]
         self.counted = {r.get("id") for r in history if r.get("id") in self.counted} | {r.get("id") for r in new}
         if not new and not any(t[k] for k in ("samples", "main_chunks", "worker_chunks", "short_chunks")):
             return
