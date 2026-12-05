@@ -619,7 +619,10 @@ def run(p, plan: dict) -> tuple[str, str]:
             except Exception as e:
                 log(f"the new layout's files cannot be written: {e}")
                 with contextlib.suppress(Exception):
-                    pool_check.write_results(outdir / "nodes.json", plan["old"])
+                    if plan["old"]:
+                        pool_check.write_results(outdir / "nodes.json", plan["old"])
+                    else:
+                        (outdir / "nodes.json").unlink()
                 why = WHY_FILES
         if why is not None:
             return back(p, plan, started, old_spawn, why, restart=why != WHY_UNLOAD)

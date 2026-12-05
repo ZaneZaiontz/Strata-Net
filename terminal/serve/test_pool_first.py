@@ -242,6 +242,20 @@ class FirstFailTest(First):
         self.assertEqual(self.done()[:3], [("unload", MAIN), ("probe", False), ("restart", None)])
         self.assertEqual(pool.flags(json.loads(self.run.read_text())["pool_args"])["--kv"], "q4")
 
+    def test_a_run_config_that_cannot_be_written_leaves_no_nodes_json(self):
+        real = pool_check.write_results
+
+        def no_run(path, data):
+            if Path(path).name == "strata-m.json":
+                raise OSError("disk full")
+            real(path, data)
+
+        before = self.files()
+        with mock.patch.object(pool_check, "write_results", no_run):
+            self.assertEqual(self.applied(), ("back", pool_apply.ALONE_BACK.format(pool="Pool C",
+                                                                                   why=pool_apply.WHY_FILES)))
+        self.assertEqual(self.files(), before)
+
     def test_apply_json_that_cannot_be_written_changes_nothing(self):
         real = pool_check.write_results
         with mock.patch.object(pool_check, "write_results", lambda path, data: (_ for _ in ()).throw(
