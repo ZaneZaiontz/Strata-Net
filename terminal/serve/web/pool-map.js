@@ -423,8 +423,8 @@ function keptHtml(p) {
  * Draws the run card while the test runs: its seconds so far, Cancel, the stepper and the line of what it does now;
  * after it, one line when it kept the layout from before (both figures), was cancelled (seen from this page) or failed,
  * and the loud line when the layout from before was not put back or a restart cut the run off, the latter with "Put it
- * back" while that layout has two PCs or more and does not show. Written only when it changes, so Cancel keeps a click;
- * the seconds tick on their own.
+ * back" while that layout has two PCs or more and does not show; under it the loud line while a worker is gone (goneHtml).
+ * Written only when it changes, so Cancel keeps a click; the seconds tick on their own.
  */
 function drawRun(p) {
   const r = p.fastest_run || {}, tone = lookup(MAP_ENDS, r.result), loud = tone === "down", from = r.result === "cut off" && fastRows(p, r.from);
@@ -433,17 +433,29 @@ function drawRun(p) {
     ? `<button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-fast="before">Put it back</button>` : "";
   mapFast.seen ||= Boolean(r.running);
   if (!r.running) mapFast = {...mapFast, stopping: false, stopSay: ""};
-  const html = r.running ? `<section class="st-card pmap run" aria-labelledby="pool-run-title"><div class="run__head">
+  let html = r.running ? `<section class="st-card pmap run" aria-labelledby="pool-run-title"><div class="run__head">
       <h2 class="card-title" id="pool-run-title">Finding the fastest setup</h2><span class="small" id="pool-map-run-time"></span>
       <button class="st-btn st-btn--danger pool-btn-sm" type="button" data-fast="cancel" aria-disabled="${mapFast.stopping}">${mapFast.stopping ? "Cancelling…" : "Cancel"}</button></div>
       ${stepperHtml(r.step)}<p class="run__now" role="status">${esc(r.doing || "")}</p>${mapFast.stopSay ? `<p class="say">${mapFast.stopSay}</p>` : ""}</section>`
     : tone == null || !r.line || quiet ? ""
       : `<p ${loud ? 'class="pool-banner down loud" role="alert"' : `class="pool-banner ${tone}"`}>${loud ? icon("error") : ""}${r.at ? `At ${esc(clock(r.at))}: ` : ""}${esc(r.line)}${put}</p>`;
+  html += goneHtml(p);
   if (html !== mapRunHtml) $("pool-map-run").innerHTML = mapRunHtml = html;
   if (r.running) $("pool-map-run-time").textContent = durationText(r.seconds || 0);
 }
 
-/** Handles a button of the fastest setup: open or close its confirm step, start, cancel, go back to a setup or layout, the notice. */
+/**
+ * Returns the loud line while a worker of the layout that serves is gone, with the PCs that run none and "Start it
+ * again", which loads that layout again; nothing while the test runs.
+ */
+function goneHtml(p) {
+  if (!workerGone(p) || fastRunning(p)) return "";
+  const names = Object.entries(p.serving.workers).filter(([, s]) => s === "gone").map(([id]) => esc(pcOf(p.pcs, id).name));
+  return `<p class="pool-banner down loud" role="alert">${icon("error")}Not serving: no worker runs on ${andList(names)}.
+    <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-fast="reload" aria-disabled="${Boolean(applyBusy()) || mapSending || !mapEditable(p)}">Start it again</button></p>`;
+}
+
+/** Handles a button of the fastest setup: open or close its confirm step, start, cancel, go back to a setup or layout, the notice, start again. */
 function mapFastClick(act) {
   const p = poolState;
   if (act === "ask" && !fastReady(p)) return;
@@ -462,6 +474,8 @@ function mapFastClick(act) {
   } else if (act === "later") {
     store.set("poolMapNag", mapPcSet(p));
     drawDraft(p);
+  } else if (act === "reload" && !mapSending && !applyBusy() && mapEditable(p)) {
+    sendLayout(p, mapLive(p)).then(mapSay);
   }
 }
 
@@ -948,13 +962,14 @@ function perRow(count, width) {
 
 /**
  * Returns one PC in the chain: its order, name, layers, how full it is ("N of ROOM" when GET pool gives its room, else
- * the layer count), and a status only when it is not answering, being measured or loaded by the test, or new in a draft. In Stops the layers are also a bar.
+ * the layer count), and a status only when it is not answering, runs no worker, is measured or loaded by the test, or is new in a draft. In Stops the layers are also a bar.
  * A card can be dragged along the chain; the chosen one shows its controls in place of being a button itself.
  */
 function pcCard(row, i, rows, dir, stop) {
   const {pc, a, b, n} = row, alone = rows.length === 1, room = Number.isInteger(pc.room) ? pc.room : null, down = mapDown(pc);
   const edit = !alone && mapEditable(poolState), ctl = edit && mapChosen === `pc:${row.id}`;
   const isNew = Boolean(mapDraft) && !fastRunning(poolState) && !mapLive(poolState).some(([id]) => id === row.id), busy = mapBusy(poolState)[pc.name];
+  const gone = workerGone(poolState) && poolState.serving.workers[row.id] === "gone";
   const over = !alone && room != null && n > room;
   const full = Math.min(100, Math.round((n / Math.max(room || 1, 1)) * 100));
   const hold = alone || n == null ? "" : room == null ? `<span class="hold">${n} layers</span>`
@@ -965,7 +980,7 @@ function pcCard(row, i, rows, dir, stop) {
       data-n="${n ?? ""}" data-over="${over}" data-down="${down}"${edit ? ` draggable="true" data-drag="row:${esc(row.id)}"` : ""}>
     <div class="pc__top">${stop ? "" : `<span class="ord" aria-hidden="true">${i + 1}</span>`}<span class="pc__name">${esc(pc.name)}</span></div>
     ${n == null ? "" : `<span class="pc__layers">Layers ${a} to ${b}</span>`}${gantt}${hold}
-    ${down ? `<span class="pc__st bad">Not answering</span>` : busy ? `<span class="pc__st now">${busy}</span>` : isNew ? `<span class="pc__st new">New</span>` : ""}
+    ${down ? `<span class="pc__st bad">Not answering</span>` : gone ? `<span class="pc__st bad">No worker</span>` : busy ? `<span class="pc__st now">${busy}</span>` : isNew ? `<span class="pc__st new">New</span>` : ""}
     ${ctl ? `<div class="ctl" role="group" aria-label="${esc(pc.name)}">${editHtml(row, i, rows, false)}</div>` : ""}</div>`;
 }
 
@@ -1336,16 +1351,25 @@ async function applyDraft() {
   const p = poolState, why = mapBlock(p) || applyBusy();
   if (mapSending || !mapDraft) return;
   if (why) return mapSay(why);
-  const {body, pool} = draftBodies(p, mapDraft.rows);
+  const line = await sendLayout(p, mapDraft.rows);
+  if (!line) mapDraft = null;
+  else if (mapDraft) mapDraft.confirm = false;
+  if (poolShown === "map") drawMap(poolState);
+  mapSay(line);
+}
+
+/**
+ * Saves the layout rows as the one that serves (POST pool/layout) and applies it (POST pool/apply) as the Layout page
+ * does: the line of a refusal, "" once the apply started.
+ */
+async function sendLayout(p, rows) {
+  const {body, pool} = draftBodies(p, rows);
   mapSending = true;
   drawDraft(p);
   let line = await postLayout(body);
   if (!line) line = await sendApply(pool, mapSay);
   mapSending = false;
-  if (!line) mapDraft = null;
-  else if (mapDraft) mapDraft.confirm = false;
-  if (poolShown === "map") drawMap(poolState);
-  mapSay(line);
+  return line;
 }
 
 /** Returns what "Use it anyway" would cost or gain for a PC on standby, as one short figure, or "" until both estimates are in. */

@@ -1232,6 +1232,19 @@ class PoolTab(unittest.TestCase):
         p["serving"]["pcs"], p["serving"]["cuts"] = [S1], []
         self.assertIn('data-fast="ask" aria-disabled="true"', self.fast_page("seen('one');", p)["one"]["side"])
 
+    def test_a_gone_worker_is_said_on_the_map_with_one_button(self):
+        """A worker of the layout that serves is gone: one loud line names the PC, its card says No worker, and Start it
+        again saves and applies that layout as it is."""
+        p = fastest_state()
+        p["serving"]["workers"] = {S2: "gone"}
+        els = self.fast_page("seen('gone'); press('[data-fast]', {fast: 'reload'}); await settle(20);", p)
+        self.assertIn("Not serving: no worker runs on Server 2.", els["gone"]["run"])
+        self.assertIn('data-fast="reload" aria-disabled="false">Start it again</button>', els["gone"]["run"])
+        self.assertIn('<span class="pc__st bad">No worker</span>', els["gone"]["chain"])
+        self.assertEqual(els["sent"]["innerHTML"][-1], ["pool/apply", {"name": "Pool A", "pcs": [S1, S2], "cuts": [30]}])
+        p["serving"]["workers"] = {S2: "runs"}
+        self.assertNotIn("Not serving", self.fast_page("seen('ok');", p)["ok"]["run"])
+
     def test_a_first_layout_that_did_not_finish_is_said_on_the_map(self):
         """The line GET /pool's apply gives after a first layout was cut off shows on the Map's banner, as a failure; a
         start whose first layout found no PC with room for a layer shows its server line."""
