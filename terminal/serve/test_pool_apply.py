@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 import urllib.error
 import urllib.request
@@ -1103,6 +1104,19 @@ class FlagTest(unittest.TestCase):
         with self.assertRaises(Exception) as e:
             self.svc.load()
         self.assertEqual((str(e.exception), e.exception.retry_after), (pool_apply.WORDS, 30))
+
+
+class RefusedTest(unittest.TestCase):
+    def test_a_refused_link_names_the_worker_that_refused(self):
+        """PC 2's relay ends because PC 4's worker refused its link: the line names PC 4, the one that refused."""
+        reqs = [{"name": "PC 2", "port": 7841}, {"name": "PC 4", "port": 7841}]
+        plan = {"old": [], "strays": [], "reqs": reqs, "node": lambda s: s["name"], "ctx": None}
+        p = types.SimpleNamespace(apply_state={"step": None, "done": 0, "steps": 4})
+        said = "'the worker exited'\nrelay: remote stage: the worker refused: the main process's window (12) is larger"
+        with mock.patch.object(pool_apply.stage_tune, "stop_workers", return_value=[]), \
+                mock.patch.object(pool_apply.stage_tune, "start_workers", side_effect=[None, ("PC 2", said, False)]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(pool_apply.forward(p, plan, []), "PC 4's worker refused PC 2's link")
 
 
 if __name__ == "__main__":

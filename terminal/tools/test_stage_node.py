@@ -761,6 +761,15 @@ class TunerPiecesTest(unittest.TestCase):
         self.assertEqual(r["cache"], 1000)
         self.assertEqual(t.nodes[0].stage_agent, "https://198.51.100.11:7840")   # (an http:// agent: https://)
 
+    def test_the_window_is_stated_where_the_agent_allows_it(self):
+        """A worker gets the main's --lookup-max-t, or the widest window when the main sets none, so builds with other
+        defaults agree; an agent that does not allow the flag gets none."""
+        allowed = sn.allowed_flags({})
+        self.assertEqual(st.agreed_flags(["--kv", "int8", "--lookup-max-t", "12"], allowed),
+                         ["--kv", "int8", "--lookup-max-t", "12"])
+        self.assertEqual(st.agreed_flags(["--vision"], allowed), ["--vision", "--lookup-max-t", "16"])
+        self.assertEqual(st.agreed_flags(["--lookup-max-t", "12"], ["--kv"]), [])
+
     def test_notes(self):
         t = self.tuner([{"name": "w", "agent": "http://192.0.2.12:7840", "host": "192.0.2.12"},
                         {"name": "l", "agent": "http://192.0.2.11:7840", "host": "192.0.2.11"}])

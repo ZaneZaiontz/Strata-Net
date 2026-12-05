@@ -76,6 +76,8 @@ FACTS_LOST = "The model's facts could not be read or saved: the server's log say
 WHY_UNLOAD = f"{pool_check.MAIN}'s engine did not stop"
 WHY_STOP = "{pc}'s worker did not stop"
 WHY_START = "{pc}'s worker did not start"
+WHY_REFUSED = "{pc}'s worker refused {prev}'s link"
+REFUSED = "remote stage: the worker refused:"
 WHY_MEMORY = "{pc}'s card cannot hold the layers this layout gives it (its worker ran out of memory)"
 WHY_MAIN = f"{pool_check.MAIN}'s engine did not start"
 WHY_FILES = "its files could not be written"
@@ -702,7 +704,8 @@ def probe(p, plan: dict) -> tuple[str, str] | None:
 
 def forward(p, plan: dict, started: list) -> str | None:
     """The old workers stopped and the new ones started, the last first, each started one added to `started` (and one
-    whose start raised, as its port may have changed): the reason the first that failed gives, None when all went.
+    whose start raised, as its port may have changed): the reason the first that failed gives, None when all went;
+    a relay whose next worker refused its link (REFUSED in its log) names that next worker.
     The workers an unfinished first layout left (refusal's "strays") are stopped too, but one that does not stop is
     only named in the log."""
     olds = [(plan["node"](s), s["port"]) for s in plan["old"]]
@@ -722,6 +725,9 @@ def forward(p, plan: dict, started: list) -> str | None:
             raise
         if failed:
             log(f"{failed[0]}: {failed[1]}")
+            later = plan["reqs"][plan["reqs"].index(spec) + 1:]
+            if later and REFUSED in failed[1]:
+                return WHY_REFUSED.format(pc=later[0]["name"], prev=spec["name"])
             return (WHY_MEMORY if failed[2] else WHY_START).format(pc=spec["name"])
         started.append(worker)
     return None

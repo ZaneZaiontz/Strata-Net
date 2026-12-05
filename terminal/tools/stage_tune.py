@@ -108,6 +108,7 @@ import stage_node  # noqa: E402  (the agents' TLS)
 
 N_LAYERS_DEFAULT = 48      # Qwen3.8-Flash-Next (every variant Strata runs), when the GGUF cannot be read
 MIN_LAYERS = 2             # the fewest layers a stage may hold
+WINDOW_ROOM = "16"
 CHARS_PER_TOKEN = 3.0      # this tokenizer on English prose (bench_ctx.py; real prompts come out ~10% shorter)
 LONG_ANSWER = 320
 SHORT_PROMPTS = ("Write a Python function that merges two sorted lists into one sorted list, with a docstring and "
@@ -952,15 +953,19 @@ def check_trusted(tls: Path, specs: list) -> None:
                      f"certificate is not in {tls / 'peers'} (a PC that joined waits for stage_join.py approve)")
 
 
-def agreed_flags(args: list) -> list:
+def agreed_flags(args: list, allowed: list | None = None) -> list:
     """The main's flags its workers must agree on, sent in each /start's "extra" after node.json's "args", so the
     main's value wins (the engine keeps a flag's last value).  From docs/REMOTE_STAGE.md, "What must agree", and the
     hello checks in engine/src/net/stage_link.cpp: --kv must match (hello_matches refuses another K/V type), --spec
-    must be at least the main's, and a main with --vision refuses a worker without it.  The prompt chunk and
-    --max-context, also in that list, go as the /start's "prefill" and its --max-context; the model pack and K are
-    the files and the split themselves."""
+    must be at least the main's, and a main with --vision refuses a worker without it.  The verify window must be at
+    least the main's too (the worker's hello in generate.cpp), and its default differs by build (12 in the 8-row CUDA
+    build, 6 in the 16-row HIP one: lookup_default.hpp), so a worker whose agent allows it (`allowed`, /info's
+    "extra_allow") gets the main's --lookup-max-t, or else WINDOW_ROOM, the widest window of every build (kVerifyLongT
+    in verify_kernels.hpp): the main's default cannot be read from here.  The prompt chunk and --max-context, also in that list, go as the /start's "prefill" and its
+    --max-context; the model pack and K are the files and the split themselves."""
     out = [x for f in ("--kv", "--spec") if arg_value(args, f) is not None for x in (f, arg_value(args, f))]
-    return out + (["--vision"] if "--vision" in args else [])
+    window = ["--lookup-max-t", arg_value(args, "--lookup-max-t") or WINDOW_ROOM]
+    return out + (["--vision"] if "--vision" in args else []) + (window if "--lookup-max-t" in (allowed or []) else [])
 
 
 def off_lan_rows(env: dict, hosts: list[str]) -> bool:
@@ -1029,8 +1034,8 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
                           members is not None)
     ctx = stage_node.client_context(tls, "stage_tune")
     nodes = [node_of(n) if node_of else Node(n, ctx) for n in specs]
-    for n in nodes:
-        info = n.call("/info", timeout=timeout)
+    infos = [n.call("/info", timeout=timeout) for n in nodes]
+    for n, info in zip(nodes, infos):
         if not info.get("ok"):
             sys.exit(f"stage_tune: {n.name} ({n.agent}) does not answer: {info.get('error')}")
         gpus = ", ".join(str(g.get("name")) for g in info.get("gpus", []))
@@ -1057,7 +1062,8 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
     reqs = []
     for i, (n, spec, lo) in enumerate(zip(nodes, specs, splits)):
         req = {"name": n.name, "agent": n.agent, "begin": lo, "port": n.port, "prefill": chunk, "cache": n.cache,
-               "extra": n.extra + ["--max-context", str(max_context)] + agreed_flags(main.base["args"])}
+               "extra": n.extra + ["--max-context", str(max_context)]
+               + agreed_flags(main.base["args"], infos[i].get("extra_allow"))}
         if spec.get("model"):
             req["model"] = spec["model"]
         reqs.append({**req, "end": splits[i + 1], "next": nodes[i + 1].stage_addr} if i + 1 < len(nodes) else req)
