@@ -692,10 +692,10 @@ function saveJoinFile(kind) {
 
 /**
  * Returns the three first steps as marks of two words each, a done one ticked: shown until the pool serves on more than
- * one PC, and not while the test runs.
+ * one PC or a test found its fastest setup (which can be the main PC alone), and not while the test runs.
  */
 function firstsHtml(p) {
-  if (mapLive(p).length > 1 || fastRunning(p)) return "";
+  if (mapLive(p).length > 1 || fastRunning(p) || p.fastest) return "";
   const waiting = (p.waiting || []).length > 0, added = waiting || p.pcs.some((pc) => pc.id !== p.self);
   return [[added, "Add PCs"], [added && !waiting, "Approve them"], [false, "Find fastest"]].map(([done, words], i) =>
     `<li data-done="${done}"><span class="n" aria-hidden="true">${done ? icon("check", "") : i + 1}</span>${words}${done ? `<span class="sr"> (done)</span>` : ""}</li>`).join("");

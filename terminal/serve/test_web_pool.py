@@ -898,7 +898,7 @@ class PoolTab(unittest.TestCase):
 
     def test_the_first_steps_show_until_the_pool_serves_on_two_pcs(self):
         """Three marks while the main PC serves alone: Add PCs done once another PC joined, Approve them once none
-        waits; none once two PCs serve."""
+        waits; none once two PCs serve or a test kept its fastest setup."""
         alone, waiting, approved = chain_state(1), chain_state(1), chain_state(1)
         waiting["waiting"] = [{"id": W4, "name": "PC 4", "at": UNTIL, "code": None}]
         approved["pcs"].append(dict(approved["pcs"][0], id=PC3, name="PC 3"))
@@ -907,6 +907,8 @@ class PoolTab(unittest.TestCase):
             self.assertEqual(re.findall(r'data-done="(\w+)"', firsts), done)
             self.assertEqual(re.findall(r"</span>([\w ]+)", firsts), ["Add PCs", "Approve them", "Find fastest"])
         self.assertEqual(self.map_page("", chain_state(2))["pool-map-firsts"]["innerHTML"], "")
+        approved["fastest"] = fastest_state()["fastest"]
+        self.assertEqual(self.map_page("", approved)["pool-map-firsts"]["innerHTML"], "")
 
     def test_the_draft_rules(self):
         """The half rule takes from the PC placed after only, at least one and at most the new PC's room; taking out gives
