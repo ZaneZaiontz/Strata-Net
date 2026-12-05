@@ -171,14 +171,16 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
             local: bool = False) -> tuple[str | None, dict | None]:
     """Why the saved pool `pool` cannot be applied by the server of `p` (a Pool; `g` its gather()), checked in this
     order, the first that holds: a ring; a first PC that is not this PC; already serving (not while the last apply's
-    "down" stands, see shown: its files still name the old layout, which does not serve; never with `serves_ok`, for a
+    "down" stands, see shown: its files still name the old layout, which does not serve; nor while a worker of it is
+    gone, Pool.workers, so applying it again starts that worker; never with `serves_ok`, for a
     caller that checks the layout it will put back later); a member that is not approved, does not answer /info or runs
     another release; the new run config and nodes.json entries
     (stage_tune.prepare from the run config as its file holds it) cannot be made; a member whose model is set in its
     own node.json, whose agent would refuse a flag of its new worker (its /info's "extra_allow"; an agent too old to
     list them is not checked), or that does not hold every byte of its new layers (stage_tune.check_held); a member's
     new port running, supervised or waiting to restart a worker that the old nodes.json does not name; an old worker
-    that no longer runs the layers of the old nodes.json, or a first worker that is not the one the engine links to
+    that runs other layers than the old nodes.json's (one its agent does not know at all is gone, which an apply
+    starts again), or a first worker that is not the one the engine links to
     (the pool was changed from outside); no saved facts (NO_LAYOUT for a run config without "pool_members", which never
     laid the pool out over members); a PC of the layout without a RAM figure in check.json; a
     layout that does not fit, or whose fit the planner could not tell (pool.probed with the RAM keep: one without a
@@ -204,7 +206,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
         return RING, None
     if pool["pcs"][:1] != [g["here"]]:
         return HEAD, None
-    if not serves_ok and p.applied(pool, g) and shown(p)["result"] != "down":
+    if not serves_ok and p.applied(pool, g) and shown(p)["result"] != "down" \
+            and "gone" not in p.workers(g)["workers"].values():
         return SERVES, None
     for pid in members:
         if pid not in g["approved"]:
@@ -287,8 +290,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
         if not info.get("ok"):
             log(f"{n.name} does not answer: {info.get('error')!r}")
             return SILENT.format(pc=n.name), None
-        port = (info.get("ports") or {}).get(str(s["port"])) or {}
-        if (port.get("begin"), port.get("end")) != (s.get("begin"), s.get("end")):
+        port = (info.get("ports") or {}).get(str(s["port"]))
+        if port and (port.get("begin"), port.get("end")) != (s.get("begin"), s.get("end")):
             log(f"{n.name}'s worker on port {s['port']} runs layers {port.get('begin')} to {port.get('end')}, not "
                 f"those of nodes.json")
             return OUTSIDE, None
@@ -548,8 +551,9 @@ def main_started(svc, spawn: tuple) -> str | None:
 
 def checked_again(p, plan: dict) -> tuple[str | None, dict | None]:
     """refusal asked once more for the claimed pool, after the wait for requests and before anything stops, with the
-    pool as pools.json holds it now (STALE when it changed; a caller's own layout as it was given): (the line that
-    refuses it now, None) or (None, the new plan)."""
+    pool as pools.json holds it now (STALE when it changed; a caller's own layout as it was given), all but "already
+    serving", which claim asked while the pool was held as it is now: (the line that refuses it now, None) or (None,
+    the new plan)."""
     was = plan["pool"]
     try:
         g = p.gather()
@@ -557,7 +561,7 @@ def checked_again(p, plan: dict) -> tuple[str | None, dict | None]:
                                                                    None)
         if pool is None or (pool["pcs"], pool["cuts"], pool["model"]) != (was["pcs"], was["cuts"], was["model"]):
             return pools.STALE, None
-        return refusal(p, g, pool, local=plan["local"])
+        return refusal(p, g, pool, True, plan["local"])
     except Exception as e:
         log(f"the checks stopped: {e!r}")
         return CHECKS_BROKEN, None

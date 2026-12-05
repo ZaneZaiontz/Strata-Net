@@ -502,6 +502,15 @@ class ApplyTest(Setup):
         self.calls.clear()
         self.assertEqual(self.applied("Pool C"), ("unchanged", pool_apply.SERVES))
 
+    def test_a_gone_worker_is_started_again_by_applying_the_layout_that_serves(self):
+        """Server 2's agent restarted and runs no worker: the layout that serves is not refused as serving, and
+        applying it again starts that worker."""
+        self.agents.ports["Server 2"] = {}
+        self.p.reports[S2], self.p.read_at = {"trust": None, "workers": []}, time.time()
+        self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30]), ("applied", "Pool A serves now."))
+        self.assertEqual(self.after_checks(), [(pool_check.MAIN, "unload", None), ("Server 2", "/stop", 7841),
+                                               start("Server 2"), (pool_check.MAIN, "restart", "192.0.2.12:7841")])
+
     def test_bf16_rows_a_relayed_layout_got_go_on_the_lan(self):
         """A run config with the bf16 rows and the mark a relayed layout left: an apply to a LAN layout writes neither
         and starts the engine without them."""
@@ -642,8 +651,9 @@ class ApplyTest(Setup):
         self.assertEqual((self.svc.applying, self.p.view()["apply"]["result"]), (None, "down"))
 
     def test_after_down_the_old_pool_is_not_called_serving(self):
-        """The files still name the old layout after "down", so it was refused as serving; now it gets the real reason
-        until the engine is loaded again.  The log names the command with this Python and the tool's full path."""
+        """The files still name the old layout after "down", so it was refused as serving; now it can be applied again,
+        which starts its gone worker, until the engine is loaded again.  The log names the command with this Python and
+        the tool's full path."""
         self.agents.say[("PC 3", "/start")] = {"ok": False, "error": "no model"}
         self.agents.say[("Server 2", "/start")] = {"ok": False, "error": "no model"}
         with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -653,7 +663,7 @@ class ApplyTest(Setup):
         for part in (sys.executable, str(Path(pool_check.__file__).resolve().with_name("stage_tune.py")),
                      f"apply {self.tmp / 'cluster.json'} {self.tmp / 'main.json'}"):
             self.assertIn(part, command)
-        self.assertEqual(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool A")), (pool_apply.OUTSIDE, None))
+        self.assertIsNone(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool A"))[0])
         self.engine.up = True
         self.assertEqual(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool A")), (pool_apply.SERVES, None))
 
