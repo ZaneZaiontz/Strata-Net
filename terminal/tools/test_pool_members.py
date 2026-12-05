@@ -193,7 +193,7 @@ class MembersTest(unittest.TestCase):
         self.wait()
         self.wait(1)
         self.assertEqual(pm.approve(self.cluster, self.d, self.ids[0].upper()),
-                         (True, "PC 2 approved: its certificate is in peers/ and its entry in cluster.json."))
+                         (True, "PC 2 approved."))
         cl = json.loads(self.cluster.read_text())
         self.assertEqual(cl, {"tls_dir": str(self.d), "nodes": [
             {"name": "PC 2", "fingerprint": self.fps[0], "agent": "https://192.0.2.12:7840", "host": "192.0.2.12",

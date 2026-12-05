@@ -235,7 +235,7 @@ def approve(cluster: Path, d: Path, pc_id: str, code: str | None = None) -> tupl
             raise
         m["waiting"].remove(w)
         save(cluster, m)
-    return True, f"{name} approved: its certificate is in peers/ and its entry in {cluster.name}."
+    return True, f"{name} approved."
 
 
 def set_model(cluster: Path, d: Path, agent: str, model: dict) -> tuple[bool, str]:

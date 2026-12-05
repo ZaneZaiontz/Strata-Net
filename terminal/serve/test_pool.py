@@ -1944,7 +1944,7 @@ class MembersTest(unittest.TestCase):
                          (409, {"error": {"type": "members_refused", "message": pool_members.CHANGED}}))
         self.assertEqual(pool_members.read_nodes(self.cluster), [])
         status, answer = self.act(p, {"approve": self.id["c"], "code": sj.short_code("bb" * 16, self.fp["c"], main)})
-        self.assertEqual((status, answer["message"].split(":")[0]), (200, "PC 2 approved"))
+        self.assertEqual((status, answer["message"]), (200, "PC 2 approved."))
 
     def test_more_time_stops_at_the_invites_longest(self):
         """+30 min never moves the end past MAX_OPEN_MINUTES after the invite opened; there it is refused."""
@@ -1994,8 +1994,7 @@ class MembersTest(unittest.TestCase):
         p = self.pool(["a"])
         pool_members.add_waiting(self.cluster, self.main, self.pem["c"], self.agent("c")[len("https://"):])
         status, answer = self.act(p, {"approve": self.id["c"]})
-        self.assertEqual((status, answer["message"]), (200, "PC 3 approved: its certificate is in peers/ and its entry "
-                                                            "in cluster.json."))
+        self.assertEqual((status, answer["message"]), (200, "PC 3 approved."))
         self.assertIn(f"stage_fetch.py start --agent {self.urls['c']} ", answer["fetch"])
         self.assertEqual((self.link_test("a"), self.link_test("c")), ({self.id["c"]}, {self.id["a"]}))
         got = self.look(p)
