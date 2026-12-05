@@ -561,14 +561,32 @@ function linkSide(p, id) {
     <div class="btns">${checkButtonHtml(k.tested ? "Test again" : "Test", {pair: [a.id, b.id]}, `Test the link from ${a.pc.name} to ${b.pc.name}`)}</div>`;
 }
 
-/** Returns the model's panel: its size, its layers and a layer's size, and the room each counted PC has against what it needs. */
+/**
+ * Returns the model's panel: its size, its layers and a layer's size, the room each counted PC has against what it needs,
+ * and one line for each other model this PC holds on how the pool fits it.
+ */
 function modelSide(p) {
-  const {model} = servingOf(p), pcs = mapCounted(p), room = pcs.reduce((sum, pc) => sum + (pc.room || 0), 0);
+  const {model} = servingOf(p), pcs = mapCounted(p), room = pcs.reduce((sum, pc) => sum + (pc.room || 0), 0), others = p.other_models || [];
   return `${MAP_BACK}<h2>${esc(model.name)}</h2>
     <dl class="pool-specs"><dt>Size</dt><dd>${model.bytes ? `${gb(model.bytes, 0)} GB` : "Unknown"}</dd><dt>Layers</dt><dd>${model.layers ?? "Unknown"}</dd>
       ${model.bytes && model.layers ? `<dt>A layer</dt><dd>About ${gb(model.bytes / model.layers, 1)} GB</dd>` : ""}</dl>
     <h3>Room ${room} · needs ${model.layers ?? "?"}</h3>
-    <dl class="rooms">${pcs.map((pc) => `<dt>${esc(pc.name)}</dt><dd>${pc.room ?? "?"}</dd>`).join("")}</dl>`;
+    <dl class="rooms">${pcs.map((pc) => `<dt>${esc(pc.name)}</dt><dd>${pc.room ?? "?"}</dd>`).join("")}</dl>
+    ${others.length ? `<h3>Other models</h3><ul class="models">${others.map((m) => `<li><b>${esc(m.name)}</b>
+      <span class="muted small">${gb(m.bytes, 0)} GB, ${m.layers} layers</span><span>${fitText(p, m)}</span></li>`).join("")}</ul>` : ""}`;
+}
+
+/**
+ * Returns how the pool fits another model, from the room GET pool gives each counted PC for it: does not fit with the room
+ * against its layers, else the PCs that cannot hold a layer of it, else that every PC can. Without rooms its experts' sizes
+ * are not known, and that is said in place of a guess.
+ */
+function fitText(p, m) {
+  if (!m.rooms) return "Not measured for this pool yet";
+  const pcs = mapCounted(p), room = pcs.reduce((sum, pc) => sum + (m.rooms[pc.id] || 0), 0);
+  const none = pcs.filter((pc) => m.rooms[pc.id] === 0).map((pc) => esc(pc.name));
+  return room < m.layers ? `Does not fit this pool: room for ${room} of its ${m.layers} layers`
+    : none.length ? `${none.join(", ")} cannot hold it` : pcs.every((pc) => m.rooms[pc.id]) ? "Every PC can hold it" : "Fits this pool";
 }
 
 /**

@@ -75,6 +75,8 @@ NEW_ID = re.compile(r"[A-Za-z0-9._-]{1,32}")
 KINDS = ("lan", "direct", "relayed")
 RAM_KEEP_MIB = 6144
 ROW_KEYS = ("row_bytes", "prompt_row_bytes", "drafter_row_bytes")
+SHARD = re.compile(r"(.*)-(\d{5})-of-(\d{5})\.gguf")
+EXPERTS = re.compile(r"blk\.(\d+)\.ffn_(gate|up|down)_exps\.weight")
 MAX_ROWS, MAX_NEW, MAX_PCS = 12, 7, 8
 BAD_ESTIMATE = ('send {"rows": [{"pcs": [IDS], "cuts": [CUTS]}], "new": [{"id", "gpu", "vram_mib", "ram_mib"}], '
                 '"links": [{"a", "b", "ping_ms", "mbit": [A_TO_B, B_TO_A], "kind"}]}: 1 to 12 rows of 1 to 8 approved '
@@ -560,6 +562,37 @@ def network(spec) -> str | None:
     return name if isinstance(name, str) else None
 
 
+def held_model(first: Path) -> dict | None:
+    """A model file's name (without the shard part), size, layers and each layer's experts' arena as room counts it
+    (gate, up and down of every expert, as tools/iq_pack.py packs them), from its shards' headers alone
+    (gguf_reader.GGUFFile): the layers are the trunk's blocks that route experts.  "arena" is None when the headers do
+    not give every such layer's three expert tensors in whole blocks; then the layers are the trunk's blocks.  None for
+    a file that is not a model's first shard, a model with a shard missing, or one with no block count."""
+    from gguf_reader import GGUFFile
+    split = SHARD.fullmatch(first.name)
+    shards = oomd_pacer._gguf_split_siblings(first)
+    if split and (split[2] != "00001" or len(shards) != int(split[3])):
+        return None
+    heads = [GGUFFile(s) for s in shards]
+    meta = heads[0].metadata
+    arch = meta.get("general.architecture")
+    blocks = meta.get(f"{arch}.block_count")
+    if type(blocks) is not int or blocks < 1:
+        return None
+    trunk = blocks - int(meta.get(f"{arch}.nextn_predict_layers") or 0)
+    parts: dict[int, dict] = {}
+    for t in (t for h in heads for t in h.tensors):
+        hit = EXPERTS.fullmatch(t.name)
+        if hit and int(hit[1]) < trunk:
+            parts.setdefault(int(hit[1]), {})[hit[2]] = t.expected_bytes()
+    layers = sorted(parts)
+    whole = bool(layers) and layers == list(range(layers[0], trunk)) \
+        and all(len(v) == 3 and None not in v.values() for v in parts.values())
+    return {"name": split[1] if split else first.stem, "bytes": sum(size(s) for s in shards),
+            "layers": len(layers) if whole else trunk,
+            "arena": ",".join(str(sum(parts[b].values())) for b in layers) if whole else None}
+
+
 def probed(exe: str, model: dict, layout: dict, results: dict, est: dict, rooms: dict, now: int,
            current: dict) -> dict:
     """`est`, the estimate of `layout`, with the planner's own reason why the layout does not fit when it read "needs
@@ -723,6 +756,8 @@ class Pool:
         self.kinds: dict[str, dict | None] = {}
         self.estimates: dict[str, tuple[str, dict]] = {}
         self.busy, self.asked_at, self.waited, self.bytes, self.read_at = False, 0.0, False, 0, 0.0
+        self.others: list[dict] = []
+        self.headers: dict[Path, tuple[list, dict | None]] = {}
         self.check = dict(NO_CHECK)
         self.doing: dict | None = None
         self.invite: dict | None = None
@@ -890,8 +925,10 @@ class Pool:
         pool's shape without a name, also when no saved pool equals it, with what the members' agents say of its
         workers (workers).  Each PC's "room" is room's, from its check.json facts as the fit check at apply reads
         them, its "network" the name of its network (network), and its "fetch" is its model download
-        (members.fetch_view).  "fastest_run" follows the job of "Test and find the fastest setup"
-        (serve/pool_fastest.py's shown) and "fastest" is the setup it last found, or None (its saved)."""
+        (members.fetch_view).  "other_models" are the other models this PC holds (held), with each PC's room for one
+        by the same rule from its experts' sizes alone (no pinned K/V copies), or "rooms" null when its file does not
+        give those.  "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's
+        shown) and "fastest" is the setup it last found, or None (its saved)."""
         from serve import pool_apply, pool_bench, pool_fastest
         g = self.gather()
         if g is None:
@@ -904,6 +941,9 @@ class Pool:
         serving = {"model": self.svc.model, **g["serving"]}
         facts = {pid: ((g["results"]["pcs"].get(pid) or {}).get("info") or {}, g.get("main") if spec is None else spec)
                  for pid, _, spec, _ in g["pcs"]}
+        others = [{"name": m["name"], "layers": m["layers"], "bytes": m["bytes"],
+                   "rooms": {pid: room(*f, {"layers": m["layers"], "layer_arena_bytes": m["arena"]}, {}, pid != here)
+                             for pid, f in facts.items()} if m["arena"] else None} for m in self.others]
         return {"v": 1, "self": here, "check": dict(self.check),
                 "pcs": [{**pc_view(pid, name, g["results"]["pcs"].get(pid), live.get(pid), ok,
                                    pid == here or live.get(pid) is not None, now),
@@ -913,6 +953,7 @@ class Pool:
                 "links": [link_view(e, self.kind_now(e, here), now) for e in self.links(g)],
                 "models": [{"name": self.svc.model, "layers": self.facts.get("layers"),
                             "bytes": self.bytes or None}],
+                "other_models": others,
                 "pools": [{**p, "applied": self.applied(p, g), **self.found(p, g)} for p in g["pools"]],
                 "serving": {**serving, **self.found(serving, g), **self.workers(g)},
                 "standby": g["standby"],
@@ -1002,6 +1043,10 @@ class Pool:
         try:
             model = self.model_file()
             self.bytes = sum(size(p) for p in oomd_pacer._gguf_split_siblings(model)) if model else 0
+            try:
+                self.others = self.held(model) if model else []
+            except OSError as e:
+                self.say(f"the other models this PC holds cannot be listed: {e}")
             members.recover_once(self, g)
             before, started = members.removed_fps(self), time.time()
             self.read_all(g)
@@ -1020,6 +1065,31 @@ class Pool:
             with self.lock:
                 self.busy = False
             self.first.set()
+
+    def held(self, model: Path) -> list[dict]:
+        """The other models this PC holds, held_model's for each GGUF file in the folder of the serving `model` and,
+        when that folder sits in a "models" folder, in the folders beside it; the serving model's own shards left out,
+        and a file that does not read too.  Each file's headers are read once and kept (self.headers) until one of its
+        shards changes size or time."""
+        root = model.parent.parent if model.parent.parent.name.lower() == "models" else model.parent
+        own = {s.resolve() for s in oomd_pacer._gguf_split_siblings(model)}
+        out = []
+        for f in sorted({*root.glob("*.gguf"), *root.glob("*/*.gguf")}):
+            if f.resolve() in own:
+                continue
+            try:
+                stamp = [(s.stat().st_size, s.stat().st_mtime_ns) for s in oomd_pacer._gguf_split_siblings(f)]
+            except OSError:
+                continue
+            if f not in self.headers or self.headers[f][0] != stamp:
+                try:
+                    got = held_model(f)
+                except Exception:
+                    got = None
+                self.headers[f] = (stamp, got)
+            if self.headers[f][1]:
+                out.append(self.headers[f][1])
+        return out
 
     def test_new(self, g: dict) -> None:
         """The link test of the PCs approved here (self.untested), started by itself: every pair with one of them that

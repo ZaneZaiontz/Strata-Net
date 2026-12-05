@@ -10,6 +10,7 @@ import os
 import shlex
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,18 @@ GPUS = [{"name": "RTX 3080", "vram_mib": 10240, "free_mib": 9000, "used_mib": 12
 SAVED = {"system": "Linux", "engine": "0.1.66-net.1", "cpu": {"model": "CPU", "cores": 8},
          "gpus": [{"name": "RTX 5070", "vram_mib": 12227}], "ram_mib": 31000, "drive": None}
 FACTS = {"layers": 48, "experts": 256, "slot_bytes": "1", "layer_arena_bytes": "1"}
+
+
+def gguf(path: Path, meta: dict, tensors: list) -> None:
+    """A GGUF v3 file of its header alone: `meta` of text and whole numbers, `tensors` as (name, shape, type)."""
+    def text(s: str) -> bytes:
+        return struct.pack("<Q", len(s.encode())) + s.encode()
+    out = struct.pack("<IIQQ", 0x46554747, 3, len(tensors), len(meta))
+    for k, v in meta.items():
+        out += text(k) + (struct.pack("<I", 8) + text(v) if isinstance(v, str) else struct.pack("<II", 4, v))
+    for name, shape, kind in tensors:
+        out += text(name) + struct.pack(f"<I{len(shape)}QIQ", len(shape), *shape, kind, 0)
+    path.write_bytes(out + b"\0" * (-len(out) % 32))
 
 
 def wait_idle(p: pool.Pool) -> None:
@@ -325,6 +338,28 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual((got["standby"], got["protection"], got["check"]["running"]), ([], ["tls", "relay"], False))
         self.svc.api_key = "k"
         self.assertEqual(p.view()["protection"], ["tls", "relay", "api_key"])
+
+    def test_other_models_this_pc_holds_with_each_pcs_room(self):
+        """A model whose headers give its experts' sizes gets each PC's room by the room rule (7 of its 10 layers of 3.2
+        GiB in 31000 MiB less the keep), one with no experts no rooms; a file that does not read or misses a shard is
+        left out, and so are the serving model's shards; a file is read once until it changes."""
+        model = Path(self.tmp, "model")
+        roles = ("gate", "up", "down")
+        exps = [(f"blk.{b}.ffn_{r}_exps.weight", [4096, 1024, 256], 8) for b in range(11) for r in roles]
+        head = {"general.architecture": "qwen4exp", "qwen4exp.block_count": 11, "qwen4exp.nextn_predict_layers": 1}
+        gguf(model / "moe-00001-of-00002.gguf", head, exps[:15])
+        gguf(model / "moe-00002-of-00002.gguf", {}, exps[15:])
+        gguf(model / "lost-00001-of-00002.gguf", head, exps)
+        gguf(model / "dense.gguf", {"general.architecture": "llama", "llama.block_count": 2}, [("blk.0.q", [64], 0)])
+        moe = sum((model / f"moe-0000{k}-of-00002.gguf").stat().st_size for k in (1, 2))
+        got = self.pool(self.agent()).view()["other_models"]
+        dense = (model / "dense.gguf").stat().st_size
+        self.assertEqual(got, [{"name": "dense", "layers": 2, "bytes": dense, "rooms": None},
+                               {"name": "moe", "layers": 10, "bytes": moe, "rooms": {self.here: 7, self.id: 7}}])
+        with mock.patch.object(pool, "held_model", side_effect=AssertionError):
+            self.assertEqual(len(self.svc.pool.held(model / "m-00001-of-00002.gguf")), 2)
+        gguf(model / "dense.gguf", {"general.architecture": "llama", "llama.block_count": 3}, [])
+        self.assertEqual(self.svc.pool.held(model / "m-00001-of-00002.gguf")[0]["layers"], 3)
 
     def test_a_down_agent_keeps_its_saved_facts_and_no_error_text(self):
         p = self.pool("https://127.0.0.1:1")

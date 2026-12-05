@@ -612,6 +612,22 @@ class PoolTab(unittest.TestCase):
         self.assertIsNone(els["left"]["innerHTML"])
         self.assertEqual(els["sent"]["innerHTML"], [{"network": ids[2:], "name": "Sam's home"}])
 
+    def test_the_model_panel_says_how_the_pool_fits_each_other_model(self):
+        """One line for each other model this PC holds: every PC can hold it, the PC that cannot, does not fit with the
+        room against its layers, and a model whose experts' sizes are not known says so in place of a fit."""
+        p = pool_state()
+        p["other_models"] = [{"name": "Model B", "layers": 40, "bytes": 31 << 30, "rooms": {S1: 40, S2: 20, PC3: 12}},
+                             {"name": "Model D", "layers": 40, "bytes": 20 << 30, "rooms": {S1: 40, S2: 10, PC3: 0}},
+                             {"name": "Model C", "layers": 60, "bytes": 140 << 30, "rooms": {S1: 30, S2: 8, PC3: 3}},
+                             {"name": "<i>Model E</i>", "layers": 32, "bytes": 9 << 30, "rooms": None}]
+        side = " ".join(self.map_page("mapChoose('model');", p)["pool-map-side"]["innerHTML"].split())
+        lines = re.findall(r"<li><b>(.*?)</b> <span class=\"muted small\">(.*?)</span><span>(.*?)</span></li>", side)
+        self.assertEqual(lines, [("Model B", "31 GB, 40 layers", "Every PC can hold it"),
+                                 ("Model D", "20 GB, 40 layers", "PC 3 cannot hold it"),
+                                 ("Model C", "140 GB, 60 layers", "Does not fit this pool: room for 41 of its 60 layers"),
+                                 ("&lt;i&gt;Model E&lt;/i&gt;", "9 GB, 32 layers", "Not measured for this pool yet")])
+        self.assertNotIn("<h3>Other models</h3>", " ".join(self.map_page("mapChoose('model');")["pool-map-side"]["innerHTML"].split()))
+
     def test_the_map_counts_the_pool_and_breaks_a_link_to_a_silent_pc(self):
         """The totals add up the approved PCs' VRAM, RAM and room; a PC that stops answering is not counted and its
         link reads Broken, and the delay line says so instead of a sum."""
