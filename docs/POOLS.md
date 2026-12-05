@@ -4,6 +4,9 @@ A pool runs one model across two or more PCs. The main PC holds the first layers
 range. This page gets you to a first pool, on a LAN or over the internet. The details are in
 [REMOTE_STAGE.md](REMOTE_STAGE.md). The pictures use made-up PCs.
 
+The Pools tab opens on the Map ([The Map](#the-map) below). The pages in the pictures are still there, after
+"Older pages", and do what they did; the Map does most of it on one page.
+
 ![Pools Overview](img/pools/overview.png)
 The Overview: a pool of three PCs and the links between them.
 
@@ -38,9 +41,11 @@ the main PC and 192.0.2.11 for the other PC. `~` is your home folder.
 The steps use the command line. The Pools page can do step 1 instead: on a server with no pool it shows a
 **Start a pool** button, which makes this PC's key and `pool/cluster.json`, adds the pool to the server's run config so
 it is still there after a restart, and opens the Members page, where **Create invite** makes the invite. Press it on
-the main PC itself (localhost). Such a pool can skip step 6: once the links are tested (step 8), **Apply** on a saved
-pool gives it its first layout from the page. The first time it reads the model's facts with the engine stopped for
-that, then starts the other PCs' workers and the new layout. When a step fails, the main PC serves alone again.
+the main PC itself (localhost). Such a pool can skip steps 5 to 10: on the Map, **+ Add PCs** makes the invite (step
+1), the model download and the link test start by themselves after an approval, and **Test and find the fastest
+setup** gives the pool its first layout. **Apply** on a saved pool or a draft on the Map does that too, once the links
+are tested. The first time, either one reads the model's facts with the engine stopped for that, then starts the
+other PCs' workers and the new layout. When a step fails, the main PC serves alone again.
 
 **1. Make an invite** (main PC):
 
@@ -131,8 +136,8 @@ python tools/stage_tune.py start pool/cluster.json pool --layer-split 30 --confi
 It starts PC 2's worker and ends with `start the server: python ...`. Run that command.
 
 **7. Open the Pools page** on the main PC at the address the server prints once it is up, as `open
-http://127.0.0.1:8095/#pool for the Pools page`. The Overview shows "Pool A". Open it on the main PC itself: the
-Members page refuses any other address.
+http://127.0.0.1:8095/#pool for the Pools page`. The Map shows "Pool A". Open it on the main PC itself: adding,
+approving and removing PCs is refused from any other address.
 
 **8. Test the links.** On PCs and links, press **Test everything that needs a test**. It takes seconds and stops
 nothing. Then the link shows its ping, its speed each way and "Direct, LAN".
@@ -165,9 +170,65 @@ The result shows the layouts side by side.
 to share**, then **Save the file**. It holds no address, host name, user name, prompt or answer, and nothing is sent
 anywhere.
 
-To add a PC later, press **Create invite** on the Members page and run steps 2 and 3 on that PC. Once the ids match,
-press **Approve** under "Waiting to be approved", or use step 4's command. Both show step 5's download command: run it
-on the main PC before a layout uses the new PC.
+To add a PC later, press **+ Add PCs** on the Map and run steps 2 and 3 on that PC. Once the codes match, press
+**Approve** beside it; the download and the link test then start by themselves. The Members page's **Create invite**
+and step 4's command still work for one PC; they show step 5's download command, to run on the main PC before a
+layout uses the new PC.
+
+## The Map
+
+The Map shows the pool that serves now, on one page:
+
+- **The chain.** One card per PC in chain order, with its layers and how full its room is ("26 of 48": the layers its
+  RAM holds of this model). Between two cards is their link: a line with a head at each end, since the answer comes
+  back along it, thicker for faster, solid for a LAN, dotted for the internet, dashed when relayed, with its ping. A
+  line under the chain adds the pings up ("1 to 3: 9.5 ms · there and back 19.0 ms · links only"), and the strip under
+  it shows each PC's part of the model's layers. **Rows** wraps the chain like a snake; **Stops** puts it on one line
+  that never wraps, which reads better with many PCs. The page remembers the choice.
+- **Networks.** PCs joined by LAN links are one network, drawn as one outline around them. There is no outline while
+  the whole chain is one network. Press a network's name to rename it ("Home"); every PC on it keeps the name.
+- **The totals** in one line: PCs, VRAM, RAM, and the room of all PCs against the layers the model needs.
+- **The shelf** under it: PCs waiting for approval (with their codes), getting the model or testing their link, on
+  standby, and not answering.
+- **The panel** beside it shows what you pick: the pool (its measured or estimated speed, Benchmark, "Why this
+  setup?"), a PC (its cards, RAM, room, layers, link, Take out, Remove), a link (ping, speed each way, Test again) or
+  the model (its size, the room each PC has for it, and one line for each other model on this PC: "Every PC can hold
+  it", "Mini PC cannot hold it" or "Does not fit this pool"). Choosing another model there changes nothing.
+
+**Changing the layout by hand.** Pick a PC to get its controls: one layer fewer or more, earlier or later in the
+chain, take it out. Drag a card, or drag a border on the strip (or move it with the arrow keys). **Use it anyway**
+puts a PC on standby into the chain with half the layers of the PC before it, and shows what that costs. Every change
+is a draft with its estimate beside the speed now, **Undo** and **Discard**. **Apply** saves it as the serving pool
+and loads it, after a confirm step; clients get "try again" for a minute or two. Apply stays off while a PC holds
+more than its room, layers are left to place, or the draft is the main PC alone. A pool holds 8 PCs at most.
+
+**Test and find the fastest setup.** One button that runs six fixed steps, the same in the same order every time,
+shown as a stepper with the step it is on and Cancel:
+
+1. **Check:** looks at every PC afresh, tests each link that needs it, and measures the layout that serves now.
+2. **PCs:** measures each PC that has no figure yet, with a short run of the main PC and that PC. From the main PC
+   alone it first gives the pool its first layout, which reads the model's facts.
+3. **Plan:** the planner works out the fastest setup from those figures.
+4. **Load:** applies it.
+5. **Measure:** benchmarks it.
+6. **Compare:** tries the two setups nearest to it and keeps the fastest.
+
+"Fastest" means measured prose tok/s. What served at step 1 stays unless a setup tried is more than 2% faster, so the
+button never leaves the pool slower than it found it, as far as the benchmark tells. The same PCs, the same test
+results and the same starting point give the same setup. Count on about 6 minutes for each PC step 2 measures and a
+few minutes for each benchmark; clients get "try again" until it ends. Afterwards "Why this setup?" says in a few
+words why each PC is where it is, or left out, and the line under the strip offers **Back to the fastest setup**
+whenever the Map shows something else (not when it is the main PC alone, which no apply can bring back). When PCs were
+added or removed since, it says once that the fastest setup may differ.
+
+What it cannot reach: the planner learns speeds only from chains of two PCs, so a chain of three or more is planned
+from those figures; and it never gives the main PC more than 3 layers fewer than it was measured with, so a split
+that moves much of the model off the main PC is never tried. With four or more PCs it does not try every order.
+
+**Cancel** stops a benchmark at once and waits for an apply or a link test to end, then puts the layout from before
+back. If the server stops in the middle, the next start says so on the Map and names the layout from before; for one
+of two PCs or more, **Put it back** makes it a draft to apply. A run that could not put the layout from before back
+says so in red.
 
 ## Over the internet
 
@@ -193,7 +254,8 @@ The steps are the same. What changes:
 
 ## Three or more PCs
 
-Add each PC as in "To add a PC later", then put them in a layout on the Layout page. A worker hands its rows straight
+Add each PC as in "To add a PC later", then put them in a layout on the Map or the Layout page, or let **Test and
+find the fastest setup** do it. A worker hands its rows straight
 to the next one, so neighbours must trust each other, and the join only made each PC trust the main PC. So apply or
 compare a layout of three or more PCs from the Pools page **on the main PC itself** (localhost, or through an ssh
 tunnel to it): the main PC then hands each PC its neighbours' certificates. The Apply dialog says what that allows:
