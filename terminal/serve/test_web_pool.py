@@ -1209,6 +1209,29 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(els["same"]["innerHTML"], "")
         self.assertNotIn("Bring back", els["same"]["side"])
 
+    def test_a_pc_that_holds_no_model_is_shown_calmly_and_kept_out(self):
+        """PC 3 holds no model: the shelf and its panel say so calmly with no Use it anyway, its room is not counted, it
+        raises no "PCs changed" and does not make the button ready, Why says it was left out, and a draft with it is
+        stopped with one line."""
+        p = fastest_state()
+        p["pcs"][2].update(has_model=False, online=True)
+        p["fastest"]["reasons"][PC3] = {"code": "no_model", "figure": None, "pc": None}
+        els = self.fast_page(f"""seen('lines'); els.shelf = {{innerHTML: $('pool-shelf-groups').innerHTML}};
+            els.totals = {{innerHTML: $('pool-map-totals').innerHTML}}; mapWhyOpen = true; drawSide(poolState); seen('why');
+            mapChoose('pc:{PC3}'); seen('panel'); mapEdit([['{S1}', 30], ['{S2}', 10], ['{PC3}', 8]]); seen('draft');""", p)
+        shelf = " ".join(els["shelf"]["innerHTML"].split())
+        self.assertIn('<span class="chip__why">No model here</span>', shelf)
+        self.assertNotIn("Use it anyway", shelf + els["panel"]["side"])
+        self.assertIn('data-room="66"', els["totals"]["innerHTML"])
+        self.assertNotIn("PCs changed", els["lines"]["innerHTML"])
+        self.assertIn("<b>PC 3:</b> out, holds no model", els["why"]["side"])
+        self.assertIn('<span class="st-badge">No model</span>', els["panel"]["side"])
+        self.assertIn("It holds no model, so it does no work.", els["panel"]["side"])
+        self.assertIn('<span class="why">PC 3 holds no model.</span>', els["draft"]["innerHTML"])
+        p["pcs"] = p["pcs"][:1] + p["pcs"][2:]
+        p["serving"]["pcs"], p["serving"]["cuts"] = [S1], []
+        self.assertIn('data-fast="ask" aria-disabled="true"', self.fast_page("seen('one');", p)["one"]["side"])
+
     def test_a_first_layout_that_did_not_finish_is_said_on_the_map(self):
         """The line GET /pool's apply gives after a first layout was cut off shows on the Map's banner, as a failure; a
         start whose first layout found no PC with room for a layer shows its server line."""
