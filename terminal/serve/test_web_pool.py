@@ -991,6 +991,16 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(els["after"]["say"], "Server 2 &lt;is&gt; busy")
         self.assertIn('data-edit="apply:"', els["after"]["innerHTML"])
 
+    def test_a_draft_of_a_saved_pools_pcs_keeps_its_name(self):
+        """The layout that serves has no saved name, and Pool B is saved with Server 1 and PC 3: a draft of those PCs
+        is saved and applied as Pool B, not as a new pool."""
+        p = apply_state()
+        for pc, room in zip(p["pcs"], (48, 18, 16)):
+            pc["room"] = room
+        els = self.draft_page(f"""mapEdit([['{S1}', 32], ['{PC3}', 16]]); press('[data-edit]', {{edit: 'apply:'}});
+            press('[data-edit]', {{edit: 'go:'}}); await settle(20);""", p=p)
+        self.assertEqual(els["sent"]["innerHTML"][-1], ["pool/apply", {"name": "Pool B", "pcs": [S1, PC3], "cuts": [32]}])
+
     def test_the_draft_stops_only_a_layout_that_cannot_work(self):
         """The main PC stays first; a PC over its room says by how much and Apply is off; layers left to place offer
         Share out the rest; a draft back at the serving layout is gone. A refresh keeps the draft and says when the

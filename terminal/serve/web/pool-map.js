@@ -1198,13 +1198,15 @@ function draftBack(d) {
 
 /**
  * Returns what saves and applies a layout as the layout that serves: the POST pool/layout body (the saved pools with
- * the serving pool's replaced by this layout, a new "Pool X" when the serving layout has no saved name; any other pool
- * gives up the PCs this layout takes, its cuts filled in again, and is left out once empty; every other PC on
- * standby) and the pool that POST pool/apply names.
+ * the serving pool's replaced by this layout; when the serving layout has no saved name, a saved pool of its model
+ * with the same PCs in the same order keeps its name for it, else a new "Pool X"; any other pool gives up the PCs this
+ * layout takes, its cuts filled in again, and is left out once empty; every other PC on standby) and the pool that
+ * POST pool/apply names.
  */
 function draftBodies(p, rows) {
   const {pool, model} = servingOf(p), saved = p.pools || [], ids = rows.map(([id]) => id);
-  const name = (pool && pool.name) || [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].map((c) => `Pool ${c}`).find((n) => !saved.some((x) => x.name === n));
+  const name = (pool && pool.name) || (saved.find((x) => x.model === model.name && x.pcs.join() === ids.join()) || {}).name
+    || [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].map((c) => `Pool ${c}`).find((n) => !saved.some((x) => x.name === n));
   const mine = {name, model: model.name, pcs: ids, cuts: draftCuts(rows), path: "chain"};
   const pools = (saved.some((x) => x.name === name) ? saved : [...saved, mine]).map((x) => {
     if (x.name === name) return mine;
