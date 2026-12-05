@@ -30,9 +30,10 @@ certificate that is this PC's own, in peers/, waiting, removed or in FILE alread
 --address HOST (what the other PCs reach it at, behind NAT), and prints the short code for the admin to check (the
 long id when the inviting PC is too old to send its random value).  Only
 once the inviting PC said yes, its certificate goes into peers/ (its engine may link with this PC's) and overseers/
-(it drives this PC's agent), and NODE_JSON is written if there is none: the engine, the address the join went out on
-as "bind", port AGENT_PORT and a data_dir.  An existing NODE_JSON gets that address as its "bind" and "agent_bind"
-where they named another one (not an empty one or 0.0.0.0), the rest kept.  A join over loopback (a tunnel) changes
+(it drives this PC's agent), and NODE_JSON is written if there is none: the engine and its library folders
+(engine_libs), the address the join went out on as "bind", port AGENT_PORT and a data_dir.  An existing NODE_JSON
+gets that address as its "bind" and "agent_bind" where they named another one (not an empty one or 0.0.0.0), the
+rest kept.  A join over loopback (a tunnel) changes
 nothing there without --address; with it, "bind" is that address when this PC can bind it, else 0.0.0.0.
 
 `remove` refuses a member that serves: one in RUN_CONFIG's "pool_members" (a run config without that list says
@@ -88,6 +89,7 @@ MAX_CONNECTIONS = 16
 MAX_PER_ADDRESS = 2
 JOIN_DEADLINE_S = 15
 KEYGEN_S = 60
+NO_LIBRARY = (127, 0xC0000135)
 MAX_REFUSED_SHOWN = 16
 MAX_JOINS = 64
 DEFAULT_ROUTE_PROBE = ("192.0.2.1", 9)
@@ -133,6 +135,19 @@ def default_exe() -> Path:
     return Path(__file__).resolve().parents[1] / "engine" / ("strata.exe" if os.name == "nt" else "strata")
 
 
+def engine_libs(exe: Path) -> list[str]:
+    """The folders the engine loads its libraries from, as setup finds them for a run config: its own folder, then
+    its BUILD.json's, else the CUDA wheels (cuBLAS, the runtime) setup installed into this Python."""
+    import setup
+
+    toolkit = setup.config_toolkit({"exe": str(exe)})
+    try:
+        found = setup.engine_lib_dirs(exe.parent, toolkit)
+    except (OSError, ValueError):
+        found = setup.cuda_lib_dirs(toolkit)
+    return list(dict.fromkeys([str(exe.parent), *found]))
+
+
 def node_paths(node_json: Path, exe: Path | None = None) -> tuple[dict | None, Path, Path]:
     """NODE_JSON's contents (None without the file), its key folder and its engine (`exe` when given)."""
     cfg = json.loads(node_json.read_text(encoding="utf-8")) if node_json.exists() else None
@@ -142,23 +157,31 @@ def node_paths(node_json: Path, exe: Path | None = None) -> tuple[dict | None, P
 
 def ensure_key(d: Path, exe: Path, cfg: dict | None, env: dict | None = None) -> None:
     """This PC's key in d, made with the engine's `--stage-keygen` when it has none (Python cannot make one), in
-    `env`, else with node.json's "lib_dirs" as the agent starts the engine (without node.json, the engine's own
-    folder).  A keygen takes about a second; KEYGEN_S leaves room for a cold start under a virus scanner and still
-    ends an engine that hangs, which on POST /pool/start would hold the run config's lock (Settings saves wait)."""
+    `env`, else with node.json's "lib_dirs" as the agent starts the engine (without node.json, engine_libs).  An
+    engine that could not load its libraries (NO_LIBRARY, or no word at all) is told apart, with the folders it had.
+    A keygen takes about a second; KEYGEN_S leaves room for a cold start under a virus scanner and still ends an
+    engine that hangs, which on POST /pool/start would hold the run config's lock (Settings saves wait)."""
     if (d / "cert.pem").exists() and (d / "key.pem").exists():
         return
     if not exe.exists():
         sys.exit(f"stage_join: no key in {d}, and no engine at {exe} to make one")
     d.parent.mkdir(parents=True, exist_ok=True)
+    dirs = None
     if env is None:
-        env = stage_node.with_libs(dict(os.environ), cfg.get("lib_dirs", []) if cfg is not None else [str(exe.parent)])
+        dirs = cfg.get("lib_dirs", []) if cfg is not None else engine_libs(exe)
+        env = stage_node.with_libs(dict(os.environ), dirs)
     try:
         r = subprocess.run([str(exe), "--stage-keygen", str(d)], capture_output=True, text=True, env=env,
                            timeout=KEYGEN_S)
     except subprocess.TimeoutExpired:
         sys.exit(f"stage_join: {exe} --stage-keygen {d} did not end within {KEYGEN_S} s")
+    said = (r.stderr or r.stdout or "").strip()
+    if r.returncode in NO_LIBRARY or (r.returncode != 0 and not said):
+        sys.exit(f"stage_join: {exe} could not start (exit {r.returncode}): its libraries (cuBLAS and the CUDA "
+                 f"runtime) are missing from {os.pathsep.join(dirs) if dirs else 'its library path'}. Run setup on "
+                 f"this PC, or add their folder to node.json's \"lib_dirs\"" + (f" ({said})" if said else ""))
     if r.returncode != 0:
-        sys.exit(f"stage_join: {exe} --stage-keygen {d}: {(r.stderr or r.stdout).strip()}")
+        sys.exit(f"stage_join: {exe} --stage-keygen {d}: {said}")
     print(f"stage_join: made this PC's key in {d}", flush=True)
 
 
@@ -520,7 +543,10 @@ def invite_command(address: str | None, node_json: Path, cluster: Path, exe: Pat
         srv.server_close()
 
 
-def join_command(text: str, node_json: Path, exe: Path | None = None, address: str | None = None) -> None:
+def join_command(text: str, node_json: Path, exe: Path | None = None, address: str | None = None,
+                 hint: bool = True) -> None:
+    """Joins the pool of the invite `text`; `hint` False leaves out the last line, how to start the agent by hand (the
+    join tool, tools/strata_net_join.py, starts it)."""
     inv, node_json = parse_invite(text), node_json.resolve()
     reach = split_address(address)[0] if address else None
     cfg, d, exe = node_paths(node_json, exe)
@@ -572,7 +598,7 @@ def join_command(text: str, node_json: Path, exe: Path | None = None, address: s
     if cfg is None:
         node_json.parent.mkdir(parents=True, exist_ok=True)
         write_json(node_json, {
-            "exe": str(exe), "lib_dirs": [str(exe.parent)], "bind": bind, "agent_port": AGENT_PORT,
+            "exe": str(exe), "lib_dirs": engine_libs(exe), "bind": bind, "agent_port": AGENT_PORT,
             "log_dir": str(node_json.parent), "tls_dir": str(d), "data_dir": str(node_json.parent / "shipped")})
     elif rebind(cfg, bind):
         write_json(node_json, cfg)
@@ -585,8 +611,9 @@ def join_command(text: str, node_json: Path, exe: Path | None = None, address: s
               f"    {short_code(value, fingerprint(canonical_pem(body['cert'])), inv['fp'])}\n\n"
               f"Tell the pool's owner this code.\n"
               f"stage_join: this PC's long id, if the owner asks for it: {stage_node.own_id(d)}")
-    print("stage_join: start this PC's agent with: "
-          + command_line([sys.executable, Path(__file__).with_name("stage_node.py"), node_json]))
+    if hint:
+        print("stage_join: start this PC's agent with: "
+              + command_line([sys.executable, Path(__file__).with_name("stage_node.py"), node_json]))
 
 
 def list_members(cluster: Path, d: Path) -> None:

@@ -564,6 +564,52 @@ class JoinCommandTest(ListenerCase):
         self.assertEqual(json.loads(self.node_json.read_text())["exe"], str(exe.resolve()))
         self.assertEqual(sj.default_exe().parent, Path(sj.__file__).resolve().parent.parent / "engine")
 
+    def test_a_new_node_json_names_the_folder_of_the_cuda_wheels(self):
+        """setup installs cuBLAS and the CUDA runtime into the Python's site-packages, not beside the engine: the keygen
+        and node.json's "lib_dirs" need that folder too, or the agent's engine cannot start."""
+        exe = Path(self.tmp.name, "engine", "strata")
+        exe.parent.mkdir()
+        exe.touch()
+        site = Path(self.tmp.name, "venv", "site-packages")
+        wheels = site / "nvidia" / "cu13" / ("bin/x86_64" if os.name == "nt" else "lib")
+        wheels.mkdir(parents=True)
+        (wheels / ("cublas64_13.dll" if os.name == "nt" else "libcublas.so.13")).touch()
+        for f in ("cert.pem", "key.pem"):
+            (self.keys / f).unlink()
+        envs = []
+
+        def keygen(argv, env, **kw):
+            envs.append(env)
+            for f in ("cert.pem", "key.pem"):
+                shutil.copyfile(self.member / f, Path(argv[2]) / f)
+            return mock.Mock(returncode=0)
+
+        with mock.patch.object(sys, "path", [str(site), *sys.path]), \
+                mock.patch.object(sj.subprocess, "run", side_effect=keygen):
+            self.join(exe=exe)
+        libs = json.loads(self.node_json.read_text())["lib_dirs"]
+        self.assertEqual(libs[0], str(exe.parent.resolve()))
+        self.assertIn(str(wheels), libs)
+        self.assertIn(str(wheels), envs[0]["PATH" if os.name == "nt" else "LD_LIBRARY_PATH"].split(os.pathsep))
+
+    def test_an_engine_without_its_libraries_says_so(self):
+        exe = Path(self.tmp.name, "engine", "strata")
+        exe.parent.mkdir()
+        exe.touch()
+        for f in ("cert.pem", "key.pem"):
+            (self.keys / f).unlink()
+        missing = (r"could not start \(exit {}\): its libraries \(cuBLAS and the CUDA runtime\) are missing "
+                   r"from .+engine")
+        for code, said, why in ((0xC0000135, "", missing.format(3221225781)), (1, "", missing.format(1)),
+                                (127, "libcublas.so.13: cannot open", missing.format(127) + r".+libcublas\.so\.13"),
+                                (1, "bad folder", r"--stage-keygen .+: bad folder$")):
+            with self.subTest(code=code, said=said):
+                answer = mock.Mock(returncode=code, stderr=said, stdout="")
+                with mock.patch.object(sj.subprocess, "run", return_value=answer), \
+                        self.assertRaisesRegex(SystemExit, why):
+                    self.join(exe=exe)
+                self.assertFalse(self.node_json.exists())
+
     def test_the_key_line_comes_before_a_failure_through_a_pipe(self):
         """stdout to a pipe is buffered and the failure goes to stderr at exit, so the key line must be flushed."""
         for f in ("cert.pem", "key.pem"):
