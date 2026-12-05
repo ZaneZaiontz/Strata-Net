@@ -53,6 +53,7 @@ from gguf_reader import GGUFFile  # noqa: E402
 PIECE = 64 << 20
 READ_AHEAD = 2   # pieces read and hashed ahead of the senders
 LACKS = " lacks bytes these layers need"
+STOPPED = "ship: stopped"
 
 
 class Item:
@@ -137,19 +138,12 @@ def covers(ask, native: Path, pack_dir: Path, profile: Path, model: dict, lo: in
             not all(isinstance(model.get(k), str) for k in ("dir", "pack")):
         return [f"its model {json.dumps(model)} is not this PC's {native.name} with a \"dir\" and a \"pack\""]
     try:
-        items = gguf_items(native.parent, lo, hi)
-        if not items:
-            raise ValueError(f"no *.gguf beside {native}")
-        if not pack_dir.is_dir():
-            raise ValueError(f"no pack folder {pack_dir}")
-        wanted = [(f"models/{model['dir']}/{it.local.name}", it) for it in items]
-        wanted += [(f"packs/{model['pack']}/{it.local.relative_to(pack_dir).as_posix()}", it)
-                   for it in tree_items(pack_dir, "packs")]
-        wanted.append((f"data/{model.get('profile') or 'expert-profile.bin'}", Item(profile, "")))
+        items = wanted(native, pack_dir, profile, model, lo, hi)
     except (SystemExit, OSError, ValueError) as e:
         return [f"this PC cannot read its own model files: {e}"]
     out = []
-    for rel, it in wanted:
+    for it in items:
+        rel = it.rel
         try:
             have = ask(rel)
             if not have.get("ok"):
@@ -166,6 +160,42 @@ def covers(ask, native: Path, pack_dir: Path, profile: Path, model: dict, lo: in
                 out.append(rel + LACKS)
         except (ValueError, TypeError, AttributeError, http.client.HTTPException) as e:
             return [f"its agent's answer for {rel} cannot be read: {e}"]
+    return out
+
+
+def wanted(native: Path, pack_dir: Path, profile: Path, model: dict, lo: int, hi: int) -> list[Item]:
+    """What a node needs to run layers [lo, hi) of this PC's model (the shards beside `native`, the pack `pack_dir`,
+    the expert profile `profile`), each Item's rel the path under the node's data_dir that its /start's `model`
+    names.  ValueError when this PC has no shard or no pack folder."""
+    items = gguf_items(native.parent, lo, hi)
+    if not items:
+        raise ValueError(f"no *.gguf beside {native}")
+    if not pack_dir.is_dir():
+        raise ValueError(f"no pack folder {pack_dir}")
+    for it in items:
+        it.rel = f"models/{model['dir']}/{it.local.name}"
+    packs = tree_items(pack_dir, "packs")
+    for it in packs:
+        it.rel = f"packs/{model['pack']}/{it.local.relative_to(pack_dir).as_posix()}"
+    return items + packs + [Item(profile, f"data/{model.get('profile') or 'expert-profile.bin'}")]
+
+
+def to_send(ask, items: list[Item]) -> list[Item]:
+    """Of `items`, those a node lacks bytes of, as covers tells it (`ask(rel)`: its /ranges answer), each cut to the
+    ranges it lacks: a missing file, one of another size or from another copy whole, a shipped part the ranges it has
+    not got; a whole file of the right size is held.  ValueError for an answer that cannot be used."""
+    out = []
+    for it in items:
+        have = ask(it.rel)
+        if not have.get("ok") or "recorded" not in have:
+            raise ValueError(f"no usable answer for {it.rel}: {have.get('error') or 'an agent too old'}")
+        same = have.get("size") == it.total
+        if same and not have["recorded"]:
+            continue
+        got = merge(have.get("ranges") or []) if same and (it.fp is None or have.get("fp") in (None, it.fp)) else []
+        it.ranges = subtract(it.ranges, got)
+        if it.ranges or have.get("size") is None:
+            out.append(it)
     return out
 
 
@@ -246,10 +276,11 @@ def file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def ship(agent: Agent, items: list[Item], say=print, parallel: int = 4) -> int:
+def ship(agent: Agent, items: list[Item], say=print, parallel: int = 4, stop_when=None) -> int:
     """Send what the node lacks; returns the bytes sent.  A reader thread reads and hashes the pieces READ_AHEAD
     ahead, `parallel` senders put them (each on its own connection): at most parallel + READ_AHEAD + 1 pieces in
-    memory.  The first piece that fails stops the run (SystemExit) once the pieces in flight are answered."""
+    memory.  The first piece that fails stops the run (SystemExit) once the pieces in flight are answered, and so does
+    `stop_when(bytes sent so far)` returning true (STOPPED), asked after each piece and each second."""
     todo = []
     for it in items:
         have = agent.ranges(it.rel)
@@ -355,7 +386,9 @@ def ship(agent: Agent, items: list[Item], say=print, parallel: int = 4) -> int:
             try:
                 p, err = done.get(timeout=1)   # (a wait with a timeout: Ctrl+C gets through on Windows too)
             except queue.Empty:
-                continue
+                p = None
+            if stop_when is not None and stop_when(sent):
+                err = err or STOPPED
             if p is None:
                 continue
             it, k, _, n = p

@@ -892,6 +892,18 @@ class ShipTest(unittest.TestCase):
             ss.ship(agent, [it], say=lambda m: None)
         self.assertEqual(puts, [])   # there now: not sent again
 
+    def test_a_stopped_ship_goes_on_where_it_stopped(self):
+        agent, _ = self.agent()
+        items, seen = self.items(), []
+        with self.assertRaises(SystemExit) as stopped:
+            ss.ship(agent, items, say=lambda m: None, parallel=1, stop_when=lambda sent: seen.append(sent) or sent > 0)
+        self.assertEqual(str(stopped.exception), ss.STOPPED)
+        store = sn.Store({"data_dir": str(self.dst)})
+        held = sum(n for it in items for _, n in store.ranges(it.rel)["ranges"])
+        self.assertTrue(0 < held < sum(it.nbytes for it in items))
+        self.assertEqual(ss.ship(agent, items, say=lambda m: None), sum(it.nbytes for it in items) - held)
+        self.check(items)
+
     def test_no_proxy(self):
         # an HTTP proxy in the environment (unreachable here) is not used for the agent: urllib takes the proxies
         # when an opener is built, so a default opener built now would use it - the agent's opener has none
@@ -1793,6 +1805,18 @@ class CoversTest(unittest.TestCase):
                          "models/other/m-00001-of-00001.gguf is not there")
         self.assertIn("is not this PC's", self.covers({**self.MODEL, "native": "m-00002-of-00002.gguf"})[0])
         self.assertIn("is not this PC's", self.covers({"native": self.MODEL["native"]})[0])
+
+    def test_what_a_copy_sends_is_only_what_is_missing(self):
+        want = lambda lo: ss.wanted(self.native, self.here / "pk", self.here / "prof.bin", self.MODEL, lo, 4)  # noqa: E731
+        self.assertEqual(ss.to_send(self.store.ranges, want(2)), [])
+        g = ss.GGUFFile(self.native)
+        t = next(t for t in g.tensors if t.name == "blk.1.a")
+        Path(self.node, "data/prof.bin").unlink()
+        got = ss.to_send(self.store.ranges, want(1))
+        self.assertEqual([(it.rel, it.ranges) for it in got],
+                         [("models/m/m-00001-of-00001.gguf", [[g.data_start + t.offset, 32]]), ("data/prof.bin", [[0, 70]])])
+        with self.assertRaises(ValueError):
+            ss.to_send(lambda rel: {"ok": True, "size": None}, want(1))
 
     def test_an_older_agent_or_no_answer_is_one_line(self):
         old = lambda rel: {k: v for k, v in self.store.ranges(rel).items() if k != "recorded"}  # noqa: E731
