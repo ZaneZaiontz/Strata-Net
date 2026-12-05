@@ -22,6 +22,7 @@ which reads the model's facts), and the way back is pool_apply.undone, to the ru
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import threading
 import time
@@ -457,11 +458,15 @@ def reasons(found: dict, setups: list[dict], best: int, before: dict | None = No
 
 
 def keep(p, result: dict) -> None:
-    """`result` written as FILE beside the cluster file, whole; a write that fails is said in the log."""
+    """`result` written as FILE beside the cluster file, whole; a write that fails is said in the log and removes the
+    file of the run before, so GET /pool never shows that as this run's."""
+    path = p.file.parent / FILE
     try:
-        pool_check.write_results(p.file.parent / FILE, result)
+        pool_check.write_results(path, result)
     except OSError as e:
         log(f"{FILE} cannot be written: {e}")
+        with contextlib.suppress(OSError):
+            path.unlink(missing_ok=True)
 
 
 def saved(p) -> dict | None:

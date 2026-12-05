@@ -466,6 +466,14 @@ class NearTest(Job):
                 status, body = self.call("/pool")
                 self.assertEqual((status, body["fastest"]), (200, None))
 
+    def test_a_result_that_cannot_be_written_leaves_no_older_one(self):
+        self.found()
+        real = pool_check.write_results
+        with mock.patch.object(pool_check, "write_results", lambda path, data: (_ for _ in ()).throw(OSError(
+                "disk full")) if Path(path).name == pool_fastest.FILE else real(path, data)):
+            got = self.found()
+        self.assertEqual((got["result"], self.kept()), ("ok", None))
+
     def test_the_kept_setup_can_be_saved_and_applied_again_by_the_routes_that_exist(self):
         self.found()
         self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30]), ("applied", "Pool A serves now."))
