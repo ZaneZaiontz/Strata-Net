@@ -18,7 +18,7 @@ const MAP_MEMBER_BODIES = {invite: {invite: {minutes: 30}}, more: {more: 30}, re
 const MAP_JOIN_SAY ="Joins this PC to the pool. Put it in the Strata-Net folder and run it. Keep it private: whoever has it can ask to join.";
 const MAP_STEPS = [["Links", "Test every link"], ["PCs", "Measure each PC"], ["Plan", "Work out the fastest setup"], ["Load", "Load it"],
                    ["Measure", "Measure it"], ["Compare", "Try the two nearest setups, keep the fastest"]];
-const MAP_ENDS = {cancelled: "", failed: "back", "not restored": "down"};
+const MAP_ENDS = {cancelled: "", failed: "back", "not restored": "down", "cut off": "down"};
 const MAP_WHY = {
   head: (r) => `holds the head, ${r.figure} layers`,
   fastest_link: (r) => `fastest link, ${fmt(r.figure)} Mbit/s`,
@@ -330,9 +330,12 @@ function fastRunning(p) {
   return Boolean(p.fastest_run && p.fastest_run.running);
 }
 
-/** Returns the fastest setup GET pool keeps as [id, layers] pairs, or null without one or while one of its PCs is no longer approved. */
-function fastRows(p) {
-  const s = p.fastest && p.fastest.setup, total = servingOf(p).model.layers;
+/**
+ * Returns a layout of GET pool, the fastest setup it keeps unless s is given, as [id, layers] pairs, or null without one
+ * or while one of its PCs is no longer approved.
+ */
+function fastRows(p, s = p.fastest && p.fastest.setup) {
+  const total = servingOf(p).model.layers;
   if (!s || !Number.isInteger(total) || !s.pcs.every((id) => p.pcs.some((pc) => pc.id === id && pc.approved))) return null;
   return s.pcs.map((id, i) => [id, (s.cuts[i] ?? total) - (s.cuts[i - 1] ?? 0)]);
 }
@@ -394,10 +397,13 @@ function keptHtml(p) {
 /**
  * Draws the run card while the test runs: its seconds so far, Cancel, the stepper and the line of what it does now;
  * after it, one line when it was cancelled (seen from this page) or failed, and the loud line when the layout from
- * before was not put back. Written only when it changes, so Cancel keeps a click; the seconds tick on their own.
+ * before was not put back or a restart cut the run off, the latter with "Put it back" while that layout has two PCs or
+ * more and does not show. Written only when it changes, so Cancel keeps a click; the seconds tick on their own.
  */
 function drawRun(p) {
-  const r = p.fastest_run || {}, tone = lookup(MAP_ENDS, r.result), loud = tone === "down";
+  const r = p.fastest_run || {}, tone = lookup(MAP_ENDS, r.result), loud = tone === "down", from = r.result === "cut off" && fastRows(p, r.from);
+  const put = from && from.length > 1 && mapEditable(p) && JSON.stringify(from) !== JSON.stringify(mapPairs(p))
+    ? `<button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-fast="before">Put it back</button>` : "";
   mapFast.seen ||= Boolean(r.running);
   if (!r.running) mapFast = {...mapFast, stopping: false, stopSay: ""};
   const html = r.running ? `<section class="st-card pmap run" aria-labelledby="pool-run-title"><div class="run__head">
@@ -405,7 +411,7 @@ function drawRun(p) {
       <button class="st-btn st-btn--danger pool-btn-sm" type="button" data-fast="cancel" aria-disabled="${mapFast.stopping}">${mapFast.stopping ? "Cancelling…" : "Cancel"}</button></div>
       ${stepperHtml(r.step)}<p class="run__now" role="status">${esc(r.doing || "")}</p>${mapFast.stopSay ? `<p class="say">${mapFast.stopSay}</p>` : ""}</section>`
     : tone == null || !r.line || (r.result === "cancelled" && !mapFast.seen) ? ""
-      : `<p ${loud ? 'class="pool-banner down loud" role="alert"' : `class="pool-banner ${tone}"`}>${loud ? icon("error") : ""}${r.at ? `At ${esc(clock(r.at))}: ` : ""}${esc(r.line)}</p>`;
+      : `<p ${loud ? 'class="pool-banner down loud" role="alert"' : `class="pool-banner ${tone}"`}>${loud ? icon("error") : ""}${r.at ? `At ${esc(clock(r.at))}: ` : ""}${esc(r.line)}${put}</p>`;
   if (html !== mapRunHtml) $("pool-map-run").innerHTML = mapRunHtml = html;
   if (r.running) $("pool-map-run-time").textContent = durationText(r.seconds || 0);
 }
@@ -422,8 +428,8 @@ function mapFastClick(act) {
     startFastest();
   } else if (act === "cancel") {
     cancelFastest();
-  } else if (act === "back" || act === "kept") {
-    mapEdit(act === "back" ? fastRows(p) : mapKept(p));
+  } else if (["back", "kept", "before"].includes(act)) {
+    mapEdit(act === "back" ? fastRows(p) : act === "before" ? fastRows(p, p.fastest_run.from) : mapKept(p));
     if (mapDraft) mapEditClick("apply");
   } else if (act === "later") {
     store.set("poolMapNag", mapPcSet(p));

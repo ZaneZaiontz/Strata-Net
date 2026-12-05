@@ -1083,6 +1083,24 @@ class PoolTab(unittest.TestCase):
         self.assertIn('class="pool-banner down loud" role="alert"', loud)
         self.assertTrue(loud.endswith(f": {line}</p>"))
 
+    def test_a_run_cut_off_by_a_restart(self):
+        """The loud line as the server says it, with Put it back, which makes the layout from before the draft and opens
+        Apply's confirm step; no button for a layout of one PC or one that already serves."""
+        line = "A search for the fastest setup was cut off <here>."
+        p = fastest_state(result="cut off", line=line, at=UNTIL, **{"from": {"pcs": [S1, PC3], "cuts": [34]}})
+        els = self.fast_page("seen('cut'); press('[data-fast]', {fast: 'before'}); seen('put');", p)
+        self.assertIn('class="pool-banner down loud" role="alert"', els["cut"]["run"])
+        self.assertIn(esc(line) + '<button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-fast="before">Put it back</button>',
+                      els["cut"]["run"])
+        self.assertEqual(re.findall(r'data-n="(\d+)"', els["put"]["strip"]), ["34", "14"])
+        self.assertIn('data-edit="go:"', els["put"]["innerHTML"])
+        self.assertNotIn('data-fast="before"', els["put"]["run"])
+        for layout in ({"pcs": [S1], "cuts": []}, {"pcs": [S1, S2], "cuts": [30]}, None):
+            p["fastest_run"]["from"] = layout
+            run = self.fast_page("seen('cut');", p)["cut"]["run"]
+            self.assertIn(esc(line), run)
+            self.assertNotIn("Put it back", run)
+
     def test_why_this_setup_has_a_short_line_for_every_reason(self):
         """Closed by default; one line per PC, the setup's first, each reason eight words at most; a reason for a PC that
         is gone is left out; the shortcut gets one line."""
