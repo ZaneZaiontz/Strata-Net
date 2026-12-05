@@ -105,6 +105,15 @@ class PureTest(unittest.TestCase):
         self.assertEqual((failed["why"], failed["mbit"], failed["tested_at"], failed["error"]),
                          ("never", [None, None], None, "refused"))
 
+    def test_a_pc_shows_only_the_card_its_engine_runs_on(self):
+        """The pool uses one card per PC: the main PC's is the server's own card, a member's the one CUDA numbers 0."""
+        two = {"gpus": [{"name": "RTX 3080", "cuda": 1}, {"name": "RTX 3070", "cuda": 0}], "ram_mib": 65536}
+        names = [[g["name"] for g in pool.pc_view("a", "Main PC", None, two, True, True, 0, card)["gpus"]]
+                 for card in (0, 1, None)]
+        self.assertEqual(names, [["RTX 3080"], ["RTX 3070"], ["RTX 3070"]])
+        self.assertEqual(pool.served_gpus([{"name": "RTX 5070"}], None), [{"name": "RTX 5070"}])
+        self.assertEqual(pool.served_gpus([], 0), [])
+
     def test_pools_json_or_the_serving_pool(self):
         serving = pool.serving_layout(["a", "b"], ["--layer-split", "30", "--remote-stage", "x:1"])
         self.assertEqual(serving, {"pcs": ["a", "b"], "cuts": [30], "path": "chain"})

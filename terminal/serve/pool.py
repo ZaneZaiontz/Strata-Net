@@ -441,13 +441,24 @@ def drive_view(drive) -> dict | None:
             "read_mb_s": read["decode_mb_s"] if direct else None, "read": "m" if direct else "n"}
 
 
+def served_gpus(gpus: list, index: int | None) -> list:
+    """The one card of `gpus` (a PC's, as /info lists them) its engine runs on, as a list, since the pool uses one card
+    per PC: the one nvidia-smi numbers `index` (the main PC's server, svc.gpu_index), else the one CUDA numbers 0, else
+    the first; [] when there is none."""
+    if isinstance(index, int) and 0 <= index < len(gpus):
+        return [gpus[index]]
+    return [next((g for g in gpus if isinstance(g, dict) and g.get("cuda") == 0), gpus[0])] if gpus else []
+
+
 def pc_view(pid: str, name: str, entry: dict | None, live: dict | None, approved: bool, online: bool,
-            now: int) -> dict:
+            now: int, card: int | None = None) -> dict:
     """One PC of the answer from its check.json entry and its facts now (a pc_entry's "info", None while its agent
-    has not answered): the facts now when there are any, else the saved ones."""
+    has not answered): the facts now when there are any, else the saved ones, with only the card its engine runs on
+    (served_gpus, `card` the server's own for the main PC)."""
     why = pool_check.stale(entry, now, live)
     facts = live or (entry or {}).get("info") or {}
-    return {"id": pid, "name": name, "approved": approved, "online": online, "gpus": facts.get("gpus") or [],
+    return {"id": pid, "name": name, "approved": approved, "online": online,
+            "gpus": served_gpus(facts.get("gpus") or [], card),
             "ram_mib": facts.get("ram_mib"), "cpu": facts.get("cpu"), "drive": drive_view(facts.get("drive")),
             "state": "n" if why else "m", "why": why,
             "tested_at": entry.get("at") if entry and "error" not in entry else None, "solo": []}
@@ -987,7 +998,8 @@ class Pool:
                              for pid, f in facts.items()} if m["arena"] else None} for m in self.others]
         return {"v": 1, "self": here, "check": dict(self.check),
                 "pcs": [{**pc_view(pid, name, g["results"]["pcs"].get(pid), live.get(pid), ok,
-                                   pid == here or live.get(pid) is not None, now),
+                                   pid == here or live.get(pid) is not None, now,
+                                   getattr(self.svc, "gpu_index", None) if pid == here else None),
                          "room": room(*facts[pid], self.facts, self.node_facts, pid != here),
                          "network": network(facts[pid][1]), "has_model": spec is None or bool(spec.get("model")),
                          "fetch": members.fetch_view(self, pid)} for pid, name, spec, ok in g["pcs"]],

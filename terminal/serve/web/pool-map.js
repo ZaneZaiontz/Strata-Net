@@ -575,7 +575,7 @@ function pcSide(p, pc) {
   const edit = i >= 0 && rows.length > 1 && mapEditable(p) ? `<div class="sizer">${editHtml(rows[i], i, rows, true)}</div>` : "";
   const prev = i > 0 ? rows[i - 1].pc : i < 0 && !here && !waiting ? pcOf(p.pcs, p.self) : null;
   const facts = waiting ? [["Joined", esc(clock(pc.at))]] : [
-    ["Cards", (pc.gpus || []).map(gpuText).join(" + ") || (card ? "None usable" : "Unknown")], ["RAM", pc.ram_mib ? gbText(pc.ram_mib) : "Unknown"],
+    ["Card", (pc.gpus || []).map(gpuText).join(" + ") || (card ? "None usable" : "Unknown")], ["RAM", pc.ram_mib ? gbText(pc.ram_mib) : "Unknown"],
     ...(card ? [] : [["Room", roomText(pc.room, model.layers)]]), ...(i >= 0 && rows[i].n != null ? [["Layers", `${rows[i].a} to ${rows[i].b}`]] : []),
     ...(prev ? [[`Link from ${esc(prev.name)}`, linkText(p, prev, pc)]] : [])];
   const acts = waiting ? memberButtonHtml("approve", pc, "Approve", true) + memberButtonHtml("refuse", pc, "Refuse")
