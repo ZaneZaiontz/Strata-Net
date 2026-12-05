@@ -101,14 +101,21 @@ def stop_windows(node: Path) -> None:
 
 
 def missing(node: Path) -> str | None:
-    """What setup has not put on this PC yet (the engine, its cuBLAS), None when nothing is missing."""
+    """What setup has not put on this PC yet, None when nothing is missing: the engine, or the libraries it needs,
+    asked of the engine itself (`--version` with the library folders on the loader path), so a CUDA build and an AMD
+    (HIP) build are judged alike.  When it does not start, the end of what it or the loader said."""
     cfg, _, exe = stage_join.node_paths(node)
     if not exe.exists():
         return f"no engine at {exe}"
     dirs = list(dict.fromkeys([*(cfg or {}).get("lib_dirs", []), *stage_join.engine_libs(exe)]))
-    if not any(next(Path(d).glob("cublas64_*.dll" if WINDOWS else "libcublas.so*"), None) for d in dirs):
-        return f"no cuBLAS for the engine in {', '.join(dirs)}"
-    return None
+    env = stage_join.stage_node.with_libs(dict(os.environ), dirs)
+    try:
+        r = subprocess.run([str(exe), "--version"], capture_output=True, text=True, env=env, timeout=stage_join.KEYGEN_S)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"{exe} --version did not run: {e}"
+    said = (r.stderr or r.stdout or "").strip()
+    return None if r.returncode == 0 else (f"the engine does not start with the libraries in {', '.join(dirs)}"
+                                           + (f": {said[-300:]}" if said else f", exit {r.returncode}"))
 
 
 def firewall_line(node: Path) -> str:

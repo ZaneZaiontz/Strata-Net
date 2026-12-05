@@ -178,8 +178,8 @@ def ensure_key(d: Path, exe: Path, cfg: dict | None, env: dict | None = None) ->
         sys.exit(f"stage_join: {exe} --stage-keygen {d} did not end within {KEYGEN_S} s")
     said = (r.stderr or r.stdout or "").strip()
     if r.returncode in NO_LIBRARY or (r.returncode != 0 and not said):
-        sys.exit(f"stage_join: {exe} could not start (exit {r.returncode}): its libraries (cuBLAS and the CUDA "
-                 f"runtime) are missing from {os.pathsep.join(dirs) if dirs else 'its library path'}. Run setup on "
+        sys.exit(f"stage_join: {exe} could not start (exit {r.returncode}): the libraries it was built "
+                 f"with (CUDA's or AMD's) are missing from {os.pathsep.join(dirs) if dirs else 'its library path'}. Run setup on "
                  f"this PC, or add their folder to node.json's \"lib_dirs\"" + (f" ({said})" if said else ""))
     if r.returncode != 0:
         sys.exit(f"stage_join: {exe} --stage-keygen {d}: {said}")

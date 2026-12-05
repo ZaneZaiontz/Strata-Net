@@ -598,8 +598,8 @@ class JoinCommandTest(ListenerCase):
         exe.touch()
         for f in ("cert.pem", "key.pem"):
             (self.keys / f).unlink()
-        missing = (r"could not start \(exit {}\): its libraries \(cuBLAS and the CUDA runtime\) are missing "
-                   r"from .+engine")
+        missing = (r"could not start \(exit {}\): the libraries it was built with \(CUDA's or AMD's\) are "
+                   r"missing from .+engine")
         for code, said, why in ((0xC0000135, "", missing.format(3221225781)), (1, "", missing.format(1)),
                                 (127, "libcublas.so.13: cannot open", missing.format(127) + r".+libcublas\.so\.13"),
                                 (1, "bad folder", r"--stage-keygen .+: bad folder$")):

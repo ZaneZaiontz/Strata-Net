@@ -26,7 +26,7 @@ INVITE = sj.make_invite("192.0.2.10:7839", "ab" * 32, "t" * 43)
 
 
 class ToolCase(unittest.TestCase):
-    """A temporary home, Startup folder and unit folder, and an engine with its cuBLAS beside it."""
+    """A temporary home, Startup folder and unit folder, and an engine (its --version, as every command, a mock)."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -39,8 +39,7 @@ class ToolCase(unittest.TestCase):
         self.addCleanup(env.stop)
         self.exe = self.root / "engine" / "strata"
         self.exe.parent.mkdir()
-        for f in (self.exe, self.exe.parent / "cublas64_13.dll", self.exe.parent / "libcublas.so.13"):
-            f.touch()
+        self.exe.touch()
         exe = mock.patch.object(sj, "default_exe", return_value=self.exe)
         exe.start()
         self.addCleanup(exe.stop)
@@ -134,7 +133,7 @@ class DryRunTest(ToolCase):
                 self.assertTrue(all(s.startswith(w) for s, w in zip(said, steps)), said)
                 self.assertEqual(("New-NetFirewallRule" in out), windows)
                 self.assertTrue(out.endswith(f"To leave:  {snj.tool()} leave\n"))
-        self.runs.assert_not_called()
+        self.assertEqual({c.args[0][1] for c in self.runs.call_args_list}, {"--version"})
         self.assertFalse((self.root / "appdata").exists() or (self.root / "config").exists() or self.node.exists())
 
     def test_the_dry_run_names_the_model_folder_and_downloads_off(self):
@@ -177,12 +176,25 @@ class DryRunTest(ToolCase):
                                            f"{self.exe}): run START-HERE.bat in this folder first, then run this "
                                            "again.")
         self.exe.touch()
-        for f in self.exe.parent.glob("*cublas*"):
-            f.unlink()
+        self.runs.return_value = mock.Mock(returncode=127, stdout="", stderr="strata: error while loading shared "
+                                           "libraries: libamdhip64.so.6: cannot open shared object file")
         with self.windows(False), mock.patch.object(sj, "engine_libs", return_value=[str(self.exe.parent)]), \
-                self.assertRaisesRegex(SystemExit, r"\(no cuBLAS for the engine in .+\): run \./setup\.sh in this"):
+                self.assertRaisesRegex(SystemExit, r"\(the engine does not start with the libraries in .+: strata: "
+                                                   r"error while loading .+libamdhip64\.so\.6.+\): run \./setup\.sh"):
             self.main(INVITE)
         self.assertFalse(self.node.exists())
+
+    def test_an_engine_that_starts_is_set_up_whatever_its_libraries(self):
+        """An AMD (HIP) build has no cuBLAS: the engine itself starting, with the library folders on the loader path,
+        is what counts."""
+        rocm = self.root / "rocm-lib"
+        self.node.parent.mkdir()
+        self.node.write_text(json.dumps({"exe": str(self.exe), "lib_dirs": [str(rocm)]}))
+        with self.windows(False):
+            out = self.main("--dry-run", INVITE)
+        self.assertNotIn("not set up", out)
+        version = next(c for c in self.runs.call_args_list if c.args[0][1:] == ["--version"])
+        self.assertTrue(version.kwargs["env"]["PATH" if os.name == "nt" else "LD_LIBRARY_PATH"].startswith(str(rocm)))
 
     def test_the_firewall_rule_names_the_tailnet_for_a_tailnet_address(self):
         self.node.parent.mkdir()
