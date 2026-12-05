@@ -13,9 +13,9 @@ const MAP_HEAD = "The main PC stays first: it holds the head.";
 let mapView = null, mapWidth = 0, mapIds = [], mapHover = null, mapSize = null, mapChosen = null, mapFold = {}, mapInvite = "";
 let mapDraft = null, mapFigures = new Map(), mapEstOf = "", mapAsking = false, mapAskTimer = null, mapDragging = null, mapBorderDrag = null;
 let mapSending = false, mapAskAfter = 0, mapTicked = new Map(), mapLong = new Set(), mapShowing = false, mapShowFail = 0;
-const MAP_JOIN = {cmd: "python tools/stage_join.py join", sh: "python3 tools/stage_join.py join"};
+const MAP_JOIN = {line: "strata-net-join", cmd: "call strata-net-join.cmd", sh: "sh ./strata-net-join.sh"};
 const MAP_MEMBER_BODIES = {invite: {invite: {minutes: 30}}, more: {more: 30}, refuse_all: {refuse_all: true}};
-const MAP_JOIN_SAY ="Joins this PC to the pool. Put it in the Strata-Net terminal folder and run it. Keep it private: whoever has it can ask to join.";
+const MAP_JOIN_SAY ="Joins this PC to the pool. Put it in the Strata-Net folder and run it. Keep it private: whoever has it can ask to join.";
 const MAP_STEPS = [["Links", "Test every link"], ["PCs", "Measure each PC"], ["Plan", "Work out the fastest setup"], ["Load", "Load it"],
                    ["Measure", "Measure it"], ["Compare", "Try the two nearest setups, keep the fastest"]];
 const MAP_ENDS = {cancelled: "", failed: "back", "not restored": "down"};
@@ -564,17 +564,17 @@ function drawMapInvite(p, ask = true) {
   if (key !== mapInvite) {
     mapInvite = key;
     const button = (attrs, label, words) => `<button class="st-btn st-btn--secondary pool-btn-sm" type="button" ${attrs} aria-label="${label}">${words}</button>`;
-    const how = open && open.many ? "Send privately: it lets PCs ask to join." : "On the new PC, in its terminal folder. One PC per invite.";
+    const how = open && open.many ? "Send privately: it lets PCs ask to join." : "On the new PC, in its Strata-Net folder. One PC per invite.";
     $("pool-map-invite").innerHTML = !open ? "" : `<section class="joinbox" aria-labelledby="pool-join-title"><div class="join-top">
         <h3 id="pool-join-title">${open.many ? "Add PCs" : "Add a PC"}</h3><span class="pool-trust m">Open until ${esc(clock(open.until))}</span>
         ${open.many ? `<span class="small muted" id="pool-map-joined"></span>${button('data-act="more"', "Keep it open 30 minutes longer", "+30 min")}` : ""}
         ${button(`data-act="cancel"${open.many ? ' title="PCs still waiting are refused"' : ""}`, "Close the invite", "Close")}</div>
-      ${text ? `<div class="join-line"><code id="pool-map-line" title="Run it on each new PC, in its terminal folder"></code>${button('id="pool-map-copy"', "Copy the join line", "Copy")}</div>
+      ${text ? `<div class="join-line"><code id="pool-map-line" title="Run it on each new PC, in its Strata-Net folder (Linux: ./strata-net-join.sh)"></code>${button('id="pool-map-copy"', "Copy the join line", "Copy")}</div>
         <div class="join-files"><span class="small muted">${how}</span><span class="small muted" id="pool-map-copied" role="status"></span>
           ${/^strata-net:[\w-]+$/.test(text) ? ["Windows", "Linux"].map((os, k) => button(`data-save="${k ? "sh" : "cmd"}" title="Save a join file that runs this line"`,
             `Save a join file for ${os}`, `${icon("download")}${os}`)).join("") : ""}</div>`
         : open.many ? "" : `<p class="small muted">Shown once: close it and add again for a new line.</p>`}</section>`;
-    if (text) $("pool-map-line").textContent = `${MAP_JOIN.cmd} ${text}`;
+    if (text) $("pool-map-line").textContent = `${MAP_JOIN.line} ${text}`;
   }
   if (open && open.many) $("pool-map-joined").textContent = `${open.joined || 0} joined`;
 }
@@ -601,7 +601,7 @@ async function showMapInvite(until) {
 
 /**
  * Returns the join file for Windows ("cmd") or Linux ("sh") as {name, body}: a plain text script that goes to its own
- * folder and runs today's join command (MAP_JOIN) with the invite inside, so the other PC's owner pastes nothing.
+ * folder and runs the join tool (MAP_JOIN) with the invite inside, so the other PC's owner pastes nothing.
  */
 function joinFile(kind, text) {
   return kind === "cmd"
