@@ -134,7 +134,7 @@ def cut_off(run_config: Path, cluster_file: Path) -> str | None:
     still the old one but nodes.json is not, the old nodes.json is written back from it.  Otherwise an apply was cut
     off: one line in the log with the command that starts the old workers, and the line GET /pool shows (CUT_OFF and
     the PCs whose workers of the new layout may still run).  A first layout's record (no old workers, the run config
-    still this PC's alone) writes no nodes.json, removes one that holds its new workers, and says FIRST_CUT_OFF, with
+    not its new one, a Settings save since included) writes no nodes.json, removes one that holds its new workers, and says FIRST_CUT_OFF, with
     FIRST_LEFT for its PCs (first_left: the next apply stops their workers).  No worker is started or stopped."""
     record, nodes = run_config.parent / APPLY_FILE, run_config.parent / "nodes.json"
     if not record.exists():
@@ -159,7 +159,7 @@ def cut_off(run_config: Path, cluster_file: Path) -> str | None:
         except OSError as e:
             print(f"[strata] pool: {record} cannot be removed: {e}", flush=True)
     pcs = [n["name"] for n in new.get("nodes") or [] if isinstance(n, dict) and isinstance(n.get("name"), str)]
-    if old.get("nodes") == [] and main == old.get("main"):
+    if old.get("nodes") == [] and main != new.get("main"):
         if held is not None and held == new.get("nodes"):
             try:
                 nodes.unlink()

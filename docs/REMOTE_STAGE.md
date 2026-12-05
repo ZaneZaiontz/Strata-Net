@@ -1709,7 +1709,7 @@ its run config, it reads it against the files, and writes only files:
   log says nothing was cut off;
 - the run config is the old one but `nodes.json` holds the new layout (cut off between the two writes): the old
   `nodes.json` is written back from `apply.json`, and the log says so;
-- a first layout (`"from"` names no worker) and the run config still serves Main PC alone: no `nodes.json` is written,
+- a first layout (`"from"` names no worker) whose run config is not written yet: no `nodes.json` is written,
   one that holds the new workers is removed, and `"apply"` reads `down` with the first layout's line above;
 - otherwise an apply was cut off: the log says so, that the old workers may be down, and the command that starts them
   again (as above, with the server's own Python and the tool's full path), and names every PC whose worker of the new

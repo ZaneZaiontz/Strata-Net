@@ -367,6 +367,7 @@ class FirstFailTest(First):
         self.engine.fail = 2
         line = pool_apply.ALONE_DOWN.format(pool="Pool C", why=pool_apply.WHY_MAIN)
         self.assertEqual(self.applied(), ("down", line + pool_apply.LEFT.format(pcs="PC 3")))
+        self.run.write_text(json.dumps({**json.loads(self.run.read_text()), "fit_max_tokens": False}))
         self.restarted()
         self.assertNotIn("nodes.json", self.files())
         self.assertEqual(self.p.view()["apply"]["line"], pool.FIRST_CUT_OFF + pool.FIRST_LEFT.format(pcs="PC 3"))
