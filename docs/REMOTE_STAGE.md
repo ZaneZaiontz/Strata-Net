@@ -1903,6 +1903,7 @@ but `cancel`, `more` and `show` first finishes a change a crash cut off, as the 
 {"show": true}
 {"cancel": true}
 {"approve": "0123456789abcdef"}
+{"approve": "0123456789abcdef", "code": "otter-maple-42"}
 {"refuse": "0123456789abcdef"}
 {"refuse_all": true}
 {"remove": "0123456789abcdef"}
@@ -1962,6 +1963,11 @@ again on a new invite, so a flood of joins never outlives the invite. `{"refuse_
 at once ("No PC is waiting." when none does). At most 32 PCs wait at once, whatever the invite: a join past that is refused
 with 503 and nothing of it is kept. The joining PC says the pool has too many PCs waiting, and the log says "32 PCs
 wait for approval already". Only a join with the invite's token gets that far: any other is refused as before.
+
+**An approve with `"code"`** names the code the owner compared (null for a PC that showed none) and is refused with
+409 "This PC joined again since its code was shown: compare the new code, then approve." when the PC's entry now has
+another code, so a join again between the owner's look and the click is never approved unseen. The page always sends
+it; without it the approve goes by the id alone, as the command line's does.
 
 **A waiting PC** is read from `members.json` alone. It is never in `"pcs"`, is not asked for `/info`, tested or
 looked up for a link kind: the main PC opens no connection to the address it gave.

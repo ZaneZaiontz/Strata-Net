@@ -163,6 +163,19 @@ class MembersTest(unittest.TestCase):
         self.assertTrue(pm.approve(self.cluster, self.d, self.ids[0])[0])
         self.assertEqual(pm.read_nodes(self.cluster)[0]["agent"], "https://192.0.2.12:7840")
 
+    def test_approve_with_a_code_refuses_a_join_again_since(self):
+        """The code the owner compared: a join again since then is refused and nothing is written; the code of now
+        approves, and "" approves a PC that showed no code."""
+        main = sj.fingerprint((self.d / "cert.pem").read_text())
+        pm.add_waiting(self.cluster, self.d, self.pems[0], "192.0.2.12:7840", "aa" * 16)
+        pm.add_waiting(self.cluster, self.d, self.pems[0], "192.0.2.66:7840", "bb" * 16)
+        for seen in (sj.short_code("aa" * 16, self.fps[0], main), ""):
+            self.assertEqual(pm.approve(self.cluster, self.d, self.ids[0], seen), (False, pm.CHANGED))
+        self.assertEqual(self.state()[2:], ([], []))
+        self.assertTrue(pm.approve(self.cluster, self.d, self.ids[0], sj.short_code("bb" * 16, self.fps[0], main))[0])
+        self.wait(1)
+        self.assertTrue(pm.approve(self.cluster, self.d, self.ids[1], "")[0])
+
     def test_the_33rd_waiting_pc_is_refused_and_nothing_is_stored(self):
         full = [{"fingerprint": f"{i:064x}", "name": f"PC {i + 2}", "agent": "192.0.2.9:7840", "at": 1}
                 for i in range(pm.MAX_WAITING)]

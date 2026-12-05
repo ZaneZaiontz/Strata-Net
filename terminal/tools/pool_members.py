@@ -53,6 +53,7 @@ BAD_ID = "An id is 16 hex characters (stage_join.py list shows them)."
 NAME_RULE = "A name is 1 to 32 letters, digits, spaces, dots, dashes or underscores."
 MAX_WAITING = 32
 FULL = f"{MAX_WAITING} PCs wait for approval already"
+CHANGED = "This PC joined again since its code was shown: compare the new code, then approve."
 
 
 @contextlib.contextmanager
@@ -191,15 +192,25 @@ def add_waiting(cluster: Path, d: Path, pem: str, agent: str, value: str | None 
     return True, w["name"]
 
 
-def approve(cluster: Path, d: Path, pc_id: str) -> tuple[bool, str]:
+def code_of(w: dict, main_fp: str) -> str | None:
+    """A waiting entry's short code (stage_join.short_code) with this PC's fingerprint, None without a value."""
+    return stage_join.short_code(w["value"], w["fingerprint"], main_fp) if "value" in w else None
+
+
+def approve(cluster: Path, d: Path, pc_id: str, code: str | None = None) -> tuple[bool, str]:
     """A waiting PC made a member: its cluster entry (stage_join.record_node), its certificate in d/peers/, then its
-    waiting entry dropped.  The stored certificate is checked again first; a PC whose agent address is already a
-    member's is refused.  When peers/ cannot be written the cluster file is put back."""
+    waiting entry dropped.  With `code`, the code the owner compared ("" for a PC that showed none), it is refused
+    (CHANGED) when the entry's code is another, so a join again after the owner looked is never approved unseen.  The
+    stored certificate is checked again first; a PC whose agent address is already a member's is refused.  When peers/
+    cannot be written the cluster file is put back."""
     with locked(cluster):
         m = load(cluster)
         w = waiting_entry(m, pc_id)
         if w is None:
             return False, NOT_WAITING
+        main = stage_join.fingerprint((d / "cert.pem").read_text(encoding="ascii"))
+        if code is not None and code != (code_of(w, main) or ""):
+            return False, CHANGED
         if w["fingerprint"] in m["removed"]:
             return False, f"{w['name']} was removed from the pool: refuse it."
         pem = stored_pem(w)

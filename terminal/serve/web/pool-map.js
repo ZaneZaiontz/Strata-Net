@@ -12,7 +12,7 @@ const MAP_BACK = `<button class="panel__back" type="button" data-choose="">Back 
 const MAP_HEAD = "The main PC stays first: it holds the head.";
 let mapView = null, mapWidth = 0, mapIds = [], mapHover = null, mapSize = null, mapChosen = null, mapFold = {}, mapInvite = "";
 let mapDraft = null, mapFigures = new Map(), mapEstOf = "", mapAsking = false, mapAskTimer = null, mapDragging = null, mapBorderDrag = null;
-let mapSending = false, mapAskAfter = 0, mapTicked = new Set(), mapLong = new Set(), mapShowing = false, mapShowFail = 0;
+let mapSending = false, mapAskAfter = 0, mapTicked = new Map(), mapLong = new Set(), mapShowing = false, mapShowFail = 0;
 const MAP_JOIN = {cmd: "python tools/stage_join.py join", sh: "python3 tools/stage_join.py join"};
 const MAP_MEMBER_BODIES = {invite: {invite: {minutes: 30}}, more: {more: 30}, refuse_all: {refuse_all: true}};
 const MAP_JOIN_SAY ="Joins this PC to the pool. Put it in the Strata-Net terminal folder and run it. Keep it private: whoever has it can ask to join.";
@@ -100,7 +100,7 @@ function mapClick(e) {
   } else if (save) {
     saveJoinFile(save.dataset.save);
   } else if (["invite", "more", "approve", "refuse_all"].includes(does)) {
-    if (!memberBlocked(does)) sendMembers(does === "approve" ? {approve: act.dataset.id} : MAP_MEMBER_BODIES[does]);
+    if (!memberBlocked(does)) sendMembers(does === "approve" ? approveBody(act.dataset.id) : MAP_MEMBER_BODIES[does]);
   } else if (edit) {
     mapEditClick(...edit.dataset.edit.split(":"));
   } else if (fast) {
@@ -175,7 +175,7 @@ function drawShelf(p) {
   const waiting = p.waiting || [], off = p.pcs.filter((pc) => pc.approved && !mapIds.includes(pc.id)), up = off.filter((pc) => !mapDown(pc));
   const many = p.pcs.length + waiting.length >= 8, q = many ? $("pool-shelf-q").value.trim().toLowerCase() : "";
   const named = (list) => list.filter((pc) => pc.name.toLowerCase().includes(q)), ticks = waiting.length > 1;
-  mapTicked = new Set(waiting.map((w) => w.id).filter((id) => mapTicked.has(id)));
+  mapTicked = new Map(waiting.filter((w) => mapTicked.has(w.id)).map((w) => [w.id, mapTicked.get(w.id)]));
   const groups = [["wait", "Waiting for approval", named(waiting)], ["prep", "Getting ready", named(up.filter((pc) => mapPrep(p, pc)))],
                   ["ready", "On standby", named(up.filter((pc) => !mapPrep(p, pc)))], ["down", "Not answering", named(off.filter(mapDown))]]
     .filter(([, , list]) => list.length);
@@ -230,9 +230,13 @@ function mapPrep(p, pc) {
   return poolRunning && !tested ? ["Testing its link", `<span class="chip__why">Testing link</span>${bar(null)}`] : null;
 }
 
-/** Ticks or unticks a waiting PC for "Approve ticked" and updates that button's count in place, so the tick keeps its focus. */
+/**
+ * Ticks or unticks a waiting PC for "Approve ticked", keeping the approve with the code shown when it was ticked, and
+ * updates that button's count in place, so the tick keeps its focus.
+ */
 function mapTick(id, on) {
-  mapTicked[on ? "add" : "delete"](id);
+  if (on) mapTicked.set(id, approveBody(id));
+  else mapTicked.delete(id);
   $("pool-map-ticked").textContent = `Approve ticked (${mapTicked.size})`;
   $("pool-map-ticked").setAttribute("aria-disabled", String(!mapTicked.size));
 }
@@ -244,13 +248,13 @@ function mapTick(id, on) {
  */
 async function approveTicked() {
   if (!mapTicked.size || memberBlocked("approve")) return;
-  for (const id of [...mapTicked]) {
+  for (const [id, body] of [...mapTicked]) {
     for (let s = 0; membersRefusal() && s < 120; s++) {
       await new Promise((r) => setTimeout(r, 1000));
       await pollAgain();
     }
     if (membersRefusal()) break;
-    if ((poolState.waiting || []).some((w) => w.id === id)) await sendMembers({approve: id});
+    if ((poolState.waiting || []).some((w) => w.id === id)) await sendMembers(body);
   }
 }
 

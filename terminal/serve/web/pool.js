@@ -2573,8 +2573,9 @@ function focusAfter(b) {
 function memberDialog(act, pc) {
   const name = esc(pc.name);
   if (act === "approve") {
+    const body = approveBody(pc.id);
     return [`Approve ${name}?`, `<p>Its id is <code>${esc(pc.id)}</code>. Approve it only when ${name} printed this same id when it joined.</p>
-      <p>${name} then becomes a member of the pool: it can be given layers and its links can be tested.</p>`, "Approve", () => ({approve: pc.id})];
+      <p>${name} then becomes a member of the pool: it can be given layers and its links can be tested.</p>`, "Approve", () => body];
   }
   if (act === "remove") {
     return [`Remove ${name}?`, `<p>This PC stops trusting ${name}: its certificate leaves this PC's key folder, its entry leaves the cluster file,
@@ -2584,6 +2585,11 @@ function memberDialog(act, pc) {
   }
   return [`Rename ${name}`, `<label class="st-field">New name<input class="st-input" id="pool-mem-name" maxlength="32" value="${name}" autocomplete="off"></label>
     <p>A name is 1 to 32 letters, digits, spaces, dots, dashes or underscores.</p>`, "Rename", () => ({rename: pc.id, name: $("pool-mem-name").value.trim()})];
+}
+
+/** Returns the body that approves the waiting PC id with the code GET pool shows for it now: the server refuses it once that PC joined again. */
+function approveBody(id) {
+  return {approve: id, code: (poolState.waiting || []).find((w) => w.id === id)?.code ?? null};
 }
 
 /**

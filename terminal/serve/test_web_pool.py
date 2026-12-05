@@ -664,7 +664,7 @@ class PoolTab(unittest.TestCase):
             press('[data-bench]', {{bench: ''}}); await $('pool-bench-go').onclick();
             els.sent = {{innerHTML: sent}};""", p)
         self.assertEqual(els["sent"]["innerHTML"], [
-            ["pool/members", {"approve": W4}], ["pool/members", {"refuse": W4}], ["pool/members", {"remove": PC3}],
+            ["pool/members", {"approve": W4, "code": None}], ["pool/members", {"refuse": W4}], ["pool/members", {"remove": PC3}],
             ["pool/members", {"invite": {"minutes": 30}}], ["pool/members", {"cancel": True}], ["pool/check", {"pair": [S1, S2]}],
             ["pool/check", {"pcs": [PC3]}], ["pool/bench", {}]])
         self.assertEqual(els["line"]["innerHTML"], f"python tools/stage_join.py join {INVITE}")
@@ -776,10 +776,26 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(re.findall(r'data-tick="(\w+)"', shelf), [W4, w5, w6])
         self.assertIn('aria-disabled="true">Approve ticked (0)</button>', shelf)
         self.assertEqual(els["count"]["innerHTML"], "Approve ticked (2)")
-        self.assertEqual(els["sent"]["innerHTML"], [{"approve": W4}, {"approve": w6}, {"approve": w5}, {"refuse": w5}])
+        self.assertEqual(els["sent"]["innerHTML"], [{"approve": W4, "code": "amber-kite-42"}, {"approve": w6, "code": "cedar-moon-17"},
+                                                       {"approve": w5, "code": None}, {"refuse": w5}])
         one = self.map_page("", members_state(waiting=[{"id": W4, "name": "PC 4", "at": UNTIL, "code": "amber-kite-42"}]))
         self.assertNotIn("data-tick", one["pool-shelf-groups"]["innerHTML"])
         self.assertNotIn("Approve ticked", one["pool-shelf-groups"]["innerHTML"])
+
+    def test_an_approve_names_the_code_that_was_shown(self):
+        """Approve sends the code shown when it was pressed; Approve ticked the code shown when the PC was ticked, also
+        when a later look shows another (the server then refuses it)."""
+        p = members_state(waiting=[{"id": W4, "name": "PC 4", "at": UNTIL, "code": "amber-kite-42"},
+                                   {"id": "6a7b8c9d0e1f2a3b", "name": "PC 5", "at": UNTIL, "code": None}])
+        els = self.map_page(f"""const sent = [];
+            globalThis.fetch = async (url, opts) => {{ if (url === 'pool') return {{ok: false, status: 500}};
+              sent.push(JSON.parse(opts.body)); return {{ok: true, status: 200, json: async () => ({{ok: true, message: 'done'}})}}; }};
+            mapClick({{target: {{closest: (s) => (s === '[data-tick]' ? {{dataset: {{tick: '{W4}'}}, checked: true}} : null)}}}});
+            poolState.waiting[0].code = 'cedar-moon-17'; drawMap(poolState);
+            press('[data-act]', {{act: 'approve', id: '{W4}'}}); await settle();
+            press('[data-ticked]', {{}}); await settle(50); els.sent = {{innerHTML: sent}};""", p)
+        self.assertEqual(els["sent"]["innerHTML"], [{"approve": W4, "code": "cedar-moon-17"},
+                                                    {"approve": W4, "code": "amber-kite-42"}])
 
     def test_refuse_all_sends_once_from_two_waiting_pcs_on(self):
         """Beside Approve ticked from two waiting PCs on, disabled while the pool is busy; it sends one refuse_all."""
@@ -2171,7 +2187,7 @@ class PoolTab(unittest.TestCase):
         self.assertIn("its certificate leaves this PC's key folder, its entry leaves the cluster file", remove)
         self.assertIn("Engines started before now still accept it until they restart", remove)
         self.assertEqual([s[:3] for s in sent], [["pool/members", "POST", "application/json"]] * 7)
-        self.assertEqual([s[3] for s in sent], [{"approve": W4}, {"remove": PC3}, {"rename": W4, "name": "Server 4"},
+        self.assertEqual([s[3] for s in sent], [{"approve": W4, "code": None}, {"remove": PC3}, {"rename": W4, "name": "Server 4"},
                                                 {"refuse": W4}, {"cancel": True}, {"invite": {"address": "192.0.2.5:7900"}},
                                                 {"invite": {}}])
         self.assertFalse(els["seen"]["open"])

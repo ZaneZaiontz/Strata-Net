@@ -1857,6 +1857,21 @@ class MembersTest(unittest.TestCase):
                          ((409, {"error": {"type": "members_refused", "message": members.NO_INVITE}}), None))
         self.assertEqual([w["fingerprint"] for w in pool_members.load(self.cluster)["waiting"]], [self.fp["b"]])
 
+    def test_an_approve_with_the_code_it_showed_is_refused_once_the_pc_joined_again(self):
+        p = self.pool([])
+        main = sj.fingerprint((self.main / "cert.pem").read_text())
+        agent = f"127.0.0.1:{self.free_port()}"
+        pool_members.add_waiting(self.cluster, self.main, self.pem["c"], agent, "aa" * 16)
+        shown = p.view()["waiting"][0]["code"]
+        pool_members.add_waiting(self.cluster, self.main, self.pem["c"], agent, "bb" * 16)
+        for body in ({"approve": self.id["c"], "code": 5}, {"approve": 1, "code": shown}):
+            self.assertEqual(self.act(p, body), (400, {"error": {"message": members.BAD_BODY}}), body)
+        self.assertEqual(self.act(p, {"approve": self.id["c"], "code": shown}),
+                         (409, {"error": {"type": "members_refused", "message": pool_members.CHANGED}}))
+        self.assertEqual(pool_members.read_nodes(self.cluster), [])
+        status, answer = self.act(p, {"approve": self.id["c"], "code": sj.short_code("bb" * 16, self.fp["c"], main)})
+        self.assertEqual((status, answer["message"].split(":")[0]), (200, "PC 2 approved"))
+
     def test_refuse_all_drops_every_waiting_pc(self):
         p = self.pool([])
         for name in ("c", "h"):

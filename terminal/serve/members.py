@@ -132,8 +132,7 @@ def waiting(p, g: dict) -> list[dict]:
         ws = pool_members.load(p.file)["waiting"]
         main = stage_join.fingerprint((Path(g["keys"]) / "cert.pem").read_text(encoding="ascii")) if ws else ""
         return [{"id": w["fingerprint"][:16], "name": w["name"], "at": int(w["at"]),
-                 "code": stage_join.short_code(w["value"], w["fingerprint"], main) if "value" in w else None}
-                for w in ws]
+                 "code": pool_members.code_of(w, main)} for w in ws]
     except (OSError, ValueError) as e:
         p.say(f"the waiting PCs cannot be read: {e}")
         return []
@@ -304,6 +303,9 @@ def members_body(req) -> tuple[str, object] | None:
         return None
     if set(req) == {"rename", "name"}:
         return ("rename", (req["rename"], req["name"])) if all(type(v) is str for v in req.values()) else None
+    if set(req) == {"approve", "code"}:
+        ok = type(req["approve"]) is str and (req["code"] is None or type(req["code"]) is str)
+        return ("approve", (req["approve"], req["code"] or "")) if ok else None
     if len(req) != 1:
         return None
     (kind, arg), = req.items()
@@ -315,7 +317,9 @@ def members_body(req) -> tuple[str, object] | None:
         ok = isinstance(arg, dict) and set(arg) <= {"address", "minutes"} and type(arg.get("address", "")) is str \
             and ("minutes" not in arg or whole_minutes(arg["minutes"]))
         return (kind, (arg.get("address"), arg.get("minutes"))) if ok else None
-    return (kind, arg) if kind in ("approve", "refuse", "remove") and type(arg) is str else None
+    if kind == "approve":
+        return (kind, (arg, None)) if type(arg) is str else None
+    return (kind, arg) if kind in ("refuse", "remove") and type(arg) is str else None
 
 
 def whole_minutes(x) -> bool:
@@ -359,8 +363,8 @@ def act(p, req) -> tuple[int, dict]:
         if kind == "invite":
             return invite(p, keys, *arg)
         if kind == "approve":
-            w = pool_members.waiting_entry(pool_members.load(p.file), arg)
-            ok, said = pool_members.approve(p.file, keys, arg)
+            w = pool_members.waiting_entry(pool_members.load(p.file), arg[0])
+            ok, said = pool_members.approve(p.file, keys, *arg)
             if ok:
                 p.untested.add(w["fingerprint"][:16])
         elif kind == "refuse":
