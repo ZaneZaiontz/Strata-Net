@@ -34,7 +34,7 @@ LOCAL_HOST = re.compile(r"(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?")
 FORWARDED = ("Forwarded", "X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP")
 MAX_MINUTES = 120
 BAD_BODY = ('send one of {"invite": {"address": "HOST[:PORT]", "minutes": 1 to 120}}, {"more": 1 to 120}, '
-            '{"show": true}, {"cancel": true}, {"approve": ID}, {"refuse": ID}, {"remove": ID}, '
+            '{"show": true}, {"cancel": true}, {"approve": ID}, {"refuse": ID}, {"refuse_all": true}, {"remove": ID}, '
             '{"rename": ID, "name": NAME}')
 OPEN = "An invite is already open. Cancel it first."
 NO_INVITE = "No invite is open."
@@ -307,7 +307,7 @@ def members_body(req) -> tuple[str, object] | None:
     if len(req) != 1:
         return None
     (kind, arg), = req.items()
-    if kind in ("cancel", "show"):
+    if kind in ("cancel", "show", "refuse_all"):
         return (kind, None) if arg is True else None
     if kind == "more":
         return (kind, arg) if whole_minutes(arg) else None
@@ -365,6 +365,8 @@ def act(p, req) -> tuple[int, dict]:
                 p.untested.add(w["fingerprint"][:16])
         elif kind == "refuse":
             ok, said = pool_members.refuse(p.file, arg)
+        elif kind == "refuse_all":
+            ok, said = pool_members.refuse_all(p.file)
         elif kind == "remove":
             ok, said = pool_members.remove(p.file, keys, arg, set(g["serving"]["pcs"]))
         else:
@@ -562,7 +564,8 @@ def joined(pc_id: str) -> None:
 def listen(p, srv, inv, stop: threading.Event) -> None:
     """The invite's listener kept until a PC joins a one-PC invite, the invite expires (window may move its deadline)
     or it is cancelled (`stop`), then closed.  From then on the invite admits nobody, also a join already under way
-    (the join handler asks it under its lock)."""
+    (the join handler asks it under its lock).  The PCs that joined an invite for many PCs and were not approved are
+    then refused (pool_members.refuse_all), so they never hold a waiting place past it."""
     while not stop.wait(0.2) and not inv.done.is_set() and time.time() < inv.deadline:
         pass
     with inv.lock:
@@ -571,6 +574,13 @@ def listen(p, srv, inv, stop: threading.Event) -> None:
     srv.server_close()
     print("[strata] pool: the invite " + ("was cancelled" if stop.is_set() else "was used" if inv.done.is_set() else
                                           "expired"), flush=True)
+    if inv.many:
+        try:
+            ok, said = pool_members.refuse_all(p.file, inv.id)
+            if ok:
+                print(f"[strata] pool: {said}", flush=True)
+        except (OSError, ValueError) as e:
+            p.say(f"the PCs that joined the closed invite cannot be refused: {e}")
     with p.lock:
         if p.invite is not None and p.invite["stop"] is stop:
             p.invite = None

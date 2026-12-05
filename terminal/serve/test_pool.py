@@ -1831,7 +1831,8 @@ class MembersTest(unittest.TestCase):
     def test_an_invite_for_many_pcs_is_open_until_it_is_closed(self):
         """Two PCs join on one line and both wait, the same certificate again makes no second waiting PC, "+30 min"
         moves the deadline (never past two hours from now), the line is shown again on this route and never in GET
-        /pool, and after Close nobody joins on it."""
+        /pool, and after Close nobody joins on it and the PCs that joined on it no longer wait; a PC of another invite
+        still does."""
         p, port = self.pool([]), self.free_port()
         status, answer = self.act(p, {"invite": {"address": f"127.0.0.1:{port}", "minutes": 30}})
         self.assertEqual(status, 200)
@@ -1845,14 +1846,25 @@ class MembersTest(unittest.TestCase):
         self.assertEqual(self.act(p, {"more": 30}), (200, {"ok": True, "until": answer["until"] + 1800}))
         self.assertEqual(p.view()["invite"]["until"], answer["until"] + 1800)
         self.assertLessEqual(self.act(p, {"more": 120})[1]["until"], time.time() + 7200)
-        for body in ({"more": 0}, {"more": 121}, {"more": True}, {"invite": {"minutes": "30"}}, {"show": 1}):
+        for body in ({"more": 0}, {"more": 121}, {"more": True}, {"invite": {"minutes": "30"}}, {"show": 1},
+                     {"refuse_all": 1}):
             self.assertEqual(self.act(p, body), (400, {"error": {"message": members.BAD_BODY}}), body)
+        pool_members.add_waiting(self.cluster, self.main, self.pem["b"], "192.0.2.13:7840")
         self.assertEqual(self.act(p, {"cancel": True})[0], 200)
         with self.assertRaises(OSError):
             self.join(answer["invite"], "a")
         self.assertEqual((self.act(p, {"show": True}), p.view()["invite"]),
                          ((409, {"error": {"type": "members_refused", "message": members.NO_INVITE}}), None))
-        self.assertEqual(len(pool_members.load(self.cluster)["waiting"]), 2)
+        self.assertEqual([w["fingerprint"] for w in pool_members.load(self.cluster)["waiting"]], [self.fp["b"]])
+
+    def test_refuse_all_drops_every_waiting_pc(self):
+        p = self.pool([])
+        for name in ("c", "h"):
+            pool_members.add_waiting(self.cluster, self.main, self.pem[name], "192.0.2.12:7840")
+        self.assertEqual(self.act(p, {"refuse_all": True}),
+                         (200, {"ok": True, "message": "2 waiting PCs refused: nothing of them is kept here."}))
+        self.assertEqual((p.view()["waiting"], self.act(p, {"refuse_all": True})),
+                         ([], (409, {"error": {"type": "members_refused", "message": "No PC is waiting."}})))
 
     def test_a_waiting_pc_shows_the_code_of_its_join(self):
         p = self.pool([])

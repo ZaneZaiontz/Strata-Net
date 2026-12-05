@@ -14,7 +14,8 @@ let mapView = null, mapWidth = 0, mapIds = [], mapHover = null, mapSize = null, 
 let mapDraft = null, mapFigures = new Map(), mapEstOf = "", mapAsking = false, mapAskTimer = null, mapDragging = null, mapBorderDrag = null;
 let mapSending = false, mapAskAfter = 0, mapTicked = new Set(), mapLong = new Set(), mapShowing = false, mapShowFail = 0;
 const MAP_JOIN = {cmd: "python tools/stage_join.py join", sh: "python3 tools/stage_join.py join"};
-const MAP_JOIN_SAY = "Joins this PC to the pool. Put it in the Strata-Net terminal folder and run it. Keep it private: whoever has it can ask to join.";
+const MAP_MEMBER_BODIES = {invite: {invite: {minutes: 30}}, more: {more: 30}, refuse_all: {refuse_all: true}};
+const MAP_JOIN_SAY ="Joins this PC to the pool. Put it in the Strata-Net terminal folder and run it. Keep it private: whoever has it can ask to join.";
 const MAP_STEPS = [["Links", "Test every link"], ["PCs", "Measure each PC"], ["Plan", "Work out the fastest setup"], ["Load", "Load it"],
                    ["Measure", "Measure it"], ["Compare", "Try the two nearest setups, keep the fastest"]];
 const MAP_ENDS = {cancelled: "", failed: "back", "not restored": "down"};
@@ -85,7 +86,7 @@ function drawMap(p) {
 /**
  * Handles a click on the Map page: the draft's buttons, the fastest setup's, Rows or Stops, the actions (the older pages'
  * own: tests, the benchmark and members; Approve at once, since the code shows beside it), the invite (open for 30
- * minutes on the server's own address, +30 min, Copy, a join file), a tick and Approve ticked, the sheet's buttons, and
+ * minutes on the server's own address, +30 min, Copy, a join file), a tick, Approve ticked, Refuse all, the sheet's buttons, and
  * choosing a PC, a link or the model.
  */
 function mapClick(e) {
@@ -98,8 +99,8 @@ function mapClick(e) {
     approveTicked();
   } else if (save) {
     saveJoinFile(save.dataset.save);
-  } else if (["invite", "more", "approve"].includes(does)) {
-    if (!memberBlocked(does)) sendMembers(does === "invite" ? {invite: {minutes: 30}} : does === "more" ? {more: 30} : {approve: act.dataset.id});
+  } else if (["invite", "more", "approve", "refuse_all"].includes(does)) {
+    if (!memberBlocked(does)) sendMembers(does === "approve" ? {approve: act.dataset.id} : MAP_MEMBER_BODIES[does]);
   } else if (edit) {
     mapEditClick(...edit.dataset.edit.split(":"));
   } else if (fast) {
@@ -168,7 +169,7 @@ addEventListener("toggle", (e) => {
 /**
  * Draws the shelf: the PCs of the pool that are not in the chain, in groups that fold (open by default below eight PCs)
  * and are left out when empty, with the search field from eight PCs on. The waiting PCs come with one line on what to
- * compare and, from two of them on, a tick each and "Approve ticked". Nothing when every PC is in the chain.
+ * compare and, from two of them on, a tick each, "Approve ticked" and "Refuse all". Nothing when every PC is in the chain.
  */
 function drawShelf(p) {
   const waiting = p.waiting || [], off = p.pcs.filter((pc) => pc.approved && !mapIds.includes(pc.id)), up = off.filter((pc) => !mapDown(pc));
@@ -179,7 +180,8 @@ function drawShelf(p) {
                   ["ready", "On standby", named(up.filter((pc) => !mapPrep(p, pc)))], ["down", "Not answering", named(off.filter(mapDown))]]
     .filter(([, , list]) => list.length);
   const head = `<p class="small muted">Approve when codes match.</p>${ticks ? `<button class="st-btn st-btn--primary pool-btn-sm ticked"
-    type="button" id="pool-map-ticked" data-ticked aria-disabled="${!mapTicked.size}">Approve ticked (${mapTicked.size})</button>` : ""}`;
+    type="button" id="pool-map-ticked" data-ticked aria-disabled="${!mapTicked.size}">Approve ticked (${mapTicked.size})</button>
+    <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-act="refuse_all" aria-disabled="${memberBlocked("refuse_all")}">Refuse all</button>` : ""}`;
   $("pool-shelf").hidden = !waiting.length && !off.length;
   $("pool-shelf-find").hidden = !many;
   $("pool-shelf-groups").innerHTML = groups.map(([key, title, list]) => `<details class="group" data-group="${key}"${(mapFold[key] ?? !many) || q ? " open" : ""}>
@@ -562,7 +564,7 @@ function drawMapInvite(p, ask = true) {
     $("pool-map-invite").innerHTML = !open ? "" : `<section class="joinbox" aria-labelledby="pool-join-title"><div class="join-top">
         <h3 id="pool-join-title">${open.many ? "Add PCs" : "Add a PC"}</h3><span class="pool-trust m">Open until ${esc(clock(open.until))}</span>
         ${open.many ? `<span class="small muted" id="pool-map-joined"></span>${button('data-act="more"', "Keep it open 30 minutes longer", "+30 min")}` : ""}
-        ${button('data-act="cancel"', "Close the invite", "Close")}</div>
+        ${button(`data-act="cancel"${open.many ? ' title="PCs still waiting are refused"' : ""}`, "Close the invite", "Close")}</div>
       ${text ? `<div class="join-line"><code id="pool-map-line" title="Run it on each new PC, in its terminal folder"></code>${button('id="pool-map-copy"', "Copy the join line", "Copy")}</div>
         <div class="join-files"><span class="small muted">${how}</span><span class="small muted" id="pool-map-copied" role="status"></span>
           ${/^strata-net:[\w-]+$/.test(text) ? ["Windows", "Linux"].map((os, k) => button(`data-save="${k ? "sh" : "cmd"}" title="Save a join file that runs this line"`,

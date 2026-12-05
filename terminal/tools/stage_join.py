@@ -238,9 +238,10 @@ def client_context(fp: str) -> ssl.SSLContext:
 class Invite:
     """One invite: its token (kept as a SHA-256), its deadline, how many PCs joined with it, and whether it is used.
     One join uses it, unless it is open to `many` PCs: then up to MAX_JOINS may join (a PC joining again counts too)
-    until its deadline."""
+    until its deadline, each waiting entry marked with the invite's random id."""
 
     def __init__(self, hours: float = INVITE_HOURS, many: bool = False):
+        self.id = secrets.token_hex(8)
         self.token = secrets.token_urlsafe(32)
         self.digest = hashlib.sha256(self.token.encode()).digest()
         self.deadline = time.time() + hours * 3600
@@ -384,7 +385,7 @@ def make_join_handler(d: Path, invite: Invite, cluster: Path, joined=None):
                 return f"a bad request ({e})"
             value = secrets.token_bytes(16).hex() if req.get("code") == 1 else None
             try:
-                ok, said = pool_members.add_waiting(cluster, d, pem, agent, value)
+                ok, said = pool_members.add_waiting(cluster, d, pem, agent, value, invite.id if invite.many else None)
             except (OSError, ValueError) as e:
                 sys.stderr.write(f"stage_join: a PC was not let in and nothing of it was kept: {e}\n")
                 self.answer(500, {"ok": False, "error": "the inviting PC could not save the join"})

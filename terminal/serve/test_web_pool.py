@@ -781,6 +781,20 @@ class PoolTab(unittest.TestCase):
         self.assertNotIn("data-tick", one["pool-shelf-groups"]["innerHTML"])
         self.assertNotIn("Approve ticked", one["pool-shelf-groups"]["innerHTML"])
 
+    def test_refuse_all_sends_once_from_two_waiting_pcs_on(self):
+        """Beside Approve ticked from two waiting PCs on, disabled while the pool is busy; it sends one refuse_all."""
+        two = [{"id": W4, "name": "PC 4", "at": UNTIL, "code": None}, {"id": "6a7b8c9d0e1f2a3b", "name": "PC 5", "at": UNTIL,
+                                                                        "code": None}]
+        els = self.map_page("""const sent = [];
+            globalThis.fetch = async (url, opts) => { if (url === 'pool') return {ok: false, status: 500};
+              sent.push(JSON.parse(opts.body)); return {ok: true, status: 200, json: async () => ({ok: true, message: 'done'})}; };
+            els.shelf = {innerHTML: $('pool-shelf-groups').innerHTML};
+            poolRunning = true; press('[data-act]', {act: 'refuse_all'}); await settle(); poolRunning = false;
+            press('[data-act]', {act: 'refuse_all'}); await settle(); els.sent = {innerHTML: sent};""", members_state(waiting=two))
+        self.assertIn('data-act="refuse_all" aria-disabled="false">Refuse all</button>', els["shelf"]["innerHTML"])
+        self.assertEqual(els["sent"]["innerHTML"], [{"refuse_all": True}])
+        self.assertNotIn("Refuse all", self.map_page("", members_state(waiting=two[:1]))["pool-shelf-groups"]["innerHTML"])
+
     def test_an_approved_pc_gets_ready_one_state_at_a_time(self):
         """After approval a PC is under Getting ready: the model as a bar and "18 of 29 GB", only the bytes so far while
         the total is not known, a failed download's line (it stays there), or testing its link while a test runs and it

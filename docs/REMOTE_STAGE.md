@@ -1904,6 +1904,7 @@ but `cancel`, `more` and `show` first finishes a change a crash cut off, as the 
 {"cancel": true}
 {"approve": "0123456789abcdef"}
 {"refuse": "0123456789abcdef"}
+{"refuse_all": true}
 {"remove": "0123456789abcdef"}
 {"rename": "0123456789abcdef", "name": "Server 2"}
 ```
@@ -1956,7 +1957,9 @@ hours from now, and answers `{"ok": true, "until": EPOCH}`. `{"show": true}` giv
 `{"ok": true, "invite": "strata-net:...", "until": EPOCH}`: the server keeps this invite in memory while it is open,
 for this route alone, never for the log or `GET /pool`. Both are refused with 409 "No invite is open." once it closed,
 and with "This invite is for one PC: it cannot be made longer or shown again." for an invite without `"minutes"`. The
-expiry or `{"cancel": true}` closes it. At most 32 PCs wait at once, whatever the invite: a join past that is refused
+expiry or `{"cancel": true}` closes it, and then every PC that joined on it and was not approved is refused: it joins
+again on a new invite, so a flood of joins never outlives the invite. `{"refuse_all": true}` refuses every waiting PC
+at once ("No PC is waiting." when none does). At most 32 PCs wait at once, whatever the invite: a join past that is refused
 with 503 and nothing of it is kept. The joining PC says the pool has too many PCs waiting, and the log says "32 PCs
 wait for approval already". Only a join with the invite's token gets that far: any other is refused as before.
 

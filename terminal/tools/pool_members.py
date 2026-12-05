@@ -2,10 +2,12 @@
 invite (tools/stage_join.py) and wait for an admin's approval, and the fingerprints of the PCs removed from the pool:
 
     {"v": 1, "waiting": [{"fingerprint": FP, "name": "PC 3", "agent": "HOST:PORT", "at": EPOCH_S, "pem": PEM,
-                          "value": HEX}],
+                          "value": HEX, "invite": ID}],
      "removed": [FP, ...]}
 
 "value" is the random value of the PC's last join (stage_join.short_code), absent for a PC too old to show a code.
+"invite" is the id of the invite for many PCs it joined on (stage_join.Invite), absent for a one-PC invite: its
+entries go when that invite closes (refuse_all).
 
 A waiting PC is in no folder of the key folder and not in the cluster file, so nothing here trusts it or calls it.
 Every change reads and writes the file whole while it holds members.lock beside it, the join listener and the command
@@ -80,11 +82,13 @@ def locked(cluster: Path):
 
 
 def well_formed(w) -> bool:
-    """A waiting entry with a fingerprint, a name, an agent address, a join time and, when it has one, a value."""
+    """A waiting entry with a fingerprint, a name, an agent address, a join time and, when it has them, a value and an
+    invite id."""
     try:
         stage_join.split_address(w["agent"])
         return bool(stage_join.FINGERPRINT.fullmatch(w["fingerprint"])) and isinstance(w["name"], str) \
-            and type(w["at"]) in (int, float) and ("value" not in w or bool(stage_join.VALUE.fullmatch(w["value"])))
+            and type(w["at"]) in (int, float) and ("value" not in w or bool(stage_join.VALUE.fullmatch(w["value"]))) \
+            and ("invite" not in w or isinstance(w["invite"], str))
     except (KeyError, TypeError, ValueError):
         return False
 
@@ -156,9 +160,10 @@ def next_name(nodes: list, waiting: list) -> str:
     return f"PC {n}"
 
 
-def add_waiting(cluster: Path, d: Path, pem: str, agent: str, value: str | None = None) -> tuple[bool, str]:
-    """A joined PC's waiting entry, named by next_name, with its join's random `value` (32 hex) when it has one, and
-    nothing else: (True, its name).  A PC that waits already and joins again with a value gets a new entry in place of
+def add_waiting(cluster: Path, d: Path, pem: str, agent: str, value: str | None = None,
+                invite: str | None = None) -> tuple[bool, str]:
+    """A joined PC's waiting entry, named by next_name, with its join's random `value` (32 hex) and the id of the
+    `invite` for many PCs it came in on when it has them, and nothing else: (True, its name).  A PC that waits already and joins again with a value gets a new entry in place of
     its old one, wholly from this join, so what an approve trusts always comes from the join whose code the owner sees.
     Refused when its certificate is this PC's own, in peers/, waiting (and no value given), removed or in the cluster
     file already, or when MAX_WAITING PCs wait already."""
@@ -179,7 +184,8 @@ def add_waiting(cluster: Path, d: Path, pem: str, agent: str, value: str | None 
         if w is not None:
             m["waiting"].remove(w)
         w = {"fingerprint": fp, "name": next_name(nodes, m["waiting"]), "agent": agent, "at": int(time.time()),
-             "pem": pem, **({"value": value} if value is not None else {})}
+             "pem": pem, **({"value": value} if value is not None else {}),
+             **({"invite": invite} if invite is not None else {})}
         m["waiting"].append(w)
         save(cluster, m)
     return True, w["name"]
@@ -242,6 +248,19 @@ def refuse(cluster: Path, pc_id: str) -> tuple[bool, str]:
         m["waiting"].remove(w)
         save(cluster, m)
     return True, f"{w['name']} refused: nothing of it is kept here."
+
+
+def refuse_all(cluster: Path, invite: str | None = None) -> tuple[bool, str]:
+    """Every waiting PC's entry dropped, or with `invite` only those that joined on that invite."""
+    with locked(cluster):
+        m = load(cluster)
+        keep = [w for w in m["waiting"] if invite is not None and w.get("invite") != invite]
+        n = len(m["waiting"]) - len(keep)
+        if not n:
+            return False, "No PC is waiting."
+        m["waiting"] = keep
+        save(cluster, m)
+    return True, f"{n} waiting PC{'s' if n > 1 else ''} refused: nothing of {'them' if n > 1 else 'it'} is kept here."
 
 
 def forget(cluster: Path, d: Path, fp: str) -> tuple[bool, bool]:
