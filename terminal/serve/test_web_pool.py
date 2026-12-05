@@ -22,7 +22,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from serve import pool as pools, pool_apply, pool_bench  # noqa: E402
+from serve import pool as pools, pool_apply, pool_bench, pool_fastest  # noqa: E402
 
 WEB = Path(__file__).resolve().parent / "web"
 NODE = shutil.which("node")
@@ -1204,6 +1204,23 @@ class PoolTab(unittest.TestCase):
         els = self.fast_page("seen('same');", p, kept={"strata.poolMapKept": json.dumps([[S1, 32], [S2, 16]])})
         self.assertEqual(els["same"]["innerHTML"], "")
         self.assertNotIn("Bring back", els["same"]["side"])
+
+    def test_a_first_layout_that_did_not_finish_is_said_on_the_map(self):
+        """The line GET /pool's apply gives after a first layout was cut off shows on the Map's banner, as a failure; a
+        start whose first layout found no PC with room for a layer shows its server line."""
+        p = fastest_state()
+        p["serving"] = {**p["serving"], "pcs": [S1], "cuts": []}
+        line = pools.FIRST_CUT_OFF + pools.FIRST_LEFT.format(pcs="Server 2")
+        p["apply"] = {**NO_APPLY, "result": "down", "line": line, "at": UNTIL}
+        els = self.map_page("showPoolApply(poolState.apply);", p)
+        self.assertFalse(els["pool-apply-map"]["hidden"])
+        self.assertEqual(els["pool-apply-map"]["className"], "pool-banner down")
+        self.assertTrue(els["pool-apply-map-line"]["innerHTML"].endswith(f": {line}"))
+        no_room = pool_fastest.FAILED.format(step=2, why=pool_fastest.NO_ROOM) + pool_apply.ALONE_SERVES
+        p.update(apply=dict(NO_APPLY), fastest_run={**NO_FAST, "result": "failed", "line": no_room, "step": 2, "at": UNTIL})
+        run = self.fast_page("seen('end');", p)["end"]["run"]
+        self.assertIn('class="pool-banner back"', run)
+        self.assertIn(f": {no_room}</p>", run)
 
     def test_no_way_back_to_one_pc(self):
         """A fastest setup of the main PC alone gets its figure and one line in place of the button, a kept layout of one PC
