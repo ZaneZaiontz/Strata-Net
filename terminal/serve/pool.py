@@ -791,6 +791,7 @@ class Pool:
         self.kinds: dict[str, dict | None] = {}
         self.estimates: dict[str, tuple[str, dict]] = {}
         self.busy, self.asked_at, self.waited, self.bytes, self.read_at = False, 0.0, False, 0, 0.0
+        self.file_layers: int | None = None
         self.others: list[dict] = []
         self.headers: dict[Path, tuple[list, dict | None]] = {}
         self.check = dict(NO_CHECK)
@@ -961,7 +962,8 @@ class Pool:
         workers (workers).  Each PC's "room" is room's, from its check.json facts as the fit check at apply reads
         them, its "network" the name of its network (network), "has_model" whether it can serve the model (this PC,
         or a member whose cluster entry names it; an apply refuses any other, pool_apply.OWN_MODEL), and its "fetch"
-        is its model download (members.fetch_view).  "other_models" are the other models this PC holds (held), with
+        is its model download (members.fetch_view).  The serving model's "layers" are its facts', else counted from
+        its file (refresh), so a pool of one PC can be laid out by hand.  "other_models" are the other models this PC holds (held), with
         each PC's room for one by the same rule from its experts' sizes alone (no pinned K/V copies), or "rooms" null
         when its file does not give those.  "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's
         shown) and "fastest" is the setup it last found, or None (its saved)."""
@@ -987,7 +989,7 @@ class Pool:
                          "network": network(facts[pid][1]), "has_model": spec is None or bool(spec.get("model")),
                          "fetch": members.fetch_view(self, pid)} for pid, name, spec, ok in g["pcs"]],
                 "links": [link_view(e, self.kind_now(e, here), now) for e in self.links(g)],
-                "models": [{"name": self.svc.model, "layers": self.facts.get("layers"),
+                "models": [{"name": self.svc.model, "layers": self.facts.get("layers") or self.file_layers,
                             "bytes": self.bytes or None}],
                 "other_models": others,
                 "pools": [{**p, "applied": self.applied(p, g), **self.found(p, g)} for p in g["pools"]],
@@ -1073,12 +1075,18 @@ class Pool:
         threading.Thread(target=self.refresh, args=(g,), daemon=True, name="pool-agents").start()
 
     def refresh(self, g: dict) -> None:
-        """Sums the model's files (the --native file and the other parts of its split), asks every PC at once, hands
+        """Sums the model's files (the --native file and the other parts of its split) and counts its layers from them
+        once (stage_tune.model_layers, as a first layout counts them), asks every PC at once, hands
         the members' certificates out (members.after_reads), gathers what the serving chain measured, then makes the
         estimates."""
         try:
             model = self.model_file()
             self.bytes = sum(size(p) for p in oomd_pacer._gguf_split_siblings(model)) if model else 0
+            if model and self.file_layers is None and model.exists():
+                try:
+                    self.file_layers = stage_tune.model_layers(str(model))[0]
+                except Exception as e:
+                    self.say(f"the model's layers cannot be counted from its file: {e!r}")
             try:
                 self.others = self.held(model) if model else []
             except OSError as e:

@@ -361,6 +361,17 @@ class AnswerTest(unittest.TestCase):
         gguf(model / "dense.gguf", {"general.architecture": "llama", "llama.block_count": 3}, [])
         self.assertEqual(self.svc.pool.held(model / "m-00001-of-00002.gguf")[0]["layers"], 3)
 
+    def test_the_models_layers_come_from_its_file_until_the_facts_are_read(self):
+        """Before a first layout reads the facts, the serving model's layers are counted from its file, as that layout
+        counts them; the facts win once there."""
+        model = Path(self.tmp, "model")
+        gguf(model / "m-00001-of-00002.gguf", {"general.architecture": "q", "q.block_count": 49,
+                                               "q.nextn_predict_layers": 1}, [])
+        for name in ("m-00002-of-00002.gguf", "draft.gguf"):
+            gguf(model / name, {}, [])
+        self.assertEqual(self.pool(self.agent()).view()["models"][0]["layers"], 48)
+        self.assertEqual(self.pool(self.agent(), {"layers": 40}).view()["models"][0]["layers"], 40)
+
     def test_a_down_agent_keeps_its_saved_facts_and_no_error_text(self):
         p = self.pool("https://127.0.0.1:1")
         got = p.view()
