@@ -10,29 +10,33 @@ from serve.test_pool_apply import HERE, S2, S3
 from serve.test_pool_bench import EST, EXPECTED, Route
 from serve import pool, pool_apply, pool_bench, pool_fastest
 
+S4 = "88bb00cc11dd22ee"
 PICKED = ("192.0.2.13:7841", "30")
 BACK = ("192.0.2.12:7841", "30")
+FOURTH = ("192.0.2.14:7841", "30")
 
 
 class Job(Route):
     """A serving pool of Main PC and Server 2 (Pool A) with PC 3 ready on standby, every PC of `figured` with a
     measured figure (all of them at first).  The link test, the planner and the steps are stand-ins that note each
     step in `order` and what "fastest_run" said then in `said`; the planner picks the main PC and the last PC of the
-    row it is given, at cut 30.  `cancel_at` cancels the job when that step is reached, `cancel_on` at that note."""
+    row it is given, at cut 30, and estimates other rows as EST with `near` for the row of those PCs put in; a
+    benchmark measures EXPECTED, with `prose` for the PCs that serve as its prose.  `cancel_at` cancels the job when
+    that step is reached, `cancel_on` at that note."""
 
     def setUp(self):
         super().setUp()
         self.p.live = {S2: {"ram_mib": 65536}, S3: {"ram_mib": 65536}}
         self.order, self.said, self.cancel_at, self.cancel_on, self.pick = [], [], None, None, {"ok": True}
-        self.figured = {HERE, S2, S3}
-        apply, measure, skip = pool_apply.apply, pool_bench.measure, pool_fastest.skip
+        self.figured, self.near, self.prose, self.nows = {HERE, S2, S3}, {}, {}, []
+        apply, measure = pool_apply.apply, pool_bench.measure
         for patch in (mock.patch.object(pool.Pool, "run_check", lambda p, g, wanted: self.mark(
                           "check", sorted(sorted(x) for x in wanted))),
                       mock.patch.object(pool.Pool, "what_if_rows", lambda p, *a, **kw: self.rows(*a, **kw)),
                       mock.patch.object(pool_apply, "apply", lambda p, name, *a, **kw: (
                           self.mark("apply", name), apply(p, name, *a, **kw))[1]),
-                      mock.patch.object(pool_bench, "measure", lambda *a: (self.mark("measure"), measure(*a))[1]),
-                      mock.patch.object(pool_fastest, "skip", lambda p: (self.mark("skip"), skip(p))[1]),
+                      mock.patch.object(pool_bench, "measure", lambda *a: (self.mark("measure"), self.measured(
+                          measure(*a)))[1]),
                       mock.patch.object(pool.Pool, "figure_of", lambda p, pc, role, *a: (
                           {"role": role, "layers": 1}, {"sums": {}}, "") if pc in self.figured else
                           (None, None, "nothing measured"))):
@@ -48,14 +52,35 @@ class Job(Route):
 
     def rows(self, g, made, typed, layouts, off=None, now=None):
         self.mark("estimate", [x["pcs"] for x in layouts], [x["cuts"] for x in layouts], type(now))
+        self.nows.append(now)
         pcs = layouts[0]["pcs"]
+        if layouts[0]["cuts"] is not None:
+            return 200, {"v": 1, "estimates": [{**EST, **self.near.get(tuple(x["pcs"]), {})} for x in layouts]}
         return 200, {"v": 1, "estimates": [{**EST, **self.pick, "layout": {"pcs": [pcs[0], pcs[-1]], "cuts": [30]}}]}
 
+    def measured(self, part: dict) -> dict:
+        prose = self.prose.get(tuple(self.p.gather()["serving"]["pcs"]), EXPECTED["prose_tok_s"])
+        return {**part, "measured": {**part["measured"], "prose_tok_s": prose}}
+
+    def fourth(self) -> None:
+        """PC 4 approved and ready, with its facts and a link to every PC; the planner then picks it."""
+        cluster = json.loads((self.tmp / "cluster.json").read_text())
+        cluster["nodes"].append({**cluster["nodes"][1], "name": "PC 4", "fingerprint": S4 + "0" * 48,
+                                 "agent": "https://pc4.example:7840", "host": "192.0.2.14"})
+        (self.tmp / "cluster.json").write_text(json.dumps(cluster))
+        self.trusted.add(S4 + "0" * 48)
+        self.figured.add(S4)
+        self.p.live[S4] = {"ram_mib": 65536}
+        links = [{**self.links[0], "a": a, "b": b} for a, b in ((HERE, S4), (S2, S3), (S2, S4), (S3, S4))]
+        (self.tmp / "check.json").write_text(json.dumps({"v": 1, "pcs": {**self.facts, S4: self.facts[S2]},
+                                                         "links": self.links + links}))
+
     def ran(self, test=None) -> dict:
-        """GET /pool's "fastest_run" once `test` holds for it (by default: the job ended)."""
+        """GET /pool's "fastest_run" once `test` holds for it (by default: the job ended and its thread let go of the
+        pool, which comes a moment after "running" turns false)."""
         for _ in range(1000):
             got = self.call("/pool")[1]["fastest_run"]
-            if (test or (lambda s: not s["running"]))(got):
+            if (test or (lambda s: not s["running"] and self.p.fastest_run is None))(got):
                 return got
             time.sleep(0.02)
         raise AssertionError(got)
@@ -78,18 +103,25 @@ class StepsTest(Job):
     """The six steps in order, and how the job ends."""
 
     def test_the_steps_in_order(self):
+        """Step 6 has one other setup to try, Main PC and Server 2, measures it alike and keeps the pick."""
         bench = self.call("/pool")[1]["bench"]
         got = self.found()
         self.assertEqual(self.order, [("check", sorted(sorted(x) for x in ([S2, S3], [HERE, S2], [HERE, S3]))),
-                                      ("estimate", [[HERE, S2, S3]], [None], int), ("apply", "Fastest setup"),
-                                      ("measure",), ("skip",)])
-        self.assertEqual(got, {"running": False, "step": 6, "doing": None, "skipped": [6],
-                               "measuring": {"pc": None, "n": 0, "of": 0, "skipped": 2}, "result": "ok",
-                               "line": pool_fastest.DONE, "setup": {"pcs": [HERE, S3], "cuts": [30]},
-                               "measured": EXPECTED, "at": got["at"], "seconds": None})
-        self.assertEqual(self.applies(), [PICKED])
-        (row,) = self.rows_saved()
-        self.assertEqual((row["pool"], row["layout"], row["result"]), ("Fastest setup", got["setup"], "ok"))
+                                      ("estimate", [[HERE, S2, S3]], [None], int),
+                                      ("estimate", [[HERE, S2]], [[30]], int), ("apply", "Fastest setup"),
+                                      ("measure",), ("apply", "Setup 2 of 2"), ("measure",),
+                                      ("apply", "Fastest setup")])
+        self.assertEqual(self.nows[0], self.nows[1])
+        self.assertEqual(got, {"running": False, "step": 6, "doing": None, "skipped": [],
+                               "measuring": {"pc": None, "n": 0, "of": 0, "skipped": 2},
+                               "trying": {"n": 2, "of": 2}, "result": "ok",
+                               "line": "The fastest setup serves now. There was only one other setup to try.",
+                               "setup": {"pcs": [HERE, S3], "cuts": [30]}, "measured": EXPECTED, "at": got["at"],
+                               "seconds": None})
+        self.assertEqual(self.applies(), [PICKED, BACK, PICKED])
+        self.assertEqual([(r["pool"], r["layout"], r["result"]) for r in self.rows_saved()],
+                         [("Fastest setup", got["setup"], "ok"), ("Setup 2 of 2", {"pcs": [HERE, S2], "cuts": [30]},
+                                                                  "ok")])
         self.assertEqual((self.call("/pool")[1]["bench"], self.p.gather()["serving"]["pcs"]), (bench, [HERE, S3]))
         self.free()
 
@@ -202,7 +234,11 @@ class StepsTest(Job):
 
 
 class EachTest(Job):
-    """Step 2: a run of the main PC and each PC without a figure, in id order."""
+    """Step 2: a run of the main PC and each PC without a figure, in id order.  Step 6 has nothing to try."""
+
+    def setUp(self):
+        super().setUp()
+        self.near = {(HERE, S2): {"ok": False, "why": "needs test"}}
 
     def test_only_the_pcs_without_a_figure_get_a_run_in_id_order(self):
         self.figured = {HERE}
@@ -252,6 +288,137 @@ class EachTest(Job):
             with self.subTest(arena=arena):
                 self.p.facts = {**self.p.facts, "layer_arena_bytes": arena}
                 self.assertEqual(pool_fastest.cut(self.p, g, S3, kept), cut)
+
+
+class NearTest(Job):
+    """Step 6, the setup kept in fastest.json and its reasons."""
+
+    def kept(self) -> dict | None:
+        return self.call("/pool")[1]["fastest"]
+
+    def test_the_list_of_setups_near_a_pick_is_the_same_in_any_order(self):
+        pick = {"pcs": [HERE, S2, S3], "cuts": [20, 34]}
+        want = [{"pcs": [HERE, S2], "cuts": [20]}, {"pcs": [HERE, S2, S4], "cuts": [20, 34]},
+                {"pcs": [HERE, S2, "a1"], "cuts": [20, 34]}]
+        for pcs in ([HERE, S2, S3, S4, "a1"], ["a1", S4, S3, S2, HERE], [S3, HERE, "a1", S2, S4]):
+            with self.subTest(pcs=pcs):
+                self.assertEqual(pool_fastest.nearest(pick, pcs), want)
+        self.assertEqual(pool_fastest.nearest({"pcs": [HERE, S2], "cuts": [30]}, [S2, HERE]), [])
+
+    def test_a_tie_or_a_result_within_2_percent_keeps_the_pick(self):
+        for prose, best in (([66.0, 66.0, 66.0], 0), ([66.0, 67.3, 60.0], 0), ([66.0, 67.4, 80.0], 2),
+                            ([66.0, 80.0, 80.0], 1), ([None, 50.0], 1), ([50.0, None], 0)):
+            with self.subTest(prose=prose):
+                self.assertEqual(pool_fastest.won([{"prose_tok_s": x} for x in prose]), best)
+        self.fourth()
+        self.prose = {(HERE, S2): 67.5}
+        got = self.found()
+        self.assertEqual((got["result"], got["setup"]), ("ok", {"pcs": [HERE, S4], "cuts": [30]}))
+        self.assertEqual(self.applies(), [FOURTH, BACK, PICKED, FOURTH])
+        self.assertEqual(self.kept()["reasons"][S2], {"code": "within_2pct", "figure": 67.5, "pc": None})
+
+    def test_a_clearly_faster_setup_wins_and_serves_at_the_end(self):
+        """The planner picks PC 4; Main PC and PC 3 is estimated faster than Main PC and Server 2, so it is tried
+        first, and wins."""
+        self.fourth()
+        self.near = {(HERE, S3): {"prose_tok_s": [80.0, 80.0]}}
+        self.prose = {(HERE, S3): 75.0, (HERE, S2): 60.0}
+        got = self.found()
+        self.assertEqual([said for x, said in zip(self.order, self.said) if x[0] == "measure"],
+                         ["Measuring it", "Trying the two nearest setups: setup 2 of 3",
+                          "Trying the two nearest setups: setup 3 of 3"])
+        self.assertEqual((got["result"], got["line"], got["setup"], got["measured"]["prose_tok_s"]),
+                         ("ok", pool_fastest.DONE, {"pcs": [HERE, S3], "cuts": [30]}, 75.0))
+        self.assertEqual(self.applies(), [FOURTH, PICKED, BACK, PICKED])
+        self.assertEqual(self.p.gather()["serving"]["pcs"], [HERE, S3])
+        kept = self.kept()
+        self.assertEqual({k: v for k, v in kept.items() if k not in ("at", "measured")},
+                         {"v": 1, "pcs": [HERE, S2, S3, S4], "search": "shortcut",
+                          "setup": {"pcs": [HERE, S3], "cuts": [30], "path": "chain"},
+                          "tried": [{"pcs": [HERE, S4], "cuts": [30], "prose_tok_s": 66.67},
+                                    {"pcs": [HERE, S3], "cuts": [30], "prose_tok_s": 75.0},
+                                    {"pcs": [HERE, S2], "cuts": [30], "prose_tok_s": 60.0}],
+                          "reasons": {HERE: {"code": "head", "figure": 30, "pc": None},
+                                      S2: {"code": "measured_slower", "figure": 60.0, "pc": None},
+                                      S3: {"code": "won", "figure": 75.0, "pc": S4},
+                                      S4: {"code": "measured_slower", "figure": 66.67, "pc": None}}})
+        self.assertEqual(kept["measured"], {**EXPECTED, "prose_tok_s": 75.0})
+        self.free()
+
+    def test_with_two_pcs_there_is_nothing_more_to_try(self):
+        self.p.live[S3] = None
+        got = self.found()
+        self.assertEqual((got["result"], got["line"], got["trying"]),
+                         ("ok", "The fastest setup serves now. There was no other setup to try.", None))
+        self.assertEqual([x for x in self.order if x[0] == "estimate"], [("estimate", [[HERE, S2]], [None], int)])
+        self.assertEqual(self.applies(), [])
+        self.assertEqual((self.kept()["search"], self.kept()["reasons"]),
+                         ("every", {HERE: {"code": "head", "figure": 30, "pc": None},
+                                    S2: {"code": "picked", "figure": 66.67, "pc": None},
+                                    S3: {"code": "not_answering", "figure": None, "pc": None}}))
+
+    def test_a_cancel_in_step_6_puts_the_old_layout_back(self):
+        self.fourth()
+        self.cancel_on = ("apply", "Setup 3 of 3")
+        got = self.found()
+        self.assertEqual((got["result"], got["step"], got["line"]),
+                         ("cancelled", 6, "Cancelled at step 6. Pool A serves, as before."))
+        self.assertEqual(self.applies(), [FOURTH, BACK, PICKED, BACK])
+        self.assertEqual((self.p.gather()["serving"]["pcs"], self.kept()), ([HERE, S2], None))
+        self.free()
+
+    def test_the_file_round_trips_and_a_wrong_shape_reads_as_none(self):
+        self.assertIsNone(self.kept())
+        self.found()
+        path, kept = self.tmp / pool_fastest.FILE, self.kept()
+        self.assertEqual((kept, json.loads(path.read_text())["setup"]), (pool_fastest.saved(self.p), kept["setup"]))
+        for bad in ("{", "[]", json.dumps({**kept, "v": 2}), json.dumps({**kept, "pcs": [HERE, 3]}),
+                    json.dumps({**kept, "setup": {**kept["setup"], "cuts": []}}),
+                    json.dumps({**kept, "setup": {**kept["setup"], "cuts": ["30"]}}),
+                    json.dumps({k: v for k, v in kept.items() if k != "reasons"}), json.dumps({**kept, "at": "now"})):
+            with self.subTest(bad=bad[:40]):
+                path.write_text(bad)
+                status, body = self.call("/pool")
+                self.assertEqual((status, body["fastest"]), (200, None))
+
+    def test_the_kept_setup_can_be_saved_and_applied_again_by_the_routes_that_exist(self):
+        self.found()
+        self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30]), ("applied", "Pool A serves now."))
+        setup = self.kept()["setup"]
+        self.assertEqual(self.call("/pool/layout", {"v": 1, "pools": [{"name": "Pool A", "model": "m", **setup}],
+                                                    "standby": [S2]}), (200, {"ok": True}))
+        self.assertEqual(self.call("/pool/apply", {"name": "Pool A", "pcs": setup["pcs"], "cuts": setup["cuts"]}),
+                         (202, {"ok": True}))
+        for _ in range(1000):
+            if not self.call("/pool")[1]["apply"]["running"]:
+                break
+            time.sleep(0.02)
+        self.assertEqual(self.p.gather()["serving"]["pcs"], setup["pcs"])
+
+    def test_the_reasons_for_a_small_pool(self):
+        """Main PC, A to D and F, G ready, E not answering.  The pick is Main PC, A, B; Main PC, A, C was measured
+        1% faster, D's setup estimated slower, F's does not fit and G's has no estimate."""
+        speeds = {frozenset(x): v for x, v in (((HERE, "a"), 940.0), ((HERE, "b"), 500.0), ((HERE, "c"), None),
+                                               (("a", "b"), 300.0), (("a", "c"), 900.0))}
+        found = {"pick": {"pcs": [HERE, "a", "b"], "cuts": [20, 35]}, "choice": [HERE, *"abcdefg"],
+                 "ready": [HERE, *"abcdfg"], "speeds": speeds, "rooms": {"f": 0},
+                 "rows": {"c": EST, "d": {**EST, "prose_tok_s": [45.0, 50.0]},
+                          "f": {**EST, "ok": False, "why": "f's RAM cannot hold its layers"},
+                          "g": {**EST, "ok": False, "why": "needs test"}}}
+        setups = [{"pcs": [HERE, "a", "b"], "cuts": [20, 35], "prose_tok_s": 50.0},
+                  {"pcs": [HERE, "a", "c"], "cuts": [20, 35], "prose_tok_s": 50.5}]
+
+        def why(code, figure=None, pc=None):
+            return {"code": code, "figure": figure, "pc": pc}
+
+        self.assertEqual(pool_fastest.reasons(found, setups, 0),
+                         {HERE: why("head", 20), "a": why("fastest_link", 940.0), "b": why("picked", 50.0),
+                          "c": why("within_2pct", 50.5), "d": why("estimated_slower", 45.0), "e": why("not_answering"),
+                          "f": why("does_not_fit", 0), "g": why("no_figure")})
+        setups[1]["prose_tok_s"] = 60.0
+        self.assertEqual({k: v for k, v in pool_fastest.reasons(found, setups, 1).items() if k in "abc"},
+                         {"a": why("fastest_link", 940.0), "b": why("measured_slower", 50.0),
+                          "c": why("won", 60.0, "b")})
 
 
 class RefusalTest(Job):

@@ -883,7 +883,8 @@ class Pool:
         """The answer of GET /pool, None when there is no pool data.  "serving" is the layout that serves now, in a
         pool's shape without a name, also when no saved pool equals it, with what the members' agents say of its
         workers (workers).  Each PC's "room" is room's, from its check.json facts as the fit check at apply reads
-        them.  "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's shown)."""
+        them.  "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's shown) and
+        "fastest" is the setup it last found, or None (its saved)."""
         from serve import pool_apply, pool_bench, pool_fastest
         g = self.gather()
         if g is None:
@@ -909,6 +910,7 @@ class Pool:
                 "apply": pool_apply.shown(self),
                 "bench": pool_bench.shown(self),
                 "fastest_run": pool_fastest.shown(self),
+                "fastest": pool_fastest.saved(self),
                 "waiting": members.waiting(self),
                 "invite": {"until": invite["until"]} if invite else None,
                 "protection": ["tls", *members.proven(self, g), "relay", *(["api_key"] if self.svc.api_key else [])]}

@@ -4,9 +4,10 @@ It runs six fixed steps, the same in the same order every time: 1 test every lin
 pairs_to_test({})), 2 measure each PC that has no figure yet (a run of the main PC and that PC, see each), 3 work out
 the fastest setup (one "best" row of POST /pool/estimate over the ready PCs, Pool.what_if_rows), 4 load it
 (pool_apply.apply inside the job's hold), 5 measure it (pool_bench.measure, its row saved as a benchmark's is), 6 try
-the two nearest setups and keep the fastest.  Step 6 is not built yet: it is begun and skipped.  The same PCs and the
-same test results give the same setup: step 2 measures the PCs in id order, the planner gets the main PC and then the
-other ready PCs sorted by id, and step 3 reads the pool once and gives its estimate that one `now`.
+the two nearest setups (nearest, ranked in step 3) and keep the fastest (won), which then serves and is kept in
+FILE beside the cluster file with one reason per PC (reasons); GET /pool's "fastest" reads it (saved).  The same PCs
+and the same test results give the same setup: step 2 measures the PCs in id order, the planner gets the main PC and
+then the other ready PCs sorted by id, and step 3 reads the pool once and gives every estimate it asks that one `now`.
 
 The job holds the pool (Pool.occupy "fastest": an apply, a benchmark, a link test and a members action are refused
 meanwhile) and the flag a benchmark sets (pool_bench.flagged: a client gets "try again").  A cancel, or a step that
@@ -15,16 +16,22 @@ end, the end is "not restored" and says what serves.  GET /pool's "fastest_run" 
 """
 from __future__ import annotations
 
+import json
 import threading
 import time
 
 import pool_check
+import pool_estimate
 from serve import members, pool as pools, pool_apply, pool_bench
 
 NAME = "Fastest setup"
 BEFORE = "The layout from before"
-NO_RUN = {"running": False, "step": None, "doing": None, "skipped": [], "measuring": None, "result": None,
-          "line": None, "setup": None, "measured": None, "at": None}
+NO_RUN = {"running": False, "step": None, "doing": None, "skipped": [], "measuring": None, "trying": None,
+          "result": None, "line": None, "setup": None, "measured": None, "at": None}
+FILE = "fastest.json"
+KEEP = 1.02
+SHORTCUT = 4
+TRY = "Setup {n} of {of}"
 PAIR = "{main} and {pc}"
 DOING = {1: "Testing the links", 2: "Measuring each PC", 3: "Working out the fastest setup", 4: "Loading it",
          5: "Measuring it", 6: "Trying the two nearest setups"}
@@ -42,6 +49,7 @@ BROKEN_BACK = "An error stopped it, and {pool} may not have been put back: the s
 AS_BEFORE = " {pool} serves, as before."
 NOT_BACK = " {pool} could not be put back: {line} {now} serves now."
 DONE = "The fastest setup serves now."
+MORE = {0: " There was no other setup to try.", 1: " There was only one other setup to try.", 2: ""}
 
 
 class Stop(Exception):
@@ -115,7 +123,7 @@ def start(p, req, local: bool = False) -> tuple[int, dict]:
 
 def job(p, run: pool_bench.Run, kept: dict) -> None:
     """The six steps in order, waited for, then the flag cleared and the pool freed (pool_bench.released).  A cancel
-    is seen between steps, before each PC of step 2 and inside the requests of steps 2 and 5; an apply or a link test
+    is seen between steps, before each PC of step 2 and inside the requests of steps 2, 5 and 6; an apply or a link test
     is never cut.  run.serves follows the layout that serves."""
     run.serves = kept
     try:
@@ -125,16 +133,14 @@ def job(p, run: pool_bench.Run, kept: dict) -> None:
             at(p, run, 2)
             each(p, run, kept)
             at(p, run, 3)
-            pick, est, own = worked_out(p)
+            found = worked_out(p)
             at(p, run, 4)
-            loaded(p, run, NAME, pick)
+            loaded(p, run, NAME, found["pick"])
             at(p, run, 5)
-            part = benchmarked(p, run, NAME, pick, est, own)
-            if part["result"] != "ok":
-                raise Stop(None if part["result"] == "cancelled" else part["line"])
+            part = benchmarked(p, run, NAME, found["pick"], found["est"], found["own"])
             at(p, run, 6)
-            skip(p)
-            return ended(p, "ok", DONE, pick, part["measured"])
+            setup, measured = tried(p, run, found, part["measured"])
+            return ended(p, "ok", DONE + MORE[len(found["near"])], setup, measured)
         except Down as e:
             return ended(p, "not restored", FAILED.format(step=p.fastest_state["step"], why=e.args[0]))
         except Stop as e:
@@ -157,12 +163,6 @@ def at(p, run: pool_bench.Run, step: int) -> None:
     if run.cancel.is_set():
         raise Stop(None)
     p.fastest_state = {**p.fastest_state, "step": step, "doing": DOING[step]}
-
-
-def skip(p) -> None:
-    """The step begun is not built yet: it is named in "skipped"."""
-    s = p.fastest_state
-    p.fastest_state = {**s, "skipped": [*s["skipped"], s["step"]]}
 
 
 def tested(p) -> None:
@@ -200,9 +200,7 @@ def each(p, run: pool_bench.Run, kept: dict) -> None:
         name, pair = PAIR.format(main=pool_check.MAIN, pc=names[pid]), {"pcs": [g["here"], pid],
                                                                          "cuts": [cut(p, g, pid, kept)]}
         loaded(p, run, name, pair)
-        part = benchmarked(p, run, DOING[2], pair, None, False)
-        if part["result"] != "ok":
-            raise Stop(None if part["result"] == "cancelled" else part["line"])
+        benchmarked(p, run, DOING[2], pair, None, False)
     p.fastest_state = {**p.fastest_state, "measuring": {**state, "n": len(todo)}}
 
 
@@ -228,12 +226,17 @@ def loaded(p, run: pool_bench.Run, name: str, layout: dict) -> None:
         run.serves = {"name": name, **layout}
 
 
-def worked_out(p) -> tuple[dict, dict, bool]:
+def worked_out(p) -> dict:
     """Step 3: what the server served so far gathered (pool_bench.collected), the pool read once, then one "best" row
-    over the ready PCs (ready) estimated with one `now`, holding the pool's look and p.estimating as a comparison's
-    estimates do.  Returns the planner's pick {"pcs", "cuts"}, its estimate and whether that rests on the pick's own
-    lines (pool_bench.own_lines); Stop with FEW when fewer than two PCs are ready now, or with the planner's reason
-    when it gives no setup."""
+    over the ready PCs (ready) and one call for the rows of nearest around its pick, both estimated with one `now`,
+    holding the pool's look and p.estimating as a comparison's estimates do.  Returns {"pick": the planner's pick
+    {"pcs", "cuts"}, "est": its estimate, "own": whether that rests on the pick's own lines (pool_bench.own_lines),
+    "near": the two rows of nearest whose estimates give the most prose tok/s (the planner's figure; a row that is
+    not ok is left out, a tie keeps nearest's order) as (layout, estimate, own), and what reasons reads: "choice"
+    (the main PC, then every approved PC sorted by id), "ready", "rows" (each ready PC outside the pick: the estimate
+    of its row of nearest), "rooms" (theirs, pool.room's) and "speeds" (each tested pair: its slower way in Mbit/s,
+    None without both)}.  Stop with FEW when fewer than two PCs are ready now, or with the planner's reason when it
+    gives no setup."""
     pool_bench.collected(p)
     g, now = p.gather(), int(time.time())
     pcs = ready(p, g)
@@ -241,16 +244,143 @@ def worked_out(p) -> tuple[dict, dict, bool]:
         raise Stop(FEW)
     with pool_bench.alone(p), p.estimating:
         status, body = p.what_if_rows(g, {}, [], [{"pcs": pcs, "cuts": None, "path": "chain"}], now=now)
-    est = body["estimates"][0] if status == 200 else None
-    if not est or not est["ok"]:
-        raise Stop(NO_SETUP.format(why=est["why"] if est else body["error"]["message"]))
-    return est["layout"], est, pool_bench.own_lines(p, g, est["layout"])
+        est = body["estimates"][0] if status == 200 else None
+        if not est or not est["ok"]:
+            raise Stop(NO_SETUP.format(why=est["why"] if est else body["error"]["message"]))
+        pick, listed = est["layout"], nearest(est["layout"], pcs)
+        status, body = p.what_if_rows(g, {}, [], [{**x, "path": "chain"} for x in listed], now=now) if listed \
+            else (200, {"estimates": []})
+    if status != 200:
+        raise Stop(NO_SETUP.format(why=body["error"]["message"]))
+    rows = body["estimates"]
+    order = sorted((i for i, r in enumerate(rows) if r["ok"]), key=lambda i: -rows[i]["prose_tok_s"][0])
+    outside = {x["pcs"][-1]: r for x, r in zip(listed, rows) if x["pcs"][-1] not in pick["pcs"]}
+    speeds = {}
+    for e in p.links(g):
+        mbit = pools.link_view(e, None, now)["mbit"]
+        speeds[frozenset((e["a"], e["b"]))] = min(mbit) if all(map(pools.number, mbit)) else None
+    return {"pick": pick, "est": est, "own": pool_bench.own_lines(p, g, pick),
+            "near": [(listed[i], rows[i], pool_bench.own_lines(p, g, listed[i])) for i in order[:2]],
+            "choice": [g["here"], *sorted(pid for pid, _, spec, ok in g["pcs"] if spec is not None and ok)],
+            "ready": pcs, "rows": outside, "speeds": speeds,
+            "rooms": {pid: pools.room((g["results"]["pcs"].get(pid) or {}).get("info") or {}, spec, p.facts,
+                                      p.node_facts, True) for pid, _, spec, _ in g["pcs"] if pid in outside}}
+
+
+def nearest(pick: dict, pcs: list[str]) -> list[dict]:
+    """The fixed list of setups near the planner's `pick` among the ready PCs `pcs`: the pick without its last PC
+    (that cut dropped; only when two PCs stay), then the pick with each ready PC outside it in place of its last PC,
+    at the same cuts, sorted by id.  The same for `pcs` in any order."""
+    head, cuts = pick["pcs"][:-1], pick["cuts"]
+    shorter = [{"pcs": head, "cuts": cuts[:-1]}] if len(head) > 1 else []
+    return shorter + [{"pcs": [*head, pid], "cuts": cuts} for pid in sorted(pcs) if pid not in pick["pcs"]]
+
+
+def tried(p, run: pool_bench.Run, found: dict, measured: dict) -> tuple[dict, dict]:
+    """Step 6: each setup of found["near"] (worked_out's) loaded and benchmarked as steps 4 and 5 do, "trying" in GET
+    /pool's "fastest_run" naming it ("n" of "of", the pick being 1); then the winner (won) loaded as NAME unless it
+    serves already, and kept in FILE (keep).  `measured` is what step 5 measured of the pick.  Returns the winner
+    {"pcs", "cuts"} and what it measured."""
+    pick, of = found["pick"], len(found["near"]) + 1
+    setups, figures = [{"pcs": pick["pcs"], "cuts": pick["cuts"], "prose_tok_s": measured["prose_tok_s"]}], [measured]
+    for n, (layout, est, own) in enumerate(found["near"], 2):
+        p.fastest_state = {**p.fastest_state, "trying": {"n": n, "of": of}}
+        loaded(p, run, TRY.format(n=n, of=of), layout)
+        got = benchmarked(p, run, TRY.format(n=n, of=of), layout, est, own)["measured"]
+        setups.append({**layout, "prose_tok_s": got["prose_tok_s"]})
+        figures.append(got)
+    best = won(setups)
+    setup = {"pcs": setups[best]["pcs"], "cuts": setups[best]["cuts"]}
+    if {"pcs": run.serves["pcs"], "cuts": run.serves["cuts"]} != setup:
+        loaded(p, run, NAME, setup)
+    keep(p, {"v": 1, "at": int(time.time()), "pcs": found["choice"],
+             "search": "shortcut" if len(found["ready"]) >= SHORTCUT else "every", "setup": {**setup, "path": "chain"},
+             "measured": figures[best], "tried": setups, "reasons": reasons(found, setups, best)})
+    return setup, figures[best]
+
+
+def won(setups: list[dict]) -> int:
+    """The place in `setups` (the planner's pick first, each with its measured "prose_tok_s") of the winner: the
+    highest measured prose wins, the first of a tie, unless it is within KEEP (2%) of the pick, which then stays."""
+    prose = [s["prose_tok_s"] or 0 for s in setups]
+    best = prose.index(max(prose))
+    return best if prose[best] > prose[0] * KEEP else 0
+
+
+def reasons(found: dict, setups: list[dict], best: int) -> dict:
+    """One reason per PC of found["choice"] (worked_out's), {"code", "figure", "pc"}, from what step 3 read and what
+    step 6 measured (`setups`, the winner at `best`).  "pc" names another PC for "won" only, else None.  In the
+    setup: "head" (the main PC, first; figure: the layers it holds), "won" (its setup won step 6 against the pick,
+    whose last PC "pc" it replaced; figure: its setup's measured prose tok/s), "fastest_link" (its link with the PC
+    before it is the fastest of that PC's links to the ready PCs not placed yet, two at least; figure: that link's
+    slower way in Mbit/s), else "picked" (where the planner put it; figure: the setup's measured prose tok/s).  Left
+    out: "within_2pct" (a setup with it measured faster than the pick, but within 2%, so the pick stays; figure: its
+    measured prose tok/s), "measured_slower" (a setup with it measured slower in step 6; figure: the same),
+    "estimated_slower" (the setup with it was estimated below the ones tried; figure: its estimated prose tok/s),
+    "does_not_fit" (the planner said the setup with it does not fit; figure: its room, pool.room's), "no_figure" (the
+    setup with it has no estimate: a figure or a link test is missing; no figure), "not_answering" (approved, but its
+    agent did not answer at step 3; no figure)."""
+    setup, prose = setups[best], [s["prose_tok_s"] or 0 for s in setups]
+    pick, out = found["pick"]["pcs"], {}
+    for pid in found["choice"]:
+        code, figure, other = "not_answering", None, None
+        if pid in setup["pcs"]:
+            i = setup["pcs"].index(pid)
+            links = {q: found["speeds"].get(frozenset((setup["pcs"][i - 1], q)))
+                     for q in found["ready"] if i and q not in setup["pcs"][:i]}
+            if not i:
+                code, figure = "head", setup["cuts"][0]
+            elif pid not in pick:
+                code, figure, other = "won", setup["prose_tok_s"], pick[-1]
+            elif len(links) > 1 and pools.number(links[pid]) and \
+                    all(not pools.number(v) or v <= links[pid] for v in links.values()):
+                code, figure = "fastest_link", links[pid]
+            else:
+                code, figure = "picked", setup["prose_tok_s"]
+        elif pid in found["ready"]:
+            t, est = next((k for k, s in enumerate(setups) if pid in s["pcs"]), None), found["rows"].get(pid)
+            if t is not None:
+                code = "within_2pct" if best == 0 and prose[t] > prose[0] else "measured_slower"
+                figure = setups[t]["prose_tok_s"]
+            elif est and est["ok"]:
+                code, figure = "estimated_slower", est["prose_tok_s"][0]
+            elif est and pool_estimate.unfit({"estimate": est}):
+                code, figure = "does_not_fit", found["rooms"].get(pid)
+            else:
+                code = "no_figure"
+        out[pid] = {"code": code, "figure": figure, "pc": other}
+    return out
+
+
+def keep(p, result: dict) -> None:
+    """`result` written as FILE beside the cluster file, whole; a write that fails is said in the log."""
+    try:
+        pool_check.write_results(p.file.parent / FILE, result)
+    except OSError as e:
+        log(f"{FILE} cannot be written: {e}")
+
+
+def saved(p) -> dict | None:
+    """GET /pool's "fastest": FILE as keep wrote it, or None when it is missing or of another version or shape (its
+    PCs and setup text ids, its cuts one fewer whole numbers, "at" a whole number, "measured" and "reasons" objects,
+    "tried" a list)."""
+    try:
+        x = json.loads((p.file.parent / FILE).read_text(encoding="utf-8"))
+        s = x["setup"]
+        if x["v"] == 1 and type(x["at"]) is int and pools.kept(x["pcs"], str) == x["pcs"] \
+                and pools.kept(s["pcs"], str) == s["pcs"] and pools.kept(s["cuts"], int) == s["cuts"] \
+                and len(s["cuts"]) == len(s["pcs"]) - 1 and s["path"] == "chain" \
+                and all(isinstance(x[k], t) for k, t in (("measured", dict), ("reasons", dict), ("tried", list))):
+            return x
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return None
 
 
 def benchmarked(p, run: pool_bench.Run, name: str, pick: dict, est: dict | None, own: bool) -> dict:
     """The layout `pick`, which serves now, benchmarked (pool_bench.measure, GET /pool's "bench" given back as it was
     after), what it measured gathered (pool_bench.collected) and its row saved as `name` (pool_bench.made, save).
-    Returns measure's part."""
+    Returns measure's part; Stop when the job was cancelled or the benchmark did not end "ok", with its line."""
     g, before = p.gather(), p.bench_state
     near = pool_bench.links(p, g, pick["pcs"])
     p.bench_state = {**before, "request": 0, "requests": 0}
@@ -260,6 +390,8 @@ def benchmarked(p, run: pool_bench.Run, name: str, pick: dict, est: dict | None,
         p.bench_state = before
     pool_bench.collected(p)
     pool_bench.save(p, pool_bench.made(p, g, name, pick, est, own, int(run.started), part, near))
+    if part["result"] != "ok":
+        raise Stop(None if part["result"] == "cancelled" else part["line"])
     return part
 
 
@@ -303,16 +435,18 @@ def cancel(p) -> tuple[int, dict]:
 
 def shown(p) -> dict:
     """GET /pool's "fastest_run": the job's state, and while it runs the seconds since it started and its words with
-    what the step does now: the round of the link test, the PC being measured, the PC that is loading, the request
-    being measured."""
+    what the step does now: the round of the link test, the PC being measured, the setup being tried, the PC that is
+    loading, the request being measured."""
     run, s = p.fastest_run, p.fastest_state
     if run is None or not s["running"]:
         return {**s, "seconds": None}
-    words, a, b, m = s["doing"], p.apply_state, p.bench_state, s["measuring"]
+    words, a, b, m, t = s["doing"], p.apply_state, p.bench_state, s["measuring"], s["trying"]
     if s["step"] == 1 and p.check["running"] and p.check["rounds"]:
         words += f": round {p.check['round']} of {p.check['rounds']}"
     elif s["step"] == 2 and m and m["pc"]:
         words += f": {m['pc']}, PC {m['n']} of {m['of']}"
+    elif s["step"] == 6 and t:
+        words += f": setup {t['n']} of {t['of']}"
     elif a["running"] and a["step"] in ("worker", "main"):
         words += f": {a['pc'] or pool_check.MAIN}"
     elif s["step"] == 5 and b.get("requests"):
