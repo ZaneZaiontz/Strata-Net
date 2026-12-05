@@ -265,11 +265,11 @@ def each(p, run: pool_bench.Run) -> None:
 
 def first(p, run: pool_bench.Run) -> None:
     """The pool's first layout while the main PC serves alone: the main PC and the first ready PC by id whose RAM
-    holds a layer (Stop with NO_ROOM when none does), which gets
-    the layers step 2 gives it (given; the layers counted from the model's own file, as stage_tune.prepare checks a
-    cut), loaded as step 2's run of that PC is named.  Apply reads the model's facts first (pool_apply.probe), so the
-    steps after it find them, and the engine then runs with its timing lines.  When the apply was refused and the facts
-    read meanwhile give that PC fewer layers (half did not fit its RAM), it is loaded once more with those."""
+    holds a layer (Stop with NO_ROOM when none does), which gets the layers step 2 gives it (given; the layers counted
+    from the model's own file, as stage_tune.prepare checks a cut), loaded as step 2's run of that PC is named.  Apply
+    reads the model's facts first (pool_apply.probe), so the steps after it find them, and the engine then runs with
+    its timing lines.  When the apply was refused and the facts read meanwhile give that PC fewer layers (half did not
+    fit its RAM), it is loaded once more with those."""
     g = p.gather()
     n, names = stage_tune.model_layers(str(p.model_file() or ""))[0], {pid: name for pid, name, _, _ in g["pcs"]}
     pc = next((pid for pid in run.ready[1:] if given(p, g, pid, n)), None)
@@ -313,13 +313,13 @@ def worked_out(p, run: pool_bench.Run) -> dict:
     """Step 3: what the server served so far gathered (pool_bench.collected), the pool read once, then one "best" row
     over the PCs step 1 found ready (run.ready) and one call for the rows of nearest around its pick, both estimated
     with one `now`, holding the pool's look and p.estimating as a comparison's estimates do.  Returns {"pick": the
-    planner's pick
-    {"pcs", "cuts"}, "est": its estimate, "own": whether that rests on the pick's own lines (pool_bench.own_lines),
-    "near": the two rows of nearest whose estimates give the most prose tok/s (the planner's figure; a row that is
-    not ok is left out, a tie keeps nearest's order) as (layout, estimate, own), and what reasons reads: "choice"
-    (the main PC, then every approved PC sorted by id), "ready", "rows" (each ready PC outside the pick: the estimate
-    of its row of nearest), "rooms" (theirs, pool.room's), "speeds" (each tested pair: its slower way in Mbit/s, None
-    without both) and "layers" (the model's)}.  Stop with the planner's reason when it gives no setup."""
+    planner's pick {"pcs", "cuts"}, "est": its estimate, "own": whether that rests on the pick's own lines
+    (pool_bench.own_lines), "near": the two rows of nearest whose estimates give the most prose tok/s (the planner's
+    figure; a row that is not ok is left out, a tie keeps nearest's order) as (layout, estimate, own), and what reasons
+    reads: "choice" (the main PC, then every approved PC sorted by id), "ready", "rows" (each ready PC outside the
+    pick: the estimate of its row of nearest), "rooms" (theirs, pool.room's), "speeds" (each tested pair: its slower
+    way in Mbit/s, None without both) and "layers" (the model's)}.  Stop with the planner's reason when it gives no
+    setup."""
     pool_bench.collected(p)
     g, now, pcs = p.gather(), int(time.time()), run.ready
     with pool_bench.alone(p), p.estimating:
@@ -410,17 +410,16 @@ def reasons(found: dict, setups: list[dict], best: int, before: dict | None = No
     and measured "prose_tok_s") is the winner, and the setups are weighed against it as against the pick.  "pc" names
     another PC for "won" only, else None.  In the setup: "head" (the main PC, first; figure: the layers it holds),
     "before" (it serves in the layout from before, which stayed; figure: that layout's measured prose tok/s), "won"
-    (its setup won step 6 against the pick,
-    whose last PC "pc" it replaced; figure: its setup's measured prose tok/s), "fastest_link" (its link with the PC
-    before it is the fastest of that PC's links to the ready PCs not placed yet, two at least; figure: that link's
-    slower way in Mbit/s), else "picked" (where the planner put it; figure: the setup's measured prose tok/s).  Left
-    out: "within_2pct" (a setup with it measured faster than the pick, or than the layout from before when that
-    stayed, but within 2%, so that one stays; figure: its
-    measured prose tok/s), "measured_slower" (a setup with it measured slower in step 6; figure: the same),
-    "estimated_slower" (the setup with it was estimated below the ones tried; figure: its estimated prose tok/s),
-    "does_not_fit" (the planner said the setup with it does not fit; figure: its room, pool.room's), "no_figure" (the
-    setup with it has no estimate: a figure or a link test is missing; no figure), "not_answering" (approved, but its
-    agent did not answer at step 3; no figure)."""
+    (its setup won step 6 against the pick, whose last PC "pc" it replaced; figure: its setup's measured prose tok/s),
+    "fastest_link" (its link with the PC before it is the fastest of that PC's links to the ready PCs not placed yet,
+    two at least; figure: that link's slower way in Mbit/s), else "picked" (where the planner put it; figure: the
+    setup's measured prose tok/s).  Left out: "within_2pct" (a setup with it measured faster than the pick, or than
+    the layout from before when that stayed, but within 2%, so that one stays; figure: its measured prose tok/s),
+    "measured_slower" (a setup with it measured slower in step 6; figure: the same), "estimated_slower" (the setup
+    with it was estimated below the ones tried; figure: its estimated prose tok/s), "does_not_fit" (the planner said
+    the setup with it does not fit; figure: its room, pool.room's), "no_figure" (the setup with it has no estimate: a
+    figure or a link test is missing; no figure), "not_answering" (approved, but its agent did not answer at step 1's
+    look; no figure)."""
     if before:
         setups, best = [before, *setups], 0
     setup, prose = setups[best], [s["prose_tok_s"] or 0 for s in setups]
