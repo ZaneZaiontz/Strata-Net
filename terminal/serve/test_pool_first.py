@@ -102,6 +102,14 @@ class FirstApplyTest(First):
         self.calls.clear()
         self.assertEqual(self.applied(), ("unchanged", pool_apply.SERVES))
 
+    def test_a_run_config_with_prefill_auto_gets_a_number(self):
+        auto = [("auto" if x == "2944" else x) for x in ALONE]
+        self.engine.spawn = ("strata", auto + ["--draft-costs", "1"], str(self.tmp), None, {}, False, None)
+        self.started_on({**self.one, "args": auto}, None)
+        self.assertEqual(self.applied(), ("applied", "Pool C serves now."))
+        self.assertEqual(next(c[2]["prefill"] for c in self.calls if c[1] == "/start"), 2048)
+        self.assertEqual(pool.flags(json.loads(self.run.read_text())["args"])["--prefill"], "2048")
+
     def test_a_probe_that_fails_leaves_this_pc_serving_alone(self):
         real = pool_check.write_results
 
