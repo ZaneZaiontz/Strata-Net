@@ -13,6 +13,9 @@ The job holds the pool (Pool.occupy "fastest": an apply, a benchmark, a link tes
 meanwhile) and the flag a benchmark sets (pool_bench.flagged: a client gets "try again").  A cancel, or a step that
 fails, puts back the layout that served before the job, and the end says so; when that layout does not serve at the
 end, the end is "not restored" and says what serves.  GET /pool's "fastest_run" follows the job (shown).
+
+Started while the main PC serves alone, step 2 first gives the pool its first layout (first: an apply from one PC,
+which reads the model's facts), and the way back is pool_apply.undone, to the run config and engine from before.
 """
 from __future__ import annotations
 
@@ -22,6 +25,7 @@ import time
 
 import pool_check
 import pool_estimate
+import stage_tune
 from serve import members, pool as pools, pool_apply, pool_bench
 
 NAME = "Fastest setup"
@@ -38,7 +42,6 @@ DOING = {1: "Testing the links", 2: "Measuring each PC", 3: "Working out the fas
 PUTTING_BACK = "Putting back the layout from before"
 BAD_FASTEST = "send {}"
 FEW = "Two ready PCs are needed: approve a PC and start its agent, then try again."
-ALONE = "The main PC serves alone, and a layout of one PC cannot be put back: apply a layout of two PCs first."
 IDLE = "The fastest setup is not being looked for."
 CANCELLED = "Cancelled at step {step}."
 FAILED = "Step {step} failed: {why}"
@@ -86,11 +89,12 @@ def fetching(p, g: dict) -> tuple[int, dict] | None:
 def start(p, req, local: bool = False) -> tuple[int, dict]:
     """POST /pool/fastest: (status, body).  202 {"ok": true} once the job holds the pool (Pool.occupy "fastest") and
     the flag (pool_bench.flagged), the layout that serves passed Apply's refusals as the one to put back
-    (pool_bench.checked) and no ready PC is downloading a model; the job then runs on a thread of its own.  Else 404
-    without pool data, 400 BAD_FASTEST for a body that is not {}, 409 "fastest_refused" with FEW for fewer than two
-    ready PCs or ALONE while the main PC serves alone, the pool's busy answer, "settings_saving" during a Settings
-    save, or the refusals of checked, fetching and flagged.  Nothing is started or written before the 202 but the
-    chain neighbours' certificates Apply's refusals hand out."""
+    (pool_bench.checked; while the main PC serves alone its run config and engine are kept on the run as run.alone
+    instead, and the first apply checks the rest) and no ready PC is downloading a model; the job then runs on a
+    thread of its own.  Else 404 without pool data, 400 BAD_FASTEST for a body that is not {}, 409 "fastest_refused"
+    with FEW for fewer than two ready PCs, the pool's busy answer, "settings_saving" during a Settings save, or the
+    refusals of checked, fetching and flagged.  Nothing is started or written before the 202 but the chain
+    neighbours' certificates Apply's refusals hand out."""
     g = p.gather()
     if g is None:
         return 404, {"error": {"message": "no pool data"}}
@@ -98,18 +102,18 @@ def start(p, req, local: bool = False) -> tuple[int, dict]:
         return 400, {"error": {"message": BAD_FASTEST}}
     if len(ready(p, g)) < 2:
         return pool_bench.refused("fastest_refused", FEW)
-    if len(g["serving"]["pcs"]) < 2:
-        return pool_bench.refused("fastest_refused", ALONE)
     token = p.occupy("fastest")
     if token is None:
         return p.busy_answer()
-    kept = {"name": next((x["name"] for x in g["pools"] if p.applied(x, g)), BEFORE), "pcs": g["serving"]["pcs"],
-            "cuts": g["serving"]["cuts"]}
+    alone = len(g["serving"]["pcs"]) < 2
+    name = pool_apply.ALONE_POOL if alone else next((x["name"] for x in g["pools"] if p.applied(x, g)), BEFORE)
+    kept = {"name": name, "pcs": g["serving"]["pcs"], "cuts": [] if alone else g["serving"]["cuts"]}
     if not p.svc.config_lock.acquire(blocking=False):
         answer = pool_bench.refused("settings_saving", pool_apply.SAVING)
     else:
         try:
-            answer = pool_bench.checked(p, g, [kept], local) or fetching(p, g) or pool_bench.flagged(p, True)
+            answer = (None if alone else pool_bench.checked(p, g, [kept], local)) or fetching(p, g) or \
+                pool_bench.flagged(p, True)
         finally:
             p.svc.config_lock.release()
     if answer:
@@ -117,6 +121,7 @@ def start(p, req, local: bool = False) -> tuple[int, dict]:
         return answer
     run = pool_bench.Run(token)
     run.local = local
+    run.alone = (p.written, p.svc.engine.spawn) if alone else None
     p.fastest_run, p.fastest_state = run, {**NO_RUN, "running": True, "step": 1, "doing": DOING[1]}
     threading.Thread(target=job, args=(p, run, kept), daemon=True, name="pool-fastest").start()
     return 202, {"ok": True}
@@ -184,7 +189,10 @@ def each(p, run: pool_bench.Run, kept: dict) -> None:
     main PC alone: loaded at `cut`, benchmarked and what it measured gathered (benchmarked, its row named as the step,
     since a row keeps no PC's name).  "measuring" in GET /pool's "fastest_run" names the PC being measured ("pc"), its
     place ("n" of "of") and how many PCs had a figure ("skipped").  Stop when the job was cancelled, or with the reason
-    no figure can be gathered (Pool.blocked)."""
+    no figure can be gathered (Pool.blocked).  While the main PC serves alone, the pool gets its first layout before
+    anything is gathered (first)."""
+    if run.alone:
+        first(p, run)
     pool_bench.collected(p)
     g, now = p.gather(), int(time.time())
     pcs, names = ready(p, g), {pid: name for pid, name, _, _ in g["pcs"]}
@@ -205,24 +213,41 @@ def each(p, run: pool_bench.Run, kept: dict) -> None:
     p.fastest_state = {**p.fastest_state, "measuring": {**state, "n": len(todo)}}
 
 
+def first(p, run: pool_bench.Run) -> None:
+    """The pool's first layout while the main PC serves alone: the main PC and the first ready PC by id, the main PC
+    keeping every layer but the last (cut's rule from one PC; the layers counted from the model's own file, as
+    stage_tune.prepare checks a cut), loaded as step 2's run of that PC is named.  Apply reads the model's facts first
+    (pool_apply.probe), so the steps after it find them, and the engine then runs with its timing lines.  Stop with
+    FEW when fewer than two PCs are ready now."""
+    g = p.gather()
+    pcs = ready(p, g)
+    if len(pcs) < 2:
+        raise Stop(FEW)
+    n, names = stage_tune.model_layers(str(p.model_file() or ""))[0], {pid: name for pid, name, _, _ in g["pcs"]}
+    loaded(p, run, PAIR.format(main=pool_check.MAIN, pc=names[pcs[1]]), {"pcs": pcs[:2], "cuts": [n - 1]})
+
+
 def cut(p, g: dict, pid: str, kept: dict) -> int:
-    """The cut of step 2's run of the main PC and `pid`: the main PC keeps the layers it held before the job, so its
-    own figure stays the one measured there, or more when `pid`'s RAM cannot hold the rest (pool.room, the rule of
-    apply's fit check); one layer at least is left to `pid`.  Apply's checks still decide."""
+    """The cut of step 2's run of the main PC and `pid`: the main PC keeps the layers it held before the job (all of
+    them when it served alone), so its own figure stays the one measured there, or more when `pid`'s RAM cannot hold
+    the rest (pool.room, the rule of apply's fit check); one layer at least is left to `pid`.  Apply's checks still
+    decide."""
     n, spec = p.facts["layers"], next(s for q, _, s, _ in g["pcs"] if q == pid)
     held = pools.room((g["results"]["pcs"].get(pid) or {}).get("info") or {}, spec, p.facts, p.node_facts, True)
-    return min(kept["cuts"][0] if held is None else max(kept["cuts"][0], n - held), n - 1)
+    before = (kept["cuts"] or [n])[0]
+    return min(before if held is None else max(before, n - held), n - 1)
 
 
 def loaded(p, run: pool_bench.Run, name: str, layout: dict) -> None:
     """`layout` applied as `name` inside the job's hold (pool_apply.apply), run.serves following what serves; Down
-    when nothing serves after it, Stop with apply's line when it was refused or the layout before serves again."""
+    when nothing serves after it, Stop with apply's line when it was refused or the layout before serves again (the
+    main PC alone, after a first layout)."""
     result, line = pool_apply.apply(p, name, layout["pcs"], layout["cuts"], inside=run.token, own=True,
                                     local=run.local)
     if result == "down":
         raise Down(line)
     if result != "applied" and line != pool_apply.SERVES:
-        raise Stop(line.replace(pool_apply.OLD_SERVES, ""))
+        raise Stop(line.replace(pool_apply.OLD_SERVES, "").replace(pool_apply.ALONE_SERVES, ""))
     if result == "applied":
         run.serves = {"name": name, **layout}
 
@@ -398,17 +423,20 @@ def benchmarked(p, run: pool_bench.Run, name: str, pick: dict, est: dict | None,
 
 def stopped(p, run: pool_bench.Run, kept: dict, why: str | None = None) -> None:
     """The end of a job that was cancelled (`why` None) or whose step failed for `why`: the layout from before, `kept`,
-    applied again when run.serves is another, and the end says what serves.  It is "not restored" when that apply
-    does not end with `kept` serving."""
+    applied again when run.serves is another (the main PC alone through pool_apply.undone, which says so itself when
+    it serves again), and the end says what serves.  It is "not restored" when that does not end with `kept`
+    serving."""
     step, serves = p.fastest_state["step"], run.serves
     result, said = ("cancelled", CANCELLED.format(step=step)) if why is None else \
         ("failed", FAILED.format(step=step, why=why))
     if serves is not kept:
         p.fastest_state = {**p.fastest_state, "doing": PUTTING_BACK}
-        got, line = pool_apply.apply(p, kept["name"], kept["pcs"], kept["cuts"], inside=run.token, own=True,
-                                     local=run.local)
+        got, line = pool_apply.undone(p, *run.alone) if run.alone else pool_apply.apply(
+            p, kept["name"], kept["pcs"], kept["cuts"], inside=run.token, own=True, local=run.local)
         if got == "down":
             return ended(p, "not restored", f"{said} {line}")
+        if got == "back" and run.alone:
+            return ended(p, result, f"{said} {line}")
         if got != "applied" and line != pool_apply.SERVES:
             return ended(p, "not restored", said + NOT_BACK.format(
                 pool=kept["name"], line=line.replace(pool_apply.OLD_SERVES, ""), now=serves["name"]))
@@ -436,8 +464,8 @@ def cancel(p) -> tuple[int, dict]:
 
 def shown(p) -> dict:
     """GET /pool's "fastest_run": the job's state, and while it runs the seconds since it started and its words with
-    what the step does now: the round of the link test, the PC being measured, the setup being tried, the PC that is
-    loading, the request being measured."""
+    what the step does now: the round of the link test, the PC being measured, the setup being tried, the model's
+    facts being read (a first layout's), the PC that is loading, the request being measured."""
     run, s = p.fastest_run, p.fastest_state
     if run is None or not s["running"]:
         return {**s, "seconds": None}
@@ -448,6 +476,8 @@ def shown(p) -> dict:
         words += f": {m['pc']}, PC {m['n']} of {m['of']}"
     elif s["step"] == 6 and t:
         words += f": setup {t['n']} of {t['of']}"
+    elif a["running"] and a["step"] == "facts":
+        words += ": reading the model's facts"
     elif a["running"] and a["step"] in ("worker", "main"):
         words += f": {a['pc'] or pool_check.MAIN}"
     elif s["step"] == 5 and b.get("requests"):

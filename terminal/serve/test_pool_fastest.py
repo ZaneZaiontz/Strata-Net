@@ -3,12 +3,17 @@ requests of the benchmark tests (no hardware)."""
 from __future__ import annotations
 
 import json
+import shutil
+import tempfile
 import time
+from pathlib import Path
 from unittest import mock
 
-from serve.test_pool_apply import HERE, S2, S3
+from serve.test_pool_apply import FACTS, HERE, S2, S3
 from serve.test_pool_bench import EST, EXPECTED, Route
+from serve.test_pool_first import ALONE, MAIN, First
 from serve import pool, pool_apply, pool_bench, pool_fastest
+import stage_tune
 
 S4 = "88bb00cc11dd22ee"
 PICKED = ("192.0.2.13:7841", "30")
@@ -441,7 +446,7 @@ class RefusalTest(Job):
         rows = busy + [
             ([], (400, {"error": {"message": pool_fastest.BAD_FASTEST}}), None),
             ({}, refused("fastest_refused", pool_fastest.FEW), lambda: setattr(self.p, "live", {S2: None})),
-            ({}, refused("fastest_refused", pool_fastest.ALONE), alone),
+            ({}, refused("fastest_refused", pool_fastest.FEW), lambda: (alone(), setattr(self.p, "live", {S2: None}))),
             ({}, refused("settings_saving", pool_apply.SAVING), lambda: held(self.svc.config_lock)),
             ({}, refused("request_running", pool.SERVING), lambda: self.svc.status.__setitem__("busy", True)),
             ({}, refused("bench_refused", pool_bench.NOT_LOADED), lambda: setattr(self.engine, "up", False)),
@@ -463,3 +468,171 @@ class RefusalTest(Job):
                                   self.p.fastest_state), ([], [], before, None, doing, pool_fastest.NO_RUN))
                 self.assertEqual([c for c in self.calls if c[1] not in ("/info", "/ranges", "/fetch")], [])
                 self.doCleanups()
+
+
+class AloneTest(Job, First):
+    """The job started while Main PC serves alone, on First's run config and engine with --prefill auto (as setup
+    writes it), Server 2 and PC 3 ready and running no worker.  A step noted in `hooks` runs its function first."""
+
+    S2W, PC3 = "192.0.2.12:7841", "192.0.2.13:7841"
+
+    def setUp(self):
+        super().setUp()
+        self.auto = [("auto" if x == "2944" else x) for x in ALONE]
+        self.engine.spawn = ("strata", self.auto + ["--draft-costs", "1"], str(self.tmp), None, {}, False, None)
+        self.started_on({**self.one, "args": self.auto}, None)
+        self.p.live = {S2: {"ram_mib": 65536}, S3: {"ram_mib": 65536}}
+        self.agents.ports["Server 2"] = {}
+        self.before, self.hooks, self.reading = self.files(), {}, []
+        patch = mock.patch.object(stage_tune, "pool_facts", side_effect=lambda cfg: (
+            self.calls.append((MAIN, "probe", (self.engine.up, cfg["args"]))),
+            self.reading.append((pool_fastest.shown(self.p)["doing"], self.svc.applying)), self.read)[2])
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def mark(self, *what) -> None:
+        for note, hook in self.hooks.items():
+            if note == what:
+                hook()
+        super().mark(*what)
+
+    def alone_now(self, facts: bool = True) -> None:
+        """Main PC serves alone on its engine and run config from before (with the model's facts, when the job read
+        them), no worker runs, no nodes.json or apply.json is left and the pool is free."""
+        run, files = json.loads(self.run.read_text()), self.files()
+        self.assertEqual({k: v for k, v in run.items() if k not in pool_apply.FACT_KEYS},
+                         json.loads(self.before["strata-m.json"]))
+        self.assertEqual((run.get("pool_facts"), "nodes.json" in files, "apply.json" in files),
+                         (FACTS if facts else None, False, False))
+        self.assertEqual((self.engine.spawn[1], self.engine.up), (self.auto + ["--draft-costs", "1"], True))
+        self.assertEqual((self.agents.ports, self.p.gather()["serving"]["pcs"]), ({"Server 2": {}, "PC 3": {}}, [HERE]))
+        self.free()
+
+    def stop_now(self) -> tuple[dict, str | None]:
+        """A server stop now: the run config, nodes.json and apply.json of a copy of the folder once the next start
+        cleared it up (pool.cut_off), and the line that start gives."""
+        copy = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, copy, True)
+        shutil.copytree(self.tmp, copy, dirs_exist_ok=True)
+        line = pool.cut_off(copy / "strata-m.json", copy / "cluster.json")
+        return {f.name: json.loads(f.read_text()) for f in copy.iterdir()
+                if f.name in ("strata-m.json", "nodes.json", "apply.json")}, line
+
+    def test_the_six_steps_from_one_pc_end_on_the_winner(self):
+        """Step 2 first gives the pool its first layout, reading the model's facts, then runs each PC; every apply gets
+        the prompt chunk of 2048 that --prefill auto becomes."""
+        self.figured = {HERE}
+        got = self.found()
+        self.assertEqual([x[1] for x in self.order if x[0] == "apply"],
+                         ["Main PC and Server 2", "Main PC and Server 2", "Main PC and PC 3", "Fastest setup",
+                          "Setup 2 of 2", "Fastest setup"])
+        moved = [("unload", MAIN), ("/stop", "PC 3"), ("/start", "PC 3"), ("restart", self.PC3), ("unload", MAIN),
+                 ("/stop", "PC 3"), ("/start", "Server 2"), ("restart", self.S2W), ("unload", MAIN),
+                 ("/stop", "Server 2"), ("/start", "PC 3"), ("restart", self.PC3)]
+        self.assertEqual(self.done(), [("unload", MAIN), ("probe", False), ("restart", None), ("unload", MAIN),
+                                       ("/start", "Server 2"), ("restart", self.S2W), ("unload", MAIN),
+                                       ("/stop", "Server 2"), ("/start", "PC 3"), ("restart", self.PC3), *moved])
+        self.assertEqual(self.reading, [("Measuring each PC: reading the model's facts", pool.BENCH_WORDS)])
+        self.assertEqual((got["result"], got["line"], got["setup"]),
+                         ("ok", "The fastest setup serves now. There was only one other setup to try.",
+                          {"pcs": [HERE, S3], "cuts": [30]}))
+        starts = {(c[2]["begin"], c[2]["prefill"]) for c in self.calls if c[1] == "/start"}
+        remote = {pool.flags(c[2][0])["--prefill"] for c in self.calls
+                  if c[1] == "restart" and "--remote-stage" in c[2][0]}
+        self.assertEqual((starts, remote), ({(47, 2048), (30, 2048)}, {"2048"}))
+        run, files = json.loads(self.run.read_text()), self.files()
+        self.assertEqual((run["pool_members"], run["pool_cuts"], run["pool_facts"], run["model_name"]),
+                         ([S3], [30], FACTS, "m"))
+        self.assertEqual(([n["name"] for n in json.loads(files["nodes.json"])], "apply.json" in files),
+                         (["PC 3"], False))
+        self.assertEqual(self.call("/pool")[1]["fastest"]["setup"], {"pcs": [HERE, S3], "cuts": [30], "path": "chain"})
+        self.free()
+
+    def test_a_cancel_in_each_step_ends_on_one_pc(self):
+        for step in range(1, 7):
+            with self.subTest(step=step):
+                self.setUp()
+                self.cancel_at = step
+                got = self.found()
+                line = "Main PC alone serves, as before." if step == 1 else "Main PC serves alone again."
+                self.assertEqual((got["result"], got["step"], got["line"]),
+                                 ("cancelled", step, f"Cancelled at step {step}. {line}"))
+                self.assertEqual(self.done()[-2:], [("/stop", "PC 3" if step in (4, 5) else "Server 2"),
+                                                    ("restart", None)] if step > 1 else [])
+                self.alone_now(step > 1)
+                self.doCleanups()
+
+    def test_a_failure_in_each_step_ends_on_one_pc(self):
+        def no_worker(pc):
+            return lambda: self.agents.say.__setitem__((pc, "/start"), {"ok": False, "error": "no model"})
+
+        def each_pc():
+            self.figured = {HERE}
+            no_worker("PC 3")()
+
+        rows = [
+            (no_worker("Server 2"), 2, "Main PC and Server 2 could not start: Server 2's worker did not start. Main "
+                                       "PC alone serves, as before."),
+            (each_pc, 2, "Main PC and PC 3 could not start: PC 3's worker did not start."),
+            (lambda: setattr(self, "pick", {"ok": False, "why": "needs test"}), 3,
+             "No setup could be worked out: needs test."),
+            (no_worker("PC 3"), 4, "Fastest setup could not start: PC 3's worker did not start."),
+            (lambda: setattr(self.requests, "fail", {3}), 5, "Request 3 of 12 failed: the server's log says why."),
+            (lambda: self.hooks.__setitem__(("apply", "Setup 2 of 2"), no_worker("Server 2")), 6,
+             "Setup 2 of 2 could not start: Server 2's worker did not start."),
+        ]
+        for change, step, why in rows:
+            with self.subTest(step=step, why=why):
+                self.setUp()
+                change()
+                got = self.found()
+                end = "" if why.endswith("as before.") else " Main PC serves alone again."
+                self.assertEqual((got["result"], got["step"], got["line"]),
+                                 ("failed", step, f"Step {step} failed: {why}{end}"))
+                self.alone_now()
+                self.doCleanups()
+
+    def test_a_way_back_that_fails_is_not_restored(self):
+        """The engine does not start again alone: nothing serves, and the files are what a first layout that did not
+        finish leaves, which the next start says."""
+        real = pool_apply.back
+        self.cancel_at = 4
+        with mock.patch.object(pool_apply, "back", lambda p, plan, *a, **kw: (
+                plan.get("undo") and setattr(self.engine, "fail", 1), real(p, plan, *a, **kw))[1]):
+            got = self.found()
+        self.assertEqual((got["result"], got["line"]),
+                         ("not restored", "Cancelled at step 4. Main PC did not come back serving alone: Main PC's "
+                                          "engine did not start. Nothing serves now: send a request, which starts "
+                                          "this PC's engine again."))
+        files = self.files()
+        self.assertEqual((json.loads(files["apply.json"])["from"]["nodes"], "nodes.json" in files, self.engine.up,
+                          self.agents.ports["PC 3"]), ([], False, False, {}))
+        self.free()
+        self.restarted()
+        self.assertEqual(self.p.view()["apply"]["line"], pool.FIRST_CUT_OFF + pool.FIRST_LEFT.format(pcs="PC 3"))
+
+    def test_a_server_stop_leaves_what_the_next_start_clears_up(self):
+        """In the first layout's apply and in the way back, apply.json is a first layout's record; between two
+        applies the files hold the job's layout of the moment, which the server then starts on."""
+        seen, real, back = {}, pool_apply.main_started, pool_apply.back
+        self.cancel_at, self.hooks[("measure",)] = 6, lambda: seen.setdefault("step 5", self.stop_now())
+        with mock.patch.object(pool_apply, "main_started", lambda svc, spawn: (
+                "--remote-stage" in spawn[1] and "pool_members" not in self.p.written and
+                seen.setdefault("first layout", self.stop_now()), real(svc, spawn))[1]), \
+                mock.patch.object(pool_apply, "back", lambda p, plan, *a, **kw: (
+                    plan.get("undo") and seen.setdefault("way back", self.stop_now()), back(p, plan, *a, **kw))[1]):
+            got = self.found()
+        self.assertEqual(got["result"], "cancelled")
+        self.alone_now()
+        alone = json.loads(self.run.read_text())
+        for when, pc, begin in (("first layout", "Server 2", 47), ("way back", "Server 2", 30)):
+            with self.subTest(when):
+                files, line = seen[when]
+                record = files.pop("apply.json")
+                self.assertEqual((files, line), ({"strata-m.json": alone},
+                                                 pool.FIRST_CUT_OFF + pool.FIRST_LEFT.format(pcs=pc)))
+                self.assertEqual((record["from"], [(n["name"], n["begin"]) for n in record["to"]["nodes"]]),
+                                 ({"main": alone, "nodes": []}, [(pc, begin)]))
+        files, line = seen["step 5"]
+        self.assertEqual((files["strata-m.json"]["pool_members"], [n["name"] for n in files["nodes.json"]],
+                          "apply.json" in files, line), ([S3], ["PC 3"], False, None))
