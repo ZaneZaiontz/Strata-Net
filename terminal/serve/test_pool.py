@@ -257,6 +257,13 @@ class PureTest(unittest.TestCase):
                          (15, 24))
         self.assertIsNone(pool.room({}, None, facts, kv, True))
 
+    def test_a_member_with_no_usable_card_has_no_room(self):
+        """Its agent lists no card its engine can use, so no worker can start there, whatever its RAM."""
+        facts = {"layers": 32, "layer_arena_bytes": 2**30}
+        self.assertEqual(pool.room({"ram_mib": 65536, "gpus": []}, None, facts, {}, True), 0)
+        self.assertEqual(pool.room({"ram_mib": 65536, "gpus": []}, None, {}, {}, True), 0)
+        self.assertEqual(pool.room({"ram_mib": 65536, "gpus": [{"name": "GPU"}]}, None, facts, {}, True), 32)
+
 
 @unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")
 class AnswerTest(unittest.TestCase):

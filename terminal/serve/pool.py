@@ -576,8 +576,11 @@ def room(info: dict, spec, facts: dict, node_facts: dict, member: bool) -> int |
     """How many of the model's layers a PC's RAM holds, by the planner's RAM rule (stage_split.cpp evaluate_split):
     the most layers L such that any run of L layers fits, each layer its experts' arena (`facts`' layer_arena_bytes)
     plus, on a layer_kv layer, kv_copies of its pinned K/V copy (`node_facts`' kv_host_layer), within reserve's
-    ram_room.  A Windows `member` may pin about half its RAM (stage_split.hpp pin_room), so that caps it too.  None
-    without a RAM figure or without the model's layers and layer_arena_bytes."""
+    ram_room.  A Windows `member` may pin about half its RAM (stage_split.hpp pin_room), so that caps it too.  0 for a
+    member whose agent lists no card its engine can use (its "gpus" empty): no worker can start there.  None without a
+    RAM figure or without the model's layers and layer_arena_bytes."""
+    if member and info.get("gpus") == []:
+        return 0
     r, n = reserve(info, spec, node_facts), facts.get("layers")
     arena = per_layer(facts.get("layer_arena_bytes"), n)
     if "ram_room" not in r or arena is None:

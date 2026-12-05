@@ -1246,6 +1246,23 @@ class PoolTab(unittest.TestCase):
         p["serving"]["pcs"], p["serving"]["cuts"] = [S1], []
         self.assertIn('data-fast="ask" aria-disabled="true"', self.fast_page("seen('one');", p)["one"]["side"])
 
+    def test_a_pc_with_no_usable_card_says_so_and_is_kept_out(self):
+        """PC 3's agent lists no card (room 0): its chip and panel say why in a few words, with no Use it anyway and no
+        room figure, and it does not make the button ready."""
+        p = fastest_state()
+        p["pcs"][2].update(gpus=[], room=0, online=True)
+        els = self.fast_page(f"""els.shelf = {{innerHTML: $('pool-shelf-groups').innerHTML}}; mapChoose('pc:{PC3}');
+            seen('panel');""", p)
+        shelf = " ".join(els["shelf"]["innerHTML"].split())
+        self.assertIn('<span class="chip__why">No usable card</span>', shelf)
+        self.assertNotIn("Use it anyway", shelf + els["panel"]["side"])
+        self.assertIn('<span class="st-badge">Cannot serve</span>', els["panel"]["side"])
+        self.assertIn("It has no card its engine can use, so it cannot serve.", els["panel"]["side"])
+        self.assertNotIn("<dt>Room</dt>", els["panel"]["side"])
+        p["pcs"] = p["pcs"][:1] + p["pcs"][2:]
+        p["serving"]["pcs"], p["serving"]["cuts"] = [S1], []
+        self.assertIn('data-fast="ask" aria-disabled="true"', self.fast_page("seen('one');", p)["one"]["side"])
+
     def test_a_gone_worker_is_said_on_the_map_with_one_button(self):
         """A worker of the layout that serves is gone: one loud line names the PC, its card says No worker, and Start it
         again saves and applies that layout as it is."""

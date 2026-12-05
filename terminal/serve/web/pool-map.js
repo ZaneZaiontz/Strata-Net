@@ -12,6 +12,7 @@ const MAP_BACK = `<button class="panel__back" type="button" data-choose="">Back 
 const MAP_HEAD = "The main PC stays first: it holds the head.";
 const MAP_FEW = "A second ready PC is needed.";
 const MAP_BARE = "No model here";
+const MAP_NO_CARD = "No usable card";
 let mapView = null, mapWidth = 0, mapIds = [], mapHover = null, mapSize = null, mapChosen = null, mapFold = {}, mapInvite = "";
 let mapDraft = null, mapFigures = new Map(), mapEstOf = "", mapAsking = false, mapAskTimer = null, mapDragging = null, mapBorderDrag = null;
 let mapSending = false, mapAskAfter = 0, mapTicked = new Map(), mapLong = new Set(), mapShowing = false, mapShowFail = 0;
@@ -227,12 +228,12 @@ function drawShelf(p) {
  */
 function chipHtml(p, pc, group, ticks) {
   const i = p.pcs.indexOf(pc), name = `<button class="chip__name" type="button" data-choose="pc:${esc(pc.id)}">${esc(pc.name)}</button>`;
-  const bare = group === "ready" && mapBare(pc), room = group === "ready" && !bare && Number.isInteger(pc.room) ? pc.room : null;
-  const use = group === "ready" && !bare && room !== 0 && mapEditable(p);
+  const calm = group === "ready" && (mapNoCard(pc) ? MAP_NO_CARD : mapBare(pc) && MAP_BARE);
+  const room = group === "ready" && !calm && Number.isInteger(pc.room) ? pc.room : null, use = group === "ready" && !calm && room !== 0 && mapEditable(p);
   const tick = group === "wait" && ticks ? `<input type="checkbox" data-tick="${esc(pc.id)}" aria-label="Tick ${esc(pc.name)}"${mapTicked.has(pc.id) ? " checked" : ""}>` : "";
   const body = group === "wait" ? `${codeHtml(pc)}<div class="chip__acts">${memberButtonHtml("approve", pc, "Approve", true)}${memberButtonHtml("refuse", pc, "Refuse")}</div>`
     : group === "prep" ? mapPrep(p, pc)[1]
-    : group === "down" ? `<div class="chip__acts">${tryHtml(pc)}</div>` : bare ? `<span class="chip__why">${MAP_BARE}</span>`
+    : group === "down" ? `<div class="chip__acts">${tryHtml(pc)}</div>` : calm ? `<span class="chip__why">${calm}</span>`
     : room === 0 ? `<span class="chip__why bad">No room for a layer</span>`
     : use ? `<div class="chip__acts">${useHtml(p, pc)}</div>` : "";
   return `<div class="chip"${i < 0 ? "" : ` style="--c:${MAP_COLORS[i % MAP_COLORS.length]}"`}${use ? ` draggable="true" data-drag="shelf:${esc(pc.id)}"` : ""}>
@@ -566,15 +567,16 @@ function pcSide(p, pc) {
   const {model} = servingOf(p), rows = mapRows(p), i = mapIds.indexOf(pc.id), here = pc.id === p.self;
   const waiting = (p.waiting || []).includes(pc), down = !waiting && mapDown(pc), live = mapLive(p).some(([id]) => id === pc.id);
   const prep = !waiting && !down && i < 0 && pc.approved && mapPrep(p, pc), bare = !waiting && !prep && mapBare(pc);
+  const card = !waiting && !down && mapNoCard(pc);
   const [tone, state] = waiting ? ["queued", "Waiting for approval"] : down ? ["error", "Not answering"]
     : i >= 0 ? (live ? ["generating", "Serving"] : ["reading", "New"]) : prep ? [pc.fetch?.state === "failed" ? "error" : "reading", prep[0]]
-    : bare ? ["", "No model"] : live ? ["", "Taken out"] : ["", "On standby"];
+    : card ? ["", "Cannot serve"] : bare ? ["", "No model"] : live ? ["", "Taken out"] : ["", "On standby"];
   const use = !waiting && !down && !prep && !bare && i < 0 && pc.approved && pc.room !== 0 && mapEditable(p);
   const edit = i >= 0 && rows.length > 1 && mapEditable(p) ? `<div class="sizer">${editHtml(rows[i], i, rows, true)}</div>` : "";
   const prev = i > 0 ? rows[i - 1].pc : i < 0 && !here && !waiting ? pcOf(p.pcs, p.self) : null;
   const facts = waiting ? [["Joined", esc(clock(pc.at))]] : [
-    ["Cards", (pc.gpus || []).map(gpuText).join(" + ") || "Unknown"], ["RAM", pc.ram_mib ? gbText(pc.ram_mib) : "Unknown"],
-    ["Room", roomText(pc.room, model.layers)], ...(i >= 0 && rows[i].n != null ? [["Layers", `${rows[i].a} to ${rows[i].b}`]] : []),
+    ["Cards", (pc.gpus || []).map(gpuText).join(" + ") || (card ? "None usable" : "Unknown")], ["RAM", pc.ram_mib ? gbText(pc.ram_mib) : "Unknown"],
+    ...(card ? [] : [["Room", roomText(pc.room, model.layers)]]), ...(i >= 0 && rows[i].n != null ? [["Layers", `${rows[i].a} to ${rows[i].b}`]] : []),
     ...(prev ? [[`Link from ${esc(prev.name)}`, linkText(p, prev, pc)]] : [])];
   const acts = waiting ? memberButtonHtml("approve", pc, "Approve", true) + memberButtonHtml("refuse", pc, "Refuse")
     : (use ? useHtml(p, pc) : "") + (down ? tryHtml(pc) : "") + (i > 0 && edit ? editButton("out", pc, "Take out", "st-btn st-btn--secondary pool-btn-sm", false)
@@ -582,7 +584,7 @@ function pcSide(p, pc) {
   return `${MAP_BACK}<h2>${esc(pc.name)}${here ? ` <span class="muted small">this PC</span>` : ""}</h2>
     <span class="st-badge${tone && ` st-badge--${tone}`}">${state}</span>
     ${waiting ? `<div class="need">Approve if its screen shows${codeHtml(pc)}</div>` : prep ? `<div class="need">${prep[1]}</div>` : ""}
-    ${bare && i < 0 ? `<p class="need">It holds no model, so it does no work.</p>` : pc.room === 0 ? `<p class="need bad">Its RAM holds no layer of ${esc(model.name)}.</p>` : ""}${edit}
+    ${card ? `<p class="need">It has no card its engine can use, so it cannot serve.</p>` : bare && i < 0 ? `<p class="need">It holds no model, so it does no work.</p>` : pc.room === 0 ? `<p class="need bad">Its RAM holds no layer of ${esc(model.name)}.</p>` : ""}${edit}
     <dl class="pool-specs">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
     ${acts && `<div class="btns">${acts}</div>`}`;
 }
@@ -936,9 +938,14 @@ function mapBare(pc) {
   return pc.has_model === false;
 }
 
+/** Returns whether a PC of GET pool has no card its engine can use (its agent lists none, so its room is 0). */
+function mapNoCard(pc) {
+  return pc.room === 0 && !(pc.gpus || []).length;
+}
+
 /** Returns the PCs counted in the pool that can serve its model. */
 function mapServers(p) {
-  return mapCounted(p).filter((pc) => !mapBare(pc));
+  return mapCounted(p).filter((pc) => !mapBare(pc) && !mapNoCard(pc));
 }
 
 /** Returns the pool's totals in one line: PCs, VRAM, RAM, both, and the room of the PCs that hold the model against what it needs. */
