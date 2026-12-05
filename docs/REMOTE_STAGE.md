@@ -1586,8 +1586,8 @@ stopped, and nothing is written but, at the last check, the neighbours' certific
 | A member lacks a byte of its new layers (the same check as `start`'s, above) | PC 3 does not hold layers 30 to 47 on its drive: download the model there (stage_fetch.py), then apply. |
 | A member's new port runs, supervises or is about to restart a worker the old `nodes.json` does not name | PC 3 already runs a worker on its port that this pool did not start. |
 | An old worker no longer runs the layers of the old `nodes.json`, or the engine does not link to its first worker | The pool was changed from outside since it was started: start it again by hand (stage_tune.py start), then apply. |
-| The run config has no `"pool_facts"` | The model's facts were never saved: start the pool once more with stage_tune.py start, then apply. |
-| The run config has no `"pool_facts"` and no `"pool_members"` (a pool from **Start a pool** that was never laid out over members) | This pool has no layout yet: run stage_tune.py start, then restart the server on the run config it writes (pool/main.json). |
+| The run config has no `"pool_facts"`, and a layout over members serves | The model's facts were never saved: start the pool once more with stage_tune.py start, then apply. |
+| The same, and the run config has no `"pool_members"` either (the engine links to a worker of a pool set up by hand) | This pool has no layout yet: run stage_tune.py start, then restart the server on the run config it writes (pool/main.json). |
 | A PC of the layout has no RAM figure in `check.json` (a link test fills it in) | PC 3's RAM is not known yet, so the fit cannot be checked: run a link test first. |
 | It does not fit (each PC's RAM less 6144 MiB, or its `ram_keep_mib`; a PC without a measured speed does fit) | This layout does not fit: REASON. |
 | The planner failed or took too long, so the fit is not known | The fit could not be checked: the server's log says why. |
@@ -1595,13 +1595,28 @@ stopped, and nothing is written but, at the last check, the neighbours' certific
 | A `before_load` command or `model_control` in the run config (another program could take the GPU meanwhile) | This server runs a before_load command or model_control, so another program could take the GPU while the engines restart: apply by hand (stage_tune.py start). |
 | A member's agent runs a download | PC 3 is downloading a model: try again when it ends. |
 | A member's agent does not answer whether it runs one | PC 3 does not answer: start its agent, then try again. |
-| No `nodes.json` beside the run config, or a run config without `"pool_members"` | This pool was started by an older stage_tune.py: start it once more from the command line. |
+| No `nodes.json` beside the run config, or a run config without `"pool_members"`, while a layout over members serves | This pool was started by an older stage_tune.py: start it once more from the command line. |
 | The run config's file changed since the server started (a Settings save, an edit by hand) | The run config changed since this server started. Restart the server, then apply. |
 | Two neighbouring members, neither of them this PC, of whom one does not hold the other in its `peers/` and this PC holds no certificate of one of them (the `"peers"` of its agent's `"trust"` in `/info`; an agent too old to report it is not checked), so their workers cannot link ([More than two PCs](#more-than-two-pcs-relay-workers)) | Server 2 and PC 3 are neighbours in this layout, but their workers cannot link without each other's cert.pem: copy Server 2's from its key folder into PC 3's peers/ folder and PC 3's into Server 2's, where it is missing, then try again. Nothing was changed. |
 | The same, when the apply or comparison was not started on the main PC itself (members.on_this_pc: a page on localhost or through an ssh tunnel) | Server 2 and PC 3 are neighbours in this layout but do not hold each other's cert.pem yet, and the main PC hands them out only when this is started on it: start it there once, or copy them by hand. Nothing was changed. |
 | A member that lacks a chain neighbour in its `peers/` does not take that neighbour's certificate (its agent refuses `/trust` or does not answer) | PC 3 did not take the certificates of its neighbours in this layout: make sure its agent runs and this PC is in its overseers/ folder, or copy them into its peers/ folder by hand, then try again. Nothing was stopped, and the members before it in the chain keep any certificates they were given. |
 | A member took them, but its agent still does not report them (an agent too old to take `"peers"`) | Server 2 and PC 3 were sent each other's cert.pem but still cannot link: update their agents, or copy Server 2's from its key folder into PC 3's peers/ folder and PC 3's into Server 2's by hand, then try again. Nothing was stopped. |
 | An agent's answer cannot be read | The checks could not be finished: the server's log says why. |
+
+**A first layout.** While Main PC serves alone (a pool from **Start a pool**), Apply gives the pool its first layout
+the same way, with no old workers: no `nodes.json` is read and none is stopped. The new run config keeps the model
+name clients use. A `--prefill` that is not a number (setup's `auto`) becomes 2048, and a missing `--max-context`
+131072, since every worker needs a number; Main PC's engine gets the same two values as its workers, so a restart loads
+what was tried. Without saved facts, or with facts saved for other engine arguments than the new run config's
+(`"pool_args"`, the layout flags left out), the apply starts with a step of its own, `facts`: after the wait for
+requests the engine stops, `strata --plan-sizes` reads the facts with the engine's own exe and environment, the engine
+starts again on its old arguments and the facts are saved in the run config. Then the fit is checked with the other
+checks, asked again. A failure there leaves Main PC serving alone ("The model's facts could not be read or saved: the
+server's log says why. Main PC serves alone again."). The lines of the way back say "Main PC serves alone again", or
+that Main PC did not come back serving alone either. A first layout that did not finish (the server stopped, or its
+way back ended `down`) leaves `apply.json`: the next start says "A first layout did not finish, so Main PC serves
+alone, as its run config says. A worker of that layout may still run on PC 3: the next apply stops it.", and the next
+apply counts those workers as the pool's own and stops each one that still runs where no new worker takes its port.
 
 Then the apply, in this order:
 
@@ -1694,6 +1709,8 @@ its run config, it reads it against the files, and writes only files:
   log says nothing was cut off;
 - the run config is the old one but `nodes.json` holds the new layout (cut off between the two writes): the old
   `nodes.json` is written back from `apply.json`, and the log says so;
+- a first layout (`"from"` names no worker) and the run config still serves Main PC alone: no `nodes.json` is written,
+  one that holds the new workers is removed, and `"apply"` reads `down` with the first layout's line above;
 - otherwise an apply was cut off: the log says so, that the old workers may be down, and the command that starts them
   again (as above, with the server's own Python and the tool's full path), and names every PC whose worker of the new
   layout may still run. `GET /pool`'s `"apply"` reads `down` with that line.
