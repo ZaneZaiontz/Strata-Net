@@ -181,12 +181,13 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     each other in their peers/ (neighbours, which hands them the certificates when `local`).  While this PC serves
     alone (a first layout) there are no old workers, no nodes.json is read, the new run config keeps the model name
     clients use and the engine also gets its key folder and timing lines (STRATA_STAGE_TLS, STRATA_REMOTE_TIMING);
-    without saved facts the fit is left to the checks run asks again once probe read them; the workers an unfinished
-    first layout may have left (pool.first_left) count as this pool's, and those still running on a port no new worker
-    takes are the plan's "strays", which forward stops.  Returns
-    (that line, None), or (None, what the apply needs, the engine's new arguments included).  The agents are only
-    asked, each call for at most ASK_S seconds; nothing is started or stopped, and nothing is written but what
-    neighbours hands out once every other check passed."""
+    without saved facts, or with facts saved for other engine args than the new run config's (pool.args_differ with
+    its "pool_args"), the fit is left to the checks run asks again once probe read them (the plan's "probe"); the
+    workers an unfinished first layout may have left (pool.first_left) count as this pool's, and those still running
+    on a port no new worker takes are the plan's "strays", which forward stops.  Returns (that line, None), or (None,
+    what the apply needs, the engine's new arguments included).  The agents are only asked, each call for at most
+    ASK_S seconds; nothing is started or stopped, and nothing is written but what neighbours hands out once every other
+    check passed."""
     names = {pid: name for pid, name, _, _ in g["pcs"]}
     specs = {pid: spec for pid, _, spec, _ in g["pcs"]}
     members, alone = pool["pcs"][1:], not g["serving"]["pcs"][1:]
@@ -233,6 +234,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
         return NOT_MADE, None
     if alone:
         cfg["model_name"] = p.svc.model
+    fresh = "pool_args" in p.written and not pools.args_differ(cfg["args"], p.written["pool_args"])
+    facts = p.facts if fresh or not alone else {}
     for pid, spec in zip(members, reqs):
         if not spec.get("model"):
             return OWN_MODEL.format(pc=names[pid]), None
@@ -244,9 +247,10 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
             stage_tune.check_held(ctx, cfg, [spec], ASK_S, lambda s: member_node(g, s))
         except SystemExit as e:
             log(str(e))
-            top = spec.get("end") or p.facts.get("layers")
+            top = spec.get("end") or facts.get("layers")
             return NOT_HELD.format(pc=names[pid], layers=f"{spec['begin']} to {top - 1}" if top else
                                    f"from {spec['begin']}"), None
+
     def runs(info: dict, port: int) -> bool:
         state = (info.get("ports") or {}).get(str(port)) or {}
         return any(state.get(k) for k in ("running", "supervised", "next_restart_at"))
@@ -281,7 +285,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
         if f"{first.get('host')}:{old[0]['port']}" != pools.flags(p.spawn()[1]).get("--remote-stage"):
             log(f"the engine does not link to {old[0]['name']}, the first worker of nodes.json")
             return OUTSIDE, None
-    if not p.facts and not alone:
+    if not facts and not alone:
         return (NO_FACTS if "pool_members" in p.config else NO_LAYOUT), None
     rooms = {pid: pools.reserve((g["results"]["pcs"].get(pid) or {}).get("info") or {},
                                 g.get("main") if specs[pid] is None else specs[pid], p.node_facts)
@@ -290,8 +294,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     if no_ram:
         return NO_RAM.format(pc=names[no_ram]), None
     layout = {"pcs": pool["pcs"], "cuts": pool["cuts"], "path": "chain"}
-    why = pools.probed(p.spawn()[0], p.facts, layout, g["results"], {"why": "needs test"}, rooms, int(time.time()),
-                       p.current(g))["why"] if p.facts else "needs test"
+    why = pools.probed(p.spawn()[0], facts, layout, g["results"], {"why": "needs test"}, rooms, int(time.time()),
+                       p.current(g))["why"] if facts else "needs test"
     if why == pool_estimate.FAILED:
         log("the planner could not tell whether the layout fits")
         return FIT_UNKNOWN, None
@@ -327,7 +331,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     if alone:
         spawn[4].update({k: cfg["env"][k] for k in ("STRATA_STAGE_TLS", "STRATA_REMOTE_TIMING")})
     return None, {"pool": pool, "cfg": cfg, "reqs": reqs, "old": old, "strays": strays, "ctx": ctx, "outdir": outdir,
-                  "node": lambda s: member_node(g, s), "spawn": spawn}
+                  "node": lambda s: member_node(g, s), "spawn": spawn, "probe": not facts}
 
 
 def neighbours(p, g: dict, members: list, infos: dict, local: bool, node) -> str | None:
@@ -568,10 +572,10 @@ def run(p, plan: dict) -> tuple[str, str]:
     svc, engine, name, cfg, reqs = p.svc, p.svc.engine, plan["pool"]["name"], plan["cfg"], plan["reqs"]
     outdir, old_spawn = plan["outdir"], engine.spawn
     p.apply_state, p.step_at = {**pools.NO_APPLY, "running": True, "pool": name, "step": "waiting",
-                                "steps": 3 + len(reqs) + (not p.facts)}, time.time()
+                                "steps": 3 + len(reqs) + plan["probe"]}, time.time()
     started, why = [], None
     try:
-        got = None if p.facts else probe(p, plan)
+        got = probe(p, plan) if plan["probe"] else None
         if got:
             return got
         if not drain(svc, WAIT_S):
@@ -637,10 +641,10 @@ def run(p, plan: dict) -> tuple[str, str]:
 def probe(p, plan: dict) -> tuple[str, str] | None:
     """A first layout's facts, read as stage_tune.py start reads them (stage_tune.pool_facts on the new run config,
     plan["cfg"], run by the engine's own exe in the environment its new start gets: library folders, card selection
-    and the rest of server.child_env's): requests waited for (drain), this PC's engine unloaded, since that probe takes a CUDA context and
-    VRAM, then started again on its own arguments (main_started), and the facts saved in the run config with the
-    engine args they were read with.  None once they are saved and the engine serves again; else how the apply
-    ended: this PC serving alone ("unchanged") or nothing serving ("down")."""
+    and the rest of server.child_env's): requests waited for (drain), this PC's engine unloaded, since that probe
+    takes a CUDA context and VRAM, then started again on its own arguments (main_started), and the facts saved in the
+    run config with the engine args they were read with.  None once they are saved and the engine serves again; else
+    how the apply ended: this PC serving alone ("unchanged") or nothing serving ("down")."""
     svc, spawn, name = p.svc, p.svc.engine.spawn, plan["pool"]["name"]
     if not drain(svc, WAIT_S):
         return ended(p, "unchanged", DRAINED)

@@ -233,6 +233,15 @@ class FirstFailTest(First):
                 self.alone_again()
                 self.doCleanups()
 
+    def test_facts_saved_for_other_engine_args_are_read_again(self):
+        kv = ALONE + ["--kv", "q4"]
+        self.engine.spawn = ("strata", kv + ["--draft-costs", "1"], str(self.tmp), None, {}, False, None)
+        self.started_on({**self.one, "args": kv, "pool_facts": FACTS, "pool_node_facts": NODE, "pool_args": ARGS},
+                        FACTS)
+        self.assertEqual(self.applied(), ("applied", "Pool C serves now."))
+        self.assertEqual(self.done()[:3], [("unload", MAIN), ("probe", False), ("restart", None)])
+        self.assertEqual(pool.flags(json.loads(self.run.read_text())["pool_args"])["--kv"], "q4")
+
     def test_apply_json_that_cannot_be_written_changes_nothing(self):
         real = pool_check.write_results
         with mock.patch.object(pool_check, "write_results", lambda path, data: (_ for _ in ()).throw(

@@ -204,6 +204,13 @@ def flags(args) -> dict:
             for i, a in enumerate(args) if a.startswith("--")}
 
 
+def args_differ(args, saved) -> list:
+    """The engine flags whose values differ between `args` and `saved` (the args the model's facts were read with,
+    "pool_args"), sorted, the layout flags (LAYOUT) left out."""
+    mine, theirs = flags(args), flags(saved)
+    return sorted(f for f in mine.keys() | theirs.keys() if f not in LAYOUT and mine.get(f) != theirs.get(f))
+
+
 def settings(args, env: dict) -> str:
     """The engine settings a measured figure holds for, part of its key: a short hash over every engine flag with its
     value and every STRATA_* variable of `env` (Pool.key says which), a path by its last part, so any setting that may
@@ -1233,9 +1240,8 @@ class Pool:
         engine = self.svc.engine
         path, now = self.file.parent / RESULTS, int(time.time())
         self.lines = read_lines(path)
-        mine, saved = flags(self.written.get("args")), flags(self.written.get("pool_args"))
-        differ = sorted(f for f in mine.keys() | saved.keys()
-                        if f not in LAYOUT and mine.get(f) != saved.get(f)) if "pool_args" in self.written else []
+        differ = args_differ(self.written.get("args"), self.written.get("pool_args")) \
+            if "pool_args" in self.written else []
         self.blocked = None
         if not str(env.get("STRATA_REMOTE_TIMING", "")).startswith("1"):
             self.blocked = (f"the engine (start {getattr(engine, 'gen', None)}) runs without STRATA_REMOTE_TIMING=1, so "
