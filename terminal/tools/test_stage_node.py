@@ -1845,6 +1845,25 @@ class GpuInfoTest(unittest.TestCase):
         self.assertEqual((b["name"], b["cuda"], b["sms"], b["max_clock_mhz"], b["free_mib"]),
                          ("RTX B", 0, 68, 2100, 9800))
 
+    def test_amd_cards_without_nvidia_smi(self):
+        """An AMD PC lists its cards; a chip that shares the RAM gets the engine's room for its cache: the RAM less the
+        desktop's reserve (8 GiB, or STRATA_UMA_RESERVE_GIB), within its GTT pool."""
+        import setup
+        cards = [{"name": "AMD Radeon (gfx1013)", "arch": "gfx1013", "vram_gb": 0.5, "pci_id": 1},
+                 {"name": "AMD Radeon RX 7900 series (gfx1100)", "arch": "gfx1100", "vram_gb": 24.0, "pci_id": 2}]
+        with mock.patch.object(sn.shutil, "which", return_value=None), \
+                mock.patch.object(setup, "amd_gpus", return_value=cards), \
+                mock.patch.object(setup, "amd_pci_devices", return_value=[{"pci_id": 1, "gtt_gb": 7.0}]), \
+                mock.patch.object(sn, "ram_info", return_value={"total_mib": 14336, "available_mib": 11264}):
+            with mock.patch.dict(os.environ, {"STRATA_UMA_RESERVE_GIB": ""}):
+                shared, own = sn.gpu_info()
+            with mock.patch.dict(os.environ, {"STRATA_UMA_RESERVE_GIB": "4"}):
+                four = sn.gpu_info()[0]
+        self.assertEqual((shared["shared"], shared["vram_mib"], shared["free_mib"], shared["used_mib"]),
+                         (True, 6144, 3072, 3072))
+        self.assertEqual((four["vram_mib"], four["free_mib"]), (7168, 7168))
+        self.assertEqual((own["shared"], own["vram_mib"], own["free_mib"]), (False, 24576, None))
+
     def test_idle_kept_while_a_worker_runs(self):
         w = sn.Workers({"bind": "x"})
         self.assertEqual(w.note_idle([{"free_mib": 9000}], {"available_mib": 30000})["free_mib"], [9000])

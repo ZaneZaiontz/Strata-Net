@@ -966,7 +966,7 @@ def custom_pack_ok(path: str | Path | None) -> bool:
 
 
 #: AMD chips that share the system memory (serve/server.py HIP_IGPU_ARCHS: the same list): no card memory to read.
-IGPU_ARCHS = ("gfx1035", "gfx1036", "gfx1037", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx90c")
+IGPU_ARCHS = ("gfx1013", "gfx1035", "gfx1036", "gfx1037", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx90c")
 
 
 def card_vram_mib(cfg: dict[str, Any], backend: str | None, archs: Any = None) -> float | None:

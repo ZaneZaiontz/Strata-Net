@@ -1134,7 +1134,7 @@ def hip_preference(archs) -> int:
 
 #: AMD chips that share the system memory (an iGPU): a card with memory of its own is preferred over them, and an engine build that has
 #: code only for such a chip does not "fit" a PC that also has a discrete card (#6650: an RX 7900 build chosen for an R9700 beside a 780M).
-HIP_IGPU_ARCHS = ("gfx1035", "gfx1036", "gfx1037", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx90c")
+HIP_IGPU_ARCHS = ("gfx1013", "gfx1035", "gfx1036", "gfx1037", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx90c")
 
 
 def _gfx_base(arch) -> str:

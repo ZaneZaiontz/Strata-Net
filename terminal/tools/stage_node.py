@@ -56,7 +56,8 @@ keeps them (a faster restart with the same layers).
 The workers get the folder as STRATA_STAGE_TLS, so they accept the same main processes.  Endpoints (JSON in and
 out, https://):
     GET  /ping                 {"ok": true}: a round trip with no work behind it
-    GET  /info                 the GPU (nvidia-smi; with the driver also its CUDA index and SMs), RAM, CPU ("cpu":
+    GET  /info                 the GPU (nvidia-smi; with the driver also its CUDA index and SMs; else the AMD cards,
+                               amd_gpu_info), RAM, CPU ("cpu":
                                its model and physical cores), "drive": the drive under data_dir (its kind, PCIe
                                generation, whether it can be written, total and free MiB) and the workers running
                                here; "idle": the free VRAM and RAM last read while no worker of this agent ran;
@@ -854,19 +855,59 @@ def cuda_gpus() -> dict[str, dict]:
     return gpus
 
 
+def uma_reserve_mib(total_mib: int) -> int:
+    """The RAM the engine keeps for the desktop beside a GPU that shares it (engine uma_cache.hpp,
+    uma_desktop_reserve_bytes): STRATA_UMA_RESERVE_GIB when set, else the larger of 8 GiB and 8% of the RAM."""
+    try:
+        gib = float(os.environ.get("STRATA_UMA_RESERVE_GIB", ""))
+    except ValueError:
+        gib = -1.0
+    return int(gib * 1024) if gib >= 0 else max(8192, total_mib * 8 // 100)
+
+
+def amd_gpu_info() -> list[dict]:
+    """The AMD cards as setup finds them (setup.amd_gpus: the kernel driver's topology on Linux, the HIP engine's own
+    list or the display adapters on Windows), each with its arch and whether it shares the system memory (setup's
+    "uma", or an arch of engine_component.HIP_IGPU_ARCHS).  A shared one's memory is what the engine sizes its cache
+    from (uma_cache.hpp): the RAM less the desktop's reserve (uma_reserve_mib), free the available RAM less it, both
+    within the pool the chip reaches (the kernel's GTT pool, mem_info_gtt_total, else half the RAM).  A card of its
+    own gives its size, its free memory unread.  [] without any."""
+    root = str(Path(__file__).resolve().parents[1])
+    if root not in sys.path:
+        sys.path.append(root)
+    try:
+        import setup
+        from strata_control import engine_component
+        cards, gtt = setup.amd_gpus(), {d["pci_id"]: d["gtt_gb"] for d in setup.amd_pci_devices()}
+    except Exception:
+        return []
+    ram, out = ram_info(), []
+    for g in cards:
+        shared = bool(g.get("uma")) or g.get("arch") in engine_component.HIP_IGPU_ARCHS
+        total, free = int(float(g.get("vram_gb") or 0) * 1024), None
+        if shared and ram.get("total_mib"):
+            keep, reach = uma_reserve_mib(ram["total_mib"]), int(gtt.get(g.get("pci_id"), 0) * 1024)
+            reach = reach or ram["total_mib"] // 2
+            total = min(reach, max(0, ram["total_mib"] - keep))
+            free = min(reach, max(0, (ram.get("available_mib") or 0) - keep))
+        out.append({"name": g.get("name"), "arch": g.get("arch"), "shared": shared, "vram_mib": total,
+                    "free_mib": free, "used_mib": None if free is None else total - free})
+    return out
+
+
 def gpu_info() -> list[dict]:
     """nvidia-smi's GPUs (with the highest SM clock it allows, MHz), each with its CUDA index and SMs (cuda_gpus)
-    when the driver gives them."""
+    when the driver gives them; without any, the AMD cards (amd_gpu_info)."""
     smi = shutil.which("nvidia-smi")
     if smi is None:
-        return []
+        return amd_gpu_info()
     q = ("name,memory.total,memory.free,memory.used,pcie.link.gen.max,pcie.link.width.current,pcie.link.width.max,"
          "pci.bus_id,clocks.max.sm")
     try:
         out = subprocess.run([smi, f"--query-gpu={q}", "--format=csv,noheader,nounits"], capture_output=True,
                              text=True, timeout=20).stdout
     except (OSError, subprocess.TimeoutExpired):
-        return []
+        return amd_gpu_info()
     gpus = []
     for line in out.strip().splitlines():
         f = [x.strip() for x in line.split(",")]
@@ -875,7 +916,7 @@ def gpu_info() -> list[dict]:
         gpus.append({"name": f[0], "vram_mib": int(f[1]), "free_mib": int(f[2]), "used_mib": int(f[3]),
                      "pcie_gen": f[4], "pcie_width": f[5], "pcie_width_max": f[6],
                      "max_clock_mhz": int(f[8]) if f[8].isdigit() else None, **cuda_gpus().get(bus_key(f[7]), {})})
-    return gpus
+    return gpus or amd_gpu_info()
 
 
 def idle_reading(gpus: list[dict], ram: dict) -> dict:
