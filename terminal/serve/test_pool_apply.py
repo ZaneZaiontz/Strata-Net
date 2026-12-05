@@ -40,13 +40,13 @@ ARGS = ["--native", "m.gguf", "--pack", "pk", "--expert-profile", "p.bin", "--pr
 
 
 class Agents:
-    """Stand-in node agents by PC name: /info with the release, the ports and the trust report `trust` holds for the
-    PC (none without one), /fetch with no job, /start and /stop changing the ports, or what `say` holds for (PC, path).
-    Every call goes into `calls` as (PC, path, body), but one of a node pinned to no certificate, which fails before
-    any connection as members.node's does."""
+    """Stand-in node agents by PC name: /info with the release, the ports, the trust report `trust` holds for the PC
+    (none without one) and the facts `info` holds for it, /fetch with no job, /start and /stop changing the ports, or
+    what `say` holds for (PC, path).  Every call goes into `calls` as (PC, path, body), but one of a node pinned to no
+    certificate, which fails before any connection as members.node's does."""
 
     def __init__(self, calls: list):
-        self.calls, self.say, self.timeouts, self.trust = calls, {}, [], {}
+        self.calls, self.say, self.timeouts, self.trust, self.info = calls, {}, [], {}, {}
         self.ports = {"Server 2": {"7841": {"running": True, "supervised": True, "begin": 30, "end": None}},
                       "PC 3": {}}
 
@@ -64,7 +64,8 @@ class Agents:
         ports = self.ports.setdefault(node.name, {})
         if path == "/info":
             trust = {"trust": self.trust[node.name]} if node.name in self.trust else {}
-            return {"ok": True, "engine": sn.release(), "ports": copy.deepcopy(ports), **trust}
+            return {"ok": True, "engine": sn.release(), "ports": copy.deepcopy(ports), **trust,
+                    **self.info.get(node.name, {})}
         if path == "/start":
             ports[str(body["port"])] = {"running": True, "supervised": True, "begin": body["begin"],
                                         "end": body.get("end")}

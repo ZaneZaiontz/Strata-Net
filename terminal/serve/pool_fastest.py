@@ -7,9 +7,10 @@ PCs, Pool.what_if_rows), 4 load it (pool_apply.apply inside the job's hold), 5 m
 saved as a benchmark's is), 6 try the two nearest setups (nearest, ranked in step 3) and keep the fastest (won); that
 serves only when it is more than 2% faster than the layout step 1 measured, else that layout is put back (tried).
 The result is kept in FILE beside the cluster file with one reason per PC (reasons); GET /pool's "fastest" reads it
-(saved).  The button never leaves the pool slower than it found it, as far as the benchmark tells.  The same PCs
-and the same test results give the same setup: step 2 measures the PCs in id order, the planner gets the main PC and
-then the other ready PCs sorted by id, and step 3 reads the pool once and gives every estimate it asks that one `now`.
+(saved).  The button never leaves the pool slower than it found it, as far as the benchmark tells.  The same PCs,
+the same test results and the same starting layout give the same setup: step 1 looks at every PC afresh and fixes
+which are ready for the whole job, step 2 measures them in id order, the planner gets the main PC and then the other
+ready PCs sorted by id, and step 3 reads the pool once and gives every estimate it asks that one `now`.
 
 The job holds the pool (Pool.occupy "fastest": an apply, a benchmark, a link test and a members action are refused
 meanwhile) and the flag a benchmark sets (pool_bench.flagged: a client gets "try again").  A cancel, or a step that
@@ -157,13 +158,13 @@ def job(p, run: pool_bench.Run, kept: dict) -> None:
     try:
         try:
             at(p, run, 1)
-            tested(p)
+            tested(p, run)
             p.fastest_state = {**p.fastest_state, "doing": NOW}
             start = benchmarked(p, run, kept["name"], kept, None, False)["measured"]
             at(p, run, 2)
             each(p, run)
             at(p, run, 3)
-            found = worked_out(p)
+            found = worked_out(p, run)
             at(p, run, 4)
             loaded(p, run, NAME, found["pick"])
             at(p, run, 5)
@@ -209,10 +210,17 @@ def at(p, run: pool_bench.Run, step: int) -> None:
     p.fastest_state = {**p.fastest_state, "step": step, "doing": DOING[step]}
 
 
-def tested(p) -> None:
-    """Step 1: every pair of approved PCs whose link was never tested or needs a new test tested (Pool.run_check over
-    pairs_to_test({})), GET /pool's "check" following it; Stop when the check itself stopped."""
-    g = p.gather()
+def tested(p, run: pool_bench.Run) -> None:
+    """Step 1: a fresh look at every approved PC (Pool.read_all, the page's look held off), from which the PCs the job
+    uses are read once (ready, kept as run.ready; Stop with FEW when fewer than two answer), then every pair of
+    approved PCs whose link was never tested or needs a new test tested (Pool.run_check over pairs_to_test({})), GET
+    /pool's "check" following it; Stop when the check itself stopped."""
+    with pool_bench.alone(p):
+        g = p.gather()
+        p.read_all({**g, "pcs": [x for x in g["pcs"] if x[2] is not None and x[3]]})
+        run.ready = ready(p, g)
+    if len(run.ready) < 2:
+        raise Stop(FEW)
     wanted = p.pairs_to_test({}, g)
     if wanted:
         p.check = {**pools.NO_CHECK, "running": True, "pairs": len(wanted)}
@@ -234,7 +242,7 @@ def each(p, run: pool_bench.Run) -> None:
         first(p, run)
     pool_bench.collected(p)
     g, now = p.gather(), int(time.time())
-    pcs, names = ready(p, g), {pid: name for pid, name, _, _ in g["pcs"]}
+    pcs, names = run.ready, {pid: name for pid, name, _, _ in g["pcs"]}
     with pool_bench.alone(p):
         if p.blocked:
             raise Stop(p.blocked + ".")
@@ -258,12 +266,8 @@ def first(p, run: pool_bench.Run) -> None:
     the layers step 2 gives it (given; the layers counted from the model's own file, as stage_tune.prepare checks a
     cut), loaded as step 2's run of that PC is named.  Apply reads the model's facts first (pool_apply.probe), so the
     steps after it find them, and the engine then runs with its timing lines.  When the apply was refused and the facts
-    read meanwhile give that PC fewer layers (half did not fit its RAM), it is loaded once more with those.  Stop with
-    FEW when fewer than two PCs are ready now."""
-    g = p.gather()
-    pcs = ready(p, g)
-    if len(pcs) < 2:
-        raise Stop(FEW)
+    read meanwhile give that PC fewer layers (half did not fit its RAM), it is loaded once more with those."""
+    g, pcs = p.gather(), run.ready
     n, names = stage_tune.model_layers(str(p.model_file() or ""))[0], {pid: name for pid, name, _, _ in g["pcs"]}
     name, layers = PAIR.format(main=pool_check.MAIN, pc=names[pcs[1]]), given(p, g, pcs[1], n)
     try:
@@ -299,22 +303,19 @@ def loaded(p, run: pool_bench.Run, name: str, layout: dict) -> None:
         run.serves = {"name": name, **layout}
 
 
-def worked_out(p) -> dict:
+def worked_out(p, run: pool_bench.Run) -> dict:
     """Step 3: what the server served so far gathered (pool_bench.collected), the pool read once, then one "best" row
-    over the ready PCs (ready) and one call for the rows of nearest around its pick, both estimated with one `now`,
-    holding the pool's look and p.estimating as a comparison's estimates do.  Returns {"pick": the planner's pick
+    over the PCs step 1 found ready (run.ready) and one call for the rows of nearest around its pick, both estimated
+    with one `now`, holding the pool's look and p.estimating as a comparison's estimates do.  Returns {"pick": the
+    planner's pick
     {"pcs", "cuts"}, "est": its estimate, "own": whether that rests on the pick's own lines (pool_bench.own_lines),
     "near": the two rows of nearest whose estimates give the most prose tok/s (the planner's figure; a row that is
     not ok is left out, a tie keeps nearest's order) as (layout, estimate, own), and what reasons reads: "choice"
     (the main PC, then every approved PC sorted by id), "ready", "rows" (each ready PC outside the pick: the estimate
-    of its row of nearest), "rooms" (theirs, pool.room's) and "speeds" (each tested pair: its slower way in Mbit/s,
-    None without both)}.  Stop with FEW when fewer than two PCs are ready now, or with the planner's reason when it
-    gives no setup."""
+    of its row of nearest), "rooms" (theirs, pool.room's), "speeds" (each tested pair: its slower way in Mbit/s, None
+    without both) and "layers" (the model's)}.  Stop with the planner's reason when it gives no setup."""
     pool_bench.collected(p)
-    g, now = p.gather(), int(time.time())
-    pcs = ready(p, g)
-    if len(pcs) < 2:
-        raise Stop(FEW)
+    g, now, pcs = p.gather(), int(time.time()), run.ready
     with pool_bench.alone(p), p.estimating:
         status, body = p.what_if_rows(g, {}, [], [{"pcs": pcs, "cuts": None, "path": "chain"}], now=now)
         est = body["estimates"][0] if status == 200 else None

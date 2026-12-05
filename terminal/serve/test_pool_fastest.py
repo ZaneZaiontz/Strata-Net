@@ -184,13 +184,13 @@ class StepsTest(Job):
             no_worker()
 
         def gone():
-            patch = mock.patch.object(pool_fastest, "tested", lambda p: p.live.clear())
+            patch = mock.patch.object(pool.Pool, "read_pc", lambda p, pid, spec, g: p.live.__setitem__(pid, None))
             patch.start()
             self.addCleanup(patch.stop)
 
         rows = [
             (no_pair, 2, "Main PC and PC 3 could not start: PC 3's worker did not start.", [BACK]),
-            (gone, 3, pool_fastest.FEW, []),
+            (gone, 1, pool_fastest.FEW, []),
             (no_setup, 3, "No setup could be worked out: needs test.", []),
             (no_worker, 4, "Fastest setup could not start: PC 3's worker did not start.", [BACK]),
             (lambda: setattr(self.requests, "fail", {PER_BENCH + 3}), 5,
@@ -252,8 +252,8 @@ class StepsTest(Job):
         self.free()
 
     def test_the_same_inputs_ask_for_the_same_layouts(self):
-        """The cluster file lists the PCs in another order the second time.  Neither PC has a figure, so each gets a
-        run of its own first."""
+        """The cluster file lists the PCs in another order the second time, and the page's last look missed PC 3.
+        Neither PC has a figure, so each gets a run of its own first."""
         seen = []
         for flip in (False, True):
             self.doCleanups()
@@ -263,6 +263,7 @@ class StepsTest(Job):
                 cluster = json.loads((self.tmp / "cluster.json").read_text())
                 cluster["nodes"].reverse()
                 (self.tmp / "cluster.json").write_text(json.dumps(cluster))
+                self.p.live[S3] = None
             got = self.found()
             seen.append(([x for x in self.order if x[0] in ("estimate", "apply")], got["setup"], self.applies()))
             self.doCleanups()
@@ -304,7 +305,7 @@ class EachTest(Job):
                 self.doCleanups()
                 self.setUp()
                 self.figured = {HERE, S2}
-                self.p.live = {S2: {"ram_mib": 65536, "gpus": [card]}, S3: {"ram_mib": 65536, "gpus": [other]}}
+                self.agents.info = {"Server 2": {"gpus": [card]}, "PC 3": {"gpus": [other]}}
                 got = self.found()
                 self.assertEqual([x[1] for x in self.order if x[0] == "apply"], [*runs, "Fastest setup"])
                 self.assertEqual(got["measuring"], {"pc": None, "n": len(runs), "of": len(runs),
@@ -410,7 +411,7 @@ class NearTest(Job):
                 self.doCleanups()
 
     def test_with_two_pcs_there_is_nothing_more_to_try(self):
-        self.p.live[S3] = None
+        self.agents.say[("PC 3", "/info")] = {"ok": False, "error": "timed out"}
         got = self.found()
         self.assertEqual((got["result"], got["line"], got["trying"]),
                          ("ok", "The fastest setup serves now. There was no other setup to try.", None))
@@ -643,7 +644,8 @@ class AloneTest(Job, First):
         self.assertEqual(pool.first_left(self.tmp)[0]["name"], "Server 2")
         del self.agents.say[("Server 2", "/stop")]
         got = self.found()
-        self.assertEqual((got["result"], got["line"]), ("cancelled", "Cancelled at step 3. Main PC serves alone again."))
+        self.assertEqual((got["result"], got["line"]),
+                         ("cancelled", "Cancelled at step 3. Main PC serves alone again."))
         self.alone_now()
 
     def test_a_server_stop_in_the_middle_names_main_pc_alone(self):

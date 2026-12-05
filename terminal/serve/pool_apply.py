@@ -726,9 +726,9 @@ def back(p, plan: dict, started: list, old_spawn: tuple, why: str, workers: bool
     when the old layout serves again ("back"; after a first layout or undone only when every new worker stopped, so
     pool.first_left still names one that may run and the next apply stops it), kept when it does not ("down", and the
     server's log names the command that starts the old workers; the line is STUCK when a start of the engine could not
-    be ended, which only a restart of the server frees).  After a first layout (no old workers) the old layout is this PC alone, and the lines say so
-    (ALONE_BACK, ALONE_DOWN, ALONE_STUCK); after undone (plan["undo"]) they say only whether it serves alone again
-    (ALONE_SERVES, UNDONE)."""
+    be ended, which only a restart of the server frees).  After a first layout (no old workers) the old layout is this
+    PC alone, and the lines say so (ALONE_BACK, ALONE_DOWN, ALONE_STUCK); after undone (plan["undo"]) they say only
+    whether it serves alone again (ALONE_SERVES, UNDONE)."""
     name, alone, undo, got = plan["pool"]["name"], not plan["old"], plan.get("undo"), None
     step(p, "back", steps=p.apply_state["done"] + 2)
     p.svc.engine.spawn = old_spawn
