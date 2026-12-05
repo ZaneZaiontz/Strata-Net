@@ -67,8 +67,9 @@ def log(msg: str) -> None:
 
 def ready(p, g: dict) -> list[str]:
     """The PCs of `g` (Pool.gather's) the job may use: the main PC, then every approved PC whose agent answered at the
-    last look, sorted by id."""
-    return [g["here"], *sorted(pid for pid, _, spec, ok in g["pcs"] if spec is not None and ok and p.live.get(pid))]
+    last look and that is not getting the model (members.getting), sorted by id."""
+    return [g["here"], *sorted(pid for pid, _, spec, ok in g["pcs"]
+                               if spec is not None and ok and p.live.get(pid) and not members.getting(p, pid))]
 
 
 def fetching(p, g: dict) -> tuple[int, dict] | None:

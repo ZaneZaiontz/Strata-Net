@@ -724,6 +724,8 @@ class Pool:
         self.doing: dict | None = None
         self.invite: dict | None = None
         self.untested: set[str] = set()
+        self.fetches: dict[str, dict] = {}
+        self.jobs: dict[str, dict | None] = {}
         self.reports: dict[str, dict | None] = {}
         self.clean: set[str] = set()
         self.removed_seen: tuple | None = None
@@ -884,8 +886,9 @@ class Pool:
         """The answer of GET /pool, None when there is no pool data.  "serving" is the layout that serves now, in a
         pool's shape without a name, also when no saved pool equals it, with what the members' agents say of its
         workers (workers).  Each PC's "room" is room's, from its check.json facts as the fit check at apply reads
-        them.  "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's shown) and
-        "fastest" is the setup it last found, or None (its saved)."""
+        them, and its "fetch" is its model download (members.fetch_view).  "fastest_run" follows the job of "Test and
+        find the fastest setup" (serve/pool_fastest.py's shown) and "fastest" is the setup it last found, or None (its
+        saved)."""
         from serve import pool_apply, pool_bench, pool_fastest
         g = self.gather()
         if g is None:
@@ -901,7 +904,8 @@ class Pool:
                                    pid == here or live.get(pid) is not None, now),
                          "room": room((g["results"]["pcs"].get(pid) or {}).get("info") or {},
                                       g.get("main") if spec is None else spec, self.facts, self.node_facts,
-                                      pid != here)} for pid, name, spec, ok in g["pcs"]],
+                                      pid != here),
+                         "fetch": members.fetch_view(self, pid)} for pid, name, spec, ok in g["pcs"]],
                 "links": [link_view(e, self.kind_now(e, here), now) for e in self.links(g)],
                 "models": [{"name": self.svc.model, "layers": self.facts.get("layers"),
                             "bytes": self.bytes or None}],
@@ -1034,9 +1038,10 @@ class Pool:
             t.join()
 
     def read_pc(self, pid: str, spec: dict | None, g: dict) -> None:
-        """One PC's facts now (None when its agent did not answer), and for a node the kind of its link from here and
-        its own report of what it trusts and runs (self.reports: its /info's "trust" and "workers", None when it did
-        not answer), the call pinned to its own certificate (members.call)."""
+        """One PC's facts now (None when its agent did not answer), and for a node the kind of its link from here, its
+        own report of what it trusts and runs (self.reports: its /info's "trust" and "workers", None when it did not
+        answer) and its model download (members.read_fetch, when it answered), the calls pinned to its own certificate
+        (members.call)."""
         now = int(time.time())
         try:
             if spec is None:
@@ -1052,6 +1057,11 @@ class Pool:
             self.live[pid] = None
             if spec is not None:
                 self.reports[pid] = None
+        if spec is not None:
+            if self.live.get(pid) is None:
+                self.jobs[pid] = None
+            else:
+                members.read_fetch(self, g, pid, spec)
 
     def current(self, g: dict) -> dict:
         """What pool_check.stale compares with now: each PC's facts read now, and the kind of this PC's links."""
@@ -1274,8 +1284,8 @@ class Pool:
                                {"pcs": layout["pcs"], "cuts": layout["cuts"]})
             self.seen[key] = seen(line["sums"]) if line else None
             facts = self.facts if self.applied(pool, g) else self.facts_for(layout, g, off)
-            inputs = json.dumps([layout, facts, g["results"], got, current, now // 3600, self.applied(pool, g)],
-                                sort_keys=True)
+            inputs = json.dumps([layout, facts, g["results"], got, current, now // 3600, self.applied(pool, g),
+                                 [p for p in layout["pcs"] if members.getting(self, p)]], sort_keys=True)
             if self.estimates.get(key, (None,))[0] == inputs or not layout["pcs"]:
                 continue
             try:
@@ -1369,8 +1379,9 @@ class Pool:
         holds a keep and the K/V copies in its RAM (reserve), and a row with no GPU time for a PC is asked again for
         whether it fits (probed), except the serving layout with nothing made up: that row is GET /pool's estimate,
         the planner's no-fit included.  Every pair of any other row must have a link with numbers (gaps), else it reads "needs
-        test".  A best row (cuts None) is searched by pool_estimate.estimate, which checks every pair itself and keeps
-        "layout", the PCs it kept and their cuts; its figures come from the serving layout's lines first, it is never
+        test", and so does any row with a PC that is getting the model (members.getting), with that PC in
+        "untested".  A best row (cuts None) is searched by pool_estimate.estimate, which checks every pair itself and
+        keeps "layout", the PCs it kept and their cuts; its figures come from the serving layout's lines first, it is never
         the serving layout and never probed, and SAME_GPU and TYPED_LINK count only the PCs it kept.  After the
         planner fails, the later rows read FAILED without asking it.  404 without a pool or the model's facts
         (NO_FACTS), 400 for a body what_if_body refuses, 409 while a request is served or queued (asked before each
@@ -1440,7 +1451,8 @@ class Pool:
                                 {k: serving[k] for k in ("pcs", "cuts")} if best else None)
             for p, room in rooms.items():
                 got.setdefault("pcs", {}).setdefault(p, {}).update(room)
-            holes = [] if plain or best else gaps(pcs, results["links"])
+            holes = [p for p in pcs if members.getting(self, p)]
+            holes += [] if plain or best else gaps(pcs, results["links"])
             facts = self.facts if plain else self.facts_for(layout, g, off)
             est = pool_estimate.estimate("" if holes else run, facts, layout, results, got, now, current)
             if holes:

@@ -1967,6 +1967,19 @@ looked up for a link kind: the main PC opens no connection to the address it gav
 itself and once: only when no link test, apply, benchmark, members action or "fastest setup" job runs and no request
 is being served (else at a later look). It is not started again by itself, also when a pair fails; Test again does.
 
+**The model after an approval.** An approve from the page also starts the new PC's model download, on a thread of
+its own, once, never holding up or failing the approve. It sends the PC's agent the `POST /fetch` body that the
+command in the approve's `"fetch"` sends when run (`stage_join.fetch_source` and `stage_fetch.start_body`, shared by
+both). A PC whose agent already holds every file the model's layers from 1 up need (its `/ranges`, as an apply checks
+them) gets no download, only its `"model"` in the cluster file. Every look reads each member's `GET /fetch`, and each
+PC in `GET /pool` has `"fetch"`: null (no download known), `{"state": "getting", "done_bytes": N, "total_bytes": N or
+null}` (null until every file's size is known), `{"state": "done"}`, or `{"state": "failed", "line": "..."}` with what
+to do: the agent did not answer, it does not allow downloads, it has too little disk, or its log or the server's says
+why. A download that is done and matches the main PC's run config gets its model written into the member's cluster
+entry, also one that was running when the server restarted: that one is read from the agent, never started again.
+While a PC is getting the model the fastest setup's job leaves it out, and an estimate row with it reads "needs test"
+with it in `"untested"`.
+
 **The handout.** Members test their links with each other's certificates in their `link-test/` folder, which allows
 link tests and nothing else (the agent's `POST /trust`). At every look at the PCs (while the page asks, at most every
 15 s), and right after an approval or a removal before the answer, the server reads each approved member's `/info`
@@ -1980,9 +1993,9 @@ an approval or removal a crash cut off, as the command line does (each later loo
 removed PC is never handed out.
 
 **Every call to a member is pinned.** Each call the server's pool code makes to a member's agent (the Pools page's
-`/info`, the handout's `/trust`, a link test's calls, and an apply's checks, stops, starts and way back) accepts only
-the certificate of that member's own cluster entry (its `"fingerprint"`), never all of `peers/`, and follows no
-redirect. A cluster entry that gives another member's agent address, or this PC's, reaches nobody: that PC reads as
+`/info`, the handout's `/trust`, the model download's `/fetch` and `/ranges`, a link test's calls, and an apply's
+checks, stops, starts and way back) accepts only the certificate of that member's own cluster entry (its
+`"fingerprint"`), never all of `peers/`, and follows no redirect. A cluster entry that gives another member's agent address, or this PC's, reaches nobody: that PC reads as
 offline, its link test fails, and an apply that needs it is refused as "PC 5 does not answer". A worker of the old
 `nodes.json` is pinned to the one cluster entry with its agent address, and named as that entry is now (so a member
 renamed since the start is still stopped); when no entry or more than one has that address, it gets no call. A

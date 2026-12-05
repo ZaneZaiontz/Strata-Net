@@ -7,6 +7,7 @@ import http.client
 import io
 import json
 import os
+import shlex
 import shutil
 import socket
 import subprocess
@@ -30,8 +31,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import pool_check  # noqa: E402
 import pool_estimate  # noqa: E402
 import pool_members  # noqa: E402
+import setup  # noqa: E402
+import stage_fetch  # noqa: E402
 import stage_join as sj  # noqa: E402
 import stage_node as sn  # noqa: E402
+import stage_ship  # noqa: E402
 import stage_tune  # noqa: E402
 from test_stage_node import OPENSSL, make_keys  # noqa: E402
 
@@ -1902,6 +1906,180 @@ class MembersTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("REPO FILES --pack PACK --profile PROFILE", answer["fetch"])
         self.assertEqual(self.link_test("c"), {self.id["a"]})
+
+    def served(self) -> Path:
+        """A run config named in the cluster file's "main" that serves owner/Model-GGUF from this PC, pinned, with a
+        bf16 pack; its path."""
+        run = Path(self.tmp, "run.json")
+        Path(self.tmp, "packs", "p1").mkdir(parents=True)
+        Path(self.tmp, "packs", "p1", "conversions.json").write_text('{"compat_bf16": true}')
+        run.write_text(json.dumps({"cwd": self.tmp, "args": [
+            "--native", "models/owner--Model-GGUF/Model-Q4-00001-of-00002.gguf", "--pack", "packs/p1",
+            "--expert-profile", "data/expert-profile.bin"]}))
+        self.cluster.write_text(json.dumps({**json.loads(self.cluster.read_text()), "main": {"config": str(run)}}))
+        return run
+
+    @contextlib.contextmanager
+    def fetching(self, code: int = 200):
+        """setup's pin for the repository, Hugging Face's files of it (stage_fetch.resolve, each call kept in
+        self.resolved), what each PC lacks (stage_ship.covers asks the agent, then gives self.lacking) and each stand-in
+        agent's /fetch: a POST body kept in self.posts by PC and, when `code` is 200, a running job of it; GET answers
+        self.jobs' job of that PC."""
+        self.posts, self.jobs, self.resolved, self.lacking = {}, {}, [], ["a file is not there"]
+        files = ["Q4/Model-Q4-00001-of-00002.gguf", "Q4/Model-Q4-00002-of-00002.gguf"]
+
+        def resolve(source, patterns):
+            self.resolved.append((source, patterns))
+            return "owner/Model-GGUF", "c" * 40, files
+
+        def request(f, req):
+            name = Path(f.cfg["_tls"]).name
+            self.posts.setdefault(name, []).append(req)
+            if code != 200:
+                return code, {"ok": False, "error": "downloads are turned off here (node.json allow_fetch)"}
+            self.jobs[name] = {**req, "state": "running", "error": None, "files": {
+                n.split("/")[-1]: {"size": 100, "done_bytes": 40, "state": "downloading"} for n in req["files"]}}
+            return 200, {"ok": True, "fetch": self.jobs[name]}
+
+        with mock.patch.dict(setup.HF_REVISIONS, {"owner/Model-GGUF": "c" * 40}), \
+                mock.patch.object(stage_fetch, "resolve", side_effect=resolve), \
+                mock.patch.object(stage_ship, "covers",
+                                  side_effect=lambda ask, *a: ask("data/p.bin") and self.lacking), \
+                mock.patch.object(sn.Fetcher, "request", request), \
+                mock.patch.object(sn.Fetcher, "status", lambda f: {"ok": True,
+                                                                   "fetch": self.jobs.get(Path(f.cfg["_tls"]).name)}):
+            yield
+
+    def until(self, test) -> None:
+        t0 = time.time()
+        while not test():
+            self.assertLess(time.time() - t0, 20)
+            time.sleep(0.02)
+
+    def cli_body(self, run: Path, agent: str) -> tuple[str, dict]:
+        """The download command approve gives for `agent` and the /fetch body tools/stage_fetch.py start sends when it
+        is run."""
+        with mock.patch.object(sj, "command_line", side_effect=lambda args, windows=None: shlex.join(map(str, args))):
+            argv = shlex.split(sj.fetch_command(agent, self.main, self.cluster, json.loads(run.read_text())))
+        with mock.patch.object(sys, "argv", ["stage_fetch.py", *argv[2:]]), \
+                mock.patch.object(stage_fetch, "call", return_value={"ok": True}) as sent, \
+                mock.patch.object(stage_fetch, "watch", return_value={}), mock.patch.object(sn, "client_context"), \
+                mock.patch.object(stage_fetch, "record_models"), contextlib.redirect_stdout(io.StringIO()):
+            stage_fetch.main()
+        return sj.command_line(argv), sent.call_args.args[2]
+
+    def fetch_of(self, got: dict) -> dict:
+        return {x["id"]: x["fetch"] for x in got["pcs"]}
+
+    def test_approve_starts_the_model_download_by_itself(self):
+        """One /fetch, off the request's thread, with the body the command approve gives sends; GET /pool shows it."""
+        self.agent("a")
+        p = self.pool(["a"])
+        run = self.served()
+        pool_members.add_waiting(self.cluster, self.main, self.pem["c"], self.agent("c")[len("https://"):])
+        with self.fetching():
+            status, answer = self.act(p, {"approve": self.id["c"]})
+            self.assertEqual(status, 200)
+            self.until(lambda: self.id["c"] not in p.fetches)
+            got = self.look(p)
+            command, body = self.cli_body(run, self.urls["c"][len("https://"):])
+        self.assertEqual((answer["fetch"], self.posts), (command, {"c": [body]}))
+        self.assertEqual(self.resolved[0], self.resolved[1])
+        self.assertEqual(self.fetch_of(got), {self.here: None, self.id["a"]: None,
+                                              self.id["c"]: {"state": "getting", "done_bytes": 80, "total_bytes": 200}})
+
+    def test_no_download_after_a_refuse_or_onto_a_pc_that_has_the_files(self):
+        """A refused PC gets no call; a PC whose agent holds every file gets its model named in the cluster file."""
+        self.agent("a")
+        p = self.pool(["a"])
+        self.served()
+        pool_members.add_waiting(self.cluster, self.main, self.pem["c"], self.agent("c")[len("https://"):])
+        pool_members.add_waiting(self.cluster, self.main, self.pem["h"], self.agent("h")[len("https://"):])
+        with self.fetching():
+            self.assertEqual(self.act(p, {"refuse": self.id["c"]})[0], 200)
+            self.lacking = []
+            self.assertEqual(self.act(p, {"approve": self.id["h"]})[0], 200)
+            self.until(lambda: self.id["h"] not in p.fetches)
+            got = self.look(p)
+        self.assertEqual((self.posts, self.fetch_of(got)[self.id["h"]]), ({}, None))
+        self.assertNotIn("/fetch", self.seen["c"])
+        entry = next(n for n in json.loads(self.cluster.read_text())["nodes"] if n["fingerprint"] == self.fp["h"])
+        self.assertEqual(entry["model"], {"dir": "owner--Model-GGUF", "native": "Model-Q4-00001-of-00002.gguf",
+                                          "pack": "p1", "profile": "expert-profile.bin"})
+
+    def test_a_start_that_fails_leaves_the_pc_approved_with_its_line(self):
+        """An agent that refuses downloads and one that does not answer: each PC is approved and says why."""
+        self.agent("a")
+        p = self.pool(["a"])
+        self.served()
+        pool_members.add_waiting(self.cluster, self.main, self.pem["c"], self.agent("c")[len("https://"):])
+        pool_members.add_waiting(self.cluster, self.main, self.pem["h"], f"127.0.0.1:{self.free_port()}")
+        with self.fetching(403):
+            for name in ("c", "h"):
+                self.assertEqual(self.act(p, {"approve": self.id[name]})[0], 200)
+                self.until(lambda: p.fetches[self.id[name]]["state"] == "failed")
+            got = self.look(p)
+        self.assertEqual([n["fingerprint"] for n in json.loads(self.cluster.read_text())["nodes"]],
+                         [self.fp["a"], self.fp["c"], self.fp["h"]])
+        self.assertEqual((self.fetch_of(got)[self.id["c"]], self.fetch_of(got)[self.id["h"]]),
+                         ({"state": "failed", "line": members.NO_FETCH}, {"state": "failed", "line": members.NO_AGENT}))
+
+    def test_a_download_is_read_from_the_agent_and_not_started_again(self):
+        """A server started while PC 3 downloads shows its job and sends no /fetch; once done its model is named, and
+        a failed job says why."""
+        self.agent("a")
+        self.agent("b")
+        p = self.pool(["a", "b"])
+        self.served()
+        with self.fetching():
+            self.jobs["b"] = {"repo": "owner/Model-GGUF", "revision": "c" * 40, "pack": "p1",
+                              "pack_args": ["--compat-bf16"], "profile": "expert-profile.bin", "state": "running",
+                              "error": None, "files": {"Model-Q4-00001-of-00002.gguf": {"size": 100, "done_bytes": 7},
+                                                       "Model-Q4-00002-of-00002.gguf": {"size": None, "done_bytes": 0}}}
+            self.assertEqual(self.fetch_of(self.look(p))[self.id["b"]],
+                             {"state": "getting", "done_bytes": 7, "total_bytes": None})
+            self.jobs["b"]["state"] = "done"
+            self.assertEqual(self.fetch_of(self.look(p))[self.id["b"]], {"state": "done"})
+            self.jobs["b"].update(state="failed", error="not enough disk space in /x: 30.0 GB to download")
+            self.assertEqual(self.fetch_of(self.look(p))[self.id["b"]], {"state": "failed", "line": members.NO_DISK})
+        self.assertEqual(self.posts, {})
+        self.assertEqual(json.loads(self.cluster.read_text())["nodes"][1]["model"]["pack"], "p1")
+
+    def test_a_done_download_names_the_model_only_with_exactly_its_shards(self):
+        """A file name with more in front, or one shard missing, names no model; the two shards do."""
+        self.agent("b")
+        p = self.pool(["b"])
+        self.served()
+        with self.fetching():
+            for names in (["x/\nModel-Q4-00001-of-00002.gguf", "Model-Q4-00002-of-00002.gguf"],
+                          ["Model-Q4-00001-of-00002.gguf"],
+                          ["Model-Q4-00002-of-00002.gguf", "Model-Q4-00001-of-00002.gguf"]):
+                self.jobs["b"] = {"repo": "owner/Model-GGUF", "revision": "c" * 40, "pack": "p1",
+                                  "pack_args": ["--compat-bf16"], "profile": "expert-profile.bin", "state": "done",
+                                  "error": None, "files": {n: {"size": 1, "done_bytes": 1} for n in names}}
+                self.look(p)
+                models = [n.get("model") for n in json.loads(self.cluster.read_text())["nodes"]]
+                self.assertEqual(models[0] is not None, names[0].startswith("Model-Q4-00002"), names)
+        self.assertEqual(models[0]["native"], "Model-Q4-00001-of-00002.gguf")
+
+    def test_a_pc_getting_the_model_is_not_ready(self):
+        """Not for the fastest setup's job, and a row with it reads "needs test" with it in "untested"."""
+        from serve import pool_fastest
+        self.agent("a")
+        self.agent("b")
+        p = self.pool(["a", "b"])
+        with self.fetching():
+            self.jobs["b"] = {"state": "running", "files": {}}
+            self.look(p)
+            g = p.gather()
+            self.assertEqual(pool_fastest.ready(p, g), [self.here, self.id["a"]])
+            p.facts = dict(FACTS)
+            est = p.what_if_rows(g, {}, [], [{"pcs": [self.here, self.id["b"]], "cuts": [24], "path": "chain"}])[1]
+            self.jobs["b"]["state"] = "done"
+            self.look(p)
+            self.assertEqual(pool_fastest.ready(p, g), [self.here, *sorted((self.id["a"], self.id["b"]))])
+        self.assertEqual(est["estimates"][0]["why"], "needs test")
+        self.assertIn(self.id["b"], est["estimates"][0]["untested"])
 
     def test_an_entry_at_another_members_address_reaches_nobody(self):
         """PC 5's entry gives Server 2's agent address: every call meant for PC 5 fails, so Server 2 never reads as PC

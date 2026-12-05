@@ -615,17 +615,37 @@ def fetch_command(agent: str, d: Path, cluster: Path, run: dict) -> str:
     conversions.json says, and the profile.  The repository goes with setup's pinned commit when it has one (what setup
     installed here), else a note says to add the commit this PC's files came from.  Without a run config that names
     the three files, with placeholders and what to put in them."""
-    import setup
-
-    files = [pool_estimate.arg_value(run.get("args", []), f) for f in ("--native", "--pack", "--expert-profile")]
     argv = [sys.executable, Path(__file__).with_name("stage_fetch.py"), "start", "--agent", f"https://{agent}",
             "--tls-dir", d, "--cluster", cluster]
-    if None in files:
+    src = fetch_source(run)
+    if src is None:
         return (command_line(argv + ["REPO", "FILES", "--pack", "PACK", "--profile", "PROFILE"])
                 + ", with REPO the Hugging Face owner/name of the model this PC serves (with @COMMIT, the commit its "
                 "files came from, when setup does not pin it) and FILES its .gguf path there (FOLDER/*.gguf, quoted), "
                 "PACK and PROFILE the names of its run config's --pack and --expert-profile, and --compat-bf16 if "
                 "setup built the pack with it (approve --config RUN_CONFIG fills them in)")
+    cmd = command_line(argv + [src["source"] or "REPO", src["shards"], "--pack", src["pack"].name, *src["pack_args"],
+                               "--profile", src["profile"].name])
+    if not src["source"]:
+        cmd += f", with REPO the Hugging Face owner/name {src['native'].name} comes from"
+    if not src["pin"]:
+        cmd += ", with @COMMIT after the repository for the commit this PC's files came from (else that PC gets the " \
+               "repository's current files)"
+    return cmd + (", and --compat-bf16 if setup built the pack with it" if src["compat"] is None else "")
+
+
+def fetch_source(run: dict) -> dict | None:
+    """What fetch_command downloads for the run config `run`, the same for the server's own start: its "native",
+    "pack" and "profile" files (from its working folder), "source", the repository from --native's folder (setup keeps a
+    repository's files in <owner>--<name>) with setup's pinned commit as @COMMIT when it has one ("pin"), None when the
+    folder is no repository's, "shards", --native's name as a pattern of every shard, and "pack_args" with
+    --compat-bf16 when the pack's conversions.json says so ("compat", None when it cannot be read).  None when the run
+    config does not name the three files."""
+    import setup
+
+    files = [pool_estimate.arg_value(run.get("args", []), f) for f in ("--native", "--pack", "--expert-profile")]
+    if None in files:
+        return None
     native, pack, profile = (Path(run.get("cwd") or ".") / f for f in files)
     repo = native.parent.name.replace("--", "/", 1)
     known = stage_node.REPO.fullmatch(repo)
@@ -633,16 +653,11 @@ def fetch_command(agent: str, d: Path, cluster: Path, run: dict) -> str:
         compat = json.loads((pack / "conversions.json").read_text(encoding="utf-8")).get("compat_bf16") is True
     except (OSError, ValueError, AttributeError):
         compat = None
-    shards = "*" + re.sub(r"-00001-of-(\d{5})\.gguf$", r"-?????-of-\1.gguf", native.name)
     pin = setup.HF_REVISIONS.get(repo) if known else None
-    cmd = command_line(argv + [(repo + ("@" + pin if pin else "")) if known else "REPO", shards, "--pack", pack.name,
-                               *(["--compat-bf16"] if compat else []), "--profile", profile.name])
-    if not known:
-        cmd += f", with REPO the Hugging Face owner/name {native.name} comes from"
-    if not pin:
-        cmd += ", with @COMMIT after the repository for the commit this PC's files came from (else that PC gets the " \
-               "repository's current files)"
-    return cmd + (", and --compat-bf16 if setup built the pack with it" if compat is None else "")
+    return {"native": native, "pack": pack, "profile": profile, "pin": pin,
+            "source": (repo + ("@" + pin if pin else "")) if known else None,
+            "shards": "*" + re.sub(r"-00001-of-(\d{5})\.gguf$", r"-?????-of-\1.gguf", native.name),
+            "pack_args": ["--compat-bf16"] if compat else [], "compat": compat}
 
 
 def default_run(cl: dict) -> dict:

@@ -16,13 +16,17 @@ import re
 import ssl
 import threading
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
 import pool_check
 import pool_members
+import stage_fetch
 import stage_join
 import stage_node
+import stage_ship
+import stage_tune
 from serve import stages
 
 ONLY_HERE = "Members are managed on the main PC itself: open this page there (localhost) or through an ssh tunnel."
@@ -43,6 +47,14 @@ KEYS = ("This PC's key folder is not the cluster file's \"tls_dir\" (STRATA_STAG
         "in.")
 NOT_SAVED = "The members could not be changed: the server's log says why."
 REMOVED = "{} removed. Engines started before now still accept it until they restart."
+AGAIN = "then run the download command its approval gave."
+STARTING = {"state": "getting", "done_bytes": 0, "total_bytes": None}
+NO_AGENT = "The model did not start: its agent did not answer. Start its agent, " + AGAIN
+NO_FETCH = ("The model did not start: that PC does not allow downloads (its node.json \"allow_fetch\" or "
+            "STRATA_NO_ACQUIRE). Allow them, " + AGAIN)
+NOT_STARTED = "The model did not start: the server's log says why. Fix that, " + AGAIN
+NO_DISK = "The model did not download: that PC has too little free disk space. Free some, " + AGAIN
+NOT_DONE = "The model did not download: fetch.log in that PC's log folder says why. Fix that, " + AGAIN
 
 
 def on_this_pc(peer: str, headers) -> bool:
@@ -320,9 +332,10 @@ def act(p, req) -> tuple[int, dict]:
     busy (a link test, an apply or another action, Pool.occupy), and takes it before it reads the pool (so the serving
     layout is the one an apply left) and runs recover().  Approve and remove then look at every PC and hand the
     certificates out before they answer, and remove says what still trusts the removed PC; an approved PC's links are
-    tested by the next look (Pool.test_new).  Approve's answer carries "fetch", the command stage_join.py approve
-    prints to download the model onto the new PC (fetch_of).  400 for another shape, 404 without a pool, 409 for a
-    refusal (one plain line), 500 when a file cannot be written (why, in the log only)."""
+    tested by the next look (Pool.test_new), and its model download starts on a thread of its own (get_model), which
+    never changes the answer.  Approve's answer carries "fetch", the command stage_join.py approve prints to download
+    the model onto the new PC (fetch_of), the way to start it again by hand.  400 for another shape, 404 without a
+    pool, 409 for a refusal (one plain line), 500 when a file cannot be written (why, in the log only)."""
     asked = members_body(req)
     if asked is None:
         return 400, {"error": {"message": BAD_BODY}}
@@ -364,6 +377,10 @@ def act(p, req) -> tuple[int, dict]:
     if not ok:
         return 409, refused(said)
     print(f"[strata] pool: {said}", flush=True)
+    if kind == "approve":
+        pid = w["fingerprint"][:16]
+        p.fetches[pid] = dict(STARTING)
+        threading.Thread(target=get_model, args=(p, keys, pid, w["name"]), daemon=True, name="pool-fetch").start()
     if kind not in ("approve", "remove"):
         return 200, {"ok": True, "message": said}
     answer = {"ok": True, "message": said, **({"fetch": fetch_of(p, keys, w)} if kind == "approve" else {})}
@@ -393,6 +410,114 @@ def fetch_of(p, keys: Path, w: dict) -> str:
         return stage_join.fetch_command(w["agent"], keys, p.file, run)
     except Exception:
         return stage_join.fetch_command(w["agent"], keys, p.file, {})
+
+
+def served_source(p) -> dict | None:
+    """stage_join.fetch_source of the run config the cluster file's "main" block names: what fetch_of downloads."""
+    return stage_join.fetch_source(stage_join.default_run(json.loads(p.file.read_text(encoding="utf-8"))))
+
+
+def get_model(p, keys: Path, pid: str, name: str) -> None:
+    """The model's download onto the just approved PC `pid`, through its agent's /fetch with the body
+    tools/stage_fetch.py start sends for fetch_of's command (served_source, stage_fetch.start_body).  A PC that already
+    holds every file the model's layers from 1 up need (stage_ship.covers over its /ranges, as an apply checks it) gets
+    no download, only its model named (name_model).  Meanwhile p.fetches holds STARTING; after it, nothing when the
+    agent took the download (p.jobs then holds its job), else a failed state with one line (NO_AGENT, NO_FETCH or
+    NOT_STARTED, why in the log).  Never raises."""
+    try:
+        spec = next(n for n in pool_members.read_nodes(p.file) if pool_members.node_fp(n)[:16] == pid)
+        src = served_source(p)
+        if src is None or src["source"] is None:
+            raise ValueError("the main PC's run config does not name a Hugging Face model's files")
+        body = stage_fetch.start_body(src["source"], [src["shards"]], src["pack"].name, src["pack_args"],
+                                      src["profile"].name)
+        n, model = node(str(keys), spec), stage_fetch.member_model(body)
+        layers = stage_tune.model_layers(str(src["native"]))[0]
+        if not stage_ship.covers(lambda rel: n.call(f"/ranges?path={urllib.parse.quote(rel)}",
+                                                    timeout=stages.AGENT_TIMEOUT_S),
+                                 src["native"], src["pack"], src["profile"], model, 1, layers):
+            p.fetches.pop(pid, None)
+            name_model(p, keys, spec, model)
+            return
+        got = n.call("/fetch", body, timeout=stages.AGENT_TIMEOUT_S)
+    except Exception as e:
+        got = {"ok": False, "error": repr(e)}
+    if got.get("ok"):
+        p.jobs[pid] = got.get("fetch")
+        p.fetches.pop(pid, None)
+        return
+    why = str(got.get("error"))
+    line = NO_AGENT if got.get("unanswered") else NO_FETCH if why.startswith("HTTP 403") else NOT_STARTED
+    print(f"[strata] pool: {name}'s model did not start: {stage_fetch.printable(why)}", flush=True)
+    p.fetches[pid] = {"state": "failed", "line": line}
+
+
+def name_model(p, keys: Path, spec: dict, model: dict) -> None:
+    """`model` as the member's "model" in the cluster file (pool_members.set_model) when its entry names another."""
+    if spec.get("model") != model:
+        print(f"[strata] pool: {pool_members.set_model(p.file, keys, spec['agent'], model)[1]}", flush=True)
+
+
+def read_fetch(p, g: dict, pid: str, spec: dict) -> None:
+    """A member's download as its agent's GET /fetch tells it, kept in p.jobs (None without an answer).  A running one
+    replaces what get_model left in p.fetches; one that is done names its model (name_model) when it is the download
+    fetch_of's command makes: the repository, its pinned commit, exactly the files of its shards (shard_names), the
+    pack, its options and the profile of served_source.  Never raises."""
+    try:
+        got = call(g["keys"], spec, "/fetch")
+        job = got.get("fetch") if got.get("ok") else None
+        p.jobs[pid] = job = job if isinstance(job, dict) else None
+        if job and job.get("state") == "running":
+            p.fetches.pop(pid, None)
+        if not job or job.get("state") != "done":
+            return
+        src = served_source(p)
+        repo, _, pin = str((src or {}).get("source") or "").partition("@")
+        files = job.get("files")
+        if repo and job.get("repo") == repo and (not pin or job.get("revision") == pin) \
+                and isinstance(files, dict) and sorted(files) == shard_names(src["native"]) \
+                and [job.get(k) for k in ("pack", "pack_args", "profile")] == \
+                [src["pack"].name, src["pack_args"], src["profile"].name]:
+            name_model(p, Path(g["keys"]), spec, stage_fetch.member_model({**job, "files": list(files)}))
+    except Exception as e:
+        p.say(f"a member's download could not be read: {e!r}")
+
+
+def shard_names(native: Path) -> list[str]:
+    """The file names of every shard of the model whose first shard is `native` (NAME-00001-of-NNNNN.gguf), in order;
+    [its name] for a model in one file."""
+    m = re.fullmatch(r"(.*)-00001-of-(\d{5})\.gguf", native.name)
+    return [f"{m[1]}-{i:05d}-of-{m[2]}.gguf" for i in range(1, int(m[2]) + 1)] if m else [native.name]
+
+
+def whole(x) -> bool:
+    return type(x) is int and x >= 0
+
+
+def fetch_view(p, pid: str) -> dict | None:
+    """GET /pool's "fetch" of a PC: {"state": "getting", "done_bytes", "total_bytes"} while its agent downloads the
+    model or this server starts that (the total null until every file's size is known); {"state": "failed", "line"}
+    when the start failed, with what to do; else from the agent's job at the last look, {"state": "done"} or failed
+    (NO_DISK or NOT_DONE, a cancel too); null without one (the agent knows no job since it started, or did not
+    answer)."""
+    job, mine = p.jobs.get(pid) or {}, p.fetches.get(pid)
+    if job.get("state") == "running":
+        files = [f for f in job["files"].values() if isinstance(f, dict)] if isinstance(job.get("files"), dict) else []
+        sizes = [f.get("size") for f in files]
+        return {"state": "getting", "done_bytes": sum(f["done_bytes"] for f in files if whole(f.get("done_bytes"))),
+                "total_bytes": sum(sizes) if files and all(map(whole, sizes)) else None}
+    if mine:
+        return dict(mine)
+    if job.get("state") == "done":
+        return {"state": "done"}
+    if job.get("state") in ("failed", "cancelled"):
+        return {"state": "failed", "line": NO_DISK if "not enough disk space" in str(job.get("error")) else NOT_DONE}
+    return None
+
+
+def getting(p, pid: str) -> bool:
+    """Whether the PC `pid` is getting the model (fetch_view): a layout must not count on it yet."""
+    return (fetch_view(p, pid) or {}).get("state") == "getting"
 
 
 def invite(p, keys: Path, address: str | None, minutes: int | None = None) -> tuple[int, dict]:
