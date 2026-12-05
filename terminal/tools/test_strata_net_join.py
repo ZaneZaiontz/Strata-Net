@@ -199,6 +199,19 @@ class JoinTest(ListenerCase, ToolCase):
         self.assertEqual((node["data_dir"], node["allow_fetch"]), (str(self.root / "models"), False))
 
 
+class TimeoutTest(ToolCase):
+    def test_a_join_that_times_out_names_the_port_and_the_owners_lines(self):
+        with mock.patch.object(sj, "ensure_key"), mock.patch.object(sj, "default_address", return_value="192.0.2.5"), \
+                mock.patch.object(sj.http.client.HTTPSConnection, "connect", side_effect=TimeoutError("timed out")), \
+                self.assertRaises(SystemExit) as e:
+            sj.join_command(INVITE, self.node)
+        self.assertEqual(str(e.exception), (
+            "stage_join: the main PC did not answer on port 7839. Most likely its firewall drops that port. Its owner "
+            "lets this PC in once with one of these lines, then you run this again:\n"
+            "    Linux:    sudo ufw allow proto tcp from 192.0.2.5 to any port 7839\n"
+            "    Windows (PowerShell as administrator):  New-NetFirewallRule -DisplayName \"Strata-Net join\" "
+            "-Direction Inbound -Protocol TCP -LocalPort 7839 -RemoteAddress 192.0.2.5 -Action Allow"))
+
 
 if __name__ == "__main__":
     unittest.main()

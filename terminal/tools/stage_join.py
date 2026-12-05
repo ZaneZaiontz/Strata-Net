@@ -559,6 +559,16 @@ def new_node(node_json: Path, d: Path, exe: Path, bind: str, settings: dict) -> 
             "allow_fetch": True, **settings}
 
 
+def timed_out(port: int, me: str) -> str:
+    """Why a join most likely got no answer at all: the main PC's firewall drops `port`.  With the line its owner runs
+    once to let this PC (at `me`) in, on Linux (ufw) and on Windows."""
+    return (f"stage_join: the main PC did not answer on port {port}. Most likely its firewall drops that port. Its "
+            f"owner lets this PC in once with one of these lines, then you run this again:\n"
+            f"    Linux:    sudo ufw allow proto tcp from {me} to any port {port}\n"
+            f"    Windows (PowerShell as administrator):  New-NetFirewallRule -DisplayName \"Strata-Net join\" "
+            f"-Direction Inbound -Protocol TCP -LocalPort {port} -RemoteAddress {me} -Action Allow")
+
+
 def join_command(text: str, node_json: Path, exe: Path | None = None, address: str | None = None,
                  hint: bool = True, settings: dict | None = None) -> None:
     """Joins the pool of the invite `text`; `hint` False leaves out the last line, how to start the agent by hand (the
@@ -593,6 +603,8 @@ def join_command(text: str, node_json: Path, exe: Path | None = None, address: s
         if isinstance(e, (ssl.SSLError, ConnectionResetError)):
             sys.exit(f"stage_join: {inv['addr']} did not answer as an invite does (the invite may be used, cancelled "
                      f"or run out, or something else listens there), no certificate was added here ({e})")
+        if isinstance(e, TimeoutError):
+            sys.exit(timed_out(split_address(inv["addr"])[1], default_address()))
         sys.exit(f"stage_join: cannot reach {inv['addr']} ({e}). Either no invite waits there now (it was used, ran "
                  f"out or was cancelled: ask for a new one), or a firewall drops TCP port "
                  f"{split_address(inv['addr'])[1]} on the way (open it on the inviting PC, or tunnel it with ssh: "
