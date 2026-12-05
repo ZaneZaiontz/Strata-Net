@@ -50,19 +50,41 @@ python tools/stage_join.py invite --address 192.0.2.10 --cluster pool/cluster.js
 It prints a line starting with `strata-net:` and waits. Send that line to the other PC's owner privately: whoever
 has it can join. It is good for one PC and one hour.
 
-**2. Join** (other PC):
+**2. Join** (other PC), once setup has run there. Run the join tool in the Strata-Net folder, where `START-HERE.bat`
+and `setup.sh` are, not in `terminal/`:
+
+```
+strata-net-join strata-net:...            Windows
+./strata-net-join.sh strata-net:...       Linux
+```
+
+It checks that setup ran on this PC and says in one line what is missing if not; it does not install anything
+itself. Then it joins, writes `~/strata-node/node.json` if there is none, and shows a short code such as
+`otter-maple-42` with the line `Tell the pool's owner this code.` The Map can also save a join file that runs this
+line: put it in the Strata-Net folder and run it.
+
+**3. The agent** (other PC). The join tool starts it now and each time you log in on this PC, with no administrator
+prompt: from `Strata-Net agent.cmd` in your Startup folder on Windows (a minimized window called "Strata-Net agent"),
+from the systemd user unit `~/.config/systemd/user/strata-net-agent.service` on Linux. It is ready at
+`stage_node: listening on https://192.0.2.11:7840`. The main PC needs no agent.
+
+On Windows the tool also prints the firewall rule the pool needs, which takes an administrator, so it does not add it.
+Run it once in PowerShell as administrator:
+
+```
+New-NetFirewallRule -DisplayName "Strata-Net pool" -Direction Inbound -Protocol TCP -LocalPort 7840,7841 -RemoteAddress LocalSubnet -Action Allow
+```
+
+`strata-net-join pause` stops the agent and takes its start at login away, and `strata-net-join resume` brings both
+back. `strata-net-join leave` pauses and removes the main PC's certificate, so it no longer drives this PC. The key,
+`node.json`, the agent's logs and any model it downloaded stay in `~/strata-node` until you delete that folder.
+`--dry-run` prints each step instead of doing it.
+
+The manual way, without the join tool, from `terminal/`: join, then start the agent with the command the join printed
+last, keep it running, and start it again after each restart of the PC.
 
 ```
 python tools/stage_join.py join strata-net:...
-```
-
-It ends with a short code such as `otter-maple-42`, with the line `Tell the pool's owner this code.`, and writes
-`~/strata-node/node.json` if there is none.
-
-**3. Start the agent** (other PC) with the command the join printed last, and keep it running. It is ready at
-`stage_node: listening on https://192.0.2.11:7840`. The main PC needs no agent.
-
-```
 python tools/stage_node.py ~/strata-node/node.json
 ```
 
