@@ -34,6 +34,7 @@ LAUNCHER = "Strata-Net agent.cmd"
 WORKER_PORT = 7841
 TAILNET = ipaddress.ip_network("100.64.0.0/10")
 LINGER_DIR = Path("/var/lib/systemd/linger")
+BUILT = Path(__file__).resolve().parents[2] / "build-hip"
 
 
 def tool() -> str:
@@ -100,11 +101,12 @@ def stop_windows(node: Path) -> None:
         subprocess.run(["taskkill", "/pid", str(pid), "/t", "/f"], capture_output=True)
 
 
-def missing(node: Path) -> str | None:
-    """What setup has not put on this PC yet, None when nothing is missing: the engine, or the libraries it needs,
-    asked of the engine itself (`--version` with the library folders on the loader path), so a CUDA build and an AMD
-    (HIP) build are judged alike.  When it does not start, the end of what it or the loader said."""
-    cfg, _, exe = stage_join.node_paths(node)
+def missing(node: Path, exe: Path | None = None) -> str | None:
+    """What setup has not put on this PC yet, None when nothing is missing: the engine (`exe`, else node.json's), or
+    the libraries it needs, asked of the engine itself (`--version` with the library folders on the loader path), so a
+    CUDA build and an AMD (HIP) build are judged alike.  When it does not start, the end of what it or the loader
+    said."""
+    cfg, _, exe = stage_join.node_paths(node, exe)
     if not exe.exists():
         return f"no engine at {exe}"
     dirs = list(dict.fromkeys([*(cfg or {}).get("lib_dirs", []), *stage_join.engine_libs(exe)]))
@@ -116,6 +118,17 @@ def missing(node: Path) -> str | None:
     said = (r.stderr or r.stdout or "").strip()
     return None if r.returncode == 0 else (f"the engine does not start with the libraries in {', '.join(dirs)}"
                                            + (f": {said[-300:]}" if said else f", exit {r.returncode}"))
+
+
+def engine_for(node: Path) -> Path | None:
+    """The engine a join names in a new node.json: None when node.json names one already (the lender's is kept), else
+    the first of this install's engine and the checkout's own AMD build (BUILT: docs/AMD_HIP.md builds it there) that
+    starts here (missing), else this install's."""
+    cfg = stage_join.node_paths(node)[0]
+    if (cfg or {}).get("exe"):
+        return None
+    own = stage_join.default_exe()
+    return next((e for e in (own, BUILT / own.name) if missing(node, e) is None), own)
 
 
 def firewall_line(node: Path) -> str:
@@ -149,10 +162,11 @@ def start(dry: bool, node: Path) -> None:
               f"    sudo loginctl enable-linger {user}\n")
 
 
-def node_plan(node: Path, settings: dict) -> list[str]:
+def node_plan(node: Path, settings: dict, exe: Path | None = None) -> list[str]:
     """What a join writes on this PC, for the dry run, in its order: the key, then node.json with each field (the
-    fields it changes when there is one), then whether downloads are on and where models go."""
-    cfg, d, exe = stage_join.node_paths(node)
+    fields it changes and the engine it names when there is one), then whether downloads are on and where models go.
+    `exe`: the engine a new node.json names (engine_for)."""
+    cfg, d, exe = stage_join.node_paths(node, exe)
     key = f"{'keep' if (d / 'cert.pem').exists() else 'make'} this PC's key in {d}"
     if cfg is None:
         fields = stage_join.new_node(node, d, exe, "the address the join goes out on", settings)
@@ -160,7 +174,7 @@ def node_plan(node: Path, settings: dict) -> list[str]:
                                           for k, v in fields.items())
     else:
         fields = {**cfg, **settings}
-        said = (f"keep {node}" + "".join(f", {k}: {v}" for k, v in settings.items())
+        said = (f"keep {node}, exe: {exe}" + "".join(f", {k}: {v}" for k, v in settings.items())
                 + ", bind: the address the join goes out on, when it names another")
     downloads = "off" if fields.get("allow_fetch", True) is False else "on"
     return [key, said, f"downloads {downloads}, models in {fields.get('data_dir') or node.parent / 'shipped'}"]
@@ -182,8 +196,8 @@ def join(line: str, address: str | None, dry: bool, node: Path, settings: dict) 
     """Checks setup and the card, joins with `settings` (stage_join.node_settings) in node.json, prints the firewall
     rule on Windows, starts the agent and says how to pause or leave.  A PC without a card the engine can use (the
     agent's /info would list none) still joins: it is said once, plainly."""
-    addr = stage_join.parse_invite(line)["addr"]
-    why = missing(node)
+    addr, exe = stage_join.parse_invite(line)["addr"], engine_for(node)
+    why = missing(node, exe)
     if why:
         said = (f"Strata-Net is not set up on this PC yet ({why}): run {'START-HERE.bat' if WINDOWS else './setup.sh'} "
                 "in this folder first, then run this again.")
@@ -192,11 +206,11 @@ def join(line: str, address: str | None, dry: bool, node: Path, settings: dict) 
         step(dry, f"stop here: {said}")
     if not stage_join.stage_node.gpu_info():
         print("strata-net-join: no graphics card here that the engine can use: this PC can join, but it cannot serve.")
-    plan = node_plan(node, settings) if dry else []
+    plan = node_plan(node, settings, exe) if dry else []
     for said in plan[:1]:
         step(dry, said)
     step(dry, f"join the pool at {addr}",
-         lambda: stage_join.join_command(line, node, None, address, hint=False, settings=settings))
+         lambda: stage_join.join_command(line, node, exe, address, hint=False, settings=settings))
     for said in plan[1:]:
         step(dry, said)
     if WINDOWS:

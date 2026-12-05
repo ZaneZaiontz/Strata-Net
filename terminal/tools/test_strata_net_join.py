@@ -146,7 +146,7 @@ class DryRunTest(ToolCase):
         self.node.write_text(json.dumps({"bind": "192.0.2.11", "data_dir": "x"}))
         with self.windows(True):
             out = self.main("--dry-run", "--no-download", INVITE)
-        self.assertIn(f"keep {self.node}, allow_fetch: False, bind:", out)
+        self.assertIn(f"keep {self.node}, exe: {self.exe}, allow_fetch: False, bind:", out)
         self.assertIn("downloads off, models in x\n", out)
         self.assertEqual(json.loads(self.node.read_text()), {"bind": "192.0.2.11", "data_dir": "x"})
 
@@ -195,6 +195,20 @@ class DryRunTest(ToolCase):
         self.assertNotIn("not set up", out)
         version = next(c for c in self.runs.call_args_list if c.args[0][1:] == ["--version"])
         self.assertTrue(version.kwargs["env"]["PATH" if os.name == "nt" else "LD_LIBRARY_PATH"].startswith(str(rocm)))
+
+    def test_a_new_node_json_names_an_engine_that_starts_and_an_old_one_keeps_its_own(self):
+        """This install's engine does not start (a CUDA build on an AMD PC), the checkout's AMD build does: a new
+        node.json names the AMD build; a node.json that names an engine keeps it."""
+        built = self.root / "build-hip" / self.exe.name
+        built.parent.mkdir()
+        built.touch()
+        self.runs.side_effect = lambda argv, **kw: mock.Mock(returncode=0 if argv[0] == str(built) else 127,
+                                                            stdout="", stderr="libcuda.so.1: cannot open")
+        with mock.patch.object(snj, "BUILT", built.parent), self.windows(False):
+            self.assertIn(f"\n    exe: {built}\n", self.main("--dry-run", INVITE))
+            self.node.parent.mkdir()
+            self.node.write_text(json.dumps({"exe": str(self.exe)}))
+            self.assertIn(f"keep {self.node}, exe: {self.exe}", self.main("--dry-run", INVITE))
 
     def test_the_firewall_rule_names_the_tailnet_for_a_tailnet_address(self):
         self.node.parent.mkdir()
