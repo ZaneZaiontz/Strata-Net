@@ -421,6 +421,9 @@
 .pmap .need { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: var(--st-r-md); background: var(--st-surface-2);
               font-size: var(--st-fs-sm); color: var(--st-ink-soft); }
 .pmap .need.bad { background: var(--st-danger-tint); color: var(--st-danger-text); }
+.pmap .limit { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: var(--st-fs-sm); }
+.pmap .limit > span { flex-basis: 100%; }
+.pmap .limit .st-input { width: 4.5rem; height: 28px; padding: 0 6px; font-size: var(--st-fs-sm); }
 .pmap .big-code { font: 700 18px var(--st-font-mono); color: var(--st-ink); overflow-wrap: anywhere; }
 .pmap .stat { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .pmap .stat strong { font-size: var(--st-fs-stat); line-height: 1; color: var(--st-ink); }

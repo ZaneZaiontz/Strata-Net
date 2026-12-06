@@ -648,6 +648,35 @@ class PoolTab(unittest.TestCase):
         self.assertIn(">Broken<", m["chain"])
         self.assertIn("1 to 2: a link is broken", m["delay"])
 
+    def test_a_limited_pc_and_one_out_of_use(self):
+        """A limit shows where the memory does and the totals count what is lent; Save sends the limits in MiB (an empty
+        field as none); a PC out of use says so on the shelf and its panel, is not counted, and stops a draft."""
+        p = members_state(waiting=[])
+        p["pcs"][1].update(room=13, limit={"vram_mib": 8192, "ram_mib": 16384}, cap={"vram_mib": 8192, "ram_mib": None})
+        p["pcs"][2].update(online=True, room=0, off=True)
+        els = self.map_page(f"""const sent = [];
+            globalThis.fetch = async (url, opts) => {{ if (url === 'pool') return {{ok: false, status: 500}};
+              sent.push(JSON.parse(opts.body)); return {{ok: true, status: 200, json: async () => ({{ok: true, message: 'saved'}})}}; }};
+            mapChoose('pc:{S2}'); els.side = {{innerHTML: $('pool-map-side').innerHTML}};
+            mapChoose('pc:{PC3}'); els.out = {{innerHTML: $('pool-map-side').innerHTML}};
+            els.shelf = {{innerHTML: $('pool-shelf-groups').innerHTML}}; els.totals = {{innerHTML: $('pool-map-totals').innerHTML}};
+            const fields = {{'[data-limit="vram"]': {{value: '6'}}, '[data-limit="ram"]': {{value: ''}}, '[data-limit="on"]': {{checked: false}}}};
+            const box = {{dataset: {{id: '{S2}'}}, querySelector: (q) => fields[q]}};
+            mapClick({{target: {{closest: (s) => (s === '[data-limits]' ? {{}} : s === '.limit' ? box : null)}}}}); await settle();
+            els.sent = {{innerHTML: sent}}; mapEdit([['{S1}', 24], ['{PC3}', 24]]); els.block = {{innerHTML: mapBlock(poolState)}};""", p)
+        side, out = (" ".join(els[k]["innerHTML"].split()) for k in ("side", "out"))
+        for text in ("<dt>Card</dt><dd>RTX 5070 8 of 12 GB</dd>", "<dt>RAM</dt><dd>16 of 32 GB</dd>",
+                     "<dd>13 layers, set by its limit</dd>", 'data-limit="vram" value="8"', 'data-limit="ram" value=""',
+                     'data-limit="on" checked> In use'):
+            self.assertIn(text, side)
+        self.assertIn('st-badge">Out of use<', out)
+        self.assertNotIn("<dt>Room</dt>", out)
+        self.assertIn('data-limit="on"> In use', out)
+        self.assertIn('<span class="chip__why">Out of use</span>', els["shelf"]["innerHTML"])
+        self.assertIn(">2 PCs · 26 GB VRAM · 78 GB RAM · 104 GB in all", els["totals"]["innerHTML"])
+        self.assertEqual(els["sent"]["innerHTML"], [{"limit": S2, "vram_mib": 6144, "ram_mib": None, "off": True}])
+        self.assertEqual(els["block"]["innerHTML"], "PC 3 is out of use.")
+
     def map_page(self, after: str, p: dict | None = None) -> dict:
         """The Map drawn from `p` (members_state() by default), then `after`, which can press(selector, dataset) one of
         its buttons and settle() until what that sent is answered."""
