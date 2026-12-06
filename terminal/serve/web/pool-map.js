@@ -643,8 +643,9 @@ function pcSide(p, pc) {
     ...(card || pc.off ? [] : [["Room", roomText(pc.room, model.layers, ram < pc.ram_mib)]]), ...(i >= 0 && rows[i].n != null ? [["Layers", `${rows[i].a} to ${rows[i].b}`]] : []),
     ...(prev ? [[`Link from ${esc(prev.name)}`, linkText(p, prev, pc)]] : [])];
   const rename = here ? "" : memberButtonHtml("rename", pc, "Rename");
+  const test = down ? tryHtml(pc) : pc.approved ? checkButtonHtml("Test", {pcs: [pc.id]}, `Test ${pc.name} and its links`) : "";
   const acts = waiting ? memberButtonHtml("approve", pc, "Approve", true) + memberButtonHtml("refuse", pc, "Refuse") + rename
-    : (use ? useHtml(p, pc) : "") + (down ? tryHtml(pc) : "") + (i > 0 && edit ? editButton("out", pc, "Take out", "st-btn st-btn--secondary pool-btn-sm", false)
+    : (use ? useHtml(p, pc) : "") + test + (i > 0 && edit ? editButton("out", pc, "Take out", "st-btn st-btn--secondary pool-btn-sm", false)
     : "") + rename + (here ? "" : memberButtonHtml("remove", pc, "Remove"));
   return `${MAP_BACK}<h2>${esc(pc.name)}${here ? ` <span class="muted small">this PC</span>` : ""}</h2>
     <span class="st-badge${tone && ` st-badge--${tone}`}">${state}</span>
