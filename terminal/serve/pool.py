@@ -1015,12 +1015,13 @@ class Pool:
     def view(self) -> dict | None:
         """The answer of GET /pool, None when there is no pool data.  "serving" is the layout that serves now, in a
         pool's shape without a name, also when no saved pool equals it, with what the members' agents say of its
-        workers (workers).  Each PC's "room" is room's, from its check.json facts as the fit check at apply reads
-        them, its "limit" the most VRAM and RAM the pool may use there (limits: the lower of its lender's and the
-        owner's), its "cap" the owner's alone, "off" whether the owner took it out of use (off), its "network" the name
-        of its network (network), "has_model" whether it holds the model (this PC, or a member whose cluster entry
-        names it; an apply copies any other the layers it gives it), its "fetch" its model download
-        (members.fetch_view) and its "copy" the layers an apply copies to it (serve/pool_copy.py's copy):
+        workers (workers).  Each PC's "room" is room's, from its facts now (its agent's last answer, else its
+        check.json facts, as pc_view shows them), so a check's verdict does not outlive the facts it was made from,
+        its "limit" the most VRAM and RAM the pool may use there (limits: the lower of its lender's and the owner's),
+        its "cap" the owner's alone, "off" whether the owner took it out of use (off), its "network" the name of its
+        network (network), "has_model" whether it holds the model (this PC, or a member whose cluster entry names it;
+        an apply copies any other the layers it gives it), its "fetch" its model download (members.fetch_view) and
+        its "copy" the layers an apply copies to it (serve/pool_copy.py's copy):
         {"state": "copying", "layers": [FIRST, LAST], "from": the sending PC's name, "done_bytes", "total_bytes"},
         {"state": "failed", "layers", "from", "line"}, or null.  The serving model's "layers" are its facts', else counted from
         its file (refresh), so a pool of one PC can be laid out by hand.  "other_models" are the other models this PC holds (held), with
@@ -1037,8 +1038,8 @@ class Pool:
             self.first.wait(FIRST_WAIT_S)
         now, live, here, invite = int(time.time()), dict(self.live), g["here"], self.invite
         serving = {"model": self.svc.model, **g["serving"]}
-        facts = {pid: ((g["results"]["pcs"].get(pid) or {}).get("info") or {}, g.get("main") if spec is None else spec)
-                 for pid, _, spec, _ in g["pcs"]}
+        facts = {pid: (live.get(pid) or (g["results"]["pcs"].get(pid) or {}).get("info") or {},
+                       g.get("main") if spec is None else spec) for pid, _, spec, _ in g["pcs"]}
         others = [{"name": m["name"], "layers": m["layers"], "bytes": m["bytes"],
                    "rooms": {pid: room(*f, {"layers": m["layers"], "layer_arena_bytes": m["arena"]}, {}, pid != here)
                              for pid, f in facts.items()} if m["arena"] else None} for m in self.others]

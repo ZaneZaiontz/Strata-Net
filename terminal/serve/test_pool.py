@@ -382,7 +382,9 @@ class AnswerTest(unittest.TestCase):
         gguf(model / "lost-00001-of-00002.gguf", head, exps)
         gguf(model / "dense.gguf", {"general.architecture": "llama", "llama.block_count": 2}, [("blk.0.q", [64], 0)])
         moe = sum((model / f"moe-0000{k}-of-00002.gguf").stat().st_size for k in (1, 2))
-        got = self.pool(self.agent()).view()["other_models"]
+        now = {**SAVED, "gpus": GPUS, "ram": {"total_mib": 31000}}
+        with mock.patch.object(sn, "pc_info", return_value=now):
+            got = self.pool(self.agent()).view()["other_models"]
         dense = (model / "dense.gguf").stat().st_size
         self.assertEqual(got, [{"name": "dense", "layers": 2, "bytes": dense, "rooms": None},
                                {"name": "moe", "layers": 10, "bytes": moe, "rooms": {self.here: 7, self.id: 7}}])
@@ -401,6 +403,17 @@ class AnswerTest(unittest.TestCase):
             gguf(model / name, {}, [])
         self.assertEqual(self.pool(self.agent()).view()["models"][0]["layers"], 48)
         self.assertEqual(self.pool(self.agent(), {"layers": 40}).view()["models"][0]["layers"], 40)
+
+    def test_room_is_made_from_the_facts_now(self):
+        """A check made while Server 2's agent listed no card gave it no room; once its agent lists one, its room is
+        made from the facts now."""
+        self.check["pcs"][self.id]["info"] = {**SAVED, "gpus": []}
+        Path(self.tmp, "check.json").write_text(json.dumps(self.check))
+        p = self.pool(self.agent(), FACTS)
+        with contextlib.redirect_stdout(io.StringIO()):
+            p.view()
+            wait_idle(p)
+            self.assertEqual(p.view()["pcs"][1]["room"], 48)
 
     def test_a_down_agent_keeps_its_saved_facts_and_no_error_text(self):
         p = self.pool("https://127.0.0.1:1")
