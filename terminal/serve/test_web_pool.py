@@ -625,7 +625,7 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(lines, [("Model B", "31 GB, 40 layers", "Every PC can hold it"),
                                  ("Model D", "20 GB, 40 layers", "PC 3 cannot hold it"),
                                  ("Model C", "140 GB, 60 layers", "Does not fit this pool: room for 41 of its 60 layers"),
-                                 ("&lt;i&gt;Model E&lt;/i&gt;", "9 GB, 32 layers", "Not measured for this pool yet")])
+                                 ("&lt;i&gt;Model E&lt;/i&gt;", "9 GB, 32 layers", "Room not known for this model")])
         self.assertNotIn("<h3>Other models</h3>", " ".join(self.map_page("mapChoose('model');")["pool-map-side"]["innerHTML"].split()))
 
     def test_the_totals_with_a_limit_a_shared_card_and_a_pc_out_of_use(self):
@@ -1058,7 +1058,7 @@ class PoolTab(unittest.TestCase):
             renderPoolState({{...poolState, check: {{running: false}}}}); seen('kept');
             press('[data-edit]', {{edit: 'undo:'}}); seen('undo'); press('[data-edit]', {{edit: 'undo:'}}); seen('start');
             press('[data-edit]', {{edit: 'minus:{S1}'}}); renderPoolState({{...poolState, pools: [{{...poolState.pools[0], cuts: [24]}}]}}); seen('moved');""")
-        self.assertEqual(els["head"]["say"], "The main PC stays first: it holds the head.")
+        self.assertEqual(els["head"]["say"], "The main PC stays first: it holds the first layers.")
         self.assertIn('class="draft stop"', els["over"]["innerHTML"])
         self.assertIn(">Server 2: 1 over its room<", els["over"]["innerHTML"])
         self.assertIn('data-edit="apply:" aria-disabled="true" title="Server 2 is 1 over its room."', els["over"]["innerHTML"])
@@ -1123,7 +1123,7 @@ class PoolTab(unittest.TestCase):
         not_recorded = {"error": {"message": "Nothing was run: fastest-run.json could not be written beside the cluster file."}}
         els = self.fast_page("press('[data-fast]', {fast: 'ask'}); seen('ask'); press('[data-fast]', {fast: 'go'}); await settle(); seen('no');",
                              p, start=(500, not_recorded))
-        self.assertIn("From one PC it first reads the model's facts.", els["ask"]["side"])
+        self.assertIn("With the main PC alone it first reads the model's facts.", els["ask"]["side"])
         self.assertIn(not_recorded["error"]["message"] + "</p>", els["no"]["side"])
         for pc in p["pcs"][1:]:
             pc["online"] = False
@@ -1195,7 +1195,7 @@ class PoolTab(unittest.TestCase):
                 self.assertEqual(got["run"], "")
             else:
                 self.assertTrue(got["run"].startswith('<p class="pool-banner ">At ') and got["run"].endswith(f": {line}</p>"))
-        self.assertEqual(whys, {"before_faster": "Kept: 70.0 tok/s, best tried 66.7", "before_within_2pct": "Kept: 70.0 tok/s, 66.7 tried is within 2%",
+        self.assertEqual(whys, {"before_faster": "Kept: 70.0 tok/s, best tried 66.7", "before_within_2pct": "Kept: 70.0 tok/s, best tried 66.7, within 2%",
                                 "new": "Faster than before: 52.3 against 70.0 tok/s"})
         del f["before"]
         self.assertNotIn("<summary>Why this setup?</summary><p class=", self.fast_page("seen('old');", p)["old"]["side"])
@@ -1240,7 +1240,7 @@ class PoolTab(unittest.TestCase):
         self.assertNotIn(" open", why.split(">")[0])
         lines = re.findall(r"<li><b>([^<]+):</b> ([^<]+)</li>", why)
         self.assertEqual([n for n, _ in lines], ["Server 1", "Server 2", "PC 3", "PC A"])
-        self.assertEqual(lines[:3], [("Server 1", "holds the head, 32 layers"), ("Server 2", "fastest link, 949 Mbit/s"),
+        self.assertEqual(lines[:3], [("Server 1", "main PC, first 32 layers"), ("Server 2", "fastest link, 949 Mbit/s"),
                                      ("PC 3", "out, slower in step 6, 40.3 tok/s")])
         self.assertIn("With four or more PCs, not every setup was tried.", why)
         for (code, _, _), html in zip(codes, side):

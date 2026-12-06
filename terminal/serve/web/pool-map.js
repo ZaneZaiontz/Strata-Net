@@ -9,7 +9,7 @@ const MAP_ARROW_BACK = MAP_ARROW.replace('class="ah"', 'class="ah back"');
 const MAP_CUT = `<svg class="cut" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6L18 18M18 6L6 18" stroke="currentColor" stroke-width="2"/></svg>`;
 const MAP_NETS = ["var(--net-1)", "var(--net-2)", "var(--net-3)"];
 const MAP_BACK = `<button class="panel__back" type="button" data-choose="">Back to the pool</button>`;
-const MAP_HEAD = "The main PC stays first: it holds the head.";
+const MAP_HEAD = "The main PC stays first: it holds the first layers.";
 const MAP_FEW = "A second ready PC is needed.";
 const MAP_BARE = "No model here";
 const MAP_NO_CARD = "No usable card";
@@ -24,7 +24,7 @@ const MAP_STEPS = [["Check", "Test every link, measure the layout now"], ["PCs",
                    ["Measure", "Measure it"], ["Compare", "Try the two nearest setups, keep the fastest"]];
 const MAP_ENDS = {ok: "", cancelled: "", failed: "back", "not restored": "down", "cut off": "down"};
 const MAP_WHY = {
-  head: (r) => `holds the head, ${r.figure} layers`,
+  head: (r) => `main PC, first ${r.figure} layers`,
   before: (r) => `in the layout from before, ${fmt(r.figure, 1)} tok/s`,
   fastest_link: (r) => `fastest link, ${fmt(r.figure)} Mbit/s`,
   won: (r, p) => `beat ${esc(pcOf(p.pcs, r.pc).name)} in step 6`,
@@ -40,7 +40,7 @@ const MAP_WHY = {
 const MAP_END_WHY = {
   new: (now, was) => `Faster than before: ${now} against ${was} tok/s`,
   before_faster: (best, was) => `Kept: ${was} tok/s, best tried ${best}`,
-  before_within_2pct: (best, was) => `Kept: ${was} tok/s, ${best} tried is within 2%`,
+  before_within_2pct: (best, was) => `Kept: ${was} tok/s, best tried ${best}, within 2%`,
 };
 let mapFast = {confirm: false, sending: false, stopping: false, seen: false, say: "", stopSay: ""}, mapRunHtml = "", mapWhyOpen = false, mapNaming = null;
 
@@ -417,7 +417,7 @@ function autoHtml(p) {
     return `<button class="st-btn st-btn--primary auto-btn" type="button" data-fast="ask" aria-disabled="${!ready}"${ready ? "" : ` title="${MAP_FEW}"`}>Test and find the fastest setup</button>${say}`;
   }
   return `<section class="auto" aria-labelledby="pool-fast-title"><h3 id="pool-fast-title">Test and find the fastest setup</h3>${stepperHtml(null)}
-    <p>Measures the layout now, then each new PC (about 6 min each), then a few minutes more.${mapLive(p).length < 2 ? " From one PC it first reads the model's facts." : ""}
+    <p>Measures the layout now, then each new PC (about 6 min each), then a few minutes more.${mapLive(p).length < 2 ? " With the main PC alone it first reads the model's facts." : ""}
       Clients get "try again" until it ends. Your layout stays unless another is over 2% faster.</p>
     <p class="promise">Same PCs, test results and starting point: same setup.</p>
     <div class="btns"><button class="st-btn st-btn--primary pool-btn-sm" type="button" data-fast="go" aria-disabled="${mapFast.sending}">${mapFast.sending ? "Starting…" : "Start"}</button>
@@ -729,7 +729,7 @@ function modelSide(p) {
  * are not known, and that is said in place of a guess.
  */
 function fitText(p, m) {
-  if (!m.rooms) return "Not measured for this pool yet";
+  if (!m.rooms) return "Room not known for this model";
   const pcs = mapCounted(p), room = pcs.reduce((sum, pc) => sum + (m.rooms[pc.id] || 0), 0);
   const none = pcs.filter((pc) => m.rooms[pc.id] === 0).map((pc) => esc(pc.name));
   return room < m.layers ? `Does not fit this pool: room for ${room} of its ${m.layers} layers`
