@@ -1068,6 +1068,17 @@ class PoolTab(unittest.TestCase):
         approved["fastest"] = fastest_state()["fastest"]
         self.assertEqual(self.map_page("", approved)["pool-map-firsts"]["innerHTML"], "")
 
+    def test_the_sheet_head_has_find_fastest_while_the_first_steps_show(self):
+        """On a phone the closed sheet's head holds Find fastest while the first steps show; pressing it opens the sheet
+        on the pool's panel, also while the button is off, so its reason shows. Gone once the pool serves on two PCs."""
+        alone = chain_state(1)
+        els = self.map_page(f"mapChoose('pc:{S1}'); openSheet(false); press('[data-fast]', {{fast: 'ask'}});", alone)
+        self.assertFalse(els["pool-sheet-fast"]["hidden"])
+        self.assertIn("pool-sheet-fast", (WEB / "index.html").read_text(encoding="utf-8").split('id="pool-sheet-close"')[0])
+        self.assertEqual((els["pool-sheet-toggle"]["aria-expanded"], els["pool-sheet-fast"]["aria-disabled"]), ("true", "true"))
+        self.assertIn("Test and find the fastest setup", els["pool-map-side"]["innerHTML"])
+        self.assertTrue(self.map_page("", chain_state(2))["pool-sheet-fast"]["hidden"])
+
     def test_one_pc_can_be_laid_out_by_hand_once_the_layers_are_known(self):
         """From one PC the Map offers Use it anyway once GET pool counts the model's layers, and the PC goes in with
         half of them, at most its room when GET pool gives one; while it does not, the main PC's card names no layers."""

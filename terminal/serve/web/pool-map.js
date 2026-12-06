@@ -71,6 +71,8 @@ function drawMap(p) {
       title="Opens the pool for new PCs for 30 minutes. The pool keeps serving.">+ Add PCs</button>`}`;
   $("pool-map-totals").innerHTML = totalsHtml(p, model);
   $("pool-map-firsts").innerHTML = firstsHtml(p);
+  $("pool-sheet-fast").hidden = !$("pool-map-firsts").innerHTML;
+  $("pool-sheet-fast").setAttribute("aria-disabled", String(!fastReady(p)));
   drawMapInvite(p);
   el.innerHTML = mapView === "stops" ? stopsHtml(p, rows) : rowsHtml(p, rows, perRow(rows.length, el.clientWidth || 0));
   $("pool-map-delay").innerHTML = delayHtml(p, rows) + legendHtml(p, rows);
@@ -500,7 +502,11 @@ function reloadHtml(p, words) {
 /** Handles a button of the fastest setup: open or close its confirm step, start, cancel, go back to a setup or layout, the notice, start again. */
 function mapFastClick(act) {
   const p = poolState;
-  if (act === "ask" && !fastReady(p)) return;
+  if (act === "ask") {
+    mapChosen = null;
+    openSheet(true);
+  }
+  if (act === "ask" && !fastReady(p)) return drawMap(p);
   if (act === "ask" || act === "notnow" || act === "again") {
     mapFast = {...mapFast, confirm: act !== "notnow", say: ""};
     if (act === "again") mapChosen = null;
