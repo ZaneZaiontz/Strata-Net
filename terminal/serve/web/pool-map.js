@@ -646,9 +646,9 @@ function mapLent(pc) {
   return [Math.min(cardMib(pc), most.vram_mib ?? Infinity), Math.min(pc.ram_mib || 0, most.ram_mib ?? Infinity)];
 }
 
-/** Returns the VRAM of a PC's cards in MiB. */
+/** Returns the VRAM of a PC's cards in MiB; a card that shares its PC's memory counts none, as that is its RAM. */
 function cardMib(pc) {
-  return (pc.gpus || []).reduce((sum, g) => sum + (g.vram_mib || 0), 0);
+  return (pc.gpus || []).reduce((sum, g) => sum + (g.shared ? 0 : g.vram_mib || 0), 0);
 }
 
 /** Returns a memory size with the part the pool may use, such as "12 of 24 GB", or the size alone when it may use all. */

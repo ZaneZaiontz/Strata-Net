@@ -629,12 +629,14 @@ class PoolTab(unittest.TestCase):
         self.assertNotIn("<h3>Other models</h3>", " ".join(self.map_page("mapChoose('model');")["pool-map-side"]["innerHTML"].split()))
 
     def test_the_map_counts_the_pool_and_breaks_a_link_to_a_silent_pc(self):
-        """The totals add up the approved PCs' VRAM, RAM and room; a PC that stops answering is not counted and its
-        link reads Broken, and the delay line says so instead of a sum."""
+        """The totals add up the approved PCs' VRAM, RAM and room, a card that shares its PC's memory only in the RAM;
+        a PC that stops answering is not counted and its link reads Broken, and the delay line says so instead of a
+        sum."""
         p = pool_state()
         p["pcs"][0]["room"], p["pcs"][1]["room"] = 48, 13
+        p["pcs"][2]["gpus"].append({"name": "Shared chip", "vram_mib": 7217, "shared": True})
         m = self.map(p)
-        vram = sum(g["vram_mib"] for pc in p["pcs"] for g in pc["gpus"])
+        vram = sum(g["vram_mib"] for pc in p["pcs"] for g in pc["gpus"] if not g.get("shared"))
         ram = sum(pc["ram_mib"] for pc in p["pcs"])
         self.assertIn(f'data-pcs="3" data-vram="{vram}" data-ram="{ram}" data-room="61"', m["totals"])
         self.assertIn(">3 PCs · 46 GB VRAM · 126 GB RAM · 172 GB in all · room 61 · needs 48<", m["totals"])
