@@ -628,6 +628,17 @@ class PoolTab(unittest.TestCase):
                                  ("&lt;i&gt;Model E&lt;/i&gt;", "9 GB, 32 layers", "Not measured for this pool yet")])
         self.assertNotIn("<h3>Other models</h3>", " ".join(self.map_page("mapChoose('model');")["pool-map-side"]["innerHTML"].split()))
 
+    def test_the_totals_with_a_limit_a_shared_card_and_a_pc_out_of_use(self):
+        """PC 3 has a card that shares its memory and limits above its own card's VRAM and below its RAM: it adds its own
+        card alone and its RAM up to the limit; Server 2 is out of use and adds nothing."""
+        p = pool_state()
+        p["pcs"][1]["off"] = True
+        p["pcs"][2]["gpus"].append({"name": "Shared chip", "vram_mib": 7217, "shared": True})
+        p["pcs"][2]["limit"] = {"vram_mib": 20480, "ram_mib": 8192}
+        vram = sum(g["vram_mib"] for g in p["pcs"][0]["gpus"]) + 16384
+        ram = p["pcs"][0]["ram_mib"] + 8192
+        self.assertIn(f'data-pcs="2" data-vram="{vram}" data-ram="{ram}"', self.map(p)["totals"])
+
     def test_the_map_counts_the_pool_and_breaks_a_link_to_a_silent_pc(self):
         """The totals add up the approved PCs' VRAM, RAM and room, a card that shares its PC's memory only in the RAM;
         a PC that stops answering is not counted and its link reads Broken, and the delay line says so instead of a
