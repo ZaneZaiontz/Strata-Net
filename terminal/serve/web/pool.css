@@ -156,6 +156,7 @@
 .res-top .stat strong { font-size: var(--st-fs-stat); line-height: 1; color: var(--st-ink); font-variant-numeric: tabular-nums; }
 .res-top .st-btn { height: 34px; padding: 0 14px; }
 .res-now { font-size: var(--st-fs-sm); color: var(--st-ink); }
+.res-end { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 0; font-size: var(--st-fs-sm); color: var(--st-ink); }
 .res-figs { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: var(--st-fs-sm); color: var(--st-ink-soft); font-variant-numeric: tabular-nums; }
 .res-figs b { color: var(--st-ink); }
 #pool-page-results .meter { min-width: 40px; height: 8px; border-radius: 4px; background: var(--st-line); overflow: hidden; }

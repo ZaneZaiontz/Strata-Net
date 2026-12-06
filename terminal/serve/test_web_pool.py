@@ -2916,6 +2916,28 @@ class PoolTab(unittest.TestCase):
         self.assertIn('data-again aria-disabled="true" title="A second ready PC is needed."', els["pool-res-board"]["innerHTML"])
         self.assertNotIn("tab", els)
 
+    def test_the_scoreboard_says_when_the_last_test_failed_and_the_fastest_does_not_serve(self):
+        """A last test that did not finish has the server's line under the top; a fastest setup that does not serve says
+        so, and its button opens the Map's confirm step of the same layout. Neither line while it serves and the last
+        test ended well."""
+        line = "Step 2 failed: PC 3 could not start. Pool A serves, as before."
+        back = """globalThis.showTab = (t) => { els.tab = {innerHTML: t}; showPoolPage(t.split('/')[1]); };
+            $('pool-res-board').onclick({target: {closest: (s) => (s === '[data-back]' ? {} : null)}});"""
+        els = self.results(back + "els.when = {innerHTML: clock(1764205200)};", fastest_state(result="failed", step=2, line=line, at=1764205200))
+        board = els["pool-res-board"]["innerHTML"]
+        self.assertIn(f'<p class="res-end">The last test did not finish ({els["when"]["innerHTML"]}). {line}</p>', board)
+        self.assertIn("The fastest setup does not serve now. <button", board)
+        self.assertEqual(els["tab"]["innerHTML"], "pool/map")
+        self.assertIn('data-edit="go:"', els["pool-map-draft"]["innerHTML"])
+        self.assertIn('data-n="32"', els["pool-map-strip"]["innerHTML"])
+        board = self.results("", self.board_state())["pool-res-board"]["innerHTML"]
+        self.assertNotIn("res-end", board)
+        p = apply_state()
+        p["fastest_run"] = {**NO_FAST, "result": "cancelled", "line": "Cancelled at step 1."}
+        board = self.results("", p)["pool-res-board"]["innerHTML"]
+        self.assertIn('<p class="muted">No result yet.</p>', board)
+        self.assertIn("The last test did not finish. Cancelled at step 1.</p>", board)
+
     def test_more_holds_compare_and_share_closed(self):
         """Compare in turn and Share a result sit behind one closed More at the bottom of the page."""
         html = (WEB / "index.html").read_text(encoding="utf-8")

@@ -1998,17 +1998,28 @@ async function cancelBench() {
 /**
  * Draws the top of Tests and results from GET pool's "fastest": its prose figure with the setup's name and time, Test
  * again or, while the test runs, what it does and the way to the Map, the other figures in one line, then every setup
- * it measured, fastest first. Without a result, one line and the button.
+ * it measured, fastest first. Without a result, one line and the button. Under the top, the server's line when the last
+ * test did not finish, and "Back to the fastest setup" (the Map's own) when that setup does not serve.
  */
 function drawBoard(p) {
-  const f = p.fastest, r = p.fastest_run || {}, ready = fastReady(p), list = f ? setupsTried(p) : [];
+  const f = p.fastest, r = p.fastest_run || {}, ready = fastReady(p), list = f ? setupsTried(p) : [], rows = fastRows(p);
   const act = r.running ? `<p class="res-now" role="status">Finding the fastest setup${r.doing ? `: ${esc(r.doing)}` : ""}. <a href="#pool">Open the Map</a></p>`
     : `<button class="st-btn st-btn--primary" type="button" data-again aria-disabled="${!ready}" title="${ready ? "Test and find the fastest setup" : MAP_FEW}">${f ? "Test again" : "Test and find the fastest setup"}</button>`;
-  $("pool-res-board").innerHTML = !f ? `<div class="res-top"><p class="muted">No test yet.</p>${act}</div>`
+  const end = !r.running && r.result && r.result !== "ok" && r.line
+    ? `<p class="res-end">The last test did not finish${r.at ? ` (${esc(clock(r.at))})` : ""}. ${esc(r.line)}</p>` : "";
+  const back = !r.running && rows && rows.length > 1 && mapEditable(p) && JSON.stringify(rows) !== JSON.stringify(mapLive(p))
+    ? `<p class="res-end">The fastest setup does not serve now. <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-back>Back to the fastest setup</button></p>` : "";
+  $("pool-res-board").innerHTML = !f ? `<div class="res-top"><p class="muted">${end ? "No result yet." : "No test yet."}</p>${act}</div>${end}`
     : `<div class="res-top"><span class="stat"><strong>${fmt(f.measured.prose_tok_s, 1)}</strong><span class="muted">tok/s · ${esc(setupName(p, f.setup))} · ${esc(clock(f.at))}</span></span>${act}</div>
-      ${figsHtml(f.measured, POOL_FIGURES.slice(1))}
+      ${end}${back}${figsHtml(f.measured, POOL_FIGURES.slice(1))}
       ${list.length ? `<h2 class="card-title">Setups tried</h2><ol class="res-board">${list.map((x, i) => triedHtml(p, x, i, list[0].prose_tok_s || 1)).join("")}</ol>` : ""}`;
-  $("pool-res-board").onclick = (e) => e.target.closest("[data-again]") && testAgain();
+  $("pool-res-board").onclick = (e) => (e.target.closest("[data-again]") ? testAgain() : e.target.closest("[data-back]") && backToFastest());
+}
+
+/** Opens the Map with "Back to the fastest setup" pressed there: its confirm step, with Apply now in focus. */
+function backToFastest() {
+  showTab("pool/map");
+  mapFastClick("back");
 }
 
 /** Returns the setups the last test measured, the layout from before first, each once, fastest first, marked when it serves now. */
