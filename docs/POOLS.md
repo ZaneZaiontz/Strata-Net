@@ -21,7 +21,8 @@ Tests and results: a LAN layout compared with one over the internet.
 
 ## What you need
 
-- Two or more PCs with an NVIDIA card and the same Strata-Net release.
+- Two or more PCs with an NVIDIA card and the same Strata-Net release. An AMD card on Linux works with an engine you
+  build for it, but this is experimental.
 - A model of the Qwen3.8-Flash-Next family that the main PC already serves alone, from a native pack read from its
   GGUF. That is the pack setup builds with `tools/iq_pack.py`: it has no `experts.bin`, so the engine reads the
   experts straight from the GGUF shards
@@ -70,7 +71,8 @@ line: put it in the Strata-Net folder and run it.
 **3. The agent** (other PC). The join tool starts it now and each time you log in on this PC, with no administrator
 prompt: from `Strata-Net agent.cmd` in your Startup folder on Windows (a minimized window called "Strata-Net agent"),
 from the systemd user unit `~/.config/systemd/user/strata-net-agent.service` on Linux. It is ready at
-`stage_node: listening on https://192.0.2.11:7840`. The main PC needs no agent.
+`stage_node: listening on https://192.0.2.11:7840`. The main PC needs no agent. On Linux the agent stops when you log
+out unless linger is on: the join prints the line, `sudo loginctl enable-linger USER`.
 
 On Windows the tool also prints the firewall rule the pool needs, which takes an administrator, so it does not add it.
 Run it once in PowerShell as administrator:
@@ -202,6 +204,10 @@ The Map shows the pool that serves now, on one page:
   again) or the model (its size, the room each PC has for it, and one line for each other model on this PC: "Every
   PC can hold it", "Mini PC cannot hold it" or "Does not fit this pool"). Choosing another model there changes
   nothing.
+
+**+ Add PCs** has an **Other address** field for an invite through a tunnel or a VPN address. When a worker stops, the
+Map says the pool does not serve and offers **Start it again**; when a PC does not answer, it asks you to switch it on
+first. Requests get a refusal with the same words meanwhile.
 
 **Changing the layout by hand.** Pick a PC to get its controls: one layer fewer or more, earlier or later in the
 chain, take it out. Drag a card, or drag a border on the strip (or move it with the arrow keys). **Use it anyway**
