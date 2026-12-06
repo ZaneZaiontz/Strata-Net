@@ -1281,8 +1281,21 @@ class PoolTab(unittest.TestCase):
             self.assertNotIn(mark, els["run"]["innerHTML"] + els["run"]["chain"] + els["run"]["strip"])
         self.assertEqual(re.findall(r'data-n="(\d+)"', els["run"]["strip"]), ["30", "18"])
         self.assertIn('<span class="pc__st now">Measuring</span>', els["run"]["chain"])
-        self.assertEqual(" ".join(els["run"]["side"].split()), "<h2>Serving now</h2>")
+        self.assertEqual(" ".join(els["run"]["side"].split()), "<h2>Not serving now</h2>")
         self.assertIn('data-act="invite" aria-disabled="true"', self.map_page("", p)["pool-map-head"]["innerHTML"])
+
+    def test_the_map_titles_say_not_serving_while_it_does_not_serve(self):
+        """The Map card's, the panel's and the sheet's title read "Not serving now" while a PC of what serves does not
+        answer or nothing serves after an apply, and "Serving now" otherwise."""
+        for change, word in (({}, "Serving now"), ({"serving": {"workers": {S2: "silent"}, "not_serving": True}}, "Not serving now"),
+                             ({"apply": {**NO_APPLY, "result": "down", "line": "Nothing serves now.", "at": UNTIL}}, "Not serving now")):
+            p = fastest_state()
+            for key, value in change.items():
+                p[key] = {**(p.get(key) or {}), **value}
+            els = self.map_page("", p)
+            self.assertIn(f'id="pool-map-title">{word}</h2>', els["pool-map-head"]["innerHTML"])
+            self.assertIn(f"<h2>{word}</h2>", els["pool-map-side"]["innerHTML"])
+            self.assertEqual(els["pool-sheet-title"]["textContent"], word)
 
     def test_each_end_of_the_test(self):
         """"ok" shows nothing loud and the measured figure; "cancelled" its line once seen from this page; "failed" its

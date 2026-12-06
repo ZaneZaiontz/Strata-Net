@@ -63,7 +63,7 @@ function drawMap(p) {
   mapView ||= store.get("poolMap", "rows") === "stops" ? "stops" : "rows";
   mapCopyStopping &&= p.pcs.some((pc) => (pc.copy || {}).state === "copying");
   mapIds = rows.map((r) => r.id);
-  $("pool-map-head").innerHTML = `<h2 class="card-title" id="pool-map-title">${esc((pool && pool.name) || POOL_SERVING)}</h2>
+  $("pool-map-head").innerHTML = `<h2 class="card-title" id="pool-map-title">${esc((pool && pool.name) || servingWord(p))}</h2>
     ${model.name ? `<button class="model-btn" type="button" data-choose="model" title="${modelText(model.name, model)}">${esc(model.name)}</button>` : ""}
     <div class="seg map-view" role="radiogroup" aria-label="Chain">${[["rows", "Rows"], ["stops", "Stops"]].map(([k, text]) =>
       `<button type="button" role="radio" data-view="${k}" aria-checked="${k === mapView}">${text}</button>`).join("")}</div>
@@ -346,7 +346,7 @@ function drawSide(p) {
   const pc = kind === "pc" && [...p.pcs, ...(p.waiting || [])].find((x) => x.id === id), link = kind === "link" && mapIds.indexOf(id) > 0;
   if (!pc && !link && kind !== "model") mapChosen = null;
   $("pool-map-side").innerHTML = pc ? pcSide(p, pc) : link ? linkSide(p, id) : mapChosen ? modelSide(p) : poolSide(p);
-  $("pool-sheet-title").textContent = pc ? pc.name : link ? "Link" : mapChosen ? model.name : (pool && pool.name) || POOL_SERVING;
+  $("pool-sheet-title").textContent = pc ? pc.name : link ? "Link" : mapChosen ? model.name : (pool && pool.name) || servingWord(p);
 }
 
 /**
@@ -359,7 +359,7 @@ function drawSide(p) {
 function poolSide(p) {
   const {pool, model} = servingOf(p), fast = fastRows(p);
   if (!pool) return "";
-  const title = `<h2>${esc(pool.name || POOL_SERVING)}</h2>`;
+  const title = `<h2>${esc(pool.name || servingWord(p))}</h2>`;
   if (fastRunning(p)) return title;
   const mine = fast && JSON.stringify(fast) === JSON.stringify(mapLive(p)), seen = {...pool, measured: pool.measured || (mine ? p.fastest.measured : null)};
   const serving = {applied: true, ...seen}, names = Object.fromEntries(p.pcs.map((pc) => [pc.id, pc.name])), stat = proseStat(seen);

@@ -829,9 +829,13 @@ function pathPickHtml(path) {
  * nothing serves), then the saved pools.
  */
 function overviewPools(p) {
-  const name = servesNothing(p) || workerGone(p) ? POOL_NOT_SERVING : POOL_SERVING;
-  const shown = p.serving && !(p.pools || []).some((x) => x.applied) ? [{...p.serving, name, applied: true}] : [];
+  const shown = p.serving && !(p.pools || []).some((x) => x.applied) ? [{...p.serving, name: servingWord(p), applied: true}] : [];
   return [...shown, ...(p.pools || [])];
+}
+
+/** Returns the name of what serves when it has none of its own: "Not serving now" while nothing serves or cannot answer, else "Serving now". */
+function servingWord(p) {
+  return servesNothing(p) || workerGone(p) ? POOL_NOT_SERVING : POOL_SERVING;
 }
 
 /**
