@@ -281,7 +281,7 @@ class PoolTab(unittest.TestCase):
         els = self.run_page(f"renderPoolState({json.dumps(pool_state())}); renderPool({json.dumps(m)});")
         self.assertIn("Server 2 · layers 26–47 · 45.8%", els["pool-legend"]["innerHTML"])
         self.assertIn(">Server 2<", els["pool-body"]["innerHTML"])
-        self.assertIn("No node agent answered on Server 2. See the Monitor tab's Workers card for why.",
+        self.assertIn("No node agent answered on Server 2. See the Monitor tab's Pools card for why.",
                       els["pool-note"]["textContent"])
         for bad in ("worker.example", "7841"):
             self.assertNotIn(bad, json.dumps(els))
@@ -306,7 +306,7 @@ class PoolTab(unittest.TestCase):
         els = self.run_page(f"renderPoolState({json.dumps(p)}); renderMonitorPools({m});")
         self.assertFalse(els["mon-pool-card"]["hidden"])
         html = els["mon-pool-body"]["innerHTML"]
-        for text in ("Serving now", ">Serving<", "2 PCs · 46.2 tok/s at the last test", ">0–29<", ">30–47<", ">This PC<",
+        for text in ("Serving now", ">Serving<", "2 PCs · 46.2 tok/s prose", ">0–29<", ">30–47<", ">This PC<",
                      ">Connected<", "18.0 / 24 GB", "9.0 / 10 GB", ">1.2 ms<", "On standby: PC 3.", 'href="#pool/map"'):
             self.assertIn(text, html)
         p["serving"].update(workers={S2: "silent"}, line="Server 2 does not answer.", not_serving=True)
@@ -316,7 +316,47 @@ class PoolTab(unittest.TestCase):
                      "Out of use: PC 3."):
             self.assertIn(text, html)
         self.assertNotIn("On standby", html)
-        self.assertTrue(self.run_page(f"renderPoolState(null); renderMonitorPools({m});")["mon-pool-card"]["hidden"])
+        none = json.dumps(metrics())
+        self.assertTrue(self.run_page(f"renderPoolState(null); renderMonitorPools({none});")["mon-pool-card"]["hidden"])
+
+    def test_the_monitor_pool_block_shows_a_workers_figures_and_error(self):
+        p = apply_state()
+        p["serving"].update(measured=dict(SEEN), workers={S2: "runs"}, line=None, not_serving=False)
+        s = two_pc(version="0.1.74", since=1764201600, reconnects=3, own_ms=20.5, cache_slots=96, cache_gib=4.5,
+                   error={"text": "remote stage: timed out", "at": 1764201600},
+                   agent={"ok": False, "url": "https://192.0.2.10:7840", "error": "timed out"})
+        s["provisional"] = True
+        html = self.run_page(f"renderPoolState({json.dumps(p)}); renderMonitorPools({json.dumps(metrics(s))});")["mon-pool-body"]["innerHTML"]
+        for text in ("2 PCs · 46.2 tok/s prose · hand-off rows bf16", ">Own layers<", ">Expert cache<",
+                     ">v0.1.74<", ">≥ 3 reconnects<", ">catching up<", ">11.1 ms<", ">20.5 ms<", ">96<", ">4.5 GB<",
+                     'title="21.9 ms on this PC + 1.2 ms network">1.2 ms<', 'class="wk-err"', "remote stage: timed out",
+                     "No node agent answered at https://192.0.2.10:7840 (timed out): the Own layers, VRAM, Expert cache and engine version come"):
+            self.assertIn(text, html)
+        self.assertNotIn("Workers set in the run config", html)
+
+    def test_the_monitor_shows_a_remote_stage_without_a_pool_in_a_plain_block(self):
+        m = json.dumps(metrics(two_pc(worker_ms=None, link_ms=None)))
+        self.assertTrue(self.run_page(f"renderMonitorPools({m});")["mon-pool-card"]["hidden"])
+        els = self.run_page(f"poolText = null; renderPoolState(null); renderMonitorPools({m});")
+        self.assertFalse(els["mon-pool-card"]["hidden"])
+        html = els["mon-pool-body"]["innerHTML"]
+        for text in ("Workers set in the run config, not in a pool", ">This PC<", ">GPU B<", ">0–25<", ">26–47<",
+                     "title=\"23.0 ms a window, this PC's work included\">23.0 ms<", "9.0 / 10 GB"):
+            self.assertIn(text, html)
+        self.assertNotIn("#pool/map", html)
+        alone = json.dumps(metrics({**two_pc(), "workers": []}))
+        html = self.run_page(f"poolText = null; renderMonitorPools({alone});")["mon-pool-body"]["innerHTML"]
+        self.assertIn('wk-note">No worker yet', html)
+        self.assertNotIn("1 PCs", html)
+        p = apply_state()
+        p["serving"].update(workers={S2: "runs"}, line=None, not_serving=False)
+        s = two_pc()
+        s["workers"].append(worker(address="192.0.2.11:7841", gpu={"name": "GPU C", "vram_mib": 8192, "used_mib": 4096}))
+        blocks = self.run_page(f"renderPoolState({json.dumps(p)}); renderMonitorPools({json.dumps(metrics(s))});")[
+            "mon-pool-body"]["innerHTML"].split('<div class="wk-card">')[1:]
+        self.assertEqual(len(blocks), 2)
+        self.assertNotIn("9.0 / 10 GB", blocks[0])
+        self.assertIn(">GPU C<", blocks[1])
 
     def test_link_kind(self):
         body = self.render(metrics(two_pc(link_kind={"kind": "relayed", "region": "fra"})))["pool-body"]["innerHTML"]

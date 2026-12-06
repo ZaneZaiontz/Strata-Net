@@ -171,8 +171,10 @@ main { flex: 1; min-height: 0; display: flex; }
 .wk-sub { display: block; margin-top: 4px; }
 #wk-wrap .st-progress,
 #mon-pool-body .st-progress { height: 6px; margin-top: 6px; min-width: 96px; }
-#wk-wrap .wk-has-err td { border-bottom: 0; }
-#wk-wrap .wk-err td { padding-top: 0; white-space: normal; color: var(--st-danger-text); font-size: var(--st-fs-sm); }
+#wk-wrap .wk-has-err td,
+#mon-pool-body .wk-has-err td { border-bottom: 0; }
+#wk-wrap .wk-err td,
+#mon-pool-body .wk-err td { padding-top: 0; white-space: normal; color: var(--st-danger-text); font-size: var(--st-fs-sm); }
 .wk-err__text { display: flex; align-items: center; gap: 6px; }
 .mc-card { display: flex; flex-direction: column; gap: var(--st-s-3); }
 .mc-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--st-s-2); }
