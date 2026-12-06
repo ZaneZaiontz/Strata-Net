@@ -230,7 +230,7 @@ function drawShelf(p) {
 
 /**
  * Returns one PC on the shelf: its name, which opens its panel, and by group its code to compare with Approve and Refuse
- * (and a tick when ticks), what it does to get ready, Try again, or its room (one short line when it holds no layer)
+ * (and a tick when ticks), what it does to get ready, Try again (under "Out of use" when it is), or its room (one short line when it holds no layer)
  * with "Use it anyway" and what that costs, under a copy that failed or "No model here"; such a PC can also be dragged
  * onto the chain.
  */
@@ -242,7 +242,7 @@ function chipHtml(p, pc, group, ticks) {
   const fact = group === "ready" ? copyHtml(p, pc, false) || (mapBare(pc) && !calm ? `<span class="chip__why">${MAP_BARE}</span>` : "") : "";
   const body = group === "wait" ? `${codeHtml(pc)}<div class="chip__acts">${memberButtonHtml("approve", pc, "Approve", true)}${memberButtonHtml("refuse", pc, "Refuse")}</div>`
     : group === "prep" ? mapPrep(p, pc)[1]
-    : group === "down" ? `<div class="chip__acts">${tryHtml(pc)}</div>` : calm ? `<span class="chip__why">${calm}</span>`
+    : group === "down" ? `${pc.off ? `<span class="chip__why">${MAP_OFF}</span>` : ""}<div class="chip__acts">${tryHtml(pc)}</div>` : calm ? `<span class="chip__why">${calm}</span>`
     : room === 0 ? `<span class="chip__why bad">No room for a layer</span>`
     : fact + (use ? `<div class="chip__acts">${useHtml(p, pc)}</div>` : "");
   return `<div class="chip"${i < 0 ? "" : ` style="--c:${MAP_COLORS[i % MAP_COLORS.length]}"`}${use ? ` draggable="true" data-drag="shelf:${esc(pc.id)}"` : ""}>
@@ -627,7 +627,7 @@ function pcSide(p, pc) {
   const waiting = (p.waiting || []).includes(pc), down = !waiting && mapDown(pc), live = mapLive(p).some(([id]) => id === pc.id);
   const prep = !waiting && !down && i < 0 && pc.approved && mapPrep(p, pc), bare = !waiting && !prep && mapBare(pc);
   const card = !waiting && !down && mapNoCard(pc), copying = !waiting && i >= 0 && copyHtml(p, pc, false);
-  const [tone, state] = waiting ? ["queued", "Waiting for approval"] : down ? ["error", "Not answering"]
+  const [tone, state] = waiting ? ["queued", "Waiting for approval"] : down ? ["error", pc.off ? `Not answering · ${MAP_OFF}` : "Not answering"]
     : i >= 0 ? (live ? ["generating", "Serving"] : ["reading", "New"]) : prep ? [pc.fetch?.state === "failed" ? "error" : "reading", prep[0]]
     : pc.off ? ["", MAP_OFF] : card ? ["", "Cannot serve"] : live ? ["", "Taken out"] : ["", "On standby"];
   const use = !waiting && !down && !prep && !card && i < 0 && pc.approved && pc.room !== 0 && mapEditable(p);

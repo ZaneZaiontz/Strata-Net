@@ -1410,6 +1410,15 @@ class PoolTab(unittest.TestCase):
             self.assertNotIn("Copying", html)
             self.assertNotIn("No model here", html)
 
+    def test_a_pc_out_of_use_that_does_not_answer_says_both(self):
+        """PC 3 is out of use and not answering: its chip under Not answering and its panel also say Out of use."""
+        p = fastest_state()
+        p["pcs"][2].update(online=False, off=True, room=0)
+        els = self.fast_page(f"els.shelf = {{innerHTML: $('pool-shelf-groups').innerHTML}}; mapChoose('pc:{PC3}'); seen('panel');", p)
+        down = els["shelf"]["innerHTML"].split('data-group="down"')[1]
+        self.assertIn('<span class="chip__why">Out of use</span>', down)
+        self.assertIn('st-badge--error">Not answering · Out of use<', els["panel"]["side"])
+
     def test_the_room_total_counts_a_pc_without_a_model_by_its_limit_and_no_pc_out_of_use(self):
         """PC 4 holds no model and has a RAM limit (room 10), PC 3 is out of use: the total is 48 + 18 + 10."""
         p = fastest_state()
