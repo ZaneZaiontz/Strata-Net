@@ -168,14 +168,14 @@ const ASSUMED = {"prose counts":
                  "same GPU": "A PC that has not served yet takes its GPU time from a measured PC with the same GPU.",
                  "typed link": "A typed-in link stands in for a tested one.",
                  "near cut": "The planner searched only within 3 layers of the cut the main was measured with. A wider search was not tried."};
-const POOL_NO_ESTIMATE = "No estimate yet. Press Run a real benchmark on this card, or keep this page open while the pool serves requests.";
-const POOL_TEST_FIRST = "No estimate yet. Test this pool's links first, on the PCs and links page.";
+const POOL_NO_ESTIMATE = "No estimate yet. Press Benchmark, or keep this page open while the pool serves requests.";
+const POOL_TEST_FIRST = "No estimate yet. Press Test links first.";
 const POOL_NOT_MEASURED = "No estimate yet. This build does not measure a pool of three or more PCs while it serves, so it cannot work one out.";
 const POOL_DRAFT_WAIT = "No estimate yet. A draft's estimate is worked out while no request is being served.";
 const POOL_SERVING = "Serving now";
 const POOL_NOT_SERVING = "Not serving now";
 const POOL_OFF = "Not serving now: see the line above";
-const POOL_ALONE = `This pool is only this PC. To add a PC, open <a href="#pool/members">Members</a> and create an invite.`;
+const POOL_ALONE = `This pool is only this PC. To add a PC, open the <a href="#pool/map">Map</a> and press + Add PCs.`;
 const POOL_MAP_MAX = 8;
 const BENCH_BUSY = "A benchmark is running. Try again when it ends.";
 const POOL_BUSY = {check_running: "A check is already running.", request_running: "A request is being served. Try again in a moment.",
@@ -299,7 +299,7 @@ function focusedPoolButton() {
  * when there is none. All the HTML is built before anything on the page changes, so an answer that cannot be drawn
  * leaves the last draw as it was.
  * A focused button of the PCs page hands its focus to its new copy. The Overview's counts line says how many PCs wait
- * for approval, with a link to the Members page. While the Layout is shown, an answer whose estimates changed (the
+ * for approval, with a link to the Map. While the Layout is shown, an answer whose estimates changed (the
  * server worked them out again from new measurements) makes it ask for its own estimate again, so its figures and the
  * server's come from the same measurements. The first pool data asks for the history once, so the serving card has its
  * benchmark on any page (Tests and results asks for it itself when it is shown). Opened from another PC, the card
@@ -326,7 +326,7 @@ function renderPoolState(p) {
   $("pool-start").onclick = startPool;
   $("pool-pages").hidden = !p;
   $("pool-maps").innerHTML = maps;
-  $("pool-wait").innerHTML = waiting.length ? ` · <a href="#pool/members">${waiting.length} waiting</a>` : "";
+  $("pool-wait").innerHTML = waiting.length ? ` · <a href="#pool/map">${waiting.length} waiting</a>` : "";
   showPoolPage();
   if (!p) return;
   if (first && poolShown !== "results") askHistory();
@@ -2926,14 +2926,14 @@ const SEC_YES = {
   tls: "Every link between the pool's PCs, the engines' links and the calls to each PC's agent, uses TLS 1.3. Each end accepts only a certificate that its own trust list names, checked by its fingerprint, and the Pools tab's calls to a member accept only that member's own. No setting turns this off: an engine or an agent without its key folder does not start.",
   control: ["Only this PC, through this server, and each member itself can start, stop or load a model on a member. Whoever may use this server's pool routes uses this PC's part: see what the server's callers can do, below.",
             "This PC's agent takes orders from this PC alone. Every member reports that only it and this PC drive its agent and that its engine accepts no other PC as its main PC. An engine a member started before its trust list last changed keeps the old list until it restarts."],
-  invite: ["A PC that joins with an invite waits until an admin approves it on the Members page, and until then no PC of the pool trusts it. The join is TLS 1.3 too: the new PC checks this PC's certificate against the invite, and this PC checks the invite's one-time code.",
+  invite: ["A PC that joins with an invite waits until an admin approves it on the Map, and until then no PC of the pool trusts it. The join is TLS 1.3 too: the new PC checks this PC's certificate against the invite, and this PC checks the invite's one-time code.",
            "A removed PC is trusted by no member, and this PC holds none of its certificates: every member answered and takes orders from this PC, none reports holding its certificate, and each was seen with no worker of its agent running since the removal. This PC's own engine, if it started before the removal, still accepts the removed PC as a stage until it restarts."],
   relay: "A link is direct or relayed: the page marks it relayed when Tailscale on one of its two PCs says so, and cannot see any other hop on the way. A relay, like any other hop, only passes the encrypted data on: it cannot read or change it, but it sees which two PCs talk, when data moves and how much, and it can delay or cut the link.",
   api_key: "Requests to this server need its API key. Open without one: the web pages and their files, /health, generated pictures by their random file name, and browsers' CORS checks. /v1/telemetry also opens with the telemetry key, when one is set."};
 const SEC_NO = {
-  control: "Not confirmed: only this PC and each member itself can start, stop or load a model on a member. It holds when this PC can read its key folder and members.json, its key folder has an overseers/ folder that names no other PC, and every member answers with an agent new enough to say whom it trusts and has overseers/ and peers/ folders that name only this PC. The Members page shows which members answer. When a layout of three or more PCs is applied or compared from this PC itself, this PC gives each member in the chain its neighbours' certificates for its peers/ folder, so this does not hold from then on, until those neighbours are removed from the pool.",
+  control: "Not confirmed: only this PC and each member itself can start, stop or load a model on a member. It holds when this PC can read its key folder and members.json, its key folder has an overseers/ folder that names no other PC, and every member answers with an agent new enough to say whom it trusts and has overseers/ and peers/ folders that name only this PC. The Map marks a member that does not answer. When a layout of three or more PCs is applied or compared from this PC itself, this PC gives each member in the chain its neighbours' certificates for its peers/ folder, so this does not hold from then on, until those neighbours are removed from the pool.",
   invite: ["Not confirmed: a removed PC is trusted by no member. It holds when this PC can read its key folder and members.json, every member answers with an agent new enough to say whom it trusts and has this PC in its overseers/ folder, no PC holds a removed PC's certificate, and, once a PC was removed, each member has been seen with no worker of its agent running since then and since this server started.",
-           "Even then, this PC's own engine, if it started before the removal, accepts the removed PC as a stage until it restarts. The Members page shows which members answer, and a removal lists who may still trust the PC."],
+           "Even then, this PC's own engine, if it started before the removal, accepts the removed PC as a stage until it restarts. The Map marks a member that does not answer, and a removal lists who may still trust the PC."],
   api_key: `Not confirmed: requests to this server need an API key. This server was started without one: set "api_key" in its run config, or start it with --api-key, then restart it.`};
 const SEC_NONE = "The server confirms none of these for this pool right now.";
 const SEC_WHO = {open: "This server has no API key, so anyone who can reach its port", key: "Whoever holds this server's API key"};

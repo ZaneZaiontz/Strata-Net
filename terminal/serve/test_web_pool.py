@@ -1967,8 +1967,7 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(card.count('<span class="muted">No estimate</span>'), 5)
         self.assertNotIn("Needs test", card)
         self.assertIn("No estimate: cuts do not match the PCs", card)
-        waiting = ("No estimate yet. Press Run a real benchmark on this card, or keep this page open while the pool "
-                   "serves requests.")
+        waiting = "No estimate yet. Press Benchmark, or keep this page open while the pool serves requests."
         for est, seen, line in ((estimate(ok=False, why="needs test", **{k: None for k in SEEN}), None, waiting),
                                 (None, None, waiting),
                                 (None, {k: None for k in SEEN}, waiting),
@@ -1985,12 +1984,12 @@ class PoolTab(unittest.TestCase):
         p = pool_state()
         p["pools"][0].update(pcs=[S1, PC3], estimate=waiting, measured={**SEEN, "code_tok_s": None})
         card = self.render_state(p)["pool-maps"]["innerHTML"].split(">Standby<")[0]
-        self.assertIn("No estimate yet. Test this pool's links first, on the PCs and links page.", card)
-        self.assertNotIn("Run a real benchmark on this card", card)
-        self.assertIn("No estimate yet. Press Run a real benchmark", self.figures(waiting, None))
+        self.assertIn("No estimate yet. Press Test links first.", card)
+        self.assertNotIn("Press Benchmark", card)
+        self.assertIn("No estimate yet. Press Benchmark", self.figures(waiting, None))
         p["pools"][0].update(pcs=[S1, S2, PC3], cuts=[20, 36])
         ring = self.run_page(f"const p = {json.dumps(p)}; els.ring = {{innerHTML: poolDrawHtml(p, p.pools[0], 'ring')}};")
-        self.assertNotIn("Run a real benchmark on this card", ring["ring"]["innerHTML"])
+        self.assertNotIn("Press Benchmark", ring["ring"]["innerHTML"])
 
     def test_a_serving_pool_of_three_says_it_is_not_measured(self):
         """Three PCs serve and nothing is measured: the card says why instead of asking to keep the page open.  The
@@ -2652,7 +2651,7 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(re.findall(r'data-act="(\w+)" data-id="([0-9a-f]+)"', wait), [("approve", W4), ("refuse", W4), ("rename", W4)])
         self.assertEqual([els[k]["hidden"] for k in ("pool-inv-form", "pool-inv-new", "pool-inv-open")], [True, True, False])
         self.assertEqual(els["pool-inv-until"]["textContent"], f"An invite is open until {until}. {OPEN}")
-        self.assertEqual(els["pool-wait"]["innerHTML"], ' · <a href="#pool/members">1 waiting</a>')
+        self.assertEqual(els["pool-wait"]["innerHTML"], ' · <a href="#pool/map">1 waiting</a>')
         self.assertNotIn("PC 4", els["pool-pcs"]["innerHTML"] + els["pool-links"]["innerHTML"])
         p = apply_state()
         p["waiting"], p["invite"], p["protection"] = [], None, []
@@ -2924,12 +2923,14 @@ class PoolTab(unittest.TestCase):
         shown = els["pool-sec-yes"]["innerHTML"]
         for text in ("uses TLS 1.3", "and each member itself can start, stop or load", "A removed PC is trusted by no member",
                      "This PC's own engine, if it started before the removal",
-                     "the page marks it relayed when Tailscale", "Requests to this server need its API key"):
+                     "the page marks it relayed when Tailscale", "Requests to this server need its API key",
+                     "waits until an admin approves it on the Map,"):
             self.assertIn(text, shown)
         apart = self.security(["tls"])["pool-sec-no"]["innerHTML"]
         for text in ("overseers/ folder that names no other PC", "seen with no worker of its agent running", 'set "api_key" in its run config',
                      "an agent new enough to say whom it trusts", "read its key folder and members.json",
-                     "this PC gives each member in the chain its neighbours' certificates for its peers/ folder"):
+                     "this PC gives each member in the chain its neighbours' certificates for its peers/ folder",
+                     "The Map marks a member that does not answer. When", "The Map marks a member that does not answer, and a removal"):
             self.assertIn(text, apart)
 
     def test_the_security_page_says_when_its_lines_may_be_old(self):
@@ -3231,7 +3232,7 @@ class PoolTab(unittest.TestCase):
     def test_one_pc_alone_or_a_pool_that_does_not_serve_gets_a_line(self):
         """A serving pool of one PC alone gets the line of this build and no button; so does a pool the Overview reads as
         not serving, with its own line.  Compare says the same instead of its form.  Only the one-PC card points to
-        Members."""
+        the Map."""
         gone = {**apply_state(), "bench": dict(NO_BENCH)}
         gone["serving"]["workers"] = {S2: "gone"}
         for p, line in ((chain_state(1), "One PC alone is not benchmarked in this build."),
@@ -3241,7 +3242,7 @@ class PoolTab(unittest.TestCase):
                 for html in (els["maps"]["innerHTML"], els["pool-cmp"]["innerHTML"]):
                     self.assertIn(f'<p class="muted small wk-note">{line}</p>', html)
                     self.assertNotIn("data-bench", html)
-                self.assertEqual('href="#pool/members"' in els["maps"]["innerHTML"], p is not gone)
+                self.assertEqual('href="#pool/map"' in els["maps"]["innerHTML"], p is not gone)
 
     def test_the_card_shows_the_newest_current_benchmark_of_its_layout(self):
         """The serving card's figures get a Benchmark column from the newest row of its layout that is not old, with the
@@ -3260,7 +3261,7 @@ class PoolTab(unittest.TestCase):
         self.assertNotIn("30.0", first)
         for rows in ([bench_row(old=True)], [bench_row(layout={"pcs": [S1, S2], "cuts": [32]})], []):
             with self.subTest(rows=len(rows)):
-                self.assertNotIn("Benchmark", card(rows)["pool-maps"]["innerHTML"].replace("Run a real benchmark", ""))
+                self.assertNotIn("Benchmark", card(rows)["pool-maps"]["innerHTML"].replace("Press Benchmark", ""))
 
     def test_the_card_has_its_benchmark_after_a_reload_on_the_overview(self):
         """The history is asked once when the first pool data comes, so the serving card has its Benchmark column with no
