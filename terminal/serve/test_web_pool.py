@@ -358,6 +358,11 @@ class PoolTab(unittest.TestCase):
         self.assertNotIn("9.0 / 10 GB", blocks[0])
         self.assertIn(">GPU C<", blocks[1])
 
+    def test_the_workers_card_is_gone(self):
+        page = (WEB / "index.html").read_text(encoding="utf-8") + (WEB / "app.js").read_text(encoding="utf-8")
+        for gone in ('id="wk-card"', ">Workers<", "renderWorkers"):
+            self.assertNotIn(gone, page)
+
     def test_link_kind(self):
         body = self.render(metrics(two_pc(link_kind={"kind": "relayed", "region": "fra"})))["pool-body"]["innerHTML"]
         self.assertIn("Tailscale: relayed via fra", body)
