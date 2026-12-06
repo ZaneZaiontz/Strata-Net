@@ -221,12 +221,18 @@ class RefusalTest(Setup):
         def older():
             del self.p.written["pool_members"]
 
+        def out_of_use():
+            cluster = json.loads((self.tmp / "cluster.json").read_text())
+            cluster["nodes"][1]["off"] = True
+            (self.tmp / "cluster.json").write_text(json.dumps(cluster))
+
         rows = [
             ("Pool B", ring, pool_apply.RING),
             ("Pool C", head, pool_apply.HEAD),
             ("Pool A", None, pool_apply.SERVES),
             ("Pool C", lambda: setattr(self, "trusted", {S2 + "0" * 48}), "PC 3 is not approved yet: approve it or "
                                                                            "move it to standby."),
+            ("Pool C", out_of_use, "PC 3 is out of use: switch it on in its panel, or move it to standby."),
             ("Pool C", answer("/info", {"ok": False, "error": "https://pc3.example:7840: timed out",
                                         "unanswered": True}),
              "PC 3 does not answer: start its agent, then try again."),
@@ -287,6 +293,16 @@ class RefusalTest(Setup):
             self.assertEqual(plan["cfg"]["pool_cuts"], [32] if name == "Pool B" else [30])
         self.assertEqual({c[1] for c in self.calls}, {"/info", "/ranges", "/fetch"})
         self.assertEqual({t for _, t in self.agents.timeouts}, {pool_apply.ASK_S})
+
+    def test_the_fit_check_holds_each_pcs_limits(self):
+        """The planner's fit check gets PC 3's RAM limit as its RAM room and its VRAM limit as its card."""
+        cluster = json.loads((self.tmp / "cluster.json").read_text())
+        cluster["nodes"][1].update(max_ram_mib=8192, max_vram_mib=4096)
+        (self.tmp / "cluster.json").write_text(json.dumps(cluster))
+        with mock.patch.object(pool, "probed", return_value={"why": "needs test"}) as probed:
+            pool_apply.refusal(self.p, self.p.gather(), self.named("Pool C"))
+        room = probed.call_args.args[5][S3]
+        self.assertEqual((room["ram_room"], room["vram_room"]), (8192 * 2**20, 4096 * 2**20))
 
     def test_the_layout_to_put_back_is_checked_while_it_serves(self):
         line, plan = pool_apply.refusal(self.p, self.p.gather(), self.named("Pool A"), serves_ok=True)

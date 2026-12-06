@@ -83,11 +83,15 @@ def log(msg: str) -> None:
 
 
 def ready(p, g: dict) -> list[str]:
-    """The PCs of `g` (Pool.gather's) the job may use: the main PC, then every approved PC whose agent answered at the
-    last look and that is not getting the model (members.getting), sorted by id.  A PC that holds no model is one:
-    each apply copies it the layers it gives it (serve/pool_copy.py)."""
-    return [g["here"], *sorted(pid for pid, _, spec, ok in g["pcs"]
-                               if spec is not None and ok and p.live.get(pid) and not members.getting(p, pid))]
+    """The PCs of `g` (Pool.gather's) the job may use: the main PC, then every PC it chooses from (choice) whose agent
+    answered at the last look and that is not getting the model (members.getting), sorted by id.  A PC that holds no
+    model is one: each apply copies it the layers it gives it (serve/pool_copy.py)."""
+    return [g["here"], *sorted(pid for pid in choice(g)[1:] if p.live.get(pid) and not members.getting(p, pid))]
+
+
+def choice(g: dict) -> list[str]:
+    """The PCs the job chooses from: the main PC, then every approved PC that is not out of use (pool.off), by id."""
+    return [g["here"], *sorted(pid for pid, _, spec, ok in g["pcs"] if spec is not None and ok and not pools.off(spec))]
 
 
 def fetching(p, g: dict) -> tuple[int, dict] | None:
@@ -320,7 +324,7 @@ def worked_out(p, run: pool_bench.Run) -> dict:
     planner's pick {"pcs", "cuts"}, "est": its estimate, "own": whether that rests on the pick's own lines
     (pool_bench.own_lines), "near": the two rows of nearest whose estimates give the most prose tok/s (the planner's
     figure; a row that is not ok is left out, a tie keeps nearest's order) as (layout, estimate, own), and what reasons
-    reads: "choice" (the main PC, then every approved PC sorted by id), "ready", "rows" (each ready PC outside
+    reads: "choice" (choice), "ready", "rows" (each ready PC outside
     the pick: the estimate of its row of nearest), "rooms" (theirs, pool.room's), "speeds" (each tested pair: its
     slower way in Mbit/s, None without both) and "layers" (the model's)}.  Stop with the planner's reason when it gives
     no setup."""
@@ -341,7 +345,7 @@ def worked_out(p, run: pool_bench.Run) -> dict:
     outside = {x["pcs"][-1]: r for x, r in zip(listed, rows) if x["pcs"][-1] not in pick["pcs"]}
     return {"pick": pick, "est": est, "own": pool_bench.own_lines(p, g, pick),
             "near": [(listed[i], rows[i], pool_bench.own_lines(p, g, listed[i])) for i in order[:2]],
-            "choice": [g["here"], *sorted(pid for pid, _, spec, ok in g["pcs"] if spec is not None and ok)],
+            "choice": choice(g),
             "ready": pcs, "rows": outside, "speeds": pool_copy.speeds(p, g), "layers": p.facts.get("layers"),
             "rooms": {pid: pools.room((g["results"]["pcs"].get(pid) or {}).get("info") or {}, spec, p.facts,
                                       p.node_facts, True) for pid, _, spec, _ in g["pcs"] if pid in outside}}

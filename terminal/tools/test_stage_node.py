@@ -2558,6 +2558,22 @@ class StartTest(unittest.TestCase):
                          ("q-stages", {"layers": 48}, [30], ["ab" * 8]))
         self.assertEqual([r["begin"] for r in reqs], [30])
 
+    def test_the_owners_vram_limit_is_the_workers_reserve(self):
+        """A node entry's max_vram_mib (the pool owner's limit) starts its worker with --vram-reserve-mib: its card's
+        size less the limit; without one the worker gets no reserve."""
+        with tempfile.TemporaryDirectory() as t:
+            base = Path(t, "main.json")
+            base.write_text(json.dumps({"exe": "/e/strata", "args": ["--native", "m.gguf"]}))
+            node = {"name": "w", "agent": "https://192.0.2.12:7840", "host": "192.0.2.12", "fingerprint": "ab" * 32}
+            for limit, want in ((6144, ["--vram-reserve-mib", "4096"]), (None, [])):
+                cluster = {"tls_dir": t, "nodes": [{**node, **({"max_vram_mib": limit} if limit else {})}]}
+                with mock.patch.object(st.Node, "call", return_value={"ok": True, "gpus": [{"vram_mib": 10240}]}), \
+                        mock.patch.object(st.stage_node, "client_context"), mock.patch.object(st, "say"), \
+                        mock.patch.object(st.stage_node, "tls_dir", return_value=Path(t)), \
+                        mock.patch.object(st.pool_members, "trusted", return_value={"ab" * 32}):
+                    extra = st.prepare(cluster, Path(t, "out"), "30", str(base), Path(t, "cluster.json"))[1][0]["extra"]
+                self.assertEqual(extra[-2:] if want else [x for x in extra if x == "--vram-reserve-mib"], want)
+
     def test_bf16_rows_it_wrote_go_when_every_member_is_on_the_lan(self):
         """An off-LAN member gets bf16 rows marked as written here; fed back with a LAN member they are dropped,
         while a STRATA_REMOTE_ROWS the person wrote, or changed after, stays."""

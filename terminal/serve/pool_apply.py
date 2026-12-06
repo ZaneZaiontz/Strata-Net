@@ -89,6 +89,7 @@ RING = "A ring cannot be applied: the engine runs only a chain."
 HEAD = f"Its first PC must be {pool_check.MAIN}, which holds the first layers and the head."
 SERVES = "This layout is already serving."
 NOT_APPROVED = "{pc} is not approved yet: approve it or move it to standby."
+OFF = "{pc} is out of use: switch it on in its panel, or move it to standby."
 SILENT = "{pc} does not answer: start its agent, then try again."
 RELEASE = "{pc} runs release {theirs}, this PC runs {mine}: update it first."
 NEIGHBOURS = ("{a} and {b} are neighbours in this layout, but their workers cannot link without each other's cert.pem: "
@@ -175,8 +176,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     order, the first that holds: a ring; a first PC that is not this PC; already serving (not while the last apply's
     "down" stands, see shown: its files still name the old layout, which does not serve; nor while a worker of it is
     gone, Pool.workers, so applying it again starts that worker; never with `serves_ok`, for a
-    caller that checks the layout it will put back later); a member that is not approved, does not answer /info or runs
-    another release; the new run config and nodes.json entries
+    caller that checks the layout it will put back later); a member that is not approved, is out of use (pool.off),
+    does not answer /info or runs another release; the new run config and nodes.json entries
     (stage_tune.prepare from the run config as its file holds it) cannot be made; a member whose agent would refuse a
     flag of its new worker (its /info's "extra_allow"; an agent too old to list them is not checked), or that does not
     hold every byte of its new layers (stage_tune.check_held, a member that names no model given this PC's) and they
@@ -186,7 +187,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     starts again), or a first worker that is not the one the engine links to
     (the pool was changed from outside); no saved facts (NO_LAYOUT for a run config without "pool_members", which never
     laid the pool out over members); a PC of the layout without a RAM figure in check.json; a
-    layout that does not fit, or whose fit the planner could not tell (pool.probed with the RAM keep: one without a
+    layout that does not fit, or whose fit the planner could not tell (pool.probed, keep and limits: one without a
     speed yet passes); a neighbour link never tested; a before_load command or model_control on this server; a member
     with a download running, or whose agent does not answer for it; no old nodes.json or a run config that is not a
     pool's; a run config whose file changed since the server started; last, two neighbouring members that do not hold
@@ -216,6 +217,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     for pid in members:
         if pid not in g["approved"]:
             return NOT_APPROVED.format(pc=names.get(pid, pid)), None
+        if pools.off(specs[pid]):
+            return OFF.format(pc=names[pid]), None
     try:
         ctx = stage_node.tls_context(Path(g["keys"]), False)
     except (OSError, ssl.SSLError, ValueError) as e:

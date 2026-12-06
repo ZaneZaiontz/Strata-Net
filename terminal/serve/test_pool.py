@@ -273,6 +273,20 @@ class PureTest(unittest.TestCase):
         self.assertEqual(pool.room({"ram_mib": 65536, "gpus": []}, None, {}, {}, True), 0)
         self.assertEqual(pool.room({"ram_mib": 65536, "gpus": [{"name": "GPU"}]}, None, facts, {}, True), 32)
 
+    def test_the_lower_limit_counts_in_the_room(self):
+        """The lender's limit (the facts' "limit") and the owner's (the entry's max_*_mib): the lower one, each kind on
+        its own, caps ram_room and gives a vram_room no larger than the card; a PC out of use has no room."""
+        info = {"ram_mib": 65536, "gpus": [{"name": "GPU", "vram_mib": 10240}],
+                "limit": {"vram_mib": 8192, "ram_mib": None}}
+        owner = {"max_vram_mib": 12288, "max_ram_mib": 16384}
+        self.assertEqual(pool.limits(info, owner), {"vram_mib": 8192, "ram_mib": 16384})
+        self.assertEqual(pool.limits({}, None), {"vram_mib": None, "ram_mib": None})
+        self.assertEqual(pool.reserve(info, owner, {}), {"vram_room": 8192 * 2**20, "ram_room": 16384 * 2**20})
+        self.assertEqual(pool.reserve({**info, "limit": None}, {"max_vram_mib": 20480}, {}),
+                         {"vram_room": 10240 * 2**20, "ram_room": (65536 - 6144) * 2**20})
+        facts = {"layers": 32, "layer_arena_bytes": 2**30}
+        self.assertEqual([pool.room(info, spec, facts, {}, True) for spec in (None, owner, {"off": True})], [32, 16, 0])
+
 
 @unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")
 class AnswerTest(unittest.TestCase):
@@ -2514,6 +2528,24 @@ class MembersTest(unittest.TestCase):
         self.assertEqual(self.cluster.read_text(), before)
         self.assertEqual(self.act(p, {"network": [self.id["a"]], "name": ""})[0], 200)
         self.assertEqual([x["network"] for x in self.look(p)["pcs"]], ["Sam's home", None, None])
+
+    def test_the_owners_limits_are_kept_on_the_member(self):
+        """{"limit": ID, "vram_mib", "ram_mib", "off"} goes on the member's cluster entry and GET /pool shows it as
+        "cap", "limit" and "off"; a PC out of use gets no link test; null takes a limit away, this PC and a body of
+        another shape are refused."""
+        p = self.pool(["a"])
+        self.assertEqual(self.act(p, {"limit": self.id["a"], "vram_mib": 6144, "ram_mib": None, "off": True})[0], 200)
+        pc = self.look(p)["pcs"][1]
+        self.assertEqual((pc["cap"], pc["limit"]["vram_mib"], pc["off"]),
+                         ({"vram_mib": 6144, "ram_mib": None}, 6144, True))
+        self.assertEqual(p.pairs_to_test({}, p.gather()), set())
+        self.assertEqual(self.act(p, {"limit": self.here, "vram_mib": None, "ram_mib": None, "off": False})[0], 409)
+        for bad in ({"limit": self.id["a"], "vram_mib": 0, "ram_mib": None, "off": False},
+                    {"limit": self.id["a"], "vram_mib": None, "ram_mib": None, "off": 1}):
+            self.assertEqual(self.act(p, bad)[0], 400, bad)
+        self.assertEqual(self.act(p, {"limit": self.id["a"], "vram_mib": None, "ram_mib": 8192, "off": False})[0], 200)
+        entry = json.loads(self.cluster.read_text())["nodes"][0]
+        self.assertEqual((entry.get("max_vram_mib"), entry["max_ram_mib"], "off" in entry), (None, 8192, False))
 
 
 class ReadyLineTest(unittest.TestCase):

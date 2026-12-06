@@ -5,7 +5,8 @@ invite (tools/stage_join.py) and wait for an admin's approval, and the fingerpri
                           "value": HEX, "invite": ID}],
      "removed": [FP, ...]}
 
-A network's name (name_network) is kept in the cluster file itself, as the "network" of each PC on that network.
+A network's name (name_network) is kept in the cluster file itself, as the "network" of each PC on that network, and
+so are the owner's limits on a member (set_limit).
 
 "value" is the random value of the PC's last join (stage_join.short_code), absent for a PC too old to show a code.
 "invite" is the id of the invite for many PCs it joined on (stage_join.Invite), absent for a one-PC invite: its
@@ -389,6 +390,26 @@ def name_network(cluster: Path, d: Path, ids: list[str], name: str) -> tuple[boo
                 entry.pop("network", None)
         stage_join.write_json(cluster, cl)
     return True, f"The network is {name} now." if name else "The network has no name now."
+
+
+def set_limit(cluster: Path, pc_id: str, vram_mib: int | None, ram_mib: int | None, off: bool) -> tuple[bool, str]:
+    """The owner's limits on a member, on its cluster entry: "max_vram_mib" and "max_ram_mib", the most VRAM and RAM
+    the pool may use there (None takes one away), and "off", true while the PC is out of use (no layers, no test).
+    Refused for an id that is no member's."""
+    with locked(cluster):
+        cl = json.loads(cluster.read_text(encoding="utf-8"))
+        nodes = stage_join.cluster_nodes(cl)
+        entry = next((n for n in nodes if node_fp(n)[:16] == pc_id.lower()), None)
+        if entry is None:
+            return False, "No member has this id."
+        for key, value in (("max_vram_mib", vram_mib), ("max_ram_mib", ram_mib), ("off", off or None)):
+            if value is None:
+                entry.pop(key, None)
+            else:
+                entry[key] = value
+        stage_join.write_json(cluster, cl)
+    name = entry.get("name") or pc_id
+    return True, f"{name} is out of use now." if off else f"{name}'s limits are saved."
 
 
 def recover(cluster: Path, d: Path) -> list[str]:

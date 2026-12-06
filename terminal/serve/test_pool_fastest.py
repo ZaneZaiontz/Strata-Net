@@ -456,6 +456,19 @@ class NearTest(Job):
         self.assertIn(("apply", "Main PC and PC 3"), self.order)
         self.assertEqual(words, ["Measuring each PC: copying layers 24 to 47 to PC 3"])
 
+    def test_a_pc_out_of_use_is_left_out(self):
+        """The owner took PC 3 out of use: it gets no test, no run and no reason, as if it were not in the pool."""
+        cluster = json.loads((self.tmp / "cluster.json").read_text())
+        cluster["nodes"][1]["off"] = True
+        (self.tmp / "cluster.json").write_text(json.dumps(cluster))
+        self.figured = {HERE}
+        got = self.found()
+        self.assertEqual((got["result"], got["line"]),
+                         ("ok", "The fastest setup serves now. There was no other setup to try."))
+        self.assertNotIn(("apply", "Main PC and PC 3"), self.order)
+        self.assertNotIn(S3, self.kept()["reasons"])
+        self.assertEqual(self.kept()["pcs"], [HERE, S2])
+
     def test_a_cancel_while_the_winner_loads_puts_the_old_layout_back(self):
         self.fourth()
         self.near, self.prose = {(HERE, S3): {"prose_tok_s": [80.0, 80.0]}}, {(HERE, S3): 75.0, (HERE, S2): 60.0}

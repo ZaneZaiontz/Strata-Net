@@ -563,14 +563,34 @@ def same_gpu(gpu: str, vram_mib: int, g: dict, live: dict) -> list[str]:
             and abs(one_gpu(pid, g, live)["vram_mib"] - vram_mib) <= vram_mib / 10]
 
 
+def off(spec) -> bool:
+    """Whether the owner took a member out of use (its cluster entry's "off"): it keeps no layers and gets no test."""
+    return isinstance(spec, dict) and spec.get("off") is True
+
+
+def limits(info: dict, spec) -> dict:
+    """The most VRAM and RAM the pool may use on a PC, {"vram_mib", "ram_mib"}: the lower of its lender's (its facts'
+    "limit", stage_node.lent) and the owner's (its cluster entry's max_vram_mib and max_ram_mib), None where neither
+    sets one."""
+    lender = info.get("limit") if isinstance(info.get("limit"), dict) else {}
+    owner = spec if isinstance(spec, dict) else {}
+    return {k: min([v for v in (lender.get(k), owner.get(f"max_{k}")) if number(v, 1)], default=None)
+            for k in ("vram_mib", "ram_mib")}
+
+
 def reserve(info: dict, spec, node_facts: dict) -> dict:
     """A PC's room in a what-if row: its RAM (check.json's "info") less a keep, the cluster file entry's ram_keep_mib
-    (`spec`) or else RAM_KEEP_MIB, as ram_room (at least one byte: 0 would read as no limit), and `node_facts` (the
+    (`spec`) or else RAM_KEEP_MIB, and at most its RAM limit (limits), as ram_room (at least one byte: 0 would read as
+    no limit), its VRAM limit as vram_room when it has one (its card's size when that is less), and `node_facts` (the
     model's kv_host_layer, so its pinned K/V copies count against that room).  No ram_room without a RAM figure."""
     keep = spec.get("ram_keep_mib") if isinstance(spec, dict) else None
     keep = keep if number(keep) else RAM_KEEP_MIB
-    ram = info.get("ram_mib")
-    return {**node_facts, **({"ram_room": max(1, int((ram - keep) * 2**20))} if number(ram, 1) else {})}
+    ram, most = info.get("ram_mib"), limits(info, spec)
+    card = ((info.get("gpus") or [{}])[0] or {}).get("vram_mib")
+    vram = min(most["vram_mib"], card if number(card, 1) else math.inf) if most["vram_mib"] else None
+    return {**node_facts, **({"vram_room": int(vram * 2**20)} if vram else {}),
+            **({"ram_room": max(1, int((min(ram - keep, most["ram_mib"] or math.inf)) * 2**20))}
+               if number(ram, 1) else {})}
 
 
 def per_layer(value, n) -> list[int] | None:
@@ -587,9 +607,10 @@ def room(info: dict, spec, facts: dict, node_facts: dict, member: bool) -> int |
     the most layers L such that any run of L layers fits, each layer its experts' arena (`facts`' layer_arena_bytes)
     plus, on a layer_kv layer, kv_copies of its pinned K/V copy (`node_facts`' kv_host_layer), within reserve's
     ram_room.  A Windows `member` may pin about half its RAM (stage_split.hpp pin_room), so that caps it too.  0 for a
-    member whose agent lists no card its engine can use (its "gpus" empty): no worker can start there.  None without a
-    RAM figure or without the model's layers and layer_arena_bytes."""
-    if member and info.get("gpus") == []:
+    member whose agent lists no card its engine can use (its "gpus" empty), as no worker can start there, and for a
+    member out of use (off).  The RAM limit counts through reserve.  None without a RAM figure or without the model's
+    layers and layer_arena_bytes."""
+    if member and (info.get("gpus") == [] or off(spec)):
         return 0
     r, n = reserve(info, spec, node_facts), facts.get("layers")
     arena = per_layer(facts.get("layer_arena_bytes"), n)
@@ -855,7 +876,8 @@ class Pool:
         layout is this PC and the run config's "pool_members" (the ids stage_tune.py start started, in chain order,
         kept even when one left the cluster file; read in lower case, each once, leaving out this PC's own id, an
         empty one and one that is not text), or without that list every PC while the engine has a --remote-stage
-        and this PC alone while it has none (nothing serves on another PC then); the other PCs are on standby.  None
+        and this PC alone while it has none (nothing serves on another PC then); the other PCs are on standby.  A PC's
+        saved facts take its lender's limit from its facts read now (self.live), so a changed one counts at once.  None
         when the cluster file or this PC's key folder cannot be read.  A node that is not an object reads as one
         without a fingerprint."""
         _, args, env, _ = self.spawn()
@@ -885,10 +907,16 @@ class Pool:
         serving = serving_layout(ids, args, self.cuts)
         pools, standby = read_pools(self.file.parent / "pools.json", serving, self.svc.model,
                                     [p[0] for p in pcs if p[0] not in ids])
+        results = pool_check.read_results(self.file.parent / "check.json")
+        for pid, entry in results["pcs"].items():
+            if not self.live.get(pid) or not isinstance(entry.get("info"), dict):
+                continue
+            now, saved = self.live[pid].get("limit"), entry["info"].get("limit")
+            if now != saved and any([*(now or {}).values(), *(saved or {}).values()]):
+                entry["info"] = {**entry["info"], "limit": now}
         return {"keys": str(keys), "here": here, "main": cluster.get("main"), "pcs": pcs, "serving": serving,
                 "pools": pools,
-                "standby": standby, "approved": {p[0] for p in pcs if p[3]},
-                "results": pool_check.read_results(self.file.parent / "check.json")}
+                "standby": standby, "approved": {p[0] for p in pcs if p[3]}, "results": results}
 
     def facts_for(self, layout: dict, g: dict, off: dict) -> dict:
         """self.facts with the row sizes `layout` would run with once applied.  The run config's env decides, less a
@@ -975,9 +1003,11 @@ class Pool:
         """The answer of GET /pool, None when there is no pool data.  "serving" is the layout that serves now, in a
         pool's shape without a name, also when no saved pool equals it, with what the members' agents say of its
         workers (workers).  Each PC's "room" is room's, from its check.json facts as the fit check at apply reads
-        them, its "network" the name of its network (network), "has_model" whether it holds the model (this PC, or a
-        member whose cluster entry names it; an apply copies any other the layers it gives it), its "fetch" its model
-        download (members.fetch_view) and its "copy" the layers an apply copies to it (serve/pool_copy.py's copy):
+        them, its "limit" the most VRAM and RAM the pool may use there (limits: the lower of its lender's and the
+        owner's), its "cap" the owner's alone, "off" whether the owner took it out of use (off), its "network" the name
+        of its network (network), "has_model" whether it holds the model (this PC, or a member whose cluster entry
+        names it; an apply copies any other the layers it gives it), its "fetch" its model download
+        (members.fetch_view) and its "copy" the layers an apply copies to it (serve/pool_copy.py's copy):
         {"state": "copying", "layers": [FIRST, LAST], "from": the sending PC's name, "done_bytes", "total_bytes"},
         {"state": "failed", "layers", "from", "line"}, or null.  The serving model's "layers" are its facts', else counted from
         its file (refresh), so a pool of one PC can be laid out by hand.  "other_models" are the other models this PC holds (held), with
@@ -1004,6 +1034,8 @@ class Pool:
                                    pid == here or live.get(pid) is not None, now,
                                    getattr(self.svc, "gpu_index", None) if pid == here else None),
                          "room": room(*facts[pid], self.facts, self.node_facts, pid != here),
+                         "limit": limits(*facts[pid]),
+                         "cap": limits({}, spec), "off": off(spec),
                          "network": network(facts[pid][1]), "has_model": spec is None or bool(spec.get("model")),
                          "fetch": members.fetch_view(self, pid), "copy": self.copies.get(pid)}
                         for pid, name, spec, ok in g["pcs"]],
@@ -1429,7 +1461,8 @@ class Pool:
             self.seen[key] = seen(line["sums"]) if line else None
             facts = self.facts if self.applied(pool, g) else self.facts_for(layout, g, off)
             inputs = json.dumps([layout, facts, g["results"], got, current, now // 3600, self.applied(pool, g),
-                                 [p for p in layout["pcs"] if members.getting(self, p)]], sort_keys=True)
+                                 [p for p in layout["pcs"] if members.getting(self, p)],
+                                 [s for pid, _, s, _ in g["pcs"] if pid in layout["pcs"]]], sort_keys=True)
             if self.estimates.get(key, (None,))[0] == inputs or not layout["pcs"]:
                 continue
             try:
@@ -1456,10 +1489,10 @@ class Pool:
         """The pairs (frozensets of two ids) a POST /pool/check body asks for: {"pair": [A, B]} that pair, {"pcs": [IDS]}
         every pair of approved PCs with one of them, and {} (or both null) every pair of approved PCs whose link, or
         either PC's own entry, was never tested or needs a new test.  None when the body is none of these, or names a PC
-        that is not approved."""
+        that is not approved.  A PC out of use (off) counts as not approved here."""
         if not isinstance(req, dict) or (req.get("pcs") is not None and req.get("pair") is not None):
             return None
-        ok = [p[0] for p in g["pcs"] if p[3]]
+        ok = [p[0] for p in g["pcs"] if p[3] and not off(p[2])]
         every = {frozenset((a, b)) for k, a in enumerate(ok) for b in ok[k + 1:]}
         named = req.get("pair") if req.get("pair") is not None else req.get("pcs")
         if named is not None:
