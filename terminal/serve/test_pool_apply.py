@@ -244,6 +244,8 @@ class RefusalTest(Setup):
              pool_apply.NOT_MADE),
             ("Pool C", flag, "PC 3's agent would refuse --bad-flag: add each to extra_allow in its node.json, or take "
                              "it out of the cluster file."),
+            ("Pool C", answer("/info", {"ok": True, "engine": sn.release(), "ports": {}, "extra_allow": ["--spec"]}),
+             "PC 3 runs an older pool agent, which cannot be told the verify window: update it first."),
             ("Pool C", lambda: self.lacking.append("models/owner--m/m.gguf lacks bytes these layers need"),
              "PC 3 does not hold layers 30 to 47 on its drive, and they cannot be copied there: the server's log says "
              "why."),

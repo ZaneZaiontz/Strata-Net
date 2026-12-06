@@ -104,6 +104,7 @@ HANDED = ("{pc} did not take the certificates of its neighbours in this layout: 
           "is in its overseers/ folder, or copy them into its peers/ folder by hand, then try again. Nothing was "
           "stopped, and the members before it in the chain keep any certificates they were given.")
 NOT_MADE = "The new run config could not be made: the server's log says why."
+OLD_AGENT = "{pc} runs an older pool agent, which cannot be told the verify window: update it first."
 FLAGS = ("{pc}'s agent would refuse {flags}: add each to extra_allow in its node.json, or take it out of the "
          "cluster file.")
 NOT_HELD = "{pc} does not hold layers {layers} on its drive, and they cannot be copied there: the server's log says why."
@@ -178,11 +179,13 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     gone, Pool.workers, so applying it again starts that worker; never with `serves_ok`, for a
     caller that checks the layout it will put back later); a member that is not approved, is out of use (pool.off),
     does not answer /info or runs another release; the new run config and nodes.json entries
-    (stage_tune.prepare from the run config as its file holds it) cannot be made; a member whose agent would refuse a
-    flag of its new worker (its /info's "extra_allow"; an agent too old to list them is not checked), or that does not
-    hold every byte of its new layers (stage_tune.check_held, a member that names no model given this PC's) and they
-    cannot be copied there (NOT_HELD, pool_copy.planned), its drive is too full for them (pool_copy.short) or its RAM
-    limit too small (pool_copy.over); a member's
+    (stage_tune.prepare from the run config as its file holds it) cannot be made; a member whose agent does not take
+    --lookup-max-t (an older agent: its worker would run its own verify window, which may be smaller than the one the
+    others are told, stage_tune.agreed_flags, and the link is then refused) or would refuse a flag of its new worker
+    (its /info's "extra_allow"; an agent too old to list them is not checked), or that does not hold every byte of its
+    new layers (stage_tune.check_held, a member that names no model given this PC's) and they cannot be copied there
+    (NOT_HELD, pool_copy.planned), its drive is too full for them (pool_copy.short) or its RAM limit too small
+    (pool_copy.over); a member's
     new port running, supervised or waiting to restart a worker that the old nodes.json does not name; an old worker
     that runs other layers than the old nodes.json's (one its agent does not know at all is gone, which an apply
     starts again), or a first worker that is not the one the engine links to
@@ -262,6 +265,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     copies = []
     for pid, spec in zip(members, reqs):
         allowed = infos[pid].get("extra_allow")
+        if isinstance(allowed, list) and "--lookup-max-t" not in allowed:
+            return OLD_AGENT.format(pc=names[pid]), None
         refused = stage_node.refused_flags(spec.get("extra", []), allowed) if isinstance(allowed, list) else []
         if refused:
             return FLAGS.format(pc=names[pid], flags=" ".join(refused)), None
