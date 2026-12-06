@@ -2321,6 +2321,9 @@ class PoolTab(unittest.TestCase):
         back = {**NO_APPLY, "running": True, "pool": "Pool B", "step": "back", "done": 3, "steps": 4, "step_s": 5}
         els = self.apply_page(f"poolState.apply = {json.dumps(back)}; showPoolApply(poolState.apply);")
         self.assertEqual(banner(els), "Applying Pool B: putting the old layout back (step 4 of 4) · 5 s")
+        copying = {**back, "step": "copying", "pc": "PC 3", "done": 0, "steps": 5}
+        els = self.apply_page(f"poolState.apply = {json.dumps(copying)}; showPoolApply(poolState.apply);")
+        self.assertEqual(banner(els), "Applying Pool B: copying layers to PC 3 (step 1 of 5) · 5 s")
 
     def test_each_result_stays_as_a_banner(self):
         """Applied, the old layout back, nothing serves (as an error) and nothing changed show when they ended and the

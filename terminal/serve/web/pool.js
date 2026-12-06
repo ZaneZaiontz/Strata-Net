@@ -1868,7 +1868,8 @@ function applyError(status, answer) {
 function applyText(a, p) {
   if (!a) return ["", ""];
   if (!a.running) return [a.line ? `${a.at ? `At ${esc(clock(a.at))}: ` : ""}${esc(a.line)}` : "", ""];
-  const step = a.step === "worker" ? `starting ${esc(a.pc)}` : a.step === "main" ? `starting ${esc(pcOf(p.pcs, p.self).name)}` : lookup(APPLY_STEPS, a.step);
+  const step = a.step === "worker" ? `starting ${esc(a.pc)}` : a.step === "copying" ? `copying layers to ${esc(a.pc)}`
+    : a.step === "main" ? `starting ${esc(pcOf(p.pcs, p.self).name)}` : lookup(APPLY_STEPS, a.step);
   return step ? [`Applying ${esc(a.pool)}: ${step} (step ${Math.min(a.done + 1, a.steps)} of ${a.steps})`, ` · ${fmt(a.step_s || 0)} s`]
     : [`Applying ${esc(a.pool)}…`, ""];
 }
