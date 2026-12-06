@@ -9191,7 +9191,8 @@ def make_handler(svc: Service):
             reserved = False
             try:
                 if path in ("/completion", "/v1/chat/completions", "/v1/messages", "/v1/responses"):
-                    gone = svc.pool.worker_gone() if svc.pool else None
+                    pool = getattr(svc, "pool", None)
+                    gone = pool.worker_gone() if pool else None
                     reserved = None if gone else svc.reserve_inference()
                     if reserved is None:
                         from serve.pool import flag_kind
