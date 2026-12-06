@@ -121,7 +121,7 @@ class AutostartTest(ToolCase):
                          ["link-test", "overseers", "peers", str(Path("peers/pc-3.pem"))])
         self.assertIn(f"remove {keys / added[0]}, a PC the pool's main PC let link with this one\n", out)
         self.assertIn(f"Leaving the pool keeps on this PC: its key and node.json in {self.node.parent}", out)
-        self.assertIn(f"any model it downloaded in {self.node.parent / 'shipped'}", out)
+        self.assertIn(f"the model files it got in {self.node.parent / 'shipped'}", out)
 
 
 class DryRunTest(ToolCase):

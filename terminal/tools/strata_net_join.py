@@ -301,7 +301,7 @@ def leave(dry: bool, node: Path) -> None:
         step(dry, f"remove {q}, a PC the pool's main PC let link with this one",
              lambda q=q: q.unlink(missing_ok=True))
     print(f"\nLeaving the pool keeps on this PC: its key and node.json in {node.parent}, the agent's logs there, and "
-          f"any model it downloaded in {(cfg or {}).get('data_dir') or node.parent / 'shipped'}. Delete those folders "
+          f"the model files it got in {(cfg or {}).get('data_dir') or node.parent / 'shipped'}. Delete those folders "
           "to remove them. The pool's owner removes this PC on their side.")
 
 
