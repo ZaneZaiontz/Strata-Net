@@ -86,6 +86,14 @@ back. `strata-net-join leave` pauses and removes the main PC's certificate, so i
 `node.json`, the agent's logs and any model it downloaded stay in `~/strata-node` until you delete that folder.
 `--dry-run` prints each step instead of doing it.
 
+The join takes a few more options. `--data-dir DIR` is where this PC keeps models (`data_dir` in `node.json`), and
+`--no-download` turns downloads onto it off (`allow_fetch`); layers the pool copies from its main PC still arrive.
+`--max-vram GB` and `--max-ram GB` cap what this PC lends the pool ([Limits](#limits) below), and
+`strata-net-join limit --max-vram GB --max-ram GB` changes them later without joining again: 0 takes one away, no
+option shows them, and the agent reads them at each start. A new `node.json` also has an empty `"env"` for values
+this PC's engine needs in its environment, such as `"HSA_ENABLE_SDMA": "0"`. The agent and every worker it starts get
+them; restart the agent after a change.
+
 The manual way, without the join tool, from `terminal/`: join, then start the agent with the command the join printed
 last, keep it running, and start it again after each restart of the PC.
 
@@ -187,20 +195,33 @@ The Map shows the pool that serves now, on one page:
   that never wraps, which reads better with many PCs. The page remembers the choice.
 - **Networks.** PCs joined by LAN links are one network, drawn as one outline around them. There is no outline while
   the whole chain is one network. Press a network's name to rename it ("Home"); every PC on it keeps the name.
-- **The totals** in one line: PCs, VRAM, RAM, and the room of all PCs against the layers the model needs.
-- **The shelf** under it: PCs waiting for approval (with their codes), getting the model or testing their link, on
-  standby, and not answering.
+- **The totals** in one line: PCs, the VRAM and RAM they lend, and the room of all PCs against the layers the model
+  needs. A PC out of use is not counted.
+- **The shelf** under it: PCs waiting for approval (with their codes), getting the model, having layers copied or
+  testing their link, on standby, and not answering.
 - **The panel** beside it shows what you pick: the pool (its measured or estimated speed, Benchmark, "Why this
-  setup?"), a PC (its cards, RAM, room, layers, link, Take out, Remove), a link (ping, speed each way, Test again) or
-  the model (its size, the room each PC has for it, and one line for each other model on this PC: "Every PC can hold
-  it", "Mini PC cannot hold it" or "Does not fit this pool"). Choosing another model there changes nothing.
+  setup?"), a PC (its cards, RAM, room, layers, link, limits, Take out, Remove), a link (ping, speed each way, Test
+  again) or the model (its size, the room each PC has for it, and one line for each other model on this PC: "Every
+  PC can hold it", "Mini PC cannot hold it" or "Does not fit this pool"). Choosing another model there changes
+  nothing.
 
 **Changing the layout by hand.** Pick a PC to get its controls: one layer fewer or more, earlier or later in the
 chain, take it out. Drag a card, or drag a border on the strip (or move it with the arrow keys). **Use it anyway**
 puts a PC on standby into the chain with half the layers of the PC before it, and shows what that costs. Every change
 is a draft with its estimate beside the speed now, **Undo** and **Discard**. **Apply** saves it as the serving pool
 and loads it, after a confirm step; clients get "try again" for a minute or two. Apply stays off while a PC holds
-more than its room, layers are left to place, or the draft is the main PC alone. A pool holds 8 PCs at most.
+more than its room, layers are left to place, a PC is out of use, or the draft is the main PC alone. A pool holds 8
+PCs at most.
+
+**Layers are copied by themselves.** When a layout gives a PC layers it does not hold, the apply copies them there
+first, with nothing to press: Apply, Undo, **Back to the fastest setup**, the first layout and every layout **Test and
+find the fastest setup** loads. A PC with no model gets everything its layers need, so "No model here" is only a fact.
+The layers come from the main PC, the only PC that can send today, over the pool's own link: nothing is downloaded,
+and `--no-download` does not stop it. The old layout serves while they are copied; the pool stops only for the load.
+The confirm step says what is copied and about how long ("First copies layers 40 to 47 to PC 3, about 5 min."), and
+the PC's card and chip show "Copying layers 40 to 47 from Server 1" with a thin bar. Cancel on the chip stops it, and
+what arrived is kept for the next copy. The apply stops before copying when the PC's drive is too full or the layers
+need more RAM than its limit. A failed copy shows "Copy failed" on the card and its line under the chip.
 
 **Test and find the fastest setup.** One button that runs six fixed steps, the same in the same order every time,
 shown as a stepper with the step it is on and Cancel:
@@ -229,6 +250,22 @@ that moves much of the model off the main PC is never tried. With four or more P
 back. If the server stops in the middle, the next start says so on the Map and names the layout from before; for one
 of two PCs or more, **Put it back** makes it a draft to apply. A run that could not put the layout from before back
 says so in red.
+
+### Limits
+
+A PC's panel has **Use at most** VRAM and RAM in GB (empty for all of it), **In use** and **Save**. The PC's lender
+can set the same on his side with the join tool, and the lower of the two counts. A limited PC shows it where its
+memory shows ("8 of 12 GB").
+
+- **VRAM**: its workers start with `--vram-reserve-mib`, the card's size less the limit, so the engine's automatic
+  expert cache stops there. Nothing else the engine puts on the card is capped.
+- **RAM**: the room per PC, the planner, the drafts and the apply's fit check use it, so a layout over it stops with
+  one line. The lender's agent also refuses a worker whose layers' experts need more RAM than his own limit. The
+  memory a running worker takes beyond that is not capped.
+- **In use** off: the PC stays on the shelf as "Out of use", with no layers, no link test, no copy and no place in
+  the fastest setup. A lender who wants out runs `strata-net-join pause`, and the PC reads "Not answering".
+
+The main PC has no limits on the Map.
 
 ## Over the internet
 
