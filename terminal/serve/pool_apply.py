@@ -82,6 +82,9 @@ REFUSED = "remote stage: the worker refused:"
 WHY_MEMORY = "{pc}'s card cannot hold the layers this layout gives it (its worker ran out of memory)"
 WHY_MAIN = f"{pool_check.MAIN}'s engine did not start"
 WHY_CANCELLED = "it was cancelled"
+WHY_CHUNK = ("{pc} holds too few layers for this layout: its card then reads prompts in smaller pieces than "
+             f"{pool_check.MAIN} sends")
+CHUNK = "this worker's chunk is"
 WHY_FILES = "its files could not be written"
 LEFT = " A worker of the new layout may still run on {pcs}."
 WHY_BROKEN = "an agent's answer could not be read"
@@ -554,13 +557,15 @@ def respawned(spawn: tuple, cfg: dict, swap: tuple = pools.LAYOUT) -> tuple:
     return (spawn[0], out, spawn[2], spawn[3], env, *spawn[5:])
 
 
-def main_started(svc, spawn: tuple, stop=None) -> str | None:
+def main_started(svc, spawn: tuple, stop=None, first: str | None = None) -> str | None:
     """The server's engine started on `spawn` with one try, then what follows every load (svc.after_load, holding
     svc.fifo as its callers do: the saved conversation, the VRAM reserve): None when it said READY within
     MAIN_READY_S, whatever its own engine_ready_s says; else it is ended and WHY_MAIN (WHY_CANCELLED when `stop()`
     said so meanwhile, which ends the wait at once), or WHY_UNLOAD when that start is still going END_S after it was
-    told to end (the engine must then not be started again).  The caller must not hold svc.fifo."""
-    engine, done = svc.engine, []
+    told to end (the engine must then not be started again).  An engine that ended because its first worker, named
+    `first`, reads prompts in smaller chunks than it sends (CHUNK in its error) gives WHY_CHUNK.  The caller must not
+    hold svc.fifo."""
+    engine, done, errors = svc.engine, [], []
     engine.spawn = spawn
 
     def start() -> None:
@@ -571,6 +576,7 @@ def main_started(svc, spawn: tuple, stop=None) -> str | None:
             done.append(True)
         except Exception as e:
             log(f"the engine did not start: {e}")
+            errors.append(str(e))
 
     t = threading.Thread(target=start, daemon=True, name="pool-apply-main")
     t.start()
@@ -578,7 +584,8 @@ def main_started(svc, spawn: tuple, stop=None) -> str | None:
     while t.is_alive() and time.monotonic() < deadline and not (stop and stop()):
         t.join(min(0.5, max(deadline - time.monotonic(), 0)))
     if not t.is_alive():
-        return None if done else WHY_MAIN
+        chunk = first and any(CHUNK in e for e in errors)
+        return None if done else WHY_CHUNK.format(pc=first) if chunk else WHY_MAIN
     cancelled = bool(stop and stop())
     log("the load was cancelled, so the engine is ended" if cancelled else
         f"the engine did not say READY in {MAIN_READY_S:.0f} s, so it is ended")
@@ -679,7 +686,7 @@ def run(p, plan: dict) -> tuple[str, str]:
             why = WHY_BROKEN
         if why is None:
             step(p, "main")
-            why = main_started(svc, plan["spawn"], stop)
+            why = main_started(svc, plan["spawn"], stop, reqs[0]["name"] if reqs else None)
         if why is None:
             try:
                 pool_check.write_results(outdir / "nodes.json", reqs)

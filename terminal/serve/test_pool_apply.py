@@ -944,6 +944,18 @@ class ApplyTest(Setup):
                          ("back", "Pool C could not start: Main PC's engine did not start. The old layout serves "
                                   "again. A worker of the new layout may still run on PC 3."))
 
+    def test_a_first_worker_with_a_smaller_prompt_chunk_is_named(self):
+        """The main engine ends because PC 3 reads prompts in smaller chunks than it sends: the line names PC 3."""
+        restart = self.engine.restart
+
+        def refused(tries: int = 3) -> None:
+            self.engine.restart = restart
+            raise RuntimeError("remote stage: the worker refused: the main process reads prompts in chunks of 2944 "
+                               "tokens, this worker's chunk is 1472 (start it with --prefill 2944)")
+        self.engine.restart = refused
+        self.assertEqual(self.applied("Pool C"), ("back", "Pool C could not start: " + pool_apply.WHY_CHUNK.format(
+            pc="PC 3") + ". The old layout serves again."))
+
     def test_a_members_start_and_stop_text_cannot_write_log_lines(self):
         self.agents.say[("PC 3", "/start")] = {"ok": False, "error": "no\n[strata] fake", "log": ["a\x1b[2J", "b"]}
         self.agents.say[("PC 3", "/stop")] = {"ok": False, "error": "x\n[strata] fake"}

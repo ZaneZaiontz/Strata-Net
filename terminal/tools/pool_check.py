@@ -425,16 +425,27 @@ def write_results(path, results: dict) -> None:
         tmp.unlink(missing_ok=True)
 
 
+def checked_facts(info: dict, key: str):
+    """A PC's fact `key` as a check depends on it: its GPUs by name and VRAM alone, so a key a newer agent adds (such
+    as "shared") changes nothing; any other fact as it is."""
+    v = info.get(key)
+    if key == "gpus" and isinstance(v, list):
+        return [{k: g.get(k) for k in ("name", "vram_mib")} if isinstance(g, dict) else g for g in v]
+    return v
+
+
 def stale(entry: dict | None, now: int, current: dict | None = None) -> str | None:
     """Why a PC's or a link's entry needs a new test: "never" (no entry, or one with an error), "age" (older than
     MAX_AGE_S, or stamped in the future), "hardware" (a PC whose GPUs, RAM, CPU, system or engine differ from
-    `current`, a pc_entry's "info" made now, not a raw /info) or "kind" (a link whose kind differs from `current`'s,
+    `current`, a pc_entry's "info" made now, not a raw /info, by checked_facts) or "kind" (a link whose kind differs
+    from `current`'s,
     when that is known); None when it is current."""
     if entry is None or "error" in entry:
         return "never"
     if not 0 <= now - entry.get("at", 0) <= MAX_AGE_S:
         return "age"
-    if current is not None and "info" in entry and any(entry["info"].get(k) != current.get(k) for k in HARDWARE):
+    if current is not None and "info" in entry and \
+            any(checked_facts(entry["info"], k) != checked_facts(current, k) for k in HARDWARE):
         return "hardware"
     if current is not None and current.get("kind") and entry.get("kind") != current["kind"]:
         return "kind"
