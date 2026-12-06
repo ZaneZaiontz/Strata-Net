@@ -693,7 +693,7 @@ class JoinCommandTest(ListenerCase):
         """A main PC that sends no value: the joining PC shows its long id as before, and no code."""
         with mock.patch.object(http.client.HTTPResponse, "read", return_value=b'{"ok": true}'):
             out = self.join()
-        self.assertIn(f"this PC's id, for the admin to check: {self.member_id}", out)
+        self.assertIn(f"this PC's id, for the owner to check: {self.member_id}", out)
         self.assertNotIn("Tell the pool's owner", out)
 
     def test_a_used_invite_changes_nothing(self):

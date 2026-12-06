@@ -634,10 +634,10 @@ def join_command(text: str, node_json: Path, exe: Path | None = None, address: s
         write_json(node_json, {**cfg, **settings})
         print("stage_join: restart this PC's agent: it reads node.json only when it starts")
     if value is None:
-        print(f"stage_join: joined. The inviting PC's admin must approve this PC before it is trusted there; this "
-              f"PC's id, for the admin to check: {stage_node.own_id(d)}")
+        print(f"stage_join: joined. The pool's owner must approve this PC before it is trusted there; this "
+              f"PC's id, for the owner to check: {stage_node.own_id(d)}")
     else:
-        print(f"stage_join: joined. The inviting PC's admin must approve this PC before it is trusted there.\n\n"
+        print(f"stage_join: joined. The pool's owner must approve this PC before it is trusted there.\n\n"
               f"    {short_code(value, fingerprint(canonical_pem(body['cert'])), inv['fp'])}\n\n"
               f"Tell the pool's owner this code.\n"
               f"stage_join: this PC's long id, if the owner asks for it: {stage_node.own_id(d)}")
