@@ -1377,7 +1377,7 @@ looks' time, 45 s, or, with a run config without `"pool_members"`, a PC approved
 as there are cuts held layers then). `"line"` says it in words: for a gone worker "No worker runs on Server 2, so
 requests are not answered until the pool is started again: ..." with the steps of the "nothing serves" line (and the
 server's log gets the command), for a silent agent "No answer from Server 2: the pool may not be serving. Check that
-the agent runs there (stage_node.py with its node.json)."; otherwise it is null. The Map then says the pool does
+the PC is on and someone is logged in there, or run strata-net-join resume on it."; otherwise it is null. The Map then says the pool does
 not serve for a gone worker, and marks a silent PC "Not answering". The server only says it: it refuses
 no request on it.
 

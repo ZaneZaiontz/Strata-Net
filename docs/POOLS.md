@@ -10,7 +10,7 @@ The Pools tab has three pages: the Map ([The Map](#the-map) below), where it ope
 The Map: two PCs serve and a third waits on standby.
 
 ![Pools Tests and results page](img/pools/compare.png)
-Tests and results: a LAN layout compared with one over the internet.
+Tests and results: the setups that Test and find the fastest setup tried, and the history of tests.
 
 ## What you need
 
@@ -18,8 +18,8 @@ Tests and results: a LAN layout compared with one over the internet.
   build for it, but this is experimental.
 - A model of the Qwen3.8-Flash-Next family that the main PC already serves alone, from a native pack read from its
   GGUF. That is the pack setup builds with `tools/iq_pack.py`: it has no `experts.bin`, so the engine reads the
-  experts straight from the GGUF shards
-  ([REMOTE_STAGE.md, What you need](REMOTE_STAGE.md#what-you-need)). The other PCs get the same files in step 5.
+  experts straight from the GGUF shards ([REMOTE_STAGE.md, What you need](REMOTE_STAGE.md#what-you-need)). The other
+  PCs get the files they need from the pool.
 - A network path where each PC can open a TCP connection to the others: the same LAN, or a VPN such as Tailscale.
 - Open ports: TCP 7840 (the agent) and 7841 (the worker) on each other PC, and TCP 7839 on the main PC while an
   invite waits.
@@ -101,7 +101,7 @@ New-NetFirewallRule -DisplayName "Strata-Net pool" -Direction Inbound -Protocol 
 `strata-net-join pause` stops the agent and takes its start at login away, and `strata-net-join resume` brings both
 back. `strata-net-join leave` pauses and removes the main PC's certificate, so it no longer drives this PC, and the
 certificates it added so other PCs could link with this one. The key,
-`node.json`, the agent's logs and any model it downloaded stay in `~/strata-node` until you delete that folder.
+`node.json`, the agent's logs and the model files it got stay in `~/strata-node` until you delete that folder.
 `--dry-run` prints each step instead of doing it.
 
 The join takes a few more options. `--data-dir DIR` is where this PC keeps models (`data_dir` in `node.json`); the
@@ -201,8 +201,8 @@ to share**, then **Save the file**. It holds no address, host name, user name, p
 anywhere.
 
 To add a PC later, press **+ Add PCs** on the Map and run steps 2 and 3 on that PC. Once the codes match, press
-**Approve** beside it; the download and the link test then start by themselves. Step 4's command still works for one
-PC; it shows step 5's download command, to run on the main PC before a layout uses the new PC.
+**Approve** beside it; the link test then starts by itself, and the download too for a PC that joined with
+`--download`. Step 4's command still works for one PC, followed by step 5.
 
 ## The Map
 
@@ -231,7 +231,7 @@ Map says the pool does not serve and offers **Start it again**; when a PC does n
 first. Requests get a refusal with the same words meanwhile.
 
 **Changing the layout by hand.** Pick a PC to get its controls: one layer fewer or more, earlier or later in the
-chain, take it out. Drag a card, or drag a border on the strip (or move it with the arrow keys). **Use it anyway**
+chain, take it out. Drag a card, or drag a border on the strip (or move it with the arrow keys). **Use this PC**
 puts a PC on standby into the chain with half the layers of the PC before it, and shows what that costs. Every change
 is a draft with its estimate beside the speed now, **Undo** and **Discard**. **Apply** saves it as the serving pool
 and loads it, after a confirm step; clients get "try again" for a minute or two. Apply stays off while a PC holds
@@ -332,11 +332,20 @@ A first `stage_tune.py start` of three or more PCs hands out nothing: copy the c
 [Two neighbours cannot link](#two-neighbours-cannot-link), or start with two PCs and apply the bigger layout from the
 page.
 
+## Known limits
+
+- A pool serves one model. The model of a pool that exists cannot be changed from the page.
+- The older Pools pages are hidden, not removed: their addresses, such as `#pool/overview`, still open them.
+- A member has no status command. Its agent's window shows what it does on Windows, and
+  `journalctl --user -u strata-net-agent` on Linux.
+- A member's limits cap the expert cache and its layers' experts in RAM, not the rest a worker takes
+  ([Limits](#limits)).
+
 ## When something does not work
 
 **`stage_join: cannot reach 192.0.2.10:7839 (...). Either no invite waits there now ...`** when joining: the line
-names both causes, since they look the same from the joining PC. If the invite was used, ran out (after an hour) or
-was cancelled, ask for a new one. Otherwise the main PC's firewall blocks the invite port: open TCP 7839 on the main
+names both causes, since they look the same from the joining PC. If the invite was used, ran out or was closed, ask
+for a new one. Otherwise the main PC's firewall blocks the invite port: open TCP 7839 on the main
 PC for the join, or tunnel it with ssh. With a tunnel, make the invite for the tunnel's end and give the join the
 joining PC's own address:
 
@@ -346,8 +355,8 @@ python tools/stage_join.py invite --address 127.0.0.1 --cluster pool/cluster.jso
 python tools/stage_join.py join strata-net:... --address 192.0.2.11                   # joining PC
 ```
 
-**"No answer from PC 2: the pool may not be serving. Check that the agent runs there (stage_node.py with its
-node.json)."**, "PC 2 does not answer: start its agent, then try again." or
+**"No answer from PC 2: the pool may not be serving. Check that the PC is on and someone is logged in there, or run
+strata-net-join resume on it."**, "PC 2 does not answer: start its agent, then try again." or
 "Test failed: timed out": PC 2's agent is not running, or its port 7840 cannot be reached. Start the agent
 ([By hand](#by-hand), step 3) and check that PC's firewall. If the join changed its `node.json`, restart the agent.
 
