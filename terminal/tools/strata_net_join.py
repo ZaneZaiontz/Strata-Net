@@ -234,7 +234,10 @@ def gb(text: str) -> float:
 def join(line: str, address: str | None, dry: bool, node: Path, settings: dict) -> None:
     """Checks setup and the card, joins with `settings` (stage_join.node_settings) in node.json, prints the firewall
     rule on Windows, starts the agent and says how to pause or leave.  A PC without a card the engine can use (the
-    agent's /info would list none) still joins: it is said once, plainly."""
+    agent's /info would list none) still joins: it is said once, plainly.  A Mac stops first, before anything is
+    sent: its engine runs no remote stage."""
+    if sys.platform == "darwin":
+        sys.exit("strata-net-join: a Mac cannot be a pool member yet: its engine cannot serve layers for a pool.")
     addr, exe = stage_join.parse_invite(line)["addr"], engine_for(node)
     why = missing(node, exe)
     if why:

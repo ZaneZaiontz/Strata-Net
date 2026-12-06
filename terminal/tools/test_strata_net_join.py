@@ -203,6 +203,13 @@ class DryRunTest(ToolCase):
             self.main(INVITE)
         self.assertFalse(self.node.exists())
 
+    def test_a_mac_is_refused_before_anything_is_sent(self):
+        with mock.patch.object(snj.sys, "platform", "darwin"), self.assertRaises(SystemExit) as e:
+            self.main(INVITE)
+        self.assertEqual(str(e.exception), "strata-net-join: a Mac cannot be a pool member yet: its engine cannot "
+                                           "serve layers for a pool.")
+        self.assertEqual(self.runs.call_args_list, [])
+
     def test_an_engine_that_starts_is_set_up_whatever_its_libraries(self):
         """An AMD (HIP) build has no cuBLAS: the engine itself starting, with the library folders on the loader path,
         is what counts."""
