@@ -4,20 +4,10 @@ A pool runs one model across two or more PCs. The main PC holds the first layers
 range. This page gets you to a first pool, on a LAN or over the internet. The details are in
 [REMOTE_STAGE.md](REMOTE_STAGE.md). The pictures use made-up PCs.
 
-The Pools tab opens on the Map ([The Map](#the-map) below). The older pages in the other pictures are still there,
-after "Older pages", and do what they did; the Map does most of it on one page.
+The Pools tab has three pages: the Map ([The Map](#the-map) below), where it opens, Tests and results, and Security.
 
 ![The Map on the Pools tab](img/pools/map.png)
 The Map: two PCs serve and a third waits on standby.
-
-![Pools Overview](img/pools/overview.png)
-The Overview: a pool of three PCs and the links between them.
-
-![Pools Members page](img/pools/members.png)
-Members: an open invite and a PC waiting to be approved.
-
-![Pools Layout page](img/pools/layout.png)
-Layout: which PC holds which layers, and the estimate for it.
 
 ![Pools Tests and results page](img/pools/compare.png)
 Tests and results: a LAN layout compared with one over the internet.
@@ -150,25 +140,26 @@ It starts PC 2's worker and ends with `start the server: python ...`. Run that c
 http://127.0.0.1:8095/#pool for the Pools page`. The Map shows "Pool A". Open it on the main PC itself: adding,
 approving and removing PCs is refused from any other address.
 
-**8. Test the links.** On PCs and links, press **Test everything that needs a test**. It takes seconds and stops
-nothing. Then the link shows its ping, its speed each way and "Direct, LAN".
+**8. Test the links.** On the Map, press **Test links** in the panel beside it. It takes seconds and stops nothing.
+Then the link shows its ping; pick it for its speed each way.
 
-**9. Read the estimate** on the pool's card: Prose and Code in tok/s, First token, 4K prompt and 30K prompt. Before
-the link test the card says "No estimate yet. Test this pool's links first, on the PCs and links page." After it, until
-the pool has answered some requests with the page open, it says "No estimate yet. Press Run a real benchmark on this
-card, or keep this page open while the pool serves requests." That button (step 11) is the quickest way.
+**9. Read the estimate** in the same panel: prose in tok/s, and under **All figures** Prose and Code in tok/s, First
+token, 4K prompt and 30K prompt. Before the link test it says "No estimate yet. Press Test links first." After it,
+until the pool has answered some requests with the page open, it says "No estimate yet. Press Benchmark, or keep this
+page open while the pool serves requests." That button (step 11) is the quickest way.
 
 A layout with a PC that has never served still gets an estimate once its link is tested: that PC takes the figures of
 a measured PC with the same GPU, and the estimate says so. With no such PC measured it reads "needs test" until it
 serves.
 
-**10. Pick and apply a layout.** The Layout page shows This layout beside Planner's best, and each PC alone. Change a
-PC's first layer or press **Use planner's best**, then **Save draft** and **Apply**. Every check runs before anything
-stops, and a refusal changes nothing. Then the engines restart: clients get "try again" for a minute or two.
+**10. Change and apply a layout.** On the Map, give a PC a layer fewer or more, or drag a border on the strip, then
+press **Apply** ([Changing the layout by hand](#the-map)). Every check runs before anything stops, and a refusal
+changes nothing. Then the engines restart: clients get "try again" for a minute or two. **Test and find the fastest
+setup** does this step for you.
 
-**11. Run the benchmark.** On the pool's card, press **Run a real benchmark**, then **Run benchmark**. It takes a few
-minutes and stops after 15 at most, and clients get "The pool is running a benchmark. Try again in a few minutes."
-The card then shows the measured figures beside the estimate.
+**11. Run the benchmark.** In the pool's panel, press **Benchmark**, then **Run benchmark**. It takes a few minutes
+and stops after 15 at most, and clients get "The pool is running a benchmark. Try again in a few minutes."
+**All figures** then shows the measured figures beside the estimate.
 
 **12. Compare layouts.** On Tests and results, under "Add another layout", tick the PCs that follow the main PC, in
 order. The planner's best first layers are filled in. Change them if you like, then press **Add**. The layouts do not
@@ -182,9 +173,8 @@ to share**, then **Save the file**. It holds no address, host name, user name, p
 anywhere.
 
 To add a PC later, press **+ Add PCs** on the Map and run steps 2 and 3 on that PC. Once the codes match, press
-**Approve** beside it; the download and the link test then start by themselves. The Members page's **Create invite**
-and step 4's command still work for one PC; they show step 5's download command, to run on the main PC before a
-layout uses the new PC.
+**Approve** beside it; the download and the link test then start by themselves. Step 4's command still works for one
+PC; it shows step 5's download command, to run on the main PC before a layout uses the new PC.
 
 ## The Map
 
@@ -202,9 +192,9 @@ The Map shows the pool that serves now, on one page:
   needs. A PC out of use is not counted.
 - **The shelf** under it: PCs waiting for approval (with their codes), getting the model, having layers copied or
   testing their link, on standby, and not answering.
-- **The panel** beside it shows what you pick: the pool (its measured or estimated speed, Benchmark, "Why this
-  setup?"), a PC (its cards, RAM, room, layers, link, limits, Take out, Remove), a link (ping, speed each way, Test
-  again) or the model (its size, the room each PC has for it, and one line for each other model on this PC: "Every
+- **The panel** beside it shows what you pick: the pool (its measured or estimated speed, Test links, Benchmark, "Why
+  this setup?"), a PC (its cards, RAM, room, layers, link, limits, Test, Take out, Rename, Remove), a link (ping, speed
+  each way, Test again) or the model (its size, the room each PC has for it, and one line for each other model on this PC: "Every
   PC can hold it", "Mini PC cannot hold it" or "Does not fit this pool"). Choosing another model there changes
   nothing.
 
@@ -281,14 +271,14 @@ The steps are the same. What changes:
 - **The path.** Strata opens no port on a home router and does not get through NAT. Each PC needs an address the
   others reach on the ports above: from a VPN such as Tailscale, or ports you forward on your router yourself.
 - **The invite** is made for the address the other PC reaches: `--address TAILNET-ADDRESS`, the main PC's tailnet
-  address (the same goes in the Members page's address field). The join then goes out over the tailnet, so the other
+  address (the same goes in **Other address** on the Map). The join then goes out over the tailnet, so the other
   PC is reached at its tailnet address too. The join writes that address as `bind` in its `node.json`, or moves a
   `bind` that names another address there, so its agent and worker listen on the tailnet with nothing set by hand. A
   `bind` of `0.0.0.0` is kept as it is: use that when the PC must also stay reachable on its LAN address.
 - **The rows.** What goes between the PCs is the model's hidden state, one row of numbers per token, handed from the
   last layer on one PC to the first layer on the next. Off the LAN `stage_tune.py start` says `a member is off the
   LAN: the rows cross as bf16 (half the bytes)`: they are sent at half precision, and answers differ only in rounding.
-- **The link kind** on PCs and links reads "Direct, internet" when Tailscale links the PCs directly, and "Relayed"
+- **The link kind** in a link's tooltip on the Map reads "Direct, internet" when Tailscale links the PCs directly, and "Relayed"
   when it passes the traffic through its relay servers. A relayed link works, but it is slow.
 - **The benchmark** sends the 30K prompt only when every link between neighbouring PCs is a LAN. Otherwise that
   figure reads "Left out".
@@ -298,11 +288,11 @@ The steps are the same. What changes:
 
 ## Three or more PCs
 
-Add each PC as in "To add a PC later", then put them in a layout on the Map or the Layout page, or let **Test and
+Add each PC as in "To add a PC later", then put them in a layout on the Map, or let **Test and
 find the fastest setup** do it. A worker hands its rows straight
 to the next one, so neighbours must trust each other, and the join only made each PC trust the main PC. So apply or
 compare a layout of three or more PCs from the Pools page **on the main PC itself** (localhost, or through an ssh
-tunnel to it): the main PC then hands each PC its neighbours' certificates. The Apply dialog says what that allows:
+tunnel to it): the main PC then hands each PC its neighbours' certificates. The Map's Apply says what that allows:
 "When this is started on the main PC itself, the main PC gives each worker in the chain its chain neighbours'
 certificates. From then on those neighbours can drive that worker's engine, until they are removed from the pool."
 The Security page then drops "members take orders only from this PC and themselves". Started from another PC, Apply

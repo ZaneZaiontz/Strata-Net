@@ -1344,7 +1344,7 @@ key in node.json's key folder if it has none, made by the engine the server runs
 it in (node.json's `"exe"` and `"lib_dirs"` only when the server runs no engine), and `terminal/pool/cluster.json` if
 there is none (one that names another key folder is refused, and an existing file is never written over). It leaves
 `overseers/` alone: the first invite makes it, as `invite` does. From then on the server has a pool of this PC alone,
-and the page opens its Members page for the first invite. It also adds `"pool"`, that file's full path, to the server's
+and the page opens the Map, where **+ Add PCs** makes the first invite. It also adds `"pool"`, that file's full path, to the server's
 run config and nothing else, written as the Settings page writes it (the earlier file kept as `.bak`), so a restart
 finds the pool again; a run config that names a pool already is refused. A server started without a run config keeps the
 pool in memory only: after a restart the card shows again and the button takes the same file. The members hold layers
@@ -1361,8 +1361,8 @@ never by its address; the server's own PC is "Main PC". From the cluster file's 
   list, every node of the cluster file while the engine has a `--remote-stage`, else none), with the run config's
   `"pool_cuts"` while its first cut equals the engine's last `--layer-split` (the one it uses), else that
   `--layer-split`. The other nodes are standby members, listed in
-  `"standby"`: the page draws them there, never as a stage, and says they hold no layers. The Layout page and
-  the Map's Apply write the file through `POST /pool/layout` (below).
+  `"standby"`: the page draws them there, never as a stage, and says they hold no layers. The Map's Apply
+  writes the file through `POST /pool/layout` (below).
 
 A saved pool is `"applied"` when it is the layout that serves: the same model, the same approved PCs in the same order,
 the same cuts, as a chain (a PC that is not approved is left out of both sides). Any other saved pool is a draft, which
@@ -1377,8 +1377,8 @@ looks' time, 45 s, or, with a run config without `"pool_members"`, a PC approved
 as there are cuts held layers then). `"line"` says it in words: for a gone worker "No worker runs on Server 2, so
 requests are not answered until the pool is started again: ..." with the steps of the "nothing serves" line (and the
 server's log gets the command), for a silent agent "No answer from Server 2: the pool may not be serving. Check that
-the agent runs there (stage_node.py with its node.json)."; otherwise it is null. The Overview then reads "Not serving
-now" for a gone worker and keeps "Serving now" with the warning for a silent agent. The server only says it: it refuses
+the agent runs there (stage_node.py with its node.json)."; otherwise it is null. The Map then says the pool does
+not serve for a gone worker, and marks a silent PC "Not answering". The server only says it: it refuses
 no request on it.
 
 Each PC's facts come from its agent's `/info` (this PC's are read here), asked at most every 15 s and only while the
@@ -1392,7 +1392,7 @@ went through the file cache never shows as measured. Each pool of the serving mo
 from `"pool_facts"` and from what the PCs measured while they served, made again only when what it rests on changes;
 pools with the same PCs and cuts share one, so a renamed pool keeps its estimate. A draft's estimate is the one
 `POST /pool/estimate` answers for a row of its approved PCs, cuts and path (keep included), so the page's live
-estimate and the draft's are the same numbers; the Layout page asks for its own again whenever the server's estimates
+estimate and the draft's are the same numbers; the Map asks for its own again whenever the server's estimates
 change, since both move with every new measured prompt. It is made only while no request is served: until then a draft
 keeps the estimate it had, or has none, and a served request never waits on it. A pool without an approved PC has none.
 Its planner facts give each pair of the pool's PCs with a measured link its own speeds and delay, so a slow hop between
@@ -1550,7 +1550,7 @@ without asking it again. Nothing is written, no agent is asked, and nothing it a
 other model than the serving one, searches for cuts only in a best row, and has no drive term (a made-up PC has no
 drive).
 
-`POST /pool/layout` saves the pools of the Layout page (or the Map's Apply) as `pools.json` (JSON from the server's own
+`POST /pool/layout` saves the pools (the Map's Apply sends it) as `pools.json` (JSON from the server's own
 page, with the API key when there is one). Its body is the file's shape, `{"v": 1, "pools": [{"name", "model", "pcs",
 "cuts", "path"}], "standby": [ID, ...]}`: 1 to 8 pools, each with a name of 1 to 32 characters (trimmed; no control
 character, line break or direction mark) that no other pool has, 1 to 8 PCs in chain order, cuts that rise from 1 (and
@@ -1838,7 +1838,7 @@ in it. The results and their lines:
 | `cancelled` | "The benchmark was cancelled at request 3 of 12.", or for a comparison "The comparison was cancelled: Pool A serves again." |
 | `not restored` | as above |
 | `down` | the apply's line |
-| `cut off` | "A comparison was cut off when the server stopped, so the last layout it applied may still serve.", and at the next start "A comparison did not put back the layout that served before it, so the last layout it applied may still serve. The layout from before was Pool A on Main PC, Server 2 (cut at 30): to put it back, save it on the Layout page and apply it." (its PCs named as the cluster file names them) |
+| `cut off` | "A comparison was cut off when the server stopped, so the last layout it applied may still serve.", and at the next start "A comparison did not put back the layout that served before it, so the last layout it applied may still serve. The layout from before was Pool A on Main PC, Server 2 (cut at 30): to put it back, lay it out on the Map and apply it." (its PCs named as the cluster file names them) |
 
 **What is kept.** One row per benchmarked layout in `bench.jsonl` beside the cluster file, the newest 200 kept,
 written whole each time:
