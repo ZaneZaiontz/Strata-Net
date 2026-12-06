@@ -98,6 +98,56 @@ function stageName(i, n) {
   return id ? pcOf(poolState.pcs, id).name : "Worker PC";
 }
 
+const MON_WORKER = {gone: "No worker", silent: "Not answering"};
+
+/** Asks for GET pool from the Monitor tab, unless the server already answered that it has no pool (a 404 leaves poolText null). */
+function loadMonitorPool() {
+  if (poolText !== null) loadPoolState();
+}
+
+/**
+ * Fills the Monitor's Pools card from the last GET pool answer and m, GET metrics?workers=1: one block for each pool that
+ * serves with more than this PC in it. Without one the card is hidden.
+ */
+function renderMonitorPools(m) {
+  const p = poolState, pools = p ? overviewPools(p).filter((x) => x.applied && x.pcs.length > 1) : [];
+  $("mon-pool-card").hidden = !pools.length;
+  $("mon-pool-body").innerHTML = pools.map((pool) => monitorPoolHtml(p, pool, poolPCs(m))).join("");
+}
+
+/**
+ * Returns one pool's block on the Monitor: its name, state badge, model and a link to the Map, the server's line while it
+ * does not serve, its PCs and rate, one row per PC in chain order, and the PCs on standby or out of use. The live figures
+ * come from poolPCs by place, which puts the link to a PC on the row before it.
+ */
+function monitorPoolHtml(p, pool, live) {
+  const [tone, word] = poolApplying() ? ["reading", "Loading"] : poolBenching() || fastRunning(p) ? ["queued", "Testing"]
+    : servesNothing(p) || workerGone(p) ? ["error", "Not serving"] : ["generating", "Serving"];
+  const s = p.serving || {}, {ok} = poolLinks(pool, p.pcs, "chain"), ranges = layerRanges(pool, p.models || [], ok);
+  const seen = (pool.measured || {}).prose_tok_s, est = pool.estimate && pool.estimate.ok && pool.estimate.prose_tok_s;
+  const rate = seen != null ? ` · ${fmt(seen, 1)} tok/s at the last test` : est ? ` · ${rangeText(est, 1)} tok/s estimated` : "";
+  const rows = ok.map((id, i) => {
+    const pc = live[i] || {}, link = live[i - 1] || {}, gone = MON_WORKER[(s.workers || {})[id]];
+    const [cls, text] = i === 0 ? ["", "This PC"] : gone ? ["st-badge--error", gone] : [pc.cls || "", pc.text || "Unknown"];
+    const pct = pc.total ? Math.min(100, (100 * pc.used) / pc.total) : 0;
+    return `<tr><td><span class="wk-name">${esc(pcOf(p.pcs, id).name)}</span></td><td>${ranges[i] ? `${ranges[i][0]}–${ranges[i][1]}` : "–"}</td>
+      <td><span class="st-badge ${cls}">${text}</span></td>
+      <td>${pc.total ? `${gb(pc.used)} / ${gb(pc.total, 0)} GB<div class="st-progress"${pct > 95 ? ' data-tone="danger"' : ""}><div class="st-progress__bar" style="width:${pct}%"></div></div>` : "–"}</td>
+      <td class="num">${link.link != null && link.net != null ? `${fmt(link.net, 1)} ms` : "–"}</td></tr>`;
+  }).join("");
+  const others = p.pcs.filter((pc) => !pool.pcs.includes(pc.id));
+  const names = (off) => andList(others.filter((pc) => Boolean(pc.off) === off).map((pc) => esc(pc.name)));
+  const foot = [names(false) && `On standby: ${names(false)}.`, names(true) && `Out of use: ${names(true)}.`].filter(Boolean).join(" ");
+  return `<div class="wk-card">
+    <div class="req-head"><div><span class="wk-name">${esc(pool.name)}</span> <span class="st-badge st-badge--${tone}">${word}</span>
+      <span class="muted small">${esc(pool.model || "")}</span></div><a class="small" href="#pool/map">Open the Map</a></div>
+    ${word === "Not serving" && s.line ? `<p class="pool-banner down">${esc(s.line)}</p>` : ""}
+    <p class="muted small wk-note">${ok.length} PCs${rate}</p>
+    <div class="table-wrap"><table class="st-table"><thead><tr><th>PC</th><th>Layers</th><th>State</th><th>VRAM</th>
+      <th class="num" title="Network time per window to this PC">Link</th></tr></thead><tbody>${rows}</tbody></table></div>
+    ${foot ? `<p class="muted small wk-note">${foot}</p>` : ""}</div>`;
+}
+
 const MIB = 1048576;
 const POOL_PAGES = ["map", "overview", "pcs", "layout", "estimator", "results", "members", "security"];
 const BADGES = {m: "Measured", e: "Estimated", n: "Needs test"};

@@ -86,7 +86,7 @@ function showTab(name) {
   if (tab !== "pool") forgetInvite();
   if (location.hash.slice(1) !== place) history.replaceState(null, "", tab === "chat" ? location.pathname : `#${place}`);
   if (tab === "chat") $("input").focus();
-  if (tab === "monitor") { loadMcp(); loadModelControl(); }
+  if (tab === "monitor") { loadMcp(); loadModelControl(); loadMonitorPool(); }
   if (tab === "about") loadConfig();
   if (lastMetrics) render(lastMetrics);
 }
@@ -249,6 +249,7 @@ async function poll() {
   }
   if (tab === "monitor" && ++mcpTick % 10 === 0) loadMcp();       // server states change rarely: every 10 s
   if (tab === "monitor" && mcpTick % 5 === 0) loadModelControl();   // the model card: every 5 s
+  if (tab === "monitor" && mcpTick % 5 === 0) loadMonitorPool();
   if (tab === "pool") loadPoolState();
   setTimeout(poll, 1000);
 }
@@ -509,6 +510,7 @@ function render(m) {
   if (!modelOp && !localLoad && live.queued > 0) setPill("queued", tr("pill.queued", "{n} queued", {n: live.queued}));
   if (tab === "monitor") renderMonitor(live, hw, st, eng, h, last, m.requests || [], m.totals, m.requests_kept);
   if (tab === "monitor") renderConvCache(m.conversation_cache);
+  if (tab === "monitor") renderMonitorPools(m);
   if (tab === "monitor") renderWorkers(m.stages);
   if (tab === "pool") renderPool(m);
   if (tab === "about") renderAbout(eng, hw, st);

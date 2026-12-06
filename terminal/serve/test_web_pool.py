@@ -299,6 +299,25 @@ class PoolTab(unittest.TestCase):
         self.assertIn("Worker PC · layers 36–47", html)
         self.assertNotIn("PC 3", html)
 
+    def test_monitor_pools_card(self):
+        p = apply_state()
+        p["serving"].update(measured=dict(SEEN), workers={S2: "runs"}, line=None, not_serving=False)
+        m = json.dumps(metrics(two_pc()))
+        els = self.run_page(f"renderPoolState({json.dumps(p)}); renderMonitorPools({m});")
+        self.assertFalse(els["mon-pool-card"]["hidden"])
+        html = els["mon-pool-body"]["innerHTML"]
+        for text in ("Serving now", ">Serving<", "2 PCs · 46.2 tok/s at the last test", ">0–29<", ">30–47<", ">This PC<",
+                     ">Connected<", "18.0 / 24 GB", "9.0 / 10 GB", ">1.2 ms<", "On standby: PC 3.", 'href="#pool/map"'):
+            self.assertIn(text, html)
+        p["serving"].update(workers={S2: "silent"}, line="Server 2 does not answer.", not_serving=True)
+        p["pcs"][2]["off"] = True
+        html = self.run_page(f"renderPoolState({json.dumps(p)}); renderMonitorPools({m});")["mon-pool-body"]["innerHTML"]
+        for text in (">Not serving<", '<p class="pool-banner down">Server 2 does not answer.</p>', ">Not answering<",
+                     "Out of use: PC 3."):
+            self.assertIn(text, html)
+        self.assertNotIn("On standby", html)
+        self.assertTrue(self.run_page(f"renderPoolState(null); renderMonitorPools({m});")["mon-pool-card"]["hidden"])
+
     def test_link_kind(self):
         body = self.render(metrics(two_pc(link_kind={"kind": "relayed", "region": "fra"})))["pool-body"]["innerHTML"]
         self.assertIn("Tailscale: relayed via fra", body)
