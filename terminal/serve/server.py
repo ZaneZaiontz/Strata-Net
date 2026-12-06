@@ -10295,14 +10295,17 @@ def serve(svc: Service, host="127.0.0.1", port=8095) -> ThreadingHTTPServer:
 
 def pool_of(svc: Service, cfg: dict, written: dict, path: str):
     """The pool the run config at `path` names ("pool", a cluster file read from the config's folder), as `cfg` the
-    server starts the engine with and `written` as the file holds it (serve/pool.py's Pool)."""
+    server starts the engine with and `written` as the file holds it (serve/pool.py's Pool), watching its workers
+    (Pool.watch)."""
     from serve.pool import Pool
     facts = cfg.get("pool_facts")
     if facts is not None and not isinstance(facts, dict):
         print("[strata] pool: \"pool_facts\" in the run config is not an object, so no pool gets an estimate",
               flush=True)
         facts = None
-    return Pool(svc, Path(path).parent / cfg["pool"], facts, cfg.get("pool_cuts"), cfg, written, Path(path))
+    pool = Pool(svc, Path(path).parent / cfg["pool"], facts, cfg.get("pool_cuts"), cfg, written, Path(path))
+    pool.watch()
+    return pool
 
 
 def start_engine_or_fallback(cfg: dict, exe: str, effort_end: list[str] | None, env: dict, lazy: bool, tok, *, offline: bool = False,

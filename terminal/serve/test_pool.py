@@ -457,6 +457,23 @@ class AnswerTest(unittest.TestCase):
         p.apply_state = {**pool.NO_APPLY, "result": "applied", "at": int(time.time()) + 1}
         self.assertEqual((p.view()["serving"]["workers"], p.view()["serving"]["line"]), ({self.id: "unknown"}, None))
 
+    def test_the_server_knows_a_gone_worker_without_the_page(self):
+        """The server's own look, with no GET /pool: Server 2's agent runs no worker, so worker_gone has the line; the
+        watch asks only while this is the server's pool."""
+        p = self.svc.pool = self.pool(self.agent())
+        p.run_config = Path(self.tmp, "main.json")
+        with mock.patch.object(pool.stages, "AGENT_EVERY_S", 0.01), contextlib.redirect_stdout(io.StringIO()):
+            t = threading.Thread(target=p.watched)
+            t.start()
+            t0 = time.time()
+            while p.worker_gone() is None and time.time() - t0 < 20:
+                time.sleep(0.02)
+            self.svc.pool = None
+            t.join(5)
+            wait_idle(p)
+        self.assertEqual(p.worker_gone(), pool.NO_WORKER.format(pcs="Server 2", how=pool_apply.RESTART))
+        self.assertFalse(t.is_alive())
+
     def test_a_pc_approved_after_an_older_start_is_not_judged(self):
         """A run config from before "pool_members" serves the members it had then, one for each cut: PC 3, approved
         since and with no worker, reads "unknown", never "gone"."""

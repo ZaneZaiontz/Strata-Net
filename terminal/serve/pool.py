@@ -4,9 +4,9 @@ The run config's "pool" names the cluster file (tools/stage_tune.py's).  Its PCs
 "fingerprint"; their links come from check.json beside it (tools/pool_check.py) and the pools from pools.json beside
 it, or one pool that mirrors what is serving, with the PCs that serve nothing on standby, while there is none.  Each
 PC's facts come from its node agent's /info (this PC's are read here), asked on threads of their own at most every
-stages.AGENT_EVERY_S and only while the page asks, so a slow or dead agent is never on a request's path.  The first
-request after a start waits up to FIRST_WAIT_S for the first answers.  The estimates (tools/pool_estimate.py) are made
-on that thread as well, and only again when what they rest on changed.  Nothing in the answer names an address, a
+stages.AGENT_EVERY_S, while the page asks or a layout with other PCs serves (Pool.watched), so a slow or dead agent is
+never on a request's path.  The first request after a start waits up to FIRST_WAIT_S for the first answers.  The
+estimates (tools/pool_estimate.py) are made on that thread as well, and only again when what they rest on changed.  Nothing in the answer names an address, a
 host, a path or an error's text: a PC is its id and its name.
 
 What the serving two-PC chain measured is gathered on that thread too: the requests the server noted and the main
@@ -1144,10 +1144,30 @@ class Pool:
             self.busy, self.asked_at = True, now
         threading.Thread(target=self.refresh, args=(g,), daemon=True, name="pool-agents").start()
 
+    def watch(self) -> None:
+        """The server's own look at the agents (watched) started on a thread that ends with the server."""
+        threading.Thread(target=self.watched, daemon=True, name="pool-watch").start()
+
+    def watched(self) -> None:
+        """Every stages.AGENT_EVERY_S, while this is the server's pool and it is not shutting down: the agents asked
+        (ask, one look at a time) while a layout with other PCs serves and the pool is busy with nothing, so a gone
+        worker is known (worker_gone) without the page open."""
+        while True:
+            time.sleep(stages.AGENT_EVERY_S)
+            if self.svc.pool is not self or self.svc.draining:
+                return
+            try:
+                g = self.gather()
+                if g and g["serving"]["pcs"][1:] and self.doing is None:
+                    self.ask(g)
+            except Exception as e:
+                self.say(f"the look at the workers failed: {e!r}")
+
     def refresh(self, g: dict) -> None:
         """Sums the model's files (the --native file and the other parts of its split) and counts its layers from them
-        once (stage_tune.model_layers, as a first layout counts them), asks every PC at once, hands
-        the members' certificates out (members.after_reads), gathers what the serving chain measured, then makes the
+        once (stage_tune.model_layers, as a first layout counts them), asks every PC at once and judges the serving
+        layout's workers from those answers (workers, so worker_gone follows each look), hands the members'
+        certificates out (members.after_reads), gathers what the serving chain measured, then makes the
         estimates."""
         try:
             model = self.model_file()
@@ -1165,6 +1185,7 @@ class Pool:
             before, started = members.removed_fps(self), time.time()
             self.read_all(g)
             self.read_at = started
+            self.workers(g)
             try:
                 members.after_reads(self, g, before)
             except Exception as e:
