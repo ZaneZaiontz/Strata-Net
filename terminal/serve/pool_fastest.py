@@ -38,6 +38,7 @@ NO_RUN = {"running": False, "step": None, "doing": None, "skipped": [], "measuri
           "result": None, "line": None, "setup": None, "measured": None, "at": None}
 FILE = "fastest.json"
 RECORD = "fastest-run.json"
+LAST = "fastest-end.json"
 KEEP = 1.02
 SHORTCUT = 4
 TRY = "Setup {n} of {of}"
@@ -305,9 +306,9 @@ def given(p, g: dict, pid: str, n: int) -> int:
     """How many of the model's `n` layers step 2's run of the main PC and `pid`, and the first layout, give `pid`: as
     many as its RAM holds (pool.room, the rule of apply's fit check), but at most half, or what the main PC's room
     (main_room) leaves when that is more; the main PC keeps the rest.  Half while that room is not known (no RAM
-    figure, or no facts before the first layout read them).  Apply's checks still decide."""
+    figure, or no experts' sizes in the facts or the model file's headers).  Apply's checks still decide."""
     spec = next(s for q, _, s, _ in g["pcs"] if q == pid)
-    held = pools.room((g["results"]["pcs"].get(pid) or {}).get("info") or {}, spec, p.facts, p.node_facts, True)
+    held = pools.room((g["results"]["pcs"].get(pid) or {}).get("info") or {}, spec, *p.room_facts(), True)
     main = main_room(p, g)
     return n // 2 if held is None else min(held, max(n // 2, 0 if main is None else n - main))
 
@@ -315,7 +316,7 @@ def given(p, g: dict, pid: str, n: int) -> int:
 def main_room(p, g: dict) -> int | None:
     """The main PC's room (pool.room by its facts now, else its saved ones), None while it is not known."""
     info = p.live.get(g["here"]) or (g["results"]["pcs"].get(g["here"]) or {}).get("info") or {}
-    return pools.room(info, g.get("main"), p.facts, p.node_facts, False)
+    return pools.room(info, g.get("main"), *p.room_facts(), False)
 
 
 def paired(p, g: dict, pid: str, n: int) -> bool:
@@ -566,10 +567,15 @@ def back_to(p, run: pool_bench.Run, kept: dict) -> tuple[bool, str]:
 
 
 def ended(p, result: str, line: str, setup: dict | None = None, measured: dict | None = None) -> None:
-    """The job's end in GET /pool's "fastest_run" and the server's log; the step it ended in stays."""
+    """The job's end in GET /pool's "fastest_run" and the server's log; the step it ended in stays.  Its result, line
+    and time are kept in LAST beside the cluster file too, so the next start shows them (cut_off)."""
     p.fastest_state = {**p.fastest_state, "running": False, "doing": None, "result": result, "line": line,
                        "setup": setup, "measured": measured, "at": int(time.time())}
     log(line)
+    try:
+        pool_check.write_results(p.file.parent / LAST, {k: p.fastest_state[k] for k in ("result", "line", "at")})
+    except OSError as e:
+        log(f"{LAST} cannot be written: {e}")
 
 
 def cut_off(p) -> dict:
@@ -578,10 +584,17 @@ def cut_off(p) -> dict:
     the layout from before (pool_bench.left_from; ONE_FROM for the main PC alone, whose run config the record keeps),
     as one line of the log does, and "from" gives that layout's "pcs" and "cuts" (None when the record cannot be
     read), so the page can offer it as a draft.  Nothing is applied and no other file is changed.  When the layout
-    from before serves, nothing is said and the record is removed."""
+    from before serves, nothing is said and the record is removed; the last run's result, line and time (LAST) are
+    shown then, when there are any."""
     path = p.file.parent / RECORD
     words = pool_bench.left_from(p, path, ONE_FROM)
     if words is None:
+        try:
+            last = json.loads((p.file.parent / LAST).read_text(encoding="utf-8"))
+            if isinstance(last["result"], str) and isinstance(last["line"], str) and type(last["at"]) is int:
+                return {**NO_RUN, "result": last["result"], "line": last["line"], "at": last["at"]}
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
         return dict(NO_RUN)
     log(f"{RECORD} was left by a run: {CUT_OFF + words} Nothing was changed.")
     try:

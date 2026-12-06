@@ -103,9 +103,15 @@ def model_facts(args: list) -> dict:
     f["slot_bytes"] = ",".join(str((b + 255) // 256 * 256) for b in blobs)
     f["layer_arena_bytes"] = ",".join(str(b * n_expert) for b in blobs)
     if "--kv-resident" in args:
-        i = qsa_interval(arg_value(args, "--native"))
-        f["layer_kv"] = ",".join("1" if layer % i == i - 1 else "0" for layer in range(len(blobs)))
+        f["layer_kv"] = kv_layers(arg_value(args, "--native"), len(blobs))
     return f
+
+
+def kv_layers(native: str, n: int) -> str:
+    """The layer_kv fact of a model of `n` layers: 1 for a layer whose K/V a node keeps a pinned copy of (every
+    qsa_interval-th one, the full-attention ones), else 0."""
+    i = qsa_interval(native)
+    return ",".join("1" if layer % i == i - 1 else "0" for layer in range(n))
 
 
 def row_facts(env: dict, given: dict | None = None) -> dict:

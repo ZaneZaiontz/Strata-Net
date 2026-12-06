@@ -393,6 +393,61 @@ class AnswerTest(unittest.TestCase):
         gguf(model / "dense.gguf", {"general.architecture": "llama", "llama.block_count": 3}, [])
         self.assertEqual(self.svc.pool.held(model / "m-00001-of-00002.gguf")[0]["layers"], 3)
 
+    def test_each_pc_says_the_layers_its_drive_holds_and_its_room_before_any_layout(self):
+        """Server 2's agent holds the first shard whole and not the second, so it holds layer 0 only; this PC holds
+        every layer.  With no facts saved yet, each PC's room is counted from the model file's experts."""
+        model = Path(self.tmp, "model")
+        exps = [(f"blk.{b}.ffn_{r}_exps.weight", [4096, 1024, 256], 8) for b in range(2) for r in ("gate", "up", "down")]
+        gguf(model / "m-00001-of-00002.gguf", {"general.architecture": "q", "q.block_count": 2}, exps[:3])
+        gguf(model / "m-00002-of-00002.gguf", {}, exps[3:])
+        gguf(model / "draft.gguf", {}, [])
+        held = Path(self.tmp, "data", "models", "model")
+        held.mkdir(parents=True)
+        shutil.copy(model / "m-00001-of-00002.gguf", held)
+        p = self.pool(self.agent())
+        cluster = json.loads(p.file.read_text())
+        cluster["nodes"][0]["model"] = {"dir": "model", "native": "m-00001-of-00002.gguf", "pack": "p", "profile": "e"}
+        p.file.write_text(json.dumps(cluster))
+        with mock.patch.object(sn, "pc_info", return_value={**SAVED, "gpus": GPUS, "ram": {"total_mib": 31000}}):
+            p.view()
+            wait_idle(p)
+            got = {x["id"]: x for x in p.view()["pcs"]}
+        self.assertEqual((got[self.here]["holds"], got[self.id]["holds"]), ([[0, 1]], [[0, 0]]))
+        self.assertEqual((got[self.here]["room"], got[self.id]["room"]), (2, 2))
+
+    def test_the_room_before_any_layout_counts_the_most_the_kv_copies_can_take(self):
+        """With --kv-resident and no facts saved yet, every layer of a model with full attention throughout carries a
+        bf16 K/V copy of 131072 cells (80 heads of 256: 10 GiB), so each PC holds one layer of experts, not two."""
+        model = Path(self.tmp, "model")
+        exps = [(f"blk.{b}.ffn_{r}_exps.weight", [4096, 1024, 256], 8) for b in range(2) for r in ("gate", "up", "down")]
+        meta = {"general.architecture": "q", "q.block_count": 2, "q.full_attention_interval": 1,
+                "q.attention.head_count_kv": 80, "q.attention.key_length": 256}
+        gguf(model / "m-00001-of-00002.gguf", meta, exps[:3])
+        gguf(model / "m-00002-of-00002.gguf", {}, exps[3:])
+        self.engine.spawn = (self.engine.spawn[0], [*self.engine.spawn[1], "--kv-resident", "32768"],
+                             *self.engine.spawn[2:])
+        p = self.pool(self.agent())
+        with mock.patch.object(sn, "pc_info", return_value={**SAVED, "gpus": GPUS, "ram": {"total_mib": 31000}}):
+            p.view()
+            wait_idle(p)
+            got = {x["id"]: x["room"] for x in p.view()["pcs"]}
+        self.assertEqual((got[self.here], got[self.id]), (1, 1))
+        self.assertEqual(p.room_facts()[1], {"kv_host_layer": 10 * 2**30 + 1024})
+
+    def test_the_layers_a_drive_holds_are_read_from_its_ranges(self):
+        """A shard of another size holds nothing; one shipped from the same copy holds the blocks whose bytes all
+        arrived; a whole one holds every block; a shard of another copy holds nothing."""
+        shard = Path(self.tmp, "s.gguf")
+        shard.write_bytes(b"x" * 100)
+        shards = [(shard, "fp", {0: [[0, 10], [10, 20]], 1: [[0, 10], [40, 20]], 2: [[0, 10], [70, 20]]})]
+        for have, runs in (({"size": 99, "recorded": False}, []),
+                           ({"size": 100, "recorded": True, "fp": "fp", "ranges": [[0, 30], [70, 20]]}, [[0, 0], [2, 2]]),
+                           ({"size": 100, "recorded": False}, [[0, 2]]),
+                           ({"size": 100, "recorded": True, "fp": "other", "ranges": [[0, 100]]}, [])):
+            self.assertEqual(pool.drive_layers(lambda rel: {"ok": True, **have}, shards, "models/m", 3), runs)
+        with self.assertRaises(ValueError):
+            pool.drive_layers(lambda rel: {"ok": False}, shards, "models/m", 3)
+
     def test_the_models_layers_come_from_its_file_until_the_facts_are_read(self):
         """Before a first layout reads the facts, the serving model's layers are counted from its file, as that layout
         counts them; the facts win once there."""

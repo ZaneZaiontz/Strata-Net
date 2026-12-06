@@ -43,12 +43,14 @@ import sys
 import threading
 import time
 import types
+import urllib.parse
 from pathlib import Path
 
 import pool_check
 import pool_estimate
 import pool_members
 import stage_node
+import stage_ship
 import stage_tune
 from serve import members, oomd_pacer, stages
 from strata_control import speed_switches
@@ -691,6 +693,65 @@ def held_model(first: Path) -> dict | None:
             "arena": ",".join(str(sum(parts[b].values())) for b in layers) if whole else None}
 
 
+def kv_bound(first: Path, args: list, n: int) -> dict | None:
+    """room's K/V facts for the `n` layers of model file `first` before stage_tune reads them, from its header and the
+    engine's `args`: with --kv-resident, "layer_kv" (pool_estimate.kv_layers) and as "kv_host_layer" the most a
+    layer's pinned K/V copy can take: the engine's qsa_kv_host_layer_bytes in bf16, its widest format, for every cell
+    of --max-context (131072 without one, as stage_tune writes it).  The engine may keep a smaller copy or none, but
+    only `strata --plan-sizes` tells, and that needs the card, so the larger one is taken.  {} without --kv-resident;
+    None when the header does not give the K/V heads' count and size."""
+    if "--kv-resident" not in args:
+        return {}
+    from gguf_reader import GGUFFile
+    meta = GGUFFile(first).metadata
+    arch = meta.get("general.architecture")
+    heads, size = meta.get(f"{arch}.attention.head_count_kv"), meta.get(f"{arch}.attention.key_length")
+    heads = max(heads, default=None) if isinstance(heads, list) else heads
+    if type(heads) is not int or type(size) is not int:
+        return None
+    cells = -(-int(pool_estimate.arg_value(args, "--max-context") or 131072) // 4) * 4
+    return {"layer_kv": pool_estimate.kv_layers(str(first), n), "kv_host_layer": cells * heads * size * 4 + 1024}
+
+
+def shard_blocks(path: Path) -> tuple[str, dict[int, list]]:
+    """A model shard's fingerprint, as stage_ship.gguf_items makes it, and for each block it holds the byte ranges a
+    member needs of it to run that block: the shard's header and the block's tensors."""
+    from gguf_reader import GGUFFile
+    g = GGUFFile(path)
+    with open(path, "rb") as f:
+        fp = hashlib.sha256(f.read(g.data_start)).hexdigest()[:32] + f"-{path.stat().st_size}"
+    out: dict[int, list] = {}
+    for t in g.tensors:
+        hit = re.match(r"blk\.(\d+)\.", t.name)
+        if hit and t.expected_bytes() is not None:
+            out.setdefault(int(hit[1]), [[0, g.data_start]]).append([g.data_start + t.offset, t.expected_bytes()])
+    return fp, out
+
+
+def drive_layers(ask, shards: list, folder: str, n: int) -> list[list[int]]:
+    """The layers of `n` a member holds on its drive, as [[first, last], ...] runs: each shard of `shards` (path,
+    fingerprint, blocks, as shard_blocks gives them) asked under data_dir/`folder` (`ask(rel)`: its /ranges answer); a
+    shard of this PC's size held whole, or shipped from the same copy with every byte of a block, holds that block.
+    ValueError for an answer that cannot be used.  The pack and the expert profile are not looked at."""
+    held = set(range(n))
+    for path, fp, blocks in shards:
+        have = ask(f"{folder}/{path.name}")
+        if not have.get("ok") or "recorded" not in have:
+            raise ValueError(f"no usable answer for {path.name}")
+        same = have.get("size") == path.stat().st_size
+        got = stage_ship.merge(have.get("ranges") or []) if have.get("fp") in (None, fp) else []
+        for block, ranges in blocks.items():
+            if not same or have["recorded"] and stage_ship.subtract(stage_ship.merge(ranges), got):
+                held.discard(block)
+    runs: list[list[int]] = []
+    for layer in sorted(held):
+        if runs and runs[-1][1] == layer - 1:
+            runs[-1][1] = layer
+        else:
+            runs.append([layer, layer])
+    return runs
+
+
 def probed(exe: str, model: dict, layout: dict, results: dict, est: dict, rooms: dict, now: int,
            current: dict) -> dict:
     """`est`, the estimate of `layout`, with the planner's own reason why the layout does not fit when it read "needs
@@ -857,6 +918,9 @@ class Pool:
         self.file_layers: int | None = None
         self.others: list[dict] = []
         self.headers: dict[Path, tuple[list, dict | None]] = {}
+        self.shards: list = []
+        self.holds: dict[str, list | None] = {}
+        self.file_facts: dict = {}
         self.check = dict(NO_CHECK)
         self.doing: dict | None = None
         self.invite: dict | None = None
@@ -1086,7 +1150,9 @@ class Pool:
         its "copy" the layers an apply copies to it (serve/pool_copy.py's copy):
         {"state": "copying", "layers": [FIRST, LAST], "from": the sending PC's name, "done_bytes", "total_bytes"},
         {"state": "failed", "layers", "from", "line"}, or null.  The serving model's "layers" are its facts', else counted from
-        its file (refresh), so a pool of one PC can be laid out by hand.  "other_models" are the other models this PC holds (held), with
+        its file (refresh), so a pool of one PC can be laid out by hand.  Before the facts give the experts' sizes,
+        "room" is counted from the model file's headers (room_facts).  "holds" is what holds_of read at the last look,
+        absent when not known.  "other_models" are the other models this PC holds (held), with
         each PC's room for one by the same rule from its experts' sizes alone (no pinned K/V copies), or "rooms" null
         when its file does not give those.  A PC's "stale_limit" is true when its worker of the serving layout runs
         with an older limit (stale_limits).  "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's
@@ -1111,7 +1177,8 @@ class Pool:
                 "pcs": [{**pc_view(pid, name, g["results"]["pcs"].get(pid), live.get(pid), ok,
                                    pid == here or live.get(pid) is not None, now,
                                    getattr(self.svc, "gpu_index", None) if pid == here else None),
-                         "room": room(*facts[pid], self.facts, self.node_facts, pid != here),
+                         "room": room(*facts[pid], *self.room_facts(), pid != here),
+                         **({"holds": self.holds[pid]} if self.holds.get(pid) is not None else {}),
                          "limit": limits(*facts[pid]),
                          "cap": limits({}, spec), "off": off(spec),
                          "network": network(facts[pid][1]), "has_model": spec is None or bool(spec.get("model")),
@@ -1133,6 +1200,36 @@ class Pool:
                 "invite": {"until": invite["until"], "many": invite["inv"].many,
                            "joined": invite["inv"].joins} if invite else None,
                 "protection": ["tls", *members.proven(self, g), "relay", *(["api_key"] if self.svc.api_key else [])]}
+
+    def room_facts(self) -> tuple[dict, dict]:
+        """The model and node facts room counts with: the saved ones once they give the experts' sizes, else those of
+        the model file's headers with the most its K/V copies can take (read_shards, at a look), ({}, {}) without
+        either."""
+        if self.facts.get("layer_arena_bytes"):
+            return self.facts, self.node_facts
+        return self.file_facts, {k: v for k, v in self.file_facts.items() if k == "kv_host_layer"}
+
+    def holds_of(self, pid: str, spec: dict | None, g: dict) -> list | None:
+        """The layers PC `pid` holds on its drive: every layer for this PC (`spec` None), else drive_layers over its
+        agent's /ranges for the shards of self.shards under the folder its cluster entry's "model" names (the main
+        PC's own model when it names none, as an apply copies it).  None when that cannot be told, or for a member
+        whose entry names another model."""
+        n = self.facts.get("layers") or self.file_layers
+        if not n:
+            return None
+        if spec is None:
+            return [[0, n - 1]]
+        try:
+            model = spec.get("model") or members.model_of(dict(zip(("native", "pack", "profile"),
+                                                                   stage_tune.model_files(self.written))))
+            if not self.shards or model.get("native") != self.shards[0][0].name:
+                return None
+            node = members.node(g["keys"], spec)
+            return drive_layers(lambda rel: node.call(f"/ranges?path={urllib.parse.quote(rel)}",
+                                                      timeout=stages.AGENT_TIMEOUT_S),
+                                self.shards, f"models/{model['dir']}", n)
+        except (SystemExit, OSError, ValueError, TypeError, KeyError, AttributeError):
+            return None
 
     def occupy(self, what: str) -> dict | None:
         """What the pool is busy with, kept here alone (a link test "check", an apply "apply", a members action
@@ -1248,6 +1345,10 @@ class Pool:
                 self.others = self.held(model) if model else []
             except OSError as e:
                 self.say(f"the other models this PC holds cannot be listed: {e}")
+            try:
+                self.read_shards(model)
+            except Exception as e:
+                self.say(f"the model's file cannot be read for the layers each PC holds: {e!r}")
             members.recover_once(self, g)
             before, started = members.removed_fps(self), time.time()
             self.read_all(g)
@@ -1267,6 +1368,19 @@ class Pool:
             with self.lock:
                 self.busy = False
             self.first.set()
+
+    def read_shards(self, model: Path | None) -> None:
+        """self.shards (shard_blocks of each of `model`'s shards) and self.file_facts (its layers and experts' sizes,
+        held_model's) read once, and again when a shard changes size or time."""
+        shards = oomd_pacer._gguf_split_siblings(model) if model and model.exists() else []
+        stamp = [(s, s.stat().st_size, s.stat().st_mtime_ns) for s in shards]
+        if stamp != getattr(self, "shard_stamp", None):
+            self.shards = [(s, *shard_blocks(s)) for s in shards]
+            got = held_model(model) if shards else None
+            kv = kv_bound(model, self.spawn()[1], got["layers"]) if got and got["arena"] else None
+            self.file_facts = {"layers": got["layers"], "layer_arena_bytes": got["arena"], **kv} \
+                if kv is not None else {}
+            self.shard_stamp = stamp
 
     def held(self, model: Path) -> list[dict]:
         """The other models this PC holds, held_model's for each GGUF file in the folder of the serving `model` and,
@@ -1338,6 +1452,7 @@ class Pool:
                 self.jobs[pid] = None
             else:
                 members.read_fetch(self, g, pid, spec)
+        self.holds[pid] = self.holds_of(pid, spec, g) if self.live.get(pid) else None
 
     def current(self, g: dict) -> dict:
         """What pool_check.stale compares with now: each PC's facts read now, and the kind of this PC's links."""

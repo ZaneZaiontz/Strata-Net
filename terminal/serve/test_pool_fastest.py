@@ -234,6 +234,13 @@ class StepsTest(Job):
                 self.free()
                 self.doCleanups()
 
+    def test_a_failed_run_keeps_its_result_and_line_at_the_next_start(self):
+        """Step 3 finds no setup: the next start shows that end, as GET /pool did before the stop."""
+        self.pick = {"ok": False, "why": "needs test"}
+        got = self.found()
+        self.assertEqual({k: self.next_start()[k] for k in ("running", "result", "line", "at")},
+                         {"running": False, "result": "failed", "line": got["line"], "at": got["at"]})
+
     def test_a_put_back_that_fails_says_so(self):
         real = pool_apply.checked_again
         self.requests.fail = {PER_BENCH + 3}
@@ -256,7 +263,7 @@ class StepsTest(Job):
         self.assertEqual((seen[0]["result"], seen[0]["line"], seen[0]["from"]),
                          ("cut off", line, {"pcs": [HERE, S2], "cuts": [30]}))
         self.assertEqual((got["result"], pool_fastest.RECORD in self.files(), self.next_start()),
-                         ("ok", False, pool_fastest.NO_RUN))
+                         ("ok", False, {**pool_fastest.NO_RUN, "result": "ok", "line": got["line"], "at": got["at"]}))
 
     def test_while_it_runs_everything_else_waits_then_a_cancel_by_the_route(self):
         self.requests.hang = {PER_BENCH + 2}
