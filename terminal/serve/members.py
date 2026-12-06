@@ -53,8 +53,8 @@ REMOVED = ("{} removed. Engines started before now still accept it until they re
            "key.")
 AGAIN = "then run the download command its approval gave."
 STARTING = {"state": "getting", "done_bytes": 0, "total_bytes": None}
-NO_AGENT = "The model did not start: its agent did not answer. Start its agent, " + AGAIN
-NOT_STARTED = "The model did not start: the server's log says why. Fix that, " + AGAIN
+NO_AGENT = "The model download did not start: its agent did not answer. Start its agent, " + AGAIN
+NOT_STARTED = "The model download did not start: the server's log says why. Fix that, " + AGAIN
 NO_DISK = "The model did not download: that PC has too little free disk space. Free some, " + AGAIN
 NOT_DONE = "The model did not download: fetch.log in that PC's log folder says why. Fix that, " + AGAIN
 
@@ -482,7 +482,7 @@ def get_model(p, keys: Path, pid: str, name: str) -> None:
         print(f"[strata] pool: {name} holds no model and gets none: {stage_fetch.printable(why)}", flush=True)
         p.fetches.pop(pid, None)
         return
-    print(f"[strata] pool: {name}'s model did not start: {stage_fetch.printable(why)}", flush=True)
+    print(f"[strata] pool: {name}'s model download did not start: {stage_fetch.printable(why)}", flush=True)
     p.fetches[pid] = {"state": "failed", "line": NO_AGENT if got.get("unanswered") else NOT_STARTED}
 
 

@@ -104,7 +104,7 @@ HANDED = ("{pc} did not take the certificates of its neighbours in this layout: 
           "is in its overseers/ folder, or copy them into its peers/ folder by hand, then try again. Nothing was "
           "stopped, and the members before it in the chain keep any certificates they were given.")
 NOT_MADE = "The new run config could not be made: the server's log says why."
-OLD_AGENT = "{pc} runs an older pool agent, which cannot be told the verify window: update it first."
+OLD_AGENT = "{pc} runs an older pool agent: update it first."
 FLAGS = ("{pc}'s agent would refuse {flags}: add each to extra_allow in its node.json, or take it out of the "
          "cluster file.")
 NOT_HELD = "{pc} does not hold layers {layers} on its drive, and they cannot be copied there: the server's log says why."

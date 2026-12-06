@@ -114,8 +114,8 @@ python tools/stage_join.py approve 0123456789abcdef pool/cluster.json --config s
 whole.
 
 **5. Get the model onto the other PC** (main PC). An approve from the Pools page starts this by itself: the PC
-shows "getting the model" until the download is done, then its model is in `pool/cluster.json`. If it says the model
-did not start or did not download, fix what it names and run the command below. After `stage_join.py approve`, run
+shows "getting the model" until the download is done, then its model is in `pool/cluster.json`. If the download did
+not start or did not finish, fix what its line names and run the command below. After `stage_join.py approve`, run
 the command it printed. It is quoted for the shell of the PC that printed it, and on Linux it looks like this:
 
 ```
