@@ -942,6 +942,18 @@ class PoolTab(unittest.TestCase):
         self.assertIn('st-badge--error">Model not downloaded<', els["failed"]["innerHTML"])
         self.assertNotIn("Use it anyway", els["getting"]["innerHTML"])
 
+    def test_a_pc_just_approved_with_nothing_fetched_holds_no_model(self):
+        """Right after Approve the server gives a download with no byte and no total while it looks whether one can
+        start: the PC is on standby with "No model here", and its panel says its layers come when it is used."""
+        p = members_state(waiting=[])
+        p["pcs"][2].update(online=True, has_model=False, fetch={"state": "getting", "done_bytes": 0, "total_bytes": None})
+        els = self.map_page(f"mapChoose('pc:{PC3}');", p)
+        shelf = els["pool-shelf-groups"]["innerHTML"]
+        self.assertNotIn("so far", shelf)
+        self.assertNotIn('data-group="prep"', shelf)
+        self.assertIn('<span class="chip__why">No model here</span>', shelf)
+        self.assertIn("No model here: its layers are copied to it when it is used.", els["pool-map-side"]["innerHTML"])
+
     def test_the_first_steps_show_until_the_pool_serves_on_two_pcs(self):
         """Three marks while the main PC serves alone: Add PCs done once another PC joined, Approve them once none
         waits; none once two PCs serve or a test kept its fastest setup."""

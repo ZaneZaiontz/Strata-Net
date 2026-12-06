@@ -257,14 +257,15 @@ function codeHtml(pc) {
 
 /**
  * Returns what an approved PC still does before it is ready, one thing at a time, as [state, HTML]: layers being copied
- * to it (copyHtml), getting the model
+ * to it (copyHtml), getting the model once a byte or the total is known
  * (a bar from its bytes, or a moving bar while the total is not known), a download that failed (the server's line), or
- * testing its link while a test runs and it has no tested link yet; null once it is ready.
+ * testing its link while a test runs and it has no tested link yet; null once it is ready. Before that the server
+ * only looks whether a download can start, and most often none does (a PC gets its layers when it is used).
  */
 function mapPrep(p, pc) {
   const f = pc.fetch || {}, done = f.done_bytes || 0, total = f.total_bytes, bar = mapBar;
   if (!pc.off && (pc.copy || {}).state === "copying") return ["Copying layers", copyHtml(p, pc, false)];
-  if (f.state === "getting") {
+  if (f.state === "getting" && (done || total)) {
     return ["Getting the model", `<span class="chip__why">${total ? `Model ${gb(done, 0)} of ${gb(total, 0)} GB` : `Model, ${gb(done, 0)} GB so far`}</span>
       ${bar(total ? Math.min(100, Math.round((done / total) * 100)) : null)}`];
   }
