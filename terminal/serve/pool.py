@@ -1027,6 +1027,28 @@ class Pool:
         self.gone_seen = (lines[0] or None, at, silent)
         return {"workers": out, "line": " ".join(x for x in lines if x) or None}
 
+    def stale_limits(self, g: dict) -> set[str]:
+        """The PCs of the serving layout whose worker runs with another --vram-reserve-mib than an apply would start
+        it with now (stage_node.vram_reserve of the owner's VRAM limit, as stage_tune.prepare adds it, against the
+        nodes.json beside the run config): a limit changed since the load.  Empty without that file."""
+        try:
+            nodes = json.loads((self.run_config.parent / "nodes.json").read_text(encoding="utf-8"))
+            agents = {stage_node.agent_url(str(spec.get("agent") or "")): (pid, spec) for pid, _, spec, _ in g["pcs"]
+                      if spec is not None and pid in g["serving"]["pcs"]}
+            out = set()
+            for s in nodes:
+                pid, spec = agents.get(stage_node.agent_url(str(s.get("agent") or "")), (None, None))
+                if spec is None:
+                    continue
+                info = self.live.get(pid) or (g["results"]["pcs"].get(pid) or {}).get("info") or {}
+                extra = list(spec.get("extra") or [])
+                want = extra + stage_node.vram_reserve(extra, spec.get("max_vram_mib"), info.get("gpus") or [])
+                if flags(s.get("extra")).get("--vram-reserve-mib") != flags(want).get("--vram-reserve-mib"):
+                    out.add(pid)
+            return out
+        except (OSError, ValueError, TypeError, AttributeError):
+            return set()
+
     def fresh(self) -> bool:
         """Whether the agents' last look may judge the workers: no apply runs, the look began after the last apply
         ended and it is younger than LOOK_KEPT_S."""
@@ -1066,7 +1088,8 @@ class Pool:
         {"state": "failed", "layers", "from", "line"}, or null.  The serving model's "layers" are its facts', else counted from
         its file (refresh), so a pool of one PC can be laid out by hand.  "other_models" are the other models this PC holds (held), with
         each PC's room for one by the same rule from its experts' sizes alone (no pinned K/V copies), or "rooms" null
-        when its file does not give those.  "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's
+        when its file does not give those.  A PC's "stale_limit" is true when its worker of the serving layout runs
+        with an older limit (stale_limits).  "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's
         shown) and "fastest" is the setup it last found, or None (its saved)."""
         from serve import pool_apply, pool_bench, pool_fastest
         g = self.gather()
@@ -1080,6 +1103,7 @@ class Pool:
         serving = {"model": self.svc.model, **g["serving"]}
         facts = {pid: (live.get(pid) or (g["results"]["pcs"].get(pid) or {}).get("info") or {},
                        g.get("main") if spec is None else spec) for pid, _, spec, _ in g["pcs"]}
+        stale = self.stale_limits(g)
         others = [{"name": m["name"], "layers": m["layers"], "bytes": m["bytes"],
                    "rooms": {pid: room(*f, {"layers": m["layers"], "layer_arena_bytes": m["arena"]}, {}, pid != here)
                              for pid, f in facts.items()} if m["arena"] else None} for m in self.others]
@@ -1091,7 +1115,8 @@ class Pool:
                          "limit": limits(*facts[pid]),
                          "cap": limits({}, spec), "off": off(spec),
                          "network": network(facts[pid][1]), "has_model": spec is None or bool(spec.get("model")),
-                         "fetch": members.fetch_view(self, pid), "copy": self.copies.get(pid)}
+                         "fetch": members.fetch_view(self, pid), "copy": self.copies.get(pid),
+                         "stale_limit": pid in stale}
                         for pid, name, spec, ok in g["pcs"]],
                 "links": [link_view(e, self.kind_now(e, here), now) for e in self.links(g)],
                 "models": [{"name": self.svc.model, "layers": self.facts.get("layers") or self.file_layers,

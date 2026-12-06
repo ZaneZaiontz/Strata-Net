@@ -177,7 +177,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     """Why the saved pool `pool` cannot be applied by the server of `p` (a Pool; `g` its gather()), checked in this
     order, the first that holds: a ring; a first PC that is not this PC; already serving (not while the last apply's
     "down" stands, see shown: its files still name the old layout, which does not serve; nor while a worker of it is
-    gone, Pool.workers, so applying it again starts that worker; never with `serves_ok`, for a
+    gone, Pool.workers, so applying it again starts that worker, nor while one runs with an older limit,
+    Pool.stale_limits, so applying it again starts it with the new one; never with `serves_ok`, for a
     caller that checks the layout it will put back later); a member that is not approved, is out of use (pool.off),
     does not answer /info or runs another release; the new run config and nodes.json entries
     (stage_tune.prepare from the run config as its file holds it) cannot be made; a member whose agent does not take
@@ -217,7 +218,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     if pool["pcs"][:1] != [g["here"]]:
         return HEAD, None
     if not serves_ok and p.applied(pool, g) and shown(p)["result"] != "down" \
-            and "gone" not in p.workers(g)["workers"].values():
+            and "gone" not in p.workers(g)["workers"].values() and not p.stale_limits(g):
         return SERVES, None
     for pid in members:
         if pid not in g["approved"]:
