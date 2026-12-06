@@ -969,9 +969,13 @@ function mapRows(p) {
   const pairs = mapPairs(p), ranges = draftRanges(pairs);
   return pairs.map(([id], i) => {
     const r = ranges[i];
-    return {id, pc: pcOf(p.pcs, id), c: MAP_COLORS[p.pcs.findIndex((pc) => pc.id === id) % MAP_COLORS.length],
-            a: r ? r[0] : null, b: r ? r[1] : null, n: r ? r[1] - r[0] + 1 : null};
+    return {id, pc: pcOf(p.pcs, id), c: mapColor(p, id), a: r ? r[0] : null, b: r ? r[1] : null, n: r ? r[1] - r[0] + 1 : null};
   });
+}
+
+/** Returns a PC's colour on the Map, by its place in GET pool's list of PCs. */
+function mapColor(p, id) {
+  return MAP_COLORS[p.pcs.findIndex((pc) => pc.id === id) % MAP_COLORS.length];
 }
 
 /**

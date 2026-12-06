@@ -2852,58 +2852,121 @@ class PoolTab(unittest.TestCase):
             showPoolPage('results'); await settle();
             {after}""")
 
+    def board_state(self) -> dict:
+        """fastest_state() after a test that kept Pool A (Server 1 and Server 2 at cut 30, 70.0 tok/s) against two other
+        setups and the pick, which was Pool A again."""
+        p = fastest_state()
+        p["pools"].append({"name": "Pool A", "model": "Model A", "pcs": [S1, S2], "cuts": [30], "path": "chain", "applied": True,
+                           "estimate": None, "measured": None})
+        p["fastest"].update(end="before_faster", setup={"pcs": [S1, S2], "cuts": [30], "path": "chain"}, measured=dict(SEEN, prose_tok_s=70.0),
+                            before={"pcs": [S1, S2], "cuts": [30], "prose_tok_s": 70.0},
+                            tried=[{"pcs": [S1, S2, PC3], "cuts": [26, 42], "prose_tok_s": 61.0}, {"pcs": [S1, S2], "cuts": [30], "prose_tok_s": 69.0},
+                                   {"pcs": [S1, S2], "cuts": [32], "prose_tok_s": 66.7}])
+        return p
+
+    def test_the_scoreboard_lists_the_setups_tried_fastest_first(self):
+        """The kept figure large with its setup's name, the other figures in one line, then each setup once, fastest first,
+        with its strip, a bar against the fastest, how much slower it is (in words for a screen reader) and Serving on
+        the one that serves."""
+        els = self.results("els.when = {innerHTML: clock(poolState.fastest.at)};", self.board_state())
+        board = els["pool-res-board"]["innerHTML"]
+        self.assertIn(f'<strong>70.0</strong><span class="muted">tok/s · Pool A · {els["when"]["innerHTML"]}</span>', board)
+        self.assertIn('<p class="res-figs"><span>Code <b>71.7 tok/s</b></span><span>First token <b>0.47 s</b></span>', board)
+        self.assertNotIn("<span>Prose", board)
+        rows = board.split("<li")[1:]
+        self.assertEqual([re.search(r'<span class="name">([^<]+)<', x).group(1) for x in rows], ["Pool A", "Cut at 32", "Cut at 26, 42"])
+        self.assertEqual([re.search(r'width:(\d+)%"></i>', x).group(1) for x in rows], ["100", "95", "87"])
+        self.assertTrue(rows[0].startswith(' class="on">'))
+        self.assertIn('<span class="tag">Serving</span><b>70.0</b>', rows[0])
+        self.assertIn('<span class="muted small" aria-hidden="true">−4.7%</span><span class="sr">4.7% slower</span><b>66.7</b>', rows[1])
+        self.assertIn('<span class="sr">12.9% slower</span><b>61.0</b>', rows[2])
+        self.assertNotIn("Serving", rows[1] + rows[2])
+        self.assertIn('aria-label="Server 1 layers 0–25, Server 2 layers 26–41, PC 3 layers 42–47"', rows[2])
+        strip = [(c, round(float(w), 1)) for c, w in re.findall(r'--c:(#\w+);width:([\d.]+)%', rows[2])]
+        self.assertEqual(strip, [("#34d399", 54.2), ("#60a5fa", 33.3), ("#fbbf24", 12.5)])
+
+    def test_the_scoreboard_without_a_result_and_while_the_test_runs(self):
+        """No result: one line and the button. While the test runs: what it does and the way to the Map, no button and
+        no second stepper."""
+        board = self.results("", apply_state())["pool-res-board"]["innerHTML"]
+        self.assertIn('<p class="muted">No test yet.</p>', board)
+        self.assertIn('data-again aria-disabled="false" title="Test and find the fastest setup">Test and find the fastest setup</button>', board)
+        board = self.results("", fastest_state(running=True, step=2, doing="Measuring each PC: <PC 3>"))["pool-res-board"]["innerHTML"]
+        self.assertIn('Finding the fastest setup: Measuring each PC: &lt;PC 3&gt;. <a href="#pool">Open the Map</a>', board)
+        self.assertNotIn("data-again", board)
+        self.assertNotIn("stepper", board)
+
+    def test_test_again_opens_the_maps_confirm_step(self):
+        """Test again opens the Map with the confirm step of the Map's own button; without a second ready PC it is off
+        and opens nothing."""
+        again = """globalThis.showTab = (t) => { els.tab = {innerHTML: t}; showPoolPage(t.split('/')[1]); };
+            $('pool-res-board').onclick({target: {closest: (s) => (s === '[data-again]' ? {} : null)}});"""
+        els = self.results(again, fastest_state())
+        self.assertIn('title="Test and find the fastest setup">Test again</button>', els["pool-res-board"]["innerHTML"])
+        self.assertEqual(els["tab"]["innerHTML"], "pool/map")
+        self.assertIn('data-fast="go"', els["pool-map-side"]["innerHTML"])
+        p = fastest_state()
+        for pc in p["pcs"][1:]:
+            pc["online"] = False
+        els = self.results(again, p)
+        self.assertIn('data-again aria-disabled="true" title="A second ready PC is needed."', els["pool-res-board"]["innerHTML"])
+        self.assertNotIn("tab", els)
+
+    def test_more_holds_compare_and_share_closed(self):
+        """Compare in turn and Share a result sit behind one closed More at the bottom of the page."""
+        html = (WEB / "index.html").read_text(encoding="utf-8")
+        more = block(html, '<details class="st-card wk-card res-fold" id="pool-res-more"><summary>More</summary>', "</details>")
+        for part in ('id="pool-cmp"', 'id="pool-cmp-run"', "Share a result", 'id="pool-share-out"', 'id="pool-share-save"'):
+            self.assertIn(part, more)
+        page = block(html, 'id="pool-page-results"', 'id="pool-page-members"')
+        self.assertLess(page.index('id="pool-res-board"'), page.index('id="pool-res-hist"'))
+        self.assertLess(page.index('id="pool-res-hist"'), page.index('id="pool-res-more"'))
+
     def test_the_history_lists_each_kind_of_row(self):
-        """A benchmark, served requests and a quick test each with their cells in prose tok/s; a refused and a failed
-        benchmark with the server's line under them; an old row muted and marked; the button for figures only where
-        there are some."""
+        """One line per row, newest first: a benchmark with its pool, served requests and the quick tests of one time as
+        one line with the slowest ping; a bar against the fastest prose; a refused benchmark without a figure, an old
+        row muted and marked."""
         none = dict.fromkeys(SEEN)
-        rows = [bench_row(), SERVED, link_row(),
+        slow = {**link_row(), "a": S2, "b": PC3, "kind": "relayed", "ping_ms": 19.2, "mbit": [85.0, 290.0]}
+        rows = [bench_row(), SERVED, link_row(), slow,
                 bench_row(at=1764170000, result="refused", measured=none, diff=none, requests=[0, 0],
                           line="Server 2 is downloading a model: try again when it ends."),
-                bench_row(at=1764160000, result="failed", measured={**none, "prose_tok_s": 44.0}, diff={**none, "prose_tok_s": -5.2},
+                bench_row(at=1764160000, result="failed", measured={**none, "prose_tok_s": 23.1}, diff={**none, "prose_tok_s": -5.2},
                           line="Request 4 of 12 failed: the server's log says why."),
                 bench_row(at=1764150000, old=True)]
         els = self.results("els.when = {innerHTML: history.rows.map((r) => clock(r.at))};", rows=rows)
-        trs = els["pool-hist"]["innerHTML"].split("<tr")[2:]
-        self.assertEqual(len(trs), 8)
-        ok, served, link, refused, refused_line, failed, failed_line, old = trs
-        self.assertIn(f">{els['when']['innerHTML'][0]}<", ok)
-        for text in (">Pool A, Server 1 layers 0–29, Server 2 layers 30–47<", ">Model A<", "Direct, LAN · 0.4 ms · 949 / 952 Mbit/s",
-                     ">Real benchmark<", '38.8 to 53.5 <span class="pool-trust e">', '46.2 <span class="pool-trust m">', ">0.0%<",
-                     'data-fig="0" aria-expanded="false"'):
-            self.assertIn(text, ok)
-        for text in (">Server 1 layers 0–29, Server 2 layers 30–47<", ">Served requests<", '46.2 <span class="pool-trust m">', 'data-fig="1"'):
-            self.assertIn(text, served)
-        self.assertNotIn("pool-trust e", served)
-        for text in (">Server 1 to Server 2<", ">Direct, LAN<", ">Quick test<", '0.4 ms · 949 / 952 Mbit/s <span class="pool-trust m">'):
-            self.assertIn(text, link)
-        self.assertNotIn("data-fig", link)
-        self.assertNotIn("data-fig", refused)
-        self.assertIn(">Server 2 is downloading a model: try again when it ends.<", refused_line)
-        self.assertIn('data-fig="4"', failed)
-        self.assertIn(">-5.2%<", failed)
-        self.assertIn(">Request 4 of 12 failed: the server&#39;s log says why.<", failed_line)
-        self.assertIn('class="pool-old"', old)
-        self.assertIn('Real benchmark <span class="pool-ex">Old</span>', old)
-        self.assertNotIn("pool-old", ok + served + link)
+        lines = els["pool-hist"]["innerHTML"].split("<li ")[1:]
+        self.assertEqual([re.search(r'data-fig="(\d+)"', x).group(1) for x in lines], ["0", "1", "2", "4", "5", "6"])
+        ok, served, links, refused, failed, old = lines
+        self.assertIn(f'<span class="when">{els["when"]["innerHTML"][0]}</span><span class="what">Real benchmark · Pool A</span>', ok)
+        self.assertIn('style="width:100%"></i></span><span class="fig">46.2 <small>tok/s</small>', ok)
+        self.assertIn('<span class="what">Served requests</span>', served)
+        self.assertIn('<span class="what">Quick test · 2 links</span><span></span><span class="fig">19.2 <small>ms</small>', links)
+        self.assertIn('<span class="fig">–</span>', refused)
+        self.assertIn('style="width:50%"', failed)
+        self.assertTrue(old.startswith('class="bench old"'))
+        self.assertIn('Real benchmark · Pool A <span class="pool-ex">Old</span>', old)
+        self.assertNotIn("res-more", els["pool-hist"]["innerHTML"])
 
-    def test_a_rows_figures_open_with_a_button(self):
-        """Its button opens the five figures under the row with the pool card's table, estimated beside measured, and
-        closes them again; only a benchmark's figures offer the file to share."""
+    def test_history_is_closed_and_a_line_opens_its_figures(self):
+        """History and More start closed; a line opens under it: a benchmark its model and layout, links, estimate,
+        figures, line and file to share, served requests no file, quick tests each link; pressed again it closes."""
+        html = " ".join((WEB / "index.html").read_text(encoding="utf-8").split())
+        self.assertIn('<details class="st-card wk-card res-fold" id="pool-res-hist"><summary>History</summary>', html)
+        rows = [bench_row(line="Request <4> was slow."), SERVED, link_row(), {**link_row(), "a": S2, "b": PC3, "error": "no answer"}]
         els = self.results("""const press = (fig) => $('pool-hist').onclick({target: {closest: () => ({dataset: {fig}})}});
-            press('0'); press('1'); els.open = {innerHTML: $('pool-hist').innerHTML}; press('0');""", rows=[bench_row(), SERVED])
-        trs = els["open"]["innerHTML"].split("<tr")
-        bench = next(i for i, t in enumerate(trs) if 'data-fig="0"' in t)
-        served = next(i for i, t in enumerate(trs) if 'data-fig="1"' in t)
-        self.assertIn('aria-expanded="true"', trs[bench])
-        figures = "<tr".join(trs[bench + 1:served])
-        self.assertIn('class="st-table pool-figures"', figures)
-        for text in ("Prose", "Code", "First token", "4K prompt", "30K prompt", "38.8 to 53.5 tok/s", "46.2 tok/s", 'data-share="0"'):
-            self.assertIn(text, figures)
-        self.assertIn("pool-figures", "<tr".join(trs[served + 1:]))
-        self.assertNotIn("data-share", "<tr".join(trs[served + 1:]))
-        self.assertNotIn("pool-figures", els["pool-hist"]["innerHTML"].split('data-fig="1"')[0])
+            press('0'); press('1'); press('2'); els.open = {innerHTML: $('pool-hist').innerHTML}; press('0');""", rows=rows)
+        bench, served, links = els["open"]["innerHTML"].split("<li ")[1:]
+        self.assertIn('data-fig="0" aria-expanded="true"', bench)
+        for text in ("<p>Model A: Server 1 layers 0–29, Server 2 layers 30–47</p>", "<p>Direct, LAN · 0.4 ms · 949 / 952 Mbit/s</p>",
+                     "<p>Estimated 38.8 to 53.5 tok/s · difference 0.0%</p>", "<span>Prose <b>46.2 tok/s</b></span>",
+                     "<span>30K prompt <b>66.0 s</b></span>", "<p>Request &lt;4&gt; was slow.</p>", 'data-at="1764201600" data-share="0"'):
+            self.assertIn(text, bench)
+        self.assertIn("<span>Code <b>71.7 tok/s</b></span>", served)
+        self.assertNotIn("data-share", served + links)
+        self.assertIn("Server 1 to Server 2: Direct, LAN · 0.4 ms · 949 / 952 Mbit/s<br>Server 2 to PC 3: Test failed: no answer", links)
         self.assertIn('data-fig="0" aria-expanded="false"', els["pool-hist"]["innerHTML"])
+        self.assertNotIn("Model A: Server 1", els["pool-hist"]["innerHTML"].split('data-fig="1"')[0])
 
     def test_a_focused_history_button_keeps_focus_across_a_redraw(self):
         """A poll that draws the page again, or a new history with a row on top, puts focus back on the same row's
@@ -3428,6 +3491,7 @@ class PoolTab(unittest.TestCase):
                 {**SERVED, "model": "<s>Model</s>"}, {**link_row(), "error": "<q>err</q>"}]
         els = self.compare(f"""els.cmp = {{innerHTML: $('pool-cmp').innerHTML}}; pick(1); act('run');
             $('pool-hist').onclick({{target: {{closest: () => ({{dataset: {{fig: '0'}}}})}}}});
+            $('pool-hist').onclick({{target: {{closest: () => ({{dataset: {{fig: '2'}}}})}}}});
             poolState.bench = {json.dumps(running)}; showPoolBench(poolState.bench);""", p, rows)
         html = json.dumps({k: v.get("innerHTML") for k, v in els.items()})
         for raw in ("<i>Server 2", "<b>Pool B", "<u>Pool A", "<s>Model", "<em>line", "<q>err"):

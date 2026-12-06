@@ -294,6 +294,7 @@ function renderPoolState(p) {
   };
   drawMembers();
   drawSecurity(p);
+  drawBoard(p);
   drawHistory();
   drawCompare();
   if (fresh) askLayoutSoon();
@@ -1994,6 +1995,69 @@ async function cancelBench() {
   for (const id of BENCH_BANNERS) $(`${id}-note`).innerHTML = line;
 }
 
+/**
+ * Draws the top of Tests and results from GET pool's "fastest": its prose figure with the setup's name and time, Test
+ * again or, while the test runs, what it does and the way to the Map, the other figures in one line, then every setup
+ * it measured, fastest first. Without a result, one line and the button.
+ */
+function drawBoard(p) {
+  const f = p.fastest, r = p.fastest_run || {}, ready = fastReady(p), list = f ? setupsTried(p) : [];
+  const act = r.running ? `<p class="res-now" role="status">Finding the fastest setup${r.doing ? `: ${esc(r.doing)}` : ""}. <a href="#pool">Open the Map</a></p>`
+    : `<button class="st-btn st-btn--primary" type="button" data-again aria-disabled="${!ready}" title="${ready ? "Test and find the fastest setup" : MAP_FEW}">${f ? "Test again" : "Test and find the fastest setup"}</button>`;
+  $("pool-res-board").innerHTML = !f ? `<div class="res-top"><p class="muted">No test yet.</p>${act}</div>`
+    : `<div class="res-top"><span class="stat"><strong>${fmt(f.measured.prose_tok_s, 1)}</strong><span class="muted">tok/s · ${esc(setupName(p, f.setup))} · ${esc(clock(f.at))}</span></span>${act}</div>
+      ${figsHtml(f.measured, POOL_FIGURES.slice(1))}
+      ${list.length ? `<h2 class="card-title">Setups tried</h2><ol class="res-board">${list.map((x, i) => triedHtml(p, x, i, list[0].prose_tok_s || 1)).join("")}</ol>` : ""}`;
+  $("pool-res-board").onclick = (e) => e.target.closest("[data-again]") && testAgain();
+}
+
+/** Returns the setups the last test measured, the layout from before first, each once, fastest first, marked when it serves now. */
+function setupsTried(p) {
+  const f = p.fastest, now = p.serving ? shapeOf(p.serving) : "", seen = new Map();
+  for (const x of [...(f.before ? [f.before] : []), ...f.tried]) if (!seen.has(shapeOf(x))) seen.set(shapeOf(x), {...x, serving: shapeOf(x) === now});
+  return [...seen.values()].sort((a, b) => (b.prose_tok_s || 0) - (a.prose_tok_s || 0));
+}
+
+/** Returns a setup's name: the saved pool's with the same PCs and cuts, else its cuts, else its one PC's name. */
+function setupName(p, x) {
+  const pool = (p.pools || []).find((y) => shapeOf(y) === shapeOf(x));
+  return pool ? pool.name : x.cuts.length ? `Cut at ${x.cuts.join(", ")}` : pcOf(p.pcs, x.pcs[0]).name;
+}
+
+/**
+ * Returns one setup of the scoreboard: its place, name and strip, a bar against top, how much slower it is in percent
+ * (in words for a screen reader), its prose figure, and Serving on the one that serves now.
+ */
+function triedHtml(p, x, i, top) {
+  const v = x.prose_tok_s, slower = v != null && v < top ? ((top - v) / top) * 100 : null;
+  return `<li${x.serving ? ' class="on"' : ""}><span class="rank" aria-hidden="true">${i + 1}</span><span class="name">${esc(setupName(p, x))}${miniHtml(p, x)}</span>
+    <span class="meter"><i style="width:${Math.round(((v || 0) / top) * 100)}%"></i></span>
+    <span class="score">${x.serving ? '<span class="tag">Serving</span>' : ""}${slower == null ? ""
+      : `<span class="muted small" aria-hidden="true">−${fmt(slower, 1)}%</span><span class="sr">${fmt(slower, 1)}% slower</span>`}<b>${fmt(v, 1)}</b></span></li>`;
+}
+
+/** Returns a setup as a small strip of its PCs in their Map colours, each as wide as its layers, or nothing while those are not known. */
+function miniHtml(p, x) {
+  const {model} = servingOf(p), ranges = layerRanges({model: model.name, cuts: x.cuts}, [model], x.pcs);
+  if (!ranges.length || ranges.includes(null)) return "";
+  const text = layersText(x.pcs, x.cuts, model, Object.fromEntries(p.pcs.map((pc) => [pc.id, pc.name])));
+  return `<span class="mini" role="img" aria-label="${text}" title="${text}">${ranges.map(([a, b], k) =>
+    `<span style="--c:${mapColor(p, x.pcs[k])};width:${((b - a + 1) / model.layers) * 100}%">${esc(pcOf(p.pcs, x.pcs[k]).name)}</span>`).join("")}</span>`;
+}
+
+/** Returns the figures a run has, of figures, as one quiet line. */
+function figsHtml(m, figures = POOL_FIGURES) {
+  return `<p class="res-figs">${figures.filter(([k]) => m[k] != null).map(([k, label, unit, d]) => `<span>${label} <b>${fmt(m[k], d)} ${unit}</b></span>`).join("")}</p>`;
+}
+
+/** Opens the Map with the confirm step of "Test and find the fastest setup", as the Map's own Test again does, and focuses its Start. */
+function testAgain() {
+  if (!fastReady(poolState) || fastRunning(poolState)) return;
+  showTab("pool/map");
+  mapFastClick("again");
+  $("pool-page-map").querySelector('[data-fast="go"]')?.focus();
+}
+
 const HIST_TYPES = {bench: "Real benchmark", served: "Served requests", link: "Quick test"};
 const HIST_EMPTY = "No tests or benchmarks yet.";
 const HIST_FAILED = "The history could not be read from the server.";
@@ -2015,57 +2079,68 @@ async function askHistory() {
 }
 
 /**
- * Draws the History card from poolHistory: nothing before the first answer, a line when the call failed or there is no row,
- * else the table. A focused button hands its focus to the same row's button of that kind, else to any of that row's.
+ * Draws History from poolHistory: nothing before the first answer, a line when the call failed or there is no row, else
+ * one line per row, newest first, with a bar against the fastest prose in it. A focused button hands its focus to the
+ * same row's button of that kind, else to any of that row's.
  */
 function drawHistory() {
   const h = poolHistory, p = poolState, box = $("pool-hist"), a = document.activeElement;
   const at = a && a.dataset && box.contains(a) ? a.dataset.at : null, kind = a && a.dataset && a.dataset.fig ? "fig" : "share";
+  const best = h && h.rows ? Math.max(1, ...h.rows.map((r) => (r.type === "link" ? 0 : (r.measured || {}).prose_tok_s || 0))) : 1;
   box.innerHTML = !h ? "" : !h.rows ? `<p class="pool-est-note">${HIST_FAILED}</p>`
     : !h.rows.length ? `<p class="muted small wk-note">${HIST_EMPTY}</p>`
-      : `<div class="table-wrap"><table class="st-table pool-history"><thead><tr><th>When</th><th>Pool and layout</th><th>Model</th><th>Link</th><th>Type</th>
-          <th class="num">Estimated</th><th class="num">Measured</th><th class="num">Difference</th><th></th></tr></thead>
-          <tbody>${h.rows.map((r, i) => historyRowHtml(p, r, i)).join("")}</tbody></table></div>
-        <p class="muted small wk-note">Rates are prose tok/s.</p>`;
+      : `<ol class="res-line" aria-label="Newest first">${historyLines(h.rows).map((line) => historyLineHtml(p, line, best)).join("")}</ol>`;
   box.onclick = historyClick;
   if (at) (box.querySelector(`[data-${kind}][data-at="${CSS.escape(at)}"]`) || box.querySelector(`[data-at="${CSS.escape(at)}"]`))?.focus();
 }
 
+/** Returns the rows of the history as lines, {i, rows}: one per row, the quick tests of one time together, i the first row's place. */
+function historyLines(rows) {
+  const lines = [];
+  rows.forEach((r, i) => {
+    const last = lines.at(-1);
+    if (r.type === "link" && last && last.rows[0].type === "link" && last.rows[0].at === r.at) last.rows.push(r);
+    else lines.push({i, rows: [r]});
+  });
+  return lines;
+}
+
 /**
- * Returns one row of the History with what follows it: the server's line of a benchmark, and the five figures when they
- * are opened. A benchmark names its pool and the links it ran on; served requests their layout; a quick test its two
- * PCs, its kind and what it measured. PCs go by their names now.
+ * Returns one line of History: when, what (a benchmark with its pool, quick tests with how many links), a bar against
+ * best, and its figure (prose tok/s, or the slowest ping); an old row is muted and marked. Opened, under it each link's
+ * result, or the model and layout, a benchmark's links and estimate, the figures, its server line and its file to share.
+ * PCs go by their names now.
  */
-function historyRowHtml(p, r, i) {
-  const names = Object.fromEntries(p.pcs.map((pc) => [pc.id, pc.name]));
-  const bench = r.type === "bench", old = r.old ? ' class="pool-old"' : "", layout = r.layout || {}, pcs = layout.pcs || [];
+function historyLineHtml(p, {i, rows}, best) {
+  const r = rows[0], link = r.type === "link", bench = r.type === "bench", open = poolOpen.has(i), at = esc(String(r.at));
+  const v = link ? null : (r.measured || {}).prose_tok_s, pings = rows.filter((l) => l.ping_ms != null).map((l) => l.ping_ms);
+  const what = link ? `${HIST_TYPES.link} · ${rows.length} link${rows.length > 1 ? "s" : ""}` : `${lookup(HIST_TYPES, r.type) || esc(r.type)}${bench ? ` · ${esc(r.pool)}` : ""}`;
+  const fig = link ? (pings.length ? `${fmt(Math.max(...pings), 1)} <small>ms</small>` : "–") : v == null ? "–" : `${fmt(v, 1)} <small>tok/s</small>`;
+  const bar = v == null ? "<span></span>" : `<span class="meter"><i style="width:${Math.round((v / best) * 100)}%"></i></span>`;
+  const more = link ? rows.map((l) => `${esc(pcOf(p.pcs, l.a).name)} to ${esc(pcOf(p.pcs, l.b).name)}: ${l.error ? `Test failed: ${esc(l.error)}`
+    : [lookup(LINK_KINDS, l.kind), linkSpeedText(l)].filter(Boolean).join(" · ")}`).join("<br>") : runMoreHtml(p, r, i);
+  return `<li class="${r.type}${r.old ? " old" : ""}"><button class="res-hl" type="button" data-at="${at}" data-fig="${i}" aria-expanded="${open}">
+      <span class="when">${esc(clock(r.at))}</span><span class="what">${what}${r.old ? ' <span class="pool-ex">Old</span>' : ""}</span>${bar}<span class="fig">${fig}</span></button>
+    ${open ? `<div class="res-more">${more}</div>` : ""}</li>`;
+}
+
+/** Returns what an opened line of a benchmark or of served requests shows: model and layout, a benchmark's links and estimate, the figures, its line and its file to share. */
+function runMoreHtml(p, r, i) {
+  const names = Object.fromEntries(p.pcs.map((pc) => [pc.id, pc.name])), bench = r.type === "bench", layout = r.layout || {}, pcs = layout.pcs || [];
   const model = bench ? r.model || {} : (p.models || []).find((m) => m.name === r.model) || {name: r.model};
-  const seen = r.measured || {}, est = bench && r.estimate && r.estimate.ok ? r.estimate.prose_tok_s : null, d = bench && r.diff ? r.diff.prose_tok_s : null;
-  const figures = r.type !== "link" && POOL_FIGURES.some(([k]) => seen[k] != null);
+  const est = bench && r.estimate && r.estimate.ok ? r.estimate.prose_tok_s : null, d = bench && r.diff ? r.diff.prose_tok_s : null;
   const links = pcs.slice(1).map((id, k) => {
     const l = linkBetween(r.links || [], pcs[k], id) || {};
     return [lookup(LINK_KINDS, l.kind), linkSpeedText(l)].filter(Boolean).join(" · ") || "Not tested";
   });
-  const cells = r.type === "link"
-    ? [`${esc(pcOf(p.pcs, r.a).name)} to ${esc(pcOf(p.pcs, r.b).name)}`, "–", lookup(LINK_KINDS, r.kind) || "–", "–",
-       r.error ? `Test failed: ${esc(r.error)}` : `${linkSpeedText(r)} ${badgeHtml("m")}`, "–"]
-    : [[bench ? esc(r.pool) : "", layersText(pcs, layout.cuts || [], model, names)].filter(Boolean).join(", "), esc(model.name || "–"),
-       links.join("<br>") || "–", Array.isArray(est) ? `${rangeText(est, 1)} ${badgeHtml("e")}` : "–",
-       seen.prose_tok_s == null ? "–" : `${fmt(seen.prose_tok_s, 1)} ${badgeHtml("m")}`, d == null ? "–" : diffText(d)];
-  const [where, about, link, ...nums] = cells;
-  const type = `${lookup(HIST_TYPES, r.type) || esc(r.type)}${r.old ? ' <span class="pool-ex">Old</span>' : ""}`;
-  const open = figures && poolOpen.has(i);
-  const at = esc(String(r.at));
-  const button = figures ? `<button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-at="${at}" data-fig="${i}" aria-expanded="${open}">Figures</button>` : "";
-  const share = bench ? `<button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-at="${at}" data-share="${i}">Show the file to share</button>` : "";
-  return `<tr${old}><td>${esc(clock(r.at))}</td><td>${where}</td><td>${about}</td><td>${link}</td><td>${type}</td>
-      ${nums.map((x) => `<td class="num">${x}</td>`).join("")}<td>${button}</td></tr>
-    ${bench && r.line ? `<tr${old}><td></td><td colspan="8">${esc(r.line)}</td></tr>` : ""}
-    ${open ? `<tr><td></td><td colspan="8"><div class="pool-stack">${poolFiguresHtml({estimate: bench ? r.estimate : null, measured: seen, applied: true}, "", names, null, !bench)}
-      ${share ? `<div>${share}</div>` : ""}</div></td></tr>` : ""}`;
+  return `<p>${esc(model.name || "–")}: ${layersText(pcs, layout.cuts || [], model, names)}</p>
+    ${bench && links.length ? `<p>${links.join("<br>")}</p>` : ""}
+    ${Array.isArray(est) ? `<p>Estimated ${rangeText(est, 1)} tok/s${d == null ? "" : ` · difference ${diffText(d)}`}</p>` : ""}
+    ${figsHtml(r.measured || {})}${bench && r.line ? `<p>${esc(r.line)}</p>` : ""}
+    ${bench ? `<div><button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-at="${esc(String(r.at))}" data-share="${i}">Show the file to share</button></div>` : ""}`;
 }
 
-/** Opens or closes the five figures of the History row whose button was pressed (drawHistory keeps focus on it), or asks for a benchmark's result file. */
+/** Opens or closes the History line whose button was pressed (drawHistory keeps focus on it), or asks for a benchmark's result file. */
 function historyClick(e) {
   const b = e.target.closest("[data-fig], [data-share]");
   if (!b) return;

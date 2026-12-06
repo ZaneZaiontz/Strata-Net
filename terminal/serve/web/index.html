@@ -419,16 +419,14 @@
         <div class="pool-banner" id="pool-bench-res" hidden><span id="pool-bench-res-line" role="status"></span><span id="pool-bench-res-time"></span>
           <button class="st-btn st-btn--secondary pool-btn-sm" type="button" id="pool-bench-res-stop" hidden>Cancel</button>
           <span class="small" id="pool-bench-res-note" role="status"></span></div>
-        <div class="st-card wk-card">
-          <div class="req-head"><span class="card-title">History</span><span class="muted small">Every test and benchmark, newest first</span></div>
+        <section class="st-card wk-card res" id="pool-res-board" aria-label="Fastest setup"></section>
+        <details class="st-card wk-card res-fold" id="pool-res-hist"><summary>History</summary>
           <div class="pool-stack" id="pool-hist"></div>
-        </div>
-        <div class="st-card wk-card">
+        </details>
+        <details class="st-card wk-card res-fold" id="pool-res-more"><summary>More</summary>
           <div class="pool-stack" id="pool-cmp"></div>
           <p class="pool-est-note" id="pool-cmp-note" role="status"></p>
           <div class="pool-stack" id="pool-cmp-run"></div>
-        </div>
-        <div class="st-card wk-card">
           <span class="card-title">Share a result</span>
           <p class="muted small" id="pool-share-hint">To share a real benchmark, open its figures in the history above and press Show the file to share.</p>
           <p class="pool-est-note" id="pool-share-note" role="status"></p>
@@ -439,7 +437,7 @@
             <pre class="pool-file" id="pool-share-text" tabindex="0" aria-label="The result file"></pre>
             <div><button class="st-btn st-btn--secondary pool-btn-sm" type="button" id="pool-share-save">Save the file</button></div>
           </div>
-        </div>
+        </details>
       </div>
 
       <div class="pool-page" id="pool-page-members" role="tabpanel" aria-labelledby="pool-btn-members" hidden>
