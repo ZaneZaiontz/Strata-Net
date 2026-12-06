@@ -122,7 +122,6 @@ NO_ANSWER = "No answer from the server. The change may still have been made: the
 OPEN = "It cannot be shown again: if you do not have it, cancel it and make a new one."
 HOST_NAME = ("A PC's certificate holds the PC's host name, or the name given to --stage-keygen when its key was made, so "
              "whoever reaches one of these ports sees that name in the TLS handshake.")
-LOCALHOST = "That is this same address with localhost as its host name, opened on the main PC or through an ssh tunnel to it."
 
 
 def members_state(**kw) -> dict:
@@ -219,6 +218,7 @@ class PoolTab(unittest.TestCase):
                 "globalThis.matchMedia = () => ({matches: false}); globalThis.innerWidth = 1280;\n"
                 "globalThis.ResizeObserver = class { observe() {} };\n"
                 "globalThis.headers = (json) => (json ? {'Content-Type': 'application/json'} : {});\n"
+                "globalThis.location = {protocol: 'http:', hostname: 'localhost', port: '8081'};\n"
                 "globalThis.fetch = () => new Promise(() => {});\n"
                 + block(app, "const store = ", "\n};") + "\n};\n"
                 + block(app, "const esc = ", "\n") + "\n"
@@ -433,6 +433,25 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(els["pool-start-line"]["textContent"], "Only here.")
         self.assertFalse(els["pool-none"]["hidden"])
         self.assertFalse(els["pool-start"]["disabled"])
+
+    def test_the_no_pool_card_from_another_pc_gives_the_tunnel(self):
+        """Opened by a LAN address, the card says the pool is set up on the main PC and gives the tunnel built from that
+        address, with USER to fill, and the local address; Copy copies the command. On localhost it is today's card."""
+        els = self.run_page("""location.hostname = '192.0.2.5'; renderPoolState(null); let copied = '';
+            Object.defineProperty(globalThis, 'navigator', {value: {clipboard: {writeText: async (t) => { copied = t; }}}});
+            const code = {textContent: 'ssh x'}, status = {textContent: ''}, button = {nextElementSibling: status,
+              closest: (s) => (s === '[data-tunnel]' ? button : {querySelector: () => code})};
+            handlers.click({target: button}); await new Promise((r) => setTimeout(r, 5)); els.copied = {innerHTML: [copied, status.textContent]};""")
+        away = els["pool-none-away"]["innerHTML"]
+        self.assertTrue(els["pool-none-here"]["hidden"])
+        self.assertFalse(els["pool-none-away"]["hidden"])
+        self.assertIn("<span>A pool is set up on the main PC itself.</span>", away)
+        self.assertIn('<code class="pool-invite">ssh -N -L 8081:127.0.0.1:8081 USER@192.0.2.5</code>', away)
+        self.assertIn('Then open <a href="http://localhost:8081/#pool">http://localhost:8081/#pool</a>', away)
+        self.assertEqual(els["copied"]["innerHTML"], ["ssh x", "Copied."])
+        els = self.run_page("renderPoolState(null);")
+        self.assertFalse(els["pool-none-here"]["hidden"])
+        self.assertTrue(els["pool-none-away"]["hidden"])
 
     def test_text_from_other_pcs_on_the_pcs_page_is_escaped(self):
         p = pool_state()
@@ -2700,7 +2719,7 @@ class PoolTab(unittest.TestCase):
 
     def test_each_answer_and_the_buttons_after_it(self):
         """200 shows the message escaped; a removal's still lines are listed under it and stay through a redraw until
-        the next action; the members guard's 403 adds how to open the page on the main PC, and no other 403 does; 409
+        the next action; the members guard's 403 adds the tunnel to the main PC's page, and no other 403 does; 409
         and 400 show the server's line; no answer has a plain line.  Every button waits while a request is out and is
         usable after each answer."""
         bad = 'send one of {"invite": {"address": "HOST[:PORT]"}}'
@@ -2726,10 +2745,11 @@ class PoolTab(unittest.TestCase):
         seen = els["seen"]["innerHTML"]
         lines = [esc(answers[0][1]["message"]),
                  f'{answers[1][1]["message"]}<ul class="pool-list">{"".join(f"<li>{x}</li>" for x in still)}</ul>',
-                 f"{ONLY_HERE} {LOCALHOST}", "That name is taken.", esc(bad), NO_ANSWER,
+                 ONLY_HERE, "That name is taken.", esc(bad), NO_ANSWER,
                  "members can be managed only from Strata&#39;s own page", "Host &#39;pc.example&#39; is not allowed",
                  "The server could not do it (status 403)."]
-        self.assertEqual([s[0] for s in seen], lines)
+        self.assertEqual([s[0].split('<span class="pool-stack">')[0] for s in seen], lines)
+        self.assertEqual(["ssh -N -L" in s[0] for s in seen], [False, False, True] + [False] * 6)
         self.assertEqual([s[1] for s in seen], ["muted small"] + ["pool-est-note"] * 8)
         self.assertEqual({(s[2], s[3]) for s in seen}, {("false", "false")})
         self.assertEqual(els["seen"]["during"], [["true", "true", ""]] * 9)

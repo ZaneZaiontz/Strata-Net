@@ -251,7 +251,8 @@ function focusedPoolButton() {
  * for approval, with a link to the Members page. While the Layout is shown, an answer whose estimates changed (the
  * server worked them out again from new measurements) makes it ask for its own estimate again, so its figures and the
  * server's come from the same measurements. The first pool data asks for the history once, so the serving card has its
- * benchmark on any page (Tests and results asks for it itself when it is shown).
+ * benchmark on any page (Tests and results asks for it itself when it is shown). Opened from another PC, the card
+ * without a pool gives the tunnel to the main PC (tunnelHtml) in place of what only works there.
  */
 function renderPoolState(p) {
   const focused = focusedPoolButton(), first = Boolean(p) && !poolState;
@@ -264,8 +265,12 @@ function renderPoolState(p) {
     ${models.map((m) => `<th>${esc(m.name)}: in memory / from drive</th>`).join("")}<th>Speed alone, prose</th><th>Last tested</th><th></th></tr></thead>
     <tbody>${p.pcs.map((pc) => pcRowHtml(pc, models)).join("")}</tbody>` : "";
   const matrix = p ? matrixHtml(p.pcs, p.links || []) : "";
+  const away = !MEM_HERE.test(location.hostname);
   poolState = p;
   $("pool-none").hidden = Boolean(p);
+  $("pool-none-here").hidden = away;
+  $("pool-none-away").hidden = !away;
+  $("pool-none-away").innerHTML = away ? tunnelHtml("A pool is set up on the main PC itself.") : "";
   $("pool-start").onclick = startPool;
   $("pool-pages").hidden = !p;
   $("pool-maps").innerHTML = maps;
@@ -2558,9 +2563,26 @@ function compareRunHtml(p) {
 const MEM_TESTING = "A link test is running. Try again when it ends.";
 const MEM_ONLY_HERE = "Members are managed on the main PC itself: open this page there (localhost) or through an ssh tunnel.";
 const MEM_NO_ANSWER = "No answer from the server. The change may still have been made: the lists below show what is true now.";
-const MEM_LOCAL = "That is this same address with localhost as its host name, opened on the main PC or through an ssh tunnel to it.";
+const MEM_HERE = /^(localhost|127\.0\.0\.1|\[::1\])$/;
 let poolInvite = null, poolMemSending = false, poolMemAt = 0;
 addEventListener("pagehide", forgetInvite);
+addEventListener("click", (e) => {
+  const copy = e.target.closest?.("[data-tunnel]");
+  if (copy) copyPoolText(copy.closest(".pool-stack").querySelector("code").textContent, copy.nextElementSibling);
+});
+
+/**
+ * Returns how to reach the main PC's own page from another PC, after the line first when given: the ssh tunnel to copy,
+ * with the port and host of this page's address and USER for the person to fill, then the local address to open.
+ */
+function tunnelHtml(first = "") {
+  const port = location.port || (location.protocol === "https:" ? "443" : "80"), host = location.hostname.replace(/^\[|\]$/g, "");
+  const local = `${location.protocol}//localhost:8081/#pool`;
+  return `<span class="pool-stack">${first && `<span>${first}</span>`}<span>To reach it from this PC, run this, with your user name on the main PC for USER:</span>
+    <code class="pool-invite">ssh -N -L 8081:127.0.0.1:${esc(port)} USER@${esc(host)}</code>
+    <span class="pool-lay-head"><button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-tunnel>Copy</button><span class="muted small" role="status"></span></span>
+    <span>Then open <a href="${local}">${local}</a></span></span>`;
+}
 
 /** Forgets the invite the Members page shows, and takes it off the page: on leaving the page or the Pools tab, and when the browser hides the page. */
 function forgetInvite() {
@@ -2780,12 +2802,12 @@ async function pollAgain() {
 
 /**
  * Returns the line for a POST pool/members that failed: the server's line, else one with the status. The members
- * guard's 403 is followed by how to open the page on the main PC; it is told by its type and its fixed line, since
- * the Host check's 403 has the same type.
+ * guard's 403 is followed by the tunnel that opens the page on the main PC (tunnelHtml); it is told by its type and
+ * its fixed line, since the Host check's 403 has the same type.
  */
 function membersError(status, answer) {
   const e = (answer && answer.error) || {}, line = esc(e.message || `The server could not do it (status ${status}).`);
-  return status === 403 && e.type === "forbidden" && e.message === MEM_ONLY_HERE ? `${line} ${MEM_LOCAL}` : line;
+  return status === 403 && e.type === "forbidden" && e.message === MEM_ONLY_HERE ? `${line}${tunnelHtml()}` : line;
 }
 
 /**
