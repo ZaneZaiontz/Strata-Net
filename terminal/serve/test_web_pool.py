@@ -1605,6 +1605,11 @@ class PoolTab(unittest.TestCase):
         self.assertIn('<p class="need">Its new limit counts from the next load. <button', els["panel"]["side"])
         self.assertIn('data-fast="reload" aria-disabled="false">Load again</button>', els["panel"]["side"])
         self.assertEqual(els["sent"]["innerHTML"][-1], ["pool/apply", {"name": "Pool A", "pcs": [S1, S2], "cuts": [30]}])
+        p["pcs"][1]["room"] = 12
+        side = self.fast_page(f"mapChoose('pc:{S2}'); seen('panel');", p)["panel"]["side"]
+        self.assertIn('<p class="need bad">It holds 6 layers more than its new limit leaves room for. Move layers off it, or press '
+                      "Test and find the fastest setup.</p>", side)
+        self.assertNotIn("Load again", side)
         del p["pcs"][1]["stale_limit"]
         self.assertNotIn("next load", self.fast_page(f"mapChoose('pc:{S2}'); seen('panel');", p)["panel"]["side"])
 

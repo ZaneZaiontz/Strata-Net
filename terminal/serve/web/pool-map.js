@@ -648,7 +648,7 @@ function pcSide(p, pc) {
   const use = !waiting && !down && !prep && !card && i < 0 && pc.approved && pc.room !== 0 && mapEditable(p);
   const edit = i >= 0 && rows.length > 1 && mapEditable(p) ? `<div class="sizer">${editHtml(rows[i], i, rows, true)}</div>` : "";
   const prev = i > 0 ? rows[i - 1].pc : i < 0 && !here && !waiting ? pcOf(p.pcs, p.self) : null;
-  const [vram, ram] = mapLent(pc), size = cardMib(pc);
+  const [vram, ram] = mapLent(pc), size = cardMib(pc), over = pc.stale_limit && i >= 0 && Number.isInteger(pc.room) && rows[i].n - pc.room;
   const cards = vram < size ? `${(pc.gpus || []).map((g) => esc(g.name || "GPU")).join(" + ")} ${limitText(vram, size)}` : (pc.gpus || []).map(gpuText).join(" + ");
   const facts = waiting ? [["Joined", esc(clock(pc.at))]] : [
     ["Card", cards || (card ? "None usable" : "Unknown")], ["RAM", pc.ram_mib ? limitText(ram, pc.ram_mib) : "Unknown"],
@@ -664,7 +664,8 @@ function pcSide(p, pc) {
     ${waiting ? `<div class="need">Approve if its screen shows${codeHtml(pc)}</div>` : prep ? `<div class="need">${prep[1]}</div>` : copying ? `<div class="need">${copying}</div>` : ""}
     ${card ? `<p class="need">It has no card its engine can use, so it cannot serve.</p>` : bare && i < 0 && !pc.off ? `<p class="need">${MAP_BARE}: its layers are copied to it when it is used.</p>` : pc.room === 0 && !pc.off ? `<p class="need bad">Its RAM holds no layer of ${esc(model.name)}.</p>` : ""}${edit}
     <dl class="pool-specs">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
-    ${!here && !waiting && pc.approved ? limitHtml(pc) : ""}${pc.stale_limit ? `<p class="need">Its new limit counts from the next load. ${reloadHtml(p, "Load again")}</p>` : ""}
+    ${!here && !waiting && pc.approved ? limitHtml(pc) : ""}${over > 0 ? `<p class="need bad">It holds ${over} layer${over > 1 ? "s" : ""} more than its new limit leaves room for. Move layers off it, or press Test and find the fastest setup.</p>`
+      : pc.stale_limit ? `<p class="need">Its new limit counts from the next load. ${reloadHtml(p, "Load again")}</p>` : ""}
     ${acts && `<div class="btns">${acts}</div>`}`;
 }
 
