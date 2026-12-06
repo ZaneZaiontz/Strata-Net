@@ -21,7 +21,7 @@ from unittest import mock
 
 from serve.frontend import ChatTemplate
 from serve.server import ByteTokenizer, MockEngine, Service, serve
-from serve import pool, pool_apply
+from serve import pool, pool_apply, pool_copy
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import pool_check  # noqa: E402
@@ -192,11 +192,6 @@ class RefusalTest(Setup):
         def answer(path, said):
             return lambda: self.agents.say.__setitem__(("PC 3", path), said)
 
-        def own_model():
-            cluster = json.loads((self.tmp / "cluster.json").read_text())
-            del cluster["nodes"][1]["model"]
-            (self.tmp / "cluster.json").write_text(json.dumps(cluster))
-
         def moved():
             self.agents.ports["Server 2"]["7841"]["begin"] = 28
 
@@ -241,11 +236,11 @@ class RefusalTest(Setup):
              f"PC 3 runs release unknown, this PC runs {sn.release() or 'unknown'}: update it first."),
             ("Pool C", lambda: (self.tmp / "main.json").write_text(json.dumps({**self.cfg, "exe": None})),
              pool_apply.NOT_MADE),
-            ("Pool C", own_model, pool_apply.OWN_MODEL.format(pc="PC 3")),
             ("Pool C", flag, "PC 3's agent would refuse --bad-flag: add each to extra_allow in its node.json, or take "
                              "it out of the cluster file."),
             ("Pool C", lambda: self.lacking.append("models/owner--m/m.gguf lacks bytes these layers need"),
-             "PC 3 does not hold layers 30 to 47 on its drive: download the model there (stage_fetch.py), then apply."),
+             "PC 3 does not hold layers 30 to 47 on its drive, and they cannot be copied there: the server's log says "
+             "why."),
             ("Pool C", lambda: self.agents.ports["PC 3"].update({"7841": {"running": False, "supervised": False,
                                                                            "next_restart_at": 5}}),
              "PC 3 already runs a worker on its port that this pool did not start."),
@@ -1002,6 +997,86 @@ class ApplyTest(Setup):
         self.assertEqual(pool_apply.respawned(spawn, self.cfg)[4], {"A": "1"})
         cfg = {**self.cfg, "env": {"STRATA_REMOTE_ROWS": "bf16"}}
         self.assertEqual(pool_apply.respawned(spawn[:4] + ({},) + spawn[5:], cfg)[4], {"STRATA_REMOTE_ROWS": "bf16"})
+
+
+class CopyTest(Setup):
+    """Pool C gives PC 3 layers 30 to 47 its drive lacks: the apply copies them first (pool_copy.send stands in for the
+    ship), while the old layout serves."""
+
+    def setUp(self):
+        super().setUp()
+        self.lacking = ["models/owner--m/m.gguf" + stage_ship.LACKS]
+        self.item = types.SimpleNamespace(rel="models/owner--m/m.gguf", nbytes=7_000_000_000)
+        self.seen, self.answer = [], None
+        for patch in (mock.patch.object(stage_ship, "wanted", return_value=[]),
+                      mock.patch.object(stage_ship, "to_send", side_effect=lambda ask, items: [self.item] if self.lacking else []),
+                      mock.patch.object(pool_copy.stage_tune, "model_layers", return_value=(48, [])),
+                      mock.patch.object(pool_copy, "send", side_effect=self.send)):
+            patch.__enter__()
+            self.addCleanup(patch.__exit__, None, None, None)
+
+    def send(self, job, stop_when):
+        """The ship: half the bytes, what GET /pool and svc.applying say then, then the rest unless stopped."""
+        stopped = stop_when(job["bytes"] // 2)
+        self.seen.append((self.svc.applying, self.p.view()["pcs"][2]["copy"],
+                          [c[1] for c in self.calls if c[1] not in ("/info", "/ranges", "/fetch")]))
+        if self.answer:
+            raise SystemExit(self.answer)
+        if stopped:
+            raise SystemExit(stage_ship.STOPPED)
+        self.lacking = []
+
+    def applied(self) -> tuple[str, str]:
+        return pool_apply.apply(self.p, "Pool C", [HERE, S3], [30])
+
+    def test_the_apply_copies_first_while_the_old_layout_serves(self):
+        self.assertEqual(self.applied(), ("applied", "Pool C serves now."))
+        self.assertEqual(self.seen, [(None, {"state": "copying", "layers": [30, 47], "from": pool_check.MAIN,
+                                             "done_bytes": 3_500_000_000, "total_bytes": 7_000_000_000}, [])])
+        self.assertEqual((self.p.copies, self.p.view()["pcs"][2]["copy"]), ({}, None))
+        self.assertEqual(self.p.apply_state["steps"], 5)
+
+    def test_a_pc_that_names_no_model_gets_this_pcs(self):
+        cluster = json.loads((self.tmp / "cluster.json").read_text())
+        del cluster["nodes"][1]["model"]
+        (self.tmp / "cluster.json").write_text(json.dumps(cluster))
+        line, plan = pool_apply.refusal(self.p, self.p.gather(), self.named("Pool C"))
+        self.assertEqual((line, plan["reqs"][0]["model"], plan["copies"][0]["bytes"]),
+                         (None, {"dir": self.tmp.name, "native": "m.gguf", "pack": "pk", "profile": "p.bin"},
+                          7_000_000_000))
+        self.assertEqual(self.svc.applying, None)
+
+    def test_too_little_free_disk_is_refused(self):
+        self.agents.info["PC 3"] = {"drive": {"free_mib": 1024}}
+        self.assertEqual(self.applied(), ("unchanged", "PC 3 has too little free disk for layers 30 to 47: they need "
+                                                       "7.0 GB, it has 1.1 GB."))
+        self.assertEqual(self.seen, [])
+
+    def test_a_cancel_or_a_cut_off_copy_changes_nothing(self):
+        for answer, line, state in (
+                (None, pool_copy.CANCELLED.format(layers="30 to 47", pc="PC 3"), None),
+                ("ship: models/owner--m/m.gguf at 0: ConnectionRefusedError: refused",
+                 "Layers 30 to 47 could not be copied to PC 3: its agent stopped answering.", "failed")):
+            with self.subTest(line=line):
+                self.setUp()
+                self.answer = answer
+                with mock.patch.object(pool_copy, "stopped", return_value=not answer):
+                    self.assertEqual(self.applied(), ("unchanged", line))
+                self.assertEqual([c[1] for c in self.calls if c[1] not in ("/info", "/ranges", "/fetch")], [])
+                self.assertEqual(((self.p.copies.get(S3) or {}).get("state"), self.p.doing), (state, None))
+                self.doCleanups()
+
+    def test_cancel_is_refused_when_no_copy_runs(self):
+        self.assertEqual(pool_copy.cancel(self.p), (409, {"error": {"type": "copy_idle", "message": pool_copy.IDLE}}))
+        self.p.copies[S3] = {"state": "copying"}
+        self.assertEqual(pool_copy.cancel(self.p), (200, {"ok": True}))
+        self.assertTrue(self.p.copy_stop.is_set())
+
+    def test_the_source_is_the_fastest_holder_else_the_main_pc(self):
+        links = {frozenset((HERE, S3)): 900.0, frozenset((S2, S3)): 2000.0, frozenset((S2, "x")): None}
+        self.assertEqual(pool_copy.source(S3, [HERE, S2], links, HERE), S2)
+        self.assertEqual(pool_copy.source(S3, [HERE, S2], {**links, frozenset((S2, S3)): 900.0}, HERE), HERE)
+        self.assertEqual(pool_copy.source("x", [HERE, S2], links, HERE), HERE)
 
 
 class FlagTest(unittest.TestCase):

@@ -814,6 +814,8 @@ class Pool:
         self.untested: set[str] = set()
         self.fetches: dict[str, dict] = {}
         self.jobs: dict[str, dict | None] = {}
+        self.copies: dict[str, dict] = {}
+        self.copy_stop = threading.Event()
         self.reports: dict[str, dict | None] = {}
         self.clean: set[str] = set()
         self.removed_seen: tuple | None = None
@@ -974,9 +976,11 @@ class Pool:
         """The answer of GET /pool, None when there is no pool data.  "serving" is the layout that serves now, in a
         pool's shape without a name, also when no saved pool equals it, with what the members' agents say of its
         workers (workers).  Each PC's "room" is room's, from its check.json facts as the fit check at apply reads
-        them, its "network" the name of its network (network), "has_model" whether it can serve the model (this PC,
-        or a member whose cluster entry names it; an apply refuses any other, pool_apply.OWN_MODEL), and its "fetch"
-        is its model download (members.fetch_view).  The serving model's "layers" are its facts', else counted from
+        them, its "network" the name of its network (network), "has_model" whether it holds the model (this PC, or a
+        member whose cluster entry names it; an apply copies any other the layers it gives it), its "fetch" its model
+        download (members.fetch_view) and its "copy" the layers an apply copies to it (serve/pool_copy.py's copy):
+        {"state": "copying", "layers": [FIRST, LAST], "from": the sending PC's name, "done_bytes", "total_bytes"},
+        {"state": "failed", "layers", "from", "line"}, or null.  The serving model's "layers" are its facts', else counted from
         its file (refresh), so a pool of one PC can be laid out by hand.  "other_models" are the other models this PC holds (held), with
         each PC's room for one by the same rule from its experts' sizes alone (no pinned K/V copies), or "rooms" null
         when its file does not give those.  "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's
@@ -1002,7 +1006,8 @@ class Pool:
                                    getattr(self.svc, "gpu_index", None) if pid == here else None),
                          "room": room(*facts[pid], self.facts, self.node_facts, pid != here),
                          "network": network(facts[pid][1]), "has_model": spec is None or bool(spec.get("model")),
-                         "fetch": members.fetch_view(self, pid)} for pid, name, spec, ok in g["pcs"]],
+                         "fetch": members.fetch_view(self, pid), "copy": self.copies.get(pid)}
+                        for pid, name, spec, ok in g["pcs"]],
                 "links": [link_view(e, self.kind_now(e, here), now) for e in self.links(g)],
                 "models": [{"name": self.svc.model, "layers": self.facts.get("layers") or self.file_layers,
                             "bytes": self.bytes or None}],
@@ -1064,6 +1069,11 @@ class Pool:
         """POST /pool/fastest/cancel (serve/pool_fastest.py's cancel); the body is not read."""
         from serve import pool_fastest
         return pool_fastest.cancel(self)
+
+    def cancel_copy(self, req) -> tuple[int, dict]:
+        """POST /pool/copy/cancel (serve/pool_copy.py's cancel); the body is not read."""
+        from serve import pool_copy
+        return pool_copy.cancel(self)
 
     def bench_history(self) -> tuple[int, dict]:
         """GET /pool/history (serve/pool_bench.py's history)."""

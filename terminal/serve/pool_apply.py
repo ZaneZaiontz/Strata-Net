@@ -9,7 +9,8 @@ written but the chain neighbours' certificates a member lacks in its peers/, and
 passed and the apply was started on this PC itself.  A PC goes by its name in the cluster file in every line; an
 agent's or the engine's own text goes only to the server's log.
 
-The apply (run): apply.json written beside the run config, this PC's engine unloaded, every old worker stopped, the
+The apply (run): the layers a member lacks copied to it from this PC (serve/pool_copy.py) while the old layout still
+serves, apply.json written beside the run config, this PC's engine unloaded, every old worker stopped, the
 new workers started (the last of the chain first), this PC's engine started with only the layout flags changed; then
 nodes.json, the run config and apply.json deleted, in that order.  When a step fails, the way back (back) stops every
 new worker, starts the old ones from the old nodes.json and starts the engine on its old arguments: the files were
@@ -34,7 +35,7 @@ import pool_members
 import stage_node
 import stage_tune
 from serve.members import held_certs, node as pinned_node, report
-from serve import pool as pools
+from serve import pool as pools, pool_copy
 from strata_control import drafting
 
 WORDS = "The pool is changing its layout. Try again in a minute or two."
@@ -102,11 +103,9 @@ HANDED = ("{pc} did not take the certificates of its neighbours in this layout: 
           "is in its overseers/ folder, or copy them into its peers/ folder by hand, then try again. Nothing was "
           "stopped, and the members before it in the chain keep any certificates they were given.")
 NOT_MADE = "The new run config could not be made: the server's log says why."
-OWN_MODEL = ("{pc}'s model is set in its node.json, so this server cannot see its files: name the model in the "
-             "cluster file.")
 FLAGS = ("{pc}'s agent would refuse {flags}: add each to extra_allow in its node.json, or take it out of the "
          "cluster file.")
-NOT_HELD = "{pc} does not hold layers {layers} on its drive: download the model there (stage_fetch.py), then apply."
+NOT_HELD = "{pc} does not hold layers {layers} on its drive, and they cannot be copied there: the server's log says why."
 FOREIGN = "{pc} already runs a worker on its port that this pool did not start."
 OUTSIDE = ("The pool was changed from outside since it was started: start it again by hand (stage_tune.py start), "
            "then apply.")
@@ -178,9 +177,10 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     gone, Pool.workers, so applying it again starts that worker; never with `serves_ok`, for a
     caller that checks the layout it will put back later); a member that is not approved, does not answer /info or runs
     another release; the new run config and nodes.json entries
-    (stage_tune.prepare from the run config as its file holds it) cannot be made; a member whose model is set in its
-    own node.json, whose agent would refuse a flag of its new worker (its /info's "extra_allow"; an agent too old to
-    list them is not checked), or that does not hold every byte of its new layers (stage_tune.check_held); a member's
+    (stage_tune.prepare from the run config as its file holds it) cannot be made; a member whose agent would refuse a
+    flag of its new worker (its /info's "extra_allow"; an agent too old to list them is not checked), or that does not
+    hold every byte of its new layers (stage_tune.check_held, a member that names no model given this PC's) and they
+    cannot be copied there (NOT_HELD, pool_copy.planned) or its drive is too full for them (pool_copy.short); a member's
     new port running, supervised or waiting to restart a worker that the old nodes.json does not name; an old worker
     that runs other layers than the old nodes.json's (one its agent does not know at all is gone, which an apply
     starts again), or a first worker that is not the one the engine links to
@@ -199,7 +199,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     its "pool_args"), the fit is left to the checks run asks again once probe read them (the plan's "probe"); the
     workers an unfinished first layout may have left (pool.first_left) count as this pool's, and those still running
     on a port no new worker takes are the plan's "strays", which forward stops.  Returns (that line, None), or (None,
-    what the apply needs, the engine's new arguments included).  The agents are only asked, each call for at most
+    what the apply needs, the engine's new arguments and the copies the apply makes first ("copies") included).  The
+    agents are only asked, each call for at most
     ASK_S seconds; nothing is started or stopped, and nothing is written but what neighbours hands out once every other
     check passed."""
     names = {pid: name for pid, name, _, _ in g["pcs"]}
@@ -254,20 +255,28 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
             cfg["log"] = p.written["log"]
     fresh = "pool_args" in p.written and not pools.args_differ(cfg["args"], p.written["pool_args"])
     facts = p.facts if fresh or not alone else {}
+    copies = []
     for pid, spec in zip(members, reqs):
-        if not spec.get("model"):
-            return OWN_MODEL.format(pc=names[pid]), None
         allowed = infos[pid].get("extra_allow")
         refused = stage_node.refused_flags(spec.get("extra", []), allowed) if isinstance(allowed, list) else []
         if refused:
             return FLAGS.format(pc=names[pid], flags=" ".join(refused)), None
         try:
+            spec["model"] = spec.get("model") or pool_copy.model_of(cfg)
             stage_tune.check_held(ctx, cfg, [spec], ASK_S, lambda s: member_node(g, s))
         except SystemExit as e:
             log(str(e))
-            top = spec.get("end") or facts.get("layers")
-            return NOT_HELD.format(pc=names[pid], layers=f"{spec['begin']} to {top - 1}" if top else
-                                   f"from {spec['begin']}"), None
+            try:
+                job = pool_copy.planned(p, g, cfg, pid, spec, member_node(g, spec))
+            except (SystemExit, OSError, ValueError, TypeError, AttributeError) as e:
+                log(f"{names[pid]}'s layers cannot be copied: {e}")
+                top = spec.get("end") or facts.get("layers")
+                return NOT_HELD.format(pc=names[pid], layers=f"{spec['begin']} to {top - 1}" if top else
+                                       f"from {spec['begin']}"), None
+            line = job and pool_copy.short(job, infos[pid])
+            if line:
+                return line, None
+            copies += [job] if job else []
 
     def runs(info: dict, port: int) -> bool:
         state = (info.get("ports") or {}).get(str(port)) or {}
@@ -349,7 +358,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     if alone:
         spawn[4].update({k: cfg["env"][k] for k in ("STRATA_STAGE_TLS", "STRATA_REMOTE_TIMING")})
     return None, {"pool": pool, "cfg": cfg, "reqs": reqs, "old": old, "strays": strays, "ctx": ctx, "outdir": outdir,
-                  "node": lambda s: member_node(g, s), "spawn": spawn, "probe": not facts}
+                  "node": lambda s: member_node(g, s), "spawn": spawn, "probe": not facts, "copies": copies}
 
 
 def neighbours(p, g: dict, members: list, infos: dict, local: bool, node) -> str | None:
@@ -435,11 +444,7 @@ def claim(p, req, inside: dict | None = None, own: bool = False,
                 line = CHECKS_BROKEN
             kind = "apply_refused"
             if line is None:
-                with p.svc.status_lock:
-                    if p.svc.draining:
-                        line = DRAINING
-                    else:
-                        p.svc.applying = p.svc.applying or WORDS
+                line = serving_stops(p, plan)
         finally:
             p.svc.config_lock.release()
     if line is not None:
@@ -447,6 +452,17 @@ def claim(p, req, inside: dict | None = None, own: bool = False,
             p.free(token)
         return (409, {"error": {"type": kind, "message": line}}), None
     return None, {**plan, "token": None if inside else token, "own": own and inside is not None, "local": local}
+
+
+def serving_stops(p, plan: dict) -> str | None:
+    """svc.applying set to WORDS (kept when a caller set its own), unless the plan copies layers first: run sets it
+    once they arrived, so the old layout serves meanwhile.  DRAINING while the server shuts down, else None."""
+    with p.svc.status_lock:
+        if p.svc.draining:
+            return DRAINING
+        if not plan["copies"]:
+            p.svc.applying = p.svc.applying or WORDS
+    return None
 
 
 def start(p, req, local: bool = False) -> tuple[int, dict]:
@@ -585,9 +601,10 @@ def unrecord(outdir: Path) -> None:
 
 
 def run(p, plan: dict) -> tuple[str, str]:
-    """A claimed apply (claim's plan), waited for: without saved facts (a first layout) those read first (probe), then
-    requests drained (drain; past WAIT_S nothing is changed), the checks asked again (checked_again: a refusal now
-    changes nothing either), apply.json written, the engine unloaded, the old workers stopped (one that does not stop
+    """A claimed apply (claim's plan), waited for: the layers members lack copied to them first, while the old layout
+    serves (copied), without saved facts (a first layout) those read then (probe), then
+    requests drained (drain; past WAIT_S nothing is changed), the checks asked again (checked_again: a refusal now,
+    or layers still to copy, changes nothing either), apply.json written, the engine unloaded, the old workers stopped (one that does not stop
     counts as a failed start), the new ones started through
     stage_tune.start_workers, the last first, the engine started on the new layout flags (main_started), then
     nodes.json, the run config (under the Settings' lock) and apply.json deleted, and the pool's cuts, members and run
@@ -597,9 +614,12 @@ def run(p, plan: dict) -> tuple[str, str]:
     svc, engine, name, cfg, reqs = p.svc, p.svc.engine, plan["pool"]["name"], plan["cfg"], plan["reqs"]
     outdir, old_spawn = plan["outdir"], engine.spawn
     p.apply_state, p.step_at = {**pools.NO_APPLY, "running": True, "pool": name, "step": "waiting",
-                                "steps": 3 + len(reqs) + plan["probe"]}, time.time()
+                                "steps": 3 + len(reqs) + plan["probe"] + len(plan["copies"])}, time.time()
     started, why = [], None
     try:
+        got = copied(p, plan)
+        if got:
+            return got
         got = probe(p, plan) if plan["probe"] else None
         if got:
             return got
@@ -607,6 +627,9 @@ def run(p, plan: dict) -> tuple[str, str]:
             return ended(p, "unchanged", DRAINED)
         try:
             line, fresh = checked_again(p, plan)
+            if not line and fresh["copies"]:
+                job = fresh["copies"][0]
+                line = NOT_HELD.format(pc=job["name"], layers=pool_copy.layers(job))
             if line:
                 return ended(p, "unchanged", line)
             plan = {**plan, **fresh}
@@ -664,6 +687,20 @@ def run(p, plan: dict) -> tuple[str, str]:
             with svc.status_lock:
                 svc.applying = None
             p.free(plan["token"])
+
+
+def copied(p, plan: dict) -> tuple[str, str] | None:
+    """The plan's copies made one after the other (pool_copy.copy, step "copying" with the member's name) while the
+    old layout serves, then svc.applying set (serving_stops): None; else how the apply ended, "unchanged" with the
+    copy's line or DRAINING.  A cancel asked before the apply started (pool_copy.cancel) does not carry over."""
+    p.copy_stop.clear()
+    for job in plan["copies"]:
+        step(p, "copying", job["name"])
+        line = pool_copy.copy(p, job)
+        if line:
+            return ended(p, "unchanged", line)
+    line = serving_stops(p, {"copies": []}) if plan["copies"] else None
+    return ended(p, "unchanged", line) if line else None
 
 
 def probe(p, plan: dict) -> tuple[str, str] | None:

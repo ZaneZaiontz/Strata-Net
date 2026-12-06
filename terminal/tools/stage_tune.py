@@ -828,6 +828,17 @@ def apply(cluster: dict, outdir: Path, checked: bool = False) -> None:
     say(f"the workers run; serve {config} (serve/server.py --engine strata --config ...)")
 
 
+def model_files(cfg: dict) -> tuple[Path, Path, Path]:
+    """The main's --native, --pack and --expert-profile in the run config `cfg`, from its working folder; SystemExit
+    when one is not named."""
+    files = [arg_value(cfg["args"], f) for f in ("--native", "--pack", "--expert-profile")]
+    if None in files:
+        sys.exit("stage_tune: the main's run config names no --native, --pack or --expert-profile, so the "
+                 "members' files cannot be checked")
+    native, pack, profile = (Path(cfg.get("cwd") or ".") / f for f in files)
+    return native, pack, profile
+
+
 def check_held(ctx, cfg: dict, nodes: list[dict], timeout: float = 60, node_of=None) -> None:
     """Before any /start: every nodes.json entry that names a "model" holds all the bytes its layers need of the
     files the main's run config `cfg` runs (stage_ship.covers, the member's /ranges, each asked for at most `timeout`
@@ -836,11 +847,7 @@ def check_held(ctx, cfg: dict, nodes: list[dict], timeout: float = 60, node_of=N
     makes the Node of an entry (default: one with `ctx`)."""
     import stage_ship
     if any(s.get("model") for s in nodes):
-        files = [arg_value(cfg["args"], f) for f in ("--native", "--pack", "--expert-profile")]
-        if None in files:
-            sys.exit("stage_tune: the main's run config names no --native, --pack or --expert-profile, so the "
-                     "members' files cannot be checked")
-        native, pack, profile = (Path(cfg.get("cwd") or ".") / f for f in files)
+        native, pack, profile = model_files(cfg)
         n_layers = model_layers(str(native))[0]
     for spec in nodes:
         if not spec.get("model"):
