@@ -32,8 +32,8 @@ one project: lask3802's [Strata-Link](https://github.com/lask3802/Strata-Link), 
 LAN, and fragtion's [StrataPool](https://github.com/fragtion/StrataPool), whose parts are being added one at a time.
 The goal is to run a model on hardware people already have by pooling their PCs, including PCs that are not on the
 same network. It is mainly a feasibility project: the first question is whether a split model is usable over home
-internet. Today the split runs on a LAN; running it over the internet is planned and not built
-([what works today](#one-model-on-two-or-more-pcs)). Upstream Strata releases keep being merged in.
+internet. Today the split runs on a LAN or through a VPN such as Tailscale. A run between two homes has not happened
+yet ([what works today](#one-model-on-two-or-more-pcs)). Upstream Strata releases keep being merged in.
 
 **Free, open source, and yours to run.** Use Strata on your desktop or with your favorite coding tools. No account needed.
 
@@ -126,13 +126,13 @@ between PCs on the same network, over TLS 1.3 with each end checking the other's
 model does not fit one PC well, but you have a second PC with a graphics card.
 
 - **Each PC loads only its own layers' experts into RAM**, so no PC needs RAM for the whole model. Every PC still needs
-  the model's files; `terminal/tools/stage_ship.py` sends a worker only its layers.
+  its layers' files. A pool copies them from the main PC, and `terminal/tools/stage_ship.py` does it by hand.
 - **Every card adds memory for the expert cache.** More of the experts are on a GPU, so fewer come from RAM.
 - **Decoding can get faster, or slower.** In lask3802's measurements below, two PCs decode 16.8% faster than the
   2080 Ti alone. A slow worker or link can make it slower: a 3080 with a 3070 under WSL2 over 1 GbE decoded short
   prompts at 36.2 tok/s, against 39.9 for the 3080 alone ([measurements](docs/REMOTE_STAGE.md#when-it-helps-measured)).
 - **The split is opt-in.** It runs only if you start it with `--remote-stage` on the main PC and `--stage-worker` on
-  the others. One Link change applies on one PC too: on NVIDIA, a layer's CPU experts join one layer later (+15.2%
+  the others, or from the Pools tab. One Link change applies on one PC too: on NVIDIA, a layer's CPU experts join one layer later (+15.2%
   decode on an RTX 3080, the answers differ slightly; `STRATA_VERIFY_DEFER_CPU=0` turns it off,
   [details](docs/DETAILS.md)).
 
@@ -155,9 +155,9 @@ What has been run, and what has not:
 | | |
 | --- | --- |
 | **Measured by Strata-Link** (lask3802) | NVIDIA cards only (RTX 2080 Ti, 3080, 3070), on two and three PCs; a Linux main PC; Linux, Windows 11 and WSL2 workers; 1 GbE and 10 GbE links; the Qwen3.8-Flash-Next family only |
-| **Measured by Strata-Net** | Two Linux PCs, an RTX 3080 main and an RTX 5070 worker, over 1 GbE |
+| **Measured by Strata-Net** | Two Linux PCs, an RTX 3080 main and an RTX 5070 worker, over 1 GbE; a third Linux PC with an AMD chip on its own HIP build; a Windows PC that joined a pool but served no layers; Qwen4-35B-A3B on the two NVIDIA PCs |
 | **Reported by a user** | An RTX 5070 main PC with a Radeon 8060S worker (AMD, HIP), both on Windows, over USB4; SC117's IQ3_XXS; on 0.1.45.3-link.1 ([report](https://github.com/Niko1221/Strata/pull/1748#issuecomment-6332714185)) |
-| **Not run by either** | An AMD main PC, a Windows main PC (one user report above), other models |
+| **Not run by either** | An AMD main PC, a Windows main PC (one user report above), models other than Qwen3.8-Flash-Next and Qwen4-35B-A3B |
 | **Not supported** | Intel cards (the SYCL engine has no remote stage) and a Mac (the Metal engine refuses it at start) |
 
 What works today, in this tree:
@@ -175,10 +175,11 @@ What works today, in this tree:
   read for a dead server ([details](docs/DETAILS.md#streaming-and-tool-calls)).
 - **fragtion's split planner**, with link speed and delay added to its costs. `strata --plan-split` runs it, and
   `stage_tune.py plan` and the Pools tab use it for their estimates, the best layout and the fit check.
-- **Pools.** One PC invites the others and approves each one, then tests the links between them. The Pools tab of the
-  server's page estimates how the layers could be split, applies a layout, benchmarks it and compares layouts. It
-  works on a LAN or through a VPN such as Tailscale. To set one up: [docs/POOLS.md](docs/POOLS.md). The pictures
-  below use made-up PCs.
+- **Pools.** The Pools tab of the main PC's page shows the pool on one Map. A PC joins with one command,
+  `strata-net-join`, and the owner approves it when its short code matches. Change the layout by hand or let **Test
+  and find the fastest setup** pick it. A PC's owner can cap the VRAM and RAM it lends, or pause it. It works on a LAN
+  or through a VPN such as Tailscale. To set one up: [docs/POOLS.md](docs/POOLS.md). The pictures below use made-up
+  PCs.
 
   ![Pools Overview](docs/img/pools/overview.png)
   The Overview: a pool of three PCs and the links between them.
@@ -193,14 +194,18 @@ Planned, not built:
 
 - Picking the model on the Pools tab. Today it uses the model that is already serving. Several admins per pool, with
   roles.
-- Each member controls their own PC: they can cap what it shares and pause it.
-- Windows and Linux with NVIDIA cards first, and one request at a time.
-- A security review of everything new.
+- Windows and Linux with NVIDIA cards first, and one request at a time. An AMD PC on Linux has served in a pool, with
+  its own HIP build.
+- A security review of everything new. The join flow has had one.
 
 Setup, the earlier measurements and the limits: [docs/REMOTE_STAGE.md](docs/REMOTE_STAGE.md). This fork's releases:
 [ZaneZaiontz/Strata-Net](https://github.com/ZaneZaiontz/Strata-Net/releases).
 
 ## Install
+
+The app and the commands below install upstream Strata, which has no pools. For Strata-Net, clone this repository and
+run `START-HERE.bat` on Windows or `./setup.sh` on Linux ([steps](docs/SOURCE_INSTALL.md)). Setup downloads the engine
+from this fork's releases.
 
 <a id="option-a-the-strata-app"></a>
 
