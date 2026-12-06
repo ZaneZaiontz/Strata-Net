@@ -1445,6 +1445,18 @@ class PoolTab(unittest.TestCase):
         p["serving"]["workers"] = {S2: "runs"}
         self.assertNotIn("Not serving", self.fast_page("seen('ok');", p)["ok"]["run"])
 
+    def test_a_limit_that_waits_for_the_next_load_has_one_button(self):
+        """Server 2's worker runs with its old limit: its panel says the limit counts from the next load, and Load again
+        saves and applies the layout that serves as it is; nothing without stale_limit."""
+        p = fastest_state()
+        p["pcs"][1]["stale_limit"] = True
+        els = self.fast_page(f"mapChoose('pc:{S2}'); seen('panel'); press('[data-fast]', {{fast: 'reload'}}); await settle(20);", p)
+        self.assertIn('<p class="need">Its new limit counts from the next load. <button', els["panel"]["side"])
+        self.assertIn('data-fast="reload" aria-disabled="false">Load again</button>', els["panel"]["side"])
+        self.assertEqual(els["sent"]["innerHTML"][-1], ["pool/apply", {"name": "Pool A", "pcs": [S1, S2], "cuts": [30]}])
+        del p["pcs"][1]["stale_limit"]
+        self.assertNotIn("next load", self.fast_page(f"mapChoose('pc:{S2}'); seen('panel');", p)["panel"]["side"])
+
     def test_a_first_layout_that_did_not_finish_is_said_on_the_map(self):
         """The line GET /pool's apply gives after a first layout was cut off shows on the Map's banner, as a failure; a
         start whose first layout found no PC with room for a layer shows its server line."""

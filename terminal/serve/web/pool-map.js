@@ -485,7 +485,12 @@ function goneHtml(p) {
   if (!workerGone(p) || fastRunning(p)) return "";
   const names = Object.entries(p.serving.workers).filter(([, s]) => s === "gone").map(([id]) => esc(pcOf(p.pcs, id).name));
   return `<p class="pool-banner down loud" role="alert">${icon("error")}Not serving: no worker runs on ${andList(names)}.
-    <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-fast="reload" aria-disabled="${Boolean(applyBusy()) || mapSending || !mapEditable(p)}">Start it again</button></p>`;
+    ${reloadHtml(p, "Start it again")}</p>`;
+}
+
+/** Returns the button that loads the layout that serves again, with its words, off while it cannot. */
+function reloadHtml(p, words) {
+  return `<button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-fast="reload" aria-disabled="${Boolean(applyBusy()) || mapSending || !mapEditable(p)}">${words}</button>`;
 }
 
 /** Handles a button of the fastest setup: open or close its confirm step, start, cancel, go back to a setup or layout, the notice, start again. */
@@ -615,6 +620,7 @@ function proseStat(pool) {
  * layers, its link from the PC before it, or from this PC when it is not in the chain), its controls in the chain or
  * "Use it anyway" on standby, and its actions. A waiting PC shows its code to compare, a PC getting ready what it does,
  * a PC in the chain the layers being copied to it, and a PC that holds no model that its layers come when it is used.
+ * A limit its worker does not run with yet says that it counts from the next load, with Load again.
  */
 function pcSide(p, pc) {
   const {model} = servingOf(p), rows = mapRows(p), i = mapIds.indexOf(pc.id), here = pc.id === p.self;
@@ -641,7 +647,8 @@ function pcSide(p, pc) {
     ${waiting ? `<div class="need">Approve if its screen shows${codeHtml(pc)}</div>` : prep ? `<div class="need">${prep[1]}</div>` : copying ? `<div class="need">${copying}</div>` : ""}
     ${card ? `<p class="need">It has no card its engine can use, so it cannot serve.</p>` : bare && i < 0 && !pc.off ? `<p class="need">${MAP_BARE}: its layers are copied to it when it is used.</p>` : pc.room === 0 && !pc.off ? `<p class="need bad">Its RAM holds no layer of ${esc(model.name)}.</p>` : ""}${edit}
     <dl class="pool-specs">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
-    ${!here && !waiting && pc.approved ? limitHtml(pc) : ""}${acts && `<div class="btns">${acts}</div>`}`;
+    ${!here && !waiting && pc.approved ? limitHtml(pc) : ""}${pc.stale_limit ? `<p class="need">Its new limit counts from the next load. ${reloadHtml(p, "Load again")}</p>` : ""}
+    ${acts && `<div class="btns">${acts}</div>`}`;
 }
 
 /** Returns the most of a PC's cards and RAM the pool may use, [vram, ram] in MiB: their sizes, each at most its limit. */
