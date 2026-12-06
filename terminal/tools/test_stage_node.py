@@ -58,6 +58,14 @@ def on_disk(p: Path) -> int:
 OPENSSL = shutil.which("openssl")
 
 
+def setUpModule():
+    """Every test sees a drive with room to spare, so the agent's and the fetcher's FREE_MARGIN do not depend on how
+    full the test PC's drive is; the tests of those floors set their own figure over it."""
+    roomy = mock.patch.object(shutil, "disk_usage", return_value=shutil._ntuple_diskusage(1 << 50, 0, 1 << 49))
+    roomy.start()
+    unittest.addModuleCleanup(roomy.stop)
+
+
 def make_keys(d: Path, name: str, ca: bool = False) -> Path:
     """A key folder as `strata --stage-keygen d name` makes it: an Ed25519 key, a self-signed certificate that signs
     nothing else, an empty peers/.  `ca`: a certificate authority's instead (one that may sign others)."""
@@ -146,6 +154,22 @@ class StoreTest(unittest.TestCase):
         self.assertFalse(self.put("bin/strata", 0, 4, b"abcd", None)["ok"])
         st2 = sn.Store({"data_dir": str(self.d), "drop_cache": False, "allow_put_bin": True})
         self.assertTrue(self.put("bin/strata", 0, 4, b"abcd", None, mode="755", st=st2)["ok"])
+
+    def test_a_piece_that_leaves_too_little_free_is_refused(self):
+        total, p = 2 << 30, self.d / "models/m/f.gguf"
+
+        def put(offset: int, free: int) -> dict:
+            with mock.patch.object(sn.shutil, "disk_usage", return_value=shutil._ntuple_diskusage(0, 0, free)):
+                return self.put("models/m/f.gguf", offset, total, b"x" * 4, "fp")
+
+        r = put(1000, sn.FREE_MARGIN + 3)
+        self.assertEqual(r["error"], f"not enough space on this PC's drive for f.gguf: "
+                                     f"{(sn.FREE_MARGIN + 3) / 1e9:.1f} GB free, and 10 GiB must stay free")
+        self.assertFalse(p.exists())
+        self.assertTrue(put(1000, sn.FREE_MARGIN + 4)["ok"])
+        self.assertEqual(p.stat().st_size, total)
+        self.assertFalse(put(5000, sn.FREE_MARGIN + 3)["ok"])
+        self.assertEqual(self.st.ranges("models/m/f.gguf")["ranges"], [[1000, 4]])
 
     def test_bin_is_found_by_the_resolved_path(self):
         names = ["./bin/x", "models/../bin/x"] + (["BIN/x", "bin\\x"] if os.name == "nt" else [])

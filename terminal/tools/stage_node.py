@@ -164,6 +164,7 @@ STOP_TIMEOUT_S = 180       # a worker with ~30 GB of pinned experts takes a whil
 RESTART_FIRST_S = 5.0      # a worker that ended by itself starts again after this, doubling up to RESTART_MAX_S
 RESTART_MAX_S = 300.0
 RESTART_STABLE_S = 600.0   # ... back to RESTART_FIRST_S after a run at least this long
+FREE_MARGIN = 10 << 30
 
 
 HANDSHAKE_TIMEOUT_S = 10  # a peer's TLS handshake, as a worker allows its main process
@@ -1869,13 +1870,18 @@ class Store:
     def put(self, rel: str, offset: int, total: int, body, n: int, mode: str | None, fp: str | None,
             want: str | None = None) -> dict:
         """`want`: the body's sha256 as the shipper read it - the range is recorded only when the bytes that arrived
-        hash to it (else they stay on disk unrecorded, and the next ship sends them again)."""
+        hash to it (else they stay on disk unrecorded, and the next ship sends them again).  A piece whose n bytes
+        would leave the drive less than FREE_MARGIN free is refused before anything is written or a file is made."""
         p = self.path(rel)
         bin_dir = self.root / "bin"
         if not self.allow_bin and (mode or p == bin_dir or bin_dir in p.parents):
             return {"ok": False, "error": "this node does not take executables (node.json allow_put_bin)"}
         with self.lock:
             p.parent.mkdir(parents=True, exist_ok=True)
+            free = shutil.disk_usage(p.parent).free
+            if free - n < FREE_MARGIN:
+                return {"ok": False, "error": f"not enough space on this PC's drive for {p.name}: "
+                                              f"{free / 1e9:.1f} GB free, and {FREE_MARGIN >> 30} GiB must stay free"}
             d = self.read_side(p) if p.exists() else {"fp": None, "ranges": []}
             # (a sidecar without a fingerprint, from before they existed: kept, and it takes this one)
             if not p.exists() or p.stat().st_size != total or (fp and d["fp"] is not None and d["fp"] != fp):
