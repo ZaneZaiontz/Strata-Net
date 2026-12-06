@@ -190,6 +190,19 @@ def node_plan(node: Path, settings: dict, exe: Path | None = None) -> list[str]:
     return [key, said, f"downloads {downloads}, models in {fields.get('data_dir') or node.parent / 'shipped'}"]
 
 
+def data_line(node: Path, settings: dict) -> str:
+    """Where a join keeps the pool's files (--data-dir, else node.json's, else beside it) and its drive's free GB.  The
+    nearest folder of that path that exists is checked, so nothing is made yet; SystemExit when this PC cannot write
+    there."""
+    folder = Path(settings.get("data_dir") or (stage_join.node_paths(node)[0] or {}).get("data_dir")
+                  or node.parent / "shipped")
+    base = next((p for p in (folder, *folder.parents) if p.exists()), None)
+    drive = base and stage_join.stage_node.drive_info(str(base))
+    if not drive or not drive["writable"]:
+        sys.exit(f"strata-net-join: this PC cannot write in {folder}: choose another folder with --data-dir.")
+    return f"Files for the pool go in {folder}: {drive['free_mib'] / 1024:.0f} GB free on that drive."
+
+
 def pause(dry: bool, node: Path) -> None:
     """Stops the agent and takes its start at login away."""
     f = autostart_file()
@@ -248,6 +261,7 @@ def join(line: str, address: str | None, dry: bool, node: Path, settings: dict) 
         step(dry, f"stop here: {said}")
     if not stage_join.stage_node.gpu_info():
         print("strata-net-join: no graphics card here that the engine can use: this PC can join, but it cannot serve.")
+    print(data_line(node, settings))
     plan = node_plan(node, settings, exe) if dry else []
     for said in plan[:1]:
         step(dry, said)

@@ -47,6 +47,9 @@ class ToolCase(unittest.TestCase):
         self.run = mock.patch.object(snj.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="", stderr=""))
         self.runs = self.run.start()
         self.addCleanup(self.run.stop)
+        drive = mock.patch.object(sj.stage_node, "drive_info", return_value={"writable": True, "free_mib": 512000})
+        self.drive = drive.start()
+        self.addCleanup(drive.stop)
         for patch in (mock.patch.object(sj.stage_node, "gpu_info", return_value=[{"name": "GPU", "vram_mib": 8192}]),
                       mock.patch.object(snj, "LINGER_DIR", self.root / "linger"),
                       mock.patch.object(snj.getpass, "getuser", return_value="someone")):
@@ -151,6 +154,19 @@ class DryRunTest(ToolCase):
         self.assertIn(f"keep {self.node}, exe: {self.exe}, env: none, allow_fetch: False, bind:", out)
         self.assertIn("downloads off, models in x\n", out)
         self.assertEqual(json.loads(self.node.read_text()), {"bind": "192.0.2.11", "data_dir": "x"})
+
+    def test_the_data_folder_is_checked_and_its_free_space_said(self):
+        models = (self.root / "models" / "new").resolve()
+        with self.windows(True):
+            out = self.main("--dry-run", "--data-dir", str(models), INVITE)
+        self.assertIn(f"Files for the pool go in {models}: 500 GB free on that drive.\n", out)
+        self.drive.assert_called_with(str(self.root.resolve()))
+        self.drive.return_value = {"writable": False, "free_mib": 512000}
+        with self.windows(True), self.assertRaises(SystemExit) as e:
+            self.main("--data-dir", str(models), INVITE)
+        self.assertEqual(str(e.exception), f"strata-net-join: this PC cannot write in {models}: choose another folder "
+                                           "with --data-dir.")
+        self.assertFalse(self.node.exists())
 
     def test_the_limits_go_into_node_json_and_limit_changes_them(self):
         with self.windows(True):
