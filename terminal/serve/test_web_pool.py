@@ -140,7 +140,7 @@ NO_FAST = {"running": False, "step": None, "doing": None, "skipped": [], "measur
 
 def fastest_state(**run) -> dict:
     """apply_state() with rooms 48, 18 and 16, the fastest setup kept as Server 1 and Server 2 at cut 32 (measured
-    52.3, PC 3 slower in step 6), and "fastest_run" idle updated by `run`."""
+    52.3, PC 3 slower when tried), and "fastest_run" idle updated by `run`."""
     p = apply_state()
     for pc, room in zip(p["pcs"], (48, 18, 16)):
         pc["room"] = room
@@ -599,7 +599,7 @@ class PoolTab(unittest.TestCase):
                 self.assertIn("over by 7", m["chain"])
                 self.assertEqual(m["chain"].count('<span class="hold">12 layers</span>'), 2)
                 self.assertNotIn("<i>PC", json.dumps(m))
-                self.assertIn(">4 PCs · room 25 · needs 48<", m["totals"])
+                self.assertIn(">4 PCs · space for 25 layers · the model has 48<", m["totals"])
 
     def test_the_map_outlines_each_run_of_pcs_on_one_network(self):
         """Two LAN groups joined by an internet link are two runs; Home, Away, Home is three, the first and last on
@@ -695,7 +695,7 @@ class PoolTab(unittest.TestCase):
         vram = sum(g["vram_mib"] for pc in p["pcs"] for g in pc["gpus"] if not g.get("shared"))
         ram = sum(pc["ram_mib"] for pc in p["pcs"])
         self.assertIn(f'data-pcs="3" data-vram="{vram}" data-ram="{ram}" data-room="61"', m["totals"])
-        self.assertIn(">3 PCs · 46 GB VRAM · 126 GB RAM · 172 GB in all · room 61 · needs 48<", m["totals"])
+        self.assertIn(">3 PCs · 46 GB VRAM · 126 GB RAM · 172 GB in all · space for 61 layers · the model has 48<", m["totals"])
         self.assertIn("1 to 2: <b>0.2 ms</b> · there and back <b>0.4 ms</b>", m["delay"])
         self.assertEqual(re.findall(r'data-n="(\d+)"', m["strip"]), ["30", "18"])
         self.assertIn("30 of 48", m["chain"])
@@ -1040,7 +1040,7 @@ class PoolTab(unittest.TestCase):
             self.assertIn(text, shelf)
         self.assertIn('st-badge--reading">Getting the model<', els["getting"]["innerHTML"])
         self.assertIn('st-badge--error">Model not downloaded<', els["failed"]["innerHTML"])
-        self.assertNotIn("Use it anyway", els["getting"]["innerHTML"])
+        self.assertNotIn("Use this PC", els["getting"]["innerHTML"])
 
     def test_a_pc_just_approved_with_nothing_fetched_holds_no_model(self):
         """Right after Approve the server gives a download with no byte and no total while it looks whether one can
@@ -1080,13 +1080,13 @@ class PoolTab(unittest.TestCase):
         self.assertTrue(self.map_page("", chain_state(2))["pool-sheet-fast"]["hidden"])
 
     def test_one_pc_can_be_laid_out_by_hand_once_the_layers_are_known(self):
-        """From one PC the Map offers Use it anyway once GET pool counts the model's layers, and the PC goes in with
+        """From one PC the Map offers Use this PC once GET pool counts the model's layers, and the PC goes in with
         half of them, at most its room when GET pool gives one; while it does not, the main PC's card names no layers."""
         p = chain_state(1)
         p["pcs"].append(dict(p["pcs"][0], id=PC3, name="PC 3"))
         els = self.map_page(f"""els.shelf = {{innerHTML: $('pool-shelf-groups').innerHTML}};
             press('[data-edit]', {{edit: 'use:{PC3}'}}); els.strip = {{innerHTML: $('pool-map-strip').innerHTML}};""", p)
-        self.assertIn("Use it anyway", els["shelf"]["innerHTML"])
+        self.assertIn("Use this PC", els["shelf"]["innerHTML"])
         self.assertEqual(re.findall(r'data-n="(\d+)"', els["strip"]["innerHTML"]), ["24", "24"])
         p["pcs"][1]["room"] = 18
         els = self.map_page(f"press('[data-edit]', {{edit: 'use:{PC3}'}}); els.strip = {{innerHTML: $('pool-map-strip').innerHTML}};", p)
@@ -1094,7 +1094,7 @@ class PoolTab(unittest.TestCase):
         p["models"][0]["layers"] = None
         els = self.map_page("", p)
         self.assertNotIn("Layers 0 to", els["pool-map-chain"]["innerHTML"])
-        self.assertNotIn("Use it anyway", els["pool-shelf-groups"]["innerHTML"])
+        self.assertNotIn("Use this PC", els["pool-shelf-groups"]["innerHTML"])
 
     def test_the_draft_rules(self):
         """The half rule takes from the PC placed after only, at least one and at most the new PC's room; taking out gives
@@ -1141,7 +1141,7 @@ class PoolTab(unittest.TestCase):
             els.sent = {{innerHTML: sent}};""", p)
 
     def test_the_draft_sends_what_the_layout_page_sends(self):
-        """One estimate call gives the standby PC's cost; "Use it anyway" adds it by the half rule; Apply's confirm step
+        """One estimate call gives the standby PC's cost; "Use this PC" adds it by the half rule; Apply's confirm step
         says what it costs, then saves the layout under the serving pool's name and applies it with the Layout page's
         bodies, and the draft is gone. A refused apply keeps the draft and shows the server's line."""
         els = self.draft_page(f"""seen('start'); press('[data-edit]', {{edit: 'use:{PC3}'}}); await settle(); seen('draft');
@@ -1382,7 +1382,7 @@ class PoolTab(unittest.TestCase):
         lines = re.findall(r"<li><b>([^<]+):</b> ([^<]+)</li>", why)
         self.assertEqual([n for n, _ in lines], ["Server 1", "Server 2", "PC 3", "PC A"])
         self.assertEqual(lines[:3], [("Server 1", "main PC, first 32 layers"), ("Server 2", "fastest link, 949 Mbit/s"),
-                                     ("PC 3", "out, slower in step 6, 40.3 tok/s")])
+                                     ("PC 3", "out, slower when tried, 40.3 tok/s")])
         self.assertIn("With four or more PCs, not every setup was tried.", why)
         for (code, _, _), html in zip(codes, side):
             text = dict(re.findall(r"<li><b>([^<]+):</b> ([^<]+)</li>", html))["PC A"]
@@ -1424,7 +1424,7 @@ class PoolTab(unittest.TestCase):
         self.assertNotIn("Bring back", els["same"]["side"])
 
     def test_a_pc_that_holds_no_model_can_be_used_and_gets_its_layers(self):
-        """PC 3 holds no model: the shelf says so as a fact beside Use it anyway, its room counts, its panel says its
+        """PC 3 holds no model: the shelf says so as a fact beside Use this PC, its room counts, its panel says its
         layers come when it is used and makes the button ready, and Apply's confirm step says what is copied first and
         about how long over its link from the main PC."""
         p = fastest_state()
@@ -1435,7 +1435,7 @@ class PoolTab(unittest.TestCase):
             mapEdit([['{S1}', 30], ['{S2}', 10], ['{PC3}', 8]]); press('[data-edit]', {{edit: 'apply:'}}); seen('confirm');""", p)
         shelf = " ".join(els["shelf"]["innerHTML"].split())
         self.assertIn('<span class="chip__why">No model here</span>', shelf)
-        self.assertIn("Use it anyway", shelf + els["panel"]["side"])
+        self.assertIn("Use this PC", shelf + els["panel"]["side"])
         self.assertIn('data-room="82"', els["totals"]["innerHTML"])
         self.assertIn('<span class="st-badge">On standby</span>', els["panel"]["side"])
         self.assertIn("No model here: its layers are copied to it when it is used.", els["panel"]["side"])
@@ -1550,7 +1550,7 @@ class PoolTab(unittest.TestCase):
             self.assertNotIn("First copies", els[k]["innerHTML"])
 
     def test_a_pc_with_no_usable_card_says_so_and_is_kept_out(self):
-        """PC 3's agent lists no card (room 0): its chip and panel say why in a few words, with no Use it anyway and no
+        """PC 3's agent lists no card (room 0): its chip and panel say why in a few words, with no Use this PC and no
         room figure, and it does not make the button ready."""
         p = fastest_state()
         p["pcs"][2].update(gpus=[], room=0, online=True)
@@ -1558,7 +1558,7 @@ class PoolTab(unittest.TestCase):
             seen('panel');""", p)
         shelf = " ".join(els["shelf"]["innerHTML"].split())
         self.assertIn('<span class="chip__why">No usable card</span>', shelf)
-        self.assertNotIn("Use it anyway", shelf + els["panel"]["side"])
+        self.assertNotIn("Use this PC", shelf + els["panel"]["side"])
         self.assertIn('<span class="st-badge">Cannot serve</span>', els["panel"]["side"])
         self.assertIn("It has no card its engine can use, so it cannot serve.", els["panel"]["side"])
         self.assertNotIn("<dt>Room</dt>", els["panel"]["side"])

@@ -30,7 +30,7 @@ const MAP_WHY = {
   won: (r, p) => `beat ${esc(pcOf(p.pcs, r.pc).name)} in step 6`,
   picked: () => "placed by the measured figures",
   within_2pct: (r) => `out, under 2% faster at ${fmt(r.figure, 1)} tok/s`,
-  measured_slower: (r) => `out, slower in step 6, ${fmt(r.figure, 1)} tok/s`,
+  measured_slower: (r) => `out, slower when tried, ${fmt(r.figure, 1)} tok/s`,
   estimated_slower: (r) => `out, estimated slower, ${fmt(r.figure, 1)} tok/s`,
   does_not_fit: (r) => `out, does not fit${r.figure == null ? "" : `, room ${r.figure}`}`,
   too_small: (r) => `out, too small to test alone, room ${r.figure}`,
@@ -233,7 +233,7 @@ function drawShelf(p) {
 /**
  * Returns one PC on the shelf: its name, which opens its panel, and by group its code to compare with Approve and Refuse
  * (and a tick when ticks), what it does to get ready, Try again (under "Out of use" when it is), or its room (one short line when it holds no layer)
- * with "Use it anyway" and what that costs, under a copy that failed or "No model here"; such a PC can also be dragged
+ * with "Use this PC" and what that costs, under a copy that failed or "No model here"; such a PC can also be dragged
  * onto the chain.
  */
 function chipHtml(p, pc, group, ticks) {
@@ -325,10 +325,10 @@ async function approveTicked() {
   }
 }
 
-/** Returns "Use it anyway" for a PC on standby and, once its estimate is in, the one figure that pressing it costs. */
+/** Returns "Use this PC" for a PC on standby and, once its estimate is in, the one figure that pressing it costs. */
 function useHtml(p, pc) {
   const cost = mapCost(p, pc.id);
-  return `<button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-edit="use:${esc(pc.id)}" aria-label="Use ${esc(pc.name)} anyway">Use it anyway</button>
+  return `<button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-edit="use:${esc(pc.id)}" aria-label="Use ${esc(pc.name)}">Use this PC</button>
     ${cost ? `<span class="cost" data-cost="${esc(pc.id)}" title="Placed last with half the last PC's layers, prose estimate">${cost}</span>` : ""}`;
 }
 
@@ -633,7 +633,7 @@ function proseStat(pool) {
 /**
  * Returns a PC's panel: its state (new or taken out in a draft), its facts (cards, RAM, room and what limits it, its
  * layers, its link from the PC before it, or from this PC when it is not in the chain), its controls in the chain or
- * "Use it anyway" on standby, and its actions. A waiting PC shows its code to compare, a PC getting ready what it does,
+ * "Use this PC" on standby, and its actions. A waiting PC shows its code to compare, a PC getting ready what it does,
  * a PC in the chain the layers being copied to it, and a PC that holds no model that its layers come when it is used.
  * A limit its worker does not run with yet says that it counts from the next load, with Load again.
  */
@@ -1104,8 +1104,8 @@ function totalsHtml(p, model) {
   const vram = pcs.reduce((sum, pc) => sum + mapLent(pc)[0], 0), ram = pcs.reduce((sum, pc) => sum + mapLent(pc)[1], 0);
   const rooms = pcs.filter((pc) => Number.isInteger(pc.room)), room = rooms.reduce((sum, pc) => sum + pc.room, 0);
   const parts = [`${pcs.length} PC${pcs.length === 1 ? "" : "s"}`, vram ? `${gbText(vram)} VRAM` : "", ram ? `${gbText(ram)} RAM` : "",
-                 vram && ram ? `${gbText(vram + ram)} in all` : "", rooms.length ? `room ${room}` : "",
-                 Number.isInteger(model.layers) ? `needs ${model.layers}` : ""];
+                 vram && ram ? `${gbText(vram + ram)} in all` : "", rooms.length ? `space for ${room} layers` : "",
+                 Number.isInteger(model.layers) ? `the model has ${model.layers}` : ""];
   return `<span data-pcs="${pcs.length}" data-vram="${vram}" data-ram="${ram}" data-room="${rooms.length ? room : ""}"${down.length
     ? ` title="${down.join(", ")} not answering, not counted"` : ""}>${parts.filter(Boolean).join(" · ")}</span>`;
 }
@@ -1577,7 +1577,7 @@ async function sendLayout(p, rows) {
   return line;
 }
 
-/** Returns what "Use it anyway" would cost or gain for a PC on standby, as one short figure, or "" until both estimates are in. */
+/** Returns what "Use this PC" would cost or gain for a PC on standby, as one short figure, or "" until both estimates are in. */
 function mapCost(p, id) {
   const [basis, ...rows] = draftAsk(p, mapPairs(p)), row = rows.find((r) => r.pcs.includes(id));
   const a = mapFigures.get(JSON.stringify(basis)), b = row && mapFigures.get(JSON.stringify(row)), mid = (e) => (e.prose_tok_s[0] + e.prose_tok_s[1]) / 2;
