@@ -1342,6 +1342,16 @@ class PoolTab(unittest.TestCase):
             self.assertNotIn("Copying", html)
             self.assertNotIn("No model here", html)
 
+    def test_the_room_total_counts_a_pc_without_a_model_by_its_limit_and_no_pc_out_of_use(self):
+        """PC 4 holds no model and has a RAM limit (room 10), PC 3 is out of use: the total is 48 + 18 + 10."""
+        p = fastest_state()
+        p["pcs"].append({**p["pcs"][2], "id": W4, "name": "PC 4", "online": True, "room": 10, "has_model": False,
+                         "limit": {"vram_mib": None, "ram_mib": 16384}})
+        p["pcs"][2].update(online=True, off=True, room=0)
+        els = self.fast_page("els.totals = {innerHTML: $('pool-map-totals').innerHTML};", p)
+        self.assertIn('data-room="76"', els["totals"]["innerHTML"])
+        self.assertIn(">3 PCs ·", els["totals"]["innerHTML"])
+
     def test_a_pc_with_no_usable_card_says_so_and_is_kept_out(self):
         """PC 3's agent lists no card (room 0): its chip and panel say why in a few words, with no Use it anyway and no
         room figure, and it does not make the button ready."""
