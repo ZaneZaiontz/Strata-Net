@@ -254,8 +254,8 @@ class PureTest(unittest.TestCase):
         self.assertEqual(pool.reserve({}, None, kv), kv)
 
     def test_room_is_the_most_layers_any_run_of_which_fits_the_ram(self):
-        """1 GiB of experts a layer and a quarter GiB of K/V on every fourth, within RAM less the 6 GiB keep; a Windows
-        member pins half its RAM at most, and room stops at the model's 32 layers."""
+        """1 GiB of experts a layer and a quarter GiB of K/V on every fourth, within RAM less the 6 GiB keep (8.5 GiB
+        on the main PC); a Windows member pins half its RAM at most, and room stops at the model's 32 layers."""
         facts = {"layers": 32, "layer_arena_bytes": 2**30,
                  "layer_kv": ",".join("1" if layer % 4 == 3 else "0" for layer in range(32))}
         kv = {"kv_host_layer": str(2**28)}
@@ -263,7 +263,7 @@ class PureTest(unittest.TestCase):
         self.assertEqual(rooms, [9, 24, 32])
         windows = {"ram_mib": 32768, "system": "Windows-11-10.0.26200-SP0"}
         self.assertEqual((pool.room(windows, None, facts, kv, True), pool.room(windows, None, facts, kv, False)),
-                         (15, 24))
+                         (15, 22))
         self.assertIsNone(pool.room({}, None, facts, kv, True))
 
     def test_a_member_with_no_usable_card_has_no_room(self):
@@ -371,7 +371,7 @@ class AnswerTest(unittest.TestCase):
 
     def test_other_models_this_pc_holds_with_each_pcs_room(self):
         """A model whose headers give its experts' sizes gets each PC's room by the room rule (7 of its 10 layers of 3.2
-        GiB in 31000 MiB less the keep), one with no experts no rooms; a file that does not read or misses a shard is
+        GiB in 31000 MiB less the keep, 6 on the main PC, which keeps more), one with no experts no rooms; a file that does not read or misses a shard is
         left out, and so are the serving model's shards; a file is read once until it changes."""
         model = Path(self.tmp, "model")
         roles = ("gate", "up", "down")
@@ -387,7 +387,7 @@ class AnswerTest(unittest.TestCase):
             got = self.pool(self.agent()).view()["other_models"]
         dense = (model / "dense.gguf").stat().st_size
         self.assertEqual(got, [{"name": "dense", "layers": 2, "bytes": dense, "rooms": None},
-                               {"name": "moe", "layers": 10, "bytes": moe, "rooms": {self.here: 7, self.id: 7}}])
+                               {"name": "moe", "layers": 10, "bytes": moe, "rooms": {self.here: 6, self.id: 7}}])
         with mock.patch.object(pool, "held_model", side_effect=AssertionError):
             self.assertEqual(len(self.svc.pool.held(model / "m-00001-of-00002.gguf")), 2)
         gguf(model / "dense.gguf", {"general.architecture": "llama", "llama.block_count": 3}, [])
@@ -1128,7 +1128,7 @@ class MeasuredTest(unittest.TestCase):
         self.assertEqual((made["untested"], made["assumed"][-2:]),
                          (["new-1", f"{S1}-new-1"], ["same GPU", "typed link"]))
         self.assertEqual(made["prose_tok_s"][0], made["prose_tok_s"][1])
-        for word in ("lan=0", "up_mbit=300", "delay=10.00", f"ram_room={(62162 - 6144) * 2**20} ",
+        for word in ("lan=0", "up_mbit=300", "delay=10.00", f"ram_room={(62162 - 8704) * 2**20} ",
                      f"ram_room={(32768 - 6144) * 2**20} ", "kv_host_layer=7"):
             self.assertIn(word, calls[0])
         self.assertEqual((unknown["ok"], unknown["why"], unknown["assumed"]), (False, "needs test", []))
@@ -1679,7 +1679,7 @@ class WhatIfRun3Test(unittest.TestCase):
         self.assertEqual((made["assumed"][-2:], made["working"][2]["ms"]), (["same GPU", "typed link"], 13.09))
         self.assertEqual((relayed["prose_tok_s"], relayed["code_tok_s"]), ([37.71, 56.57], [48.82, 73.23]))
         self.assertEqual((one["ok"], one["why"]), (False, "Server 1's RAM cannot hold the experts and the K/V copies of "
-                                                          "layers 0-47 (56.2 + 3.1 GiB, 54.7 GiB free)"))
+                                                          "layers 0-47 (56.2 + 3.1 GiB, 52.2 GiB free)"))
         self.assertEqual((two["ok"], two["why"]), (False, "Server 2's RAM cannot hold the experts and the K/V copies of "
                                                           "layers 0-47 (56.2 + 3.1 GiB, 23.9 GiB free)"))
         self.assertEqual((unknown["ok"], unknown["why"]), (False, "needs test"))

@@ -1227,9 +1227,10 @@ class PoolTab(unittest.TestCase):
         f = p["fastest"]
         f["search"], f["pcs"] = "shortcut", [S1, S2, PC3, "a", "b", "gone"]
         codes = [("won", 52.3, PC3), ("before", 70.0, None), ("picked", 52.3, None), ("within_2pct", 53.0, None), ("estimated_slower", 48.04, None),
-                 ("does_not_fit", 0, None), ("no_figure", None, None), ("not_answering", None, None)]
+                 ("does_not_fit", 0, None), ("too_small", 5, None), ("no_figure", None, None), ("not_answering", None, None)]
         expected = {"won": "beat PC 3 in step 6", "before": "in the layout from before, 70.0 tok/s", "picked": "placed by the measured figures", "within_2pct": "out, under 2% faster at 53.0 tok/s",
                     "estimated_slower": "out, estimated slower, 48.0 tok/s", "does_not_fit": "out, does not fit, room 0",
+                    "too_small": "out, too small to test alone, room 5",
                     "no_figure": "out, a figure or link test is missing", "not_answering": "out, not answering at the test"}
         side = []
         for code, figure, other in codes:

@@ -181,17 +181,12 @@ class StepsTest(Job):
             patch.start()
             self.addCleanup(patch.stop)
 
-        def no_pair():
-            self.figured = {HERE, S2}
-            no_worker()
-
         def gone():
             patch = mock.patch.object(pool.Pool, "read_pc", lambda p, pid, spec, g: p.live.__setitem__(pid, None))
             patch.start()
             self.addCleanup(patch.stop)
 
         rows = [
-            (no_pair, 2, "Main PC and PC 3 could not start: PC 3's worker did not start.", [BACK]),
             (gone, 1, pool_fastest.FEW, []),
             (no_setup, 3, "No setup could be worked out: needs test.", []),
             (no_worker, 4, "Fastest setup could not start: PC 3's worker did not start.", [BACK]),
@@ -334,6 +329,36 @@ class EachTest(Job):
         self.assertEqual(self.p.gather()["serving"]["pcs"], [HERE, S2])
         self.free()
 
+    def test_a_pc_whose_run_fails_is_left_out_and_the_job_goes_on(self):
+        """PC 3's worker does not start in its run with the main PC: the old layout serves again, PC 3 is left out
+        with "no_figure", and the job ends on a setup of the PCs that have a figure."""
+        self.figured = {HERE, S2}
+        self.agents.say[("PC 3", "/start")] = {"ok": False, "error": "no model"}
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            got = self.found()
+        self.assertEqual((got["result"], got["setup"]), ("ok", {"pcs": [HERE, S2], "cuts": [30]}))
+        self.assertIn(("estimate", [[HERE, S2]], [None], int), self.order)
+        self.assertEqual(self.call("/pool")[1]["fastest"]["reasons"][S3], {"code": "no_figure", "figure": None,
+                                                                         "pc": None})
+        self.assertIn("PC 3 is left out, its run failed: Main PC and PC 3 could not start", out.getvalue())
+        self.free()
+
+    def test_a_pc_too_small_to_pair_with_the_main_pc_gets_no_run(self):
+        """The main PC's room holds 45 layers and PC 3's RAM 2: a run of the two would give the main PC 46, so PC 3
+        gets no run, is left out with "too_small" and its room, and the job ends on the two PCs with figures."""
+        self.figured = {HERE, S2}
+        self.p.facts = {**FACTS, "layer_arena_bytes": str(2**30)}
+        self.p.live[HERE] = {"ram_mib": 55296}
+        self.facts[S3] = {"info": {"ram_mib": 8192}}
+        (self.tmp / "check.json").write_text(json.dumps({"v": 1, "pcs": self.facts, "links": self.links}))
+        got = self.found()
+        self.assertEqual((got["result"], got["setup"], got["measuring"]),
+                         ("ok", {"pcs": [HERE, S2], "cuts": [30]}, {"pc": None, "n": 0, "of": 0, "skipped": 2}))
+        self.assertEqual([x[1] for x in self.order if x[0] == "apply"], ["Fastest setup"])
+        self.assertEqual(self.call("/pool")[1]["fastest"]["reasons"][S3], {"code": "too_small", "figure": 2,
+                                                                         "pc": None})
+        self.free()
+
     def test_the_pc_gets_what_its_ram_holds_but_at_most_half(self):
         g = self.p.gather()
         for arena, layers in (("1", 24), (str(2**31), 24), (str(2**32), 14), (str(2**36), 0), (None, 24)):
@@ -341,6 +366,9 @@ class EachTest(Job):
                 self.p.facts = {**FACTS, "layer_arena_bytes": arena} if arena else {}
                 self.assertEqual(pool_fastest.given(self.p, g, S3, 48), layers)
         self.assertEqual(pool_fastest.given(self.p, g, S3, 47), 23)
+        self.p.facts, self.p.live[HERE] = {**FACTS, "layer_arena_bytes": str(2**30)}, {"ram_mib": 32768}
+        self.assertEqual((pool_fastest.main_room(self.p, g), pool_fastest.given(self.p, g, S3, 48)), (23, 25))
+        self.assertTrue(pool_fastest.paired(self.p, g, S3, 48))
 
 
 class NearTest(Job):
@@ -680,6 +708,7 @@ class AloneTest(Job, First):
     def test_a_first_layout_that_does_not_fit_is_loaded_again_with_what_the_pc_holds(self):
         """The facts read by the first layout's probe say Server 2's RAM holds 14 layers, so half (24) is refused."""
         self.figured, self.read = {HERE}, ({**FACTS, "layer_arena_bytes": str(2**32)}, {"kv_host_layer": "1024"})
+        self.p.live[HERE] = {"ram_mib": 262144}
         unfit = f"{S2}'s RAM cannot hold its layers"
         with mock.patch.object(pool, "probed", side_effect=lambda exe, facts, layout, *a: {
                 "why": unfit if layout["cuts"] == [24] else "needs test"}):
@@ -759,14 +788,9 @@ class AloneTest(Job, First):
         def no_worker(pc):
             return lambda: self.agents.say.__setitem__((pc, "/start"), {"ok": False, "error": "no model"})
 
-        def each_pc():
-            self.figured = {HERE}
-            no_worker("PC 3")()
-
         rows = [
             (no_worker("Server 2"), 2, "Main PC and Server 2 could not start: Server 2's worker did not start. Main "
                                        "PC alone serves, as before."),
-            (each_pc, 2, "Main PC and PC 3 could not start: PC 3's worker did not start."),
             (lambda: setattr(self, "pick", {"ok": False, "why": "needs test"}), 3,
              "No setup could be worked out: needs test."),
             (no_worker("PC 3"), 4, "Fastest setup could not start: PC 3's worker did not start."),

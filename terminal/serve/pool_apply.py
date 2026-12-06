@@ -325,7 +325,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     if not facts and not alone:
         return (NO_FACTS if "pool_members" in p.config else NO_LAYOUT), None
     rooms = {pid: pools.reserve((g["results"]["pcs"].get(pid) or {}).get("info") or {},
-                                g.get("main") if specs[pid] is None else specs[pid], p.node_facts)
+                                g.get("main") if specs[pid] is None else specs[pid], p.node_facts, pid == g["here"])
              for pid in pool["pcs"]}
     no_ram = next((pid for pid in pool["pcs"] if "ram_room" not in rooms[pid]), None)
     if no_ram:

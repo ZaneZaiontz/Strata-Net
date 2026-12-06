@@ -33,6 +33,7 @@ const MAP_WHY = {
   measured_slower: (r) => `out, slower in step 6, ${fmt(r.figure, 1)} tok/s`,
   estimated_slower: (r) => `out, estimated slower, ${fmt(r.figure, 1)} tok/s`,
   does_not_fit: (r) => `out, does not fit${r.figure == null ? "" : `, room ${r.figure}`}`,
+  too_small: (r) => `out, too small to test alone, room ${r.figure}`,
   no_figure: () => "out, a figure or link test is missing",
   no_model: () => "out, holds no model",
   not_answering: () => "out, not answering at the test",

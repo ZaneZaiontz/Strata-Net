@@ -161,7 +161,7 @@ def job(p, run: pool_bench.Run, kept: dict) -> None:
     is never cut.  run.serves follows the layout that serves.  An apply that ends with nothing serving ends the job "not
     restored", but from one PC, after a layout of the job served, the main PC is still taken back alone (stopped),
     since that needs no other PC, unless an engine start could not be ended (pool_apply.NO_RESTART)."""
-    run.serves = kept
+    run.serves, run.left = kept, {}
     try:
         try:
             at(p, run, 1)
@@ -240,11 +240,13 @@ def each(p, run: pool_bench.Run) -> None:
     """Step 2: what the server served so far gathered (pool_bench.collected), then each ready PC (run.ready, in id
     order) without a figure as a worker, its own or one of a PC with its GPU (Pool.measured with Pool.twins), whose RAM
     holds a layer, run with the main PC alone: loaded with the layers `given` gives it, benchmarked and what it
-    measured gathered (benchmarked, its row named as the step, since a row keeps no PC's name).  "measuring" in GET
+    measured gathered (benchmarked, its row named as the step, since a row keeps no PC's name).  A PC the main PC
+    cannot hold the rest for (paired) gets no run and is left out of the job as "too_small" (run.left), and one whose
+    run fails is left out as "no_figure", its line in the log; the job goes on with the others.  "measuring" in GET
     /pool's "fastest_run" names the PC being measured ("pc"), its place ("n" of "of") and how many PCs get no run
-    ("skipped": they have a figure, or hold no layer, which the planner then says).  Stop when
-    the job was cancelled, or with the reason no figure can be gathered (Pool.blocked).  While the main PC serves alone, the pool gets its
-    first layout before anything is gathered (first)."""
+    ("skipped": they have a figure, hold no layer, which the planner then says, or are too small).  Stop when the job
+    was cancelled, or with the reason no figure can be gathered (Pool.blocked).  While the main PC serves alone, the
+    pool gets its first layout before anything is gathered (first)."""
     if run.alone:
         first(p, run)
     pool_bench.collected(p)
@@ -254,17 +256,25 @@ def each(p, run: pool_bench.Run) -> None:
         if p.blocked:
             raise Stop(p.blocked + ".")
         figs = p.measured({"pcs": pcs, "cuts": None}, now, p.current(g), names, p.twins(g)).get("pcs", {})
-    todo = [pid for pid in pcs[1:] if pid not in figs and given(p, g, pid, p.facts["layers"])]
+    layers = p.facts["layers"]
+    todo = [pid for pid in pcs[1:] if pid not in figs and given(p, g, pid, layers)]
+    run.left = {pid: "too_small" for pid in todo if not paired(p, g, pid, layers)}
+    todo = [pid for pid in todo if pid not in run.left]
     state = {"pc": None, "n": 0, "of": len(todo), "skipped": len(pcs) - 1 - len(todo)}
     for n, pid in enumerate(todo, 1):
         if run.cancel.is_set():
             raise Stop(None)
         p.fastest_state = {**p.fastest_state, "measuring": {**state, "pc": names[pid], "n": n}}
-        layers = p.facts["layers"]
         name, pair = PAIR.format(main=pool_check.MAIN, pc=names[pid]), {"pcs": [g["here"], pid],
                                                                          "cuts": [layers - given(p, g, pid, layers)]}
-        loaded(p, run, name, pair)
-        benchmarked(p, run, DOING[2], pair, None, False)
+        try:
+            loaded(p, run, name, pair)
+            benchmarked(p, run, DOING[2], pair, None, False)
+        except Stop as e:
+            if e.args[0] is None:
+                raise
+            log(f"{names[pid]} is left out, its run failed: {e.args[0]}")
+            run.left[pid] = "no_figure"
     p.fastest_state = {**p.fastest_state, "measuring": {**state, "n": len(todo)}}
 
 
@@ -292,12 +302,25 @@ def first(p, run: pool_bench.Run) -> None:
 
 def given(p, g: dict, pid: str, n: int) -> int:
     """How many of the model's `n` layers step 2's run of the main PC and `pid`, and the first layout, give `pid`: as
-    many as its RAM holds (pool.room, the rule of apply's fit check), but at most half; the main PC keeps the rest.
-    Half while that room is not known (no RAM figure, or no facts before the first layout read them).  Apply's checks
-    still decide."""
+    many as its RAM holds (pool.room, the rule of apply's fit check), but at most half, or what the main PC's room
+    (main_room) leaves when that is more; the main PC keeps the rest.  Half while that room is not known (no RAM
+    figure, or no facts before the first layout read them).  Apply's checks still decide."""
     spec = next(s for q, _, s, _ in g["pcs"] if q == pid)
     held = pools.room((g["results"]["pcs"].get(pid) or {}).get("info") or {}, spec, p.facts, p.node_facts, True)
-    return n // 2 if held is None else min(held, n // 2)
+    main = main_room(p, g)
+    return n // 2 if held is None else min(held, max(n // 2, 0 if main is None else n - main))
+
+
+def main_room(p, g: dict) -> int | None:
+    """The main PC's room (pool.room by its facts now, else its saved ones), None while it is not known."""
+    info = p.live.get(g["here"]) or (g["results"]["pcs"].get(g["here"]) or {}).get("info") or {}
+    return pools.room(info, g.get("main"), p.facts, p.node_facts, False)
+
+
+def paired(p, g: dict, pid: str, n: int) -> bool:
+    """Whether a run of the main PC and `pid` alone fits: the main PC's room holds what `given` leaves it."""
+    main = main_room(p, g)
+    return main is None or n - given(p, g, pid, n) <= main
 
 
 def loaded(p, run: pool_bench.Run, name: str, layout: dict) -> None:
@@ -324,12 +347,12 @@ def worked_out(p, run: pool_bench.Run) -> dict:
     planner's pick {"pcs", "cuts"}, "est": its estimate, "own": whether that rests on the pick's own lines
     (pool_bench.own_lines), "near": the two rows of nearest whose estimates give the most prose tok/s (the planner's
     figure; a row that is not ok is left out, a tie keeps nearest's order) as (layout, estimate, own), and what reasons
-    reads: "choice" (choice), "ready", "rows" (each ready PC outside
-    the pick: the estimate of its row of nearest), "rooms" (theirs, pool.room's), "speeds" (each tested pair: its
-    slower way in Mbit/s, None without both) and "layers" (the model's)}.  Stop with the planner's reason when it gives
-    no setup."""
+    reads: "choice" (choice), "ready" (the ready PCs step 2 did not leave out), "left" (run.left), "rows" (each ready
+    PC outside the pick: the estimate of its row of nearest), "rooms" (theirs and the left out ones', pool.room's),
+    "speeds" (each tested pair: its slower way in Mbit/s, None without both) and "layers" (the model's)}.  Stop with
+    the planner's reason when it gives no setup."""
     pool_bench.collected(p)
-    g, now, pcs = p.gather(), int(time.time()), run.ready
+    g, now, pcs = p.gather(), int(time.time()), [pid for pid in run.ready if pid not in run.left]
     with pool_bench.alone(p), p.estimating:
         status, body = p.what_if_rows(g, {}, [], [{"pcs": pcs, "cuts": None, "path": "chain"}], now=now)
         est = body["estimates"][0] if status == 200 else None
@@ -345,10 +368,11 @@ def worked_out(p, run: pool_bench.Run) -> dict:
     outside = {x["pcs"][-1]: r for x, r in zip(listed, rows) if x["pcs"][-1] not in pick["pcs"]}
     return {"pick": pick, "est": est, "own": pool_bench.own_lines(p, g, pick),
             "near": [(listed[i], rows[i], pool_bench.own_lines(p, g, listed[i])) for i in order[:2]],
-            "choice": choice(g),
+            "choice": choice(g), "left": run.left,
             "ready": pcs, "rows": outside, "speeds": pool_copy.speeds(p, g), "layers": p.facts.get("layers"),
             "rooms": {pid: pools.room((g["results"]["pcs"].get(pid) or {}).get("info") or {}, spec, p.facts,
-                                      p.node_facts, True) for pid, _, spec, _ in g["pcs"] if pid in outside}}
+                                      p.node_facts, True) for pid, _, spec, _ in g["pcs"]
+                      if pid in outside or pid in run.left}}
 
 
 def nearest(pick: dict, pcs: list[str]) -> list[dict]:
@@ -421,9 +445,10 @@ def reasons(found: dict, setups: list[dict], best: int, before: dict | None = No
     the layout from before when that stayed, but within 2%, so that one stays; figure: its measured prose tok/s),
     "measured_slower" (a setup with it measured slower in step 6; figure: the same), "estimated_slower" (the setup
     with it was estimated below the ones tried; figure: its estimated prose tok/s), "does_not_fit" (the planner said
-    the setup with it does not fit; figure: its room, pool.room's), "no_figure" (the setup with it has no estimate: a
-    figure or a link test is missing; no figure), "not_answering" (approved, but its agent did not answer at step 1's
-    look; no figure)."""
+    the setup with it does not fit; figure: its room, pool.room's), "too_small" (step 2 could not measure it alone with
+    the main PC, whose room cannot hold the rest; figure: its room), "no_figure" (the setup with it has no estimate: a
+    figure or a link test is missing, or its run in step 2 failed; no figure), "not_answering" (approved, but its agent
+    did not answer at step 1's look; no figure)."""
     if before:
         setups, best = [before, *setups], 0
     setup, prose = setups[best], [s["prose_tok_s"] or 0 for s in setups]
@@ -445,6 +470,9 @@ def reasons(found: dict, setups: list[dict], best: int, before: dict | None = No
                 code, figure = "fastest_link", links[pid]
             else:
                 code, figure = "picked", setup["prose_tok_s"]
+        elif pid in found.get("left", {}):
+            code = found["left"][pid]
+            figure = found["rooms"].get(pid) if code == "too_small" else None
         elif pid in found["ready"]:
             t, est = next((k for k, s in enumerate(setups) if pid in s["pcs"]), None), found["rows"].get(pid)
             if t is not None:

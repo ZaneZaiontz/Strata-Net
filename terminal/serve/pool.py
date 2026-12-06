@@ -74,6 +74,7 @@ LAYOUT = ("--layer-split", "--split-device", "--remote-stage")
 NEW_ID = re.compile(r"[A-Za-z0-9._-]{1,32}")
 KINDS = ("lan", "direct", "relayed")
 RAM_KEEP_MIB = 6144
+MAIN_KEEP_MIB = 8704
 ROW_KEYS = ("row_bytes", "prompt_row_bytes", "drafter_row_bytes")
 SHARD, EXPERTS = stage_node.SHARD, stage_node.EXPERTS
 MAX_ROWS, MAX_NEW, MAX_PCS = 12, 7, 8
@@ -578,13 +579,16 @@ def limits(info: dict, spec) -> dict:
             for k in ("vram_mib", "ram_mib")}
 
 
-def reserve(info: dict, spec, node_facts: dict) -> dict:
+def reserve(info: dict, spec, node_facts: dict, main: bool = False) -> dict:
     """A PC's room in a what-if row: its RAM (check.json's "info") less a keep, the cluster file entry's ram_keep_mib
-    (`spec`) or else RAM_KEEP_MIB, and at most its RAM limit (limits), as ram_room (at least one byte: 0 would read as
-    no limit), its VRAM limit as vram_room when it has one (its card's size when that is less), and `node_facts` (the
-    model's kv_host_layer, so its pinned K/V copies count against that room).  No ram_room without a RAM figure."""
+    (`spec`) or else RAM_KEEP_MIB, MAIN_KEEP_MIB for the `main` PC, and at most its RAM limit (limits), as ram_room (at
+    least one byte: 0 would read as no limit), its VRAM limit as vram_room when it has one (its card's size when that
+    is less), and `node_facts` (the model's kv_host_layer, so its pinned K/V copies count against that room).  No
+    ram_room without a RAM figure.  The main PC keeps more: besides the layers it runs the server, the drafter, the
+    picture reader and the saved prompts, measured at 5.9 GiB with 30 layers where a worker used 3.7 GiB, so both keep
+    the same 2.4 GiB to spare."""
     keep = spec.get("ram_keep_mib") if isinstance(spec, dict) else None
-    keep = keep if number(keep) else RAM_KEEP_MIB
+    keep = keep if number(keep) else MAIN_KEEP_MIB if main else RAM_KEEP_MIB
     ram, most = info.get("ram_mib"), limits(info, spec)
     card = ((info.get("gpus") or [{}])[0] or {}).get("vram_mib")
     vram = min(most["vram_mib"], card if number(card, 1) else math.inf) if most["vram_mib"] else None
@@ -612,7 +616,7 @@ def room(info: dict, spec, facts: dict, node_facts: dict, member: bool) -> int |
     layers and layer_arena_bytes."""
     if member and (info.get("gpus") == [] or off(spec)):
         return 0
-    r, n = reserve(info, spec, node_facts), facts.get("layers")
+    r, n = reserve(info, spec, node_facts, not member), facts.get("layers")
     arena = per_layer(facts.get("layer_arena_bytes"), n)
     if "ram_room" not in r or arena is None:
         return None
@@ -1658,7 +1662,7 @@ class Pool:
             pcs, run, best = layout["pcs"], "" if failed else exe, layout["cuts"] is None
             plain = layout == serving and not pairs & {frozenset(x) for x in itertools.combinations(pcs, 2)}
             rooms = {} if plain else {p: reserve((results["pcs"].get(p) or {}).get("info") or {}, specs.get(p),
-                                                 self.node_facts) for p in pcs}
+                                                 self.node_facts, p == g["here"]) for p in pcs}
             got = self.measured(layout, now, current, names, like,
                                 {k: serving[k] for k in ("pcs", "cuts")} if best else None)
             for p, room in rooms.items():
