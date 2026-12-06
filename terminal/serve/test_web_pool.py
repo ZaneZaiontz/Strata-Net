@@ -3019,7 +3019,8 @@ class PoolTab(unittest.TestCase):
                 self.assertTrue(items[2].startswith("Members are trusted. This PC reads every prompt and answer"))
                 self.assertIn("plain HTTP", items[-1])
                 for text in ("off the links between PCs", "this PC's peers/ folder", "key folder can act as that PC",
-                             "ports take connections from anyone"):
+                             "ports take connections from anyone", "after 30 minutes for one from the Map",
+                             "only when the short code on its screen matches"):
                     self.assertIn(text, " ".join(items))
                 self.assertIn(HOST_NAME, items)
 
