@@ -1473,6 +1473,23 @@ class PoolTab(unittest.TestCase):
         p["serving"]["workers"] = {S2: "runs"}
         self.assertNotIn("Not serving", self.fast_page("seen('ok');", p)["ok"]["run"])
 
+    def test_a_pc_that_does_not_answer_while_requests_are_refused_is_said_without_a_button(self):
+        """Server 2 does not answer and the server refuses requests: one loud line asks to switch it on, with no button,
+        and no older line says the pool serves; a silent PC alone, while requests go on, says nothing loud."""
+        p = fastest_state(result="failed", line="It could not start. Pool A serves, as before.", at=1764170000)
+        p["serving"].update(workers={S2: "silent"}, not_serving=True)
+        show = "showPoolApply({running: false, result: 'applied', line: 'Pool A serves now.', at: 1}); seen('down'); els.apply = {innerHTML: $('pool-apply-map').hidden};"
+        els = self.fast_page(show, p)
+        self.assertIn("Not serving: Server 2 does not answer. Switch it on.</p>", els["down"]["run"])
+        self.assertNotIn("Start it again", els["down"]["run"])
+        self.assertNotIn("serves, as before", els["down"]["run"])
+        self.assertTrue(els["apply"]["innerHTML"])
+        p["serving"]["not_serving"] = False
+        els = self.fast_page(show, p)
+        self.assertNotIn("Not serving", els["down"]["run"])
+        self.assertIn("serves, as before", els["down"]["run"])
+        self.assertFalse(els["apply"]["innerHTML"])
+
     def test_a_limit_that_waits_for_the_next_load_has_one_button(self):
         """Server 2's worker runs with its old limit: its panel says the limit counts from the next load, and Load again
         saves and applies the layout that serves as it is; nothing without stale_limit."""

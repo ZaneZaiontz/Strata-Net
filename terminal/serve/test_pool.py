@@ -514,19 +514,25 @@ class AnswerTest(unittest.TestCase):
 
     def test_a_silent_agent_refuses_requests_only_when_the_main_engine_lost_its_worker(self):
         """Server 2's agent does not answer: requests go on while the engine has said nothing; once it says that a
-        request waits for its worker, or its last link error came after its READY, new requests get NO_REACH."""
+        request waits for its worker, or its last link error came after its READY, new requests get NO_REACH.  GET
+        /pool's line and "refused" say the same each time."""
         p = self.pool("https://127.0.0.1:1")
         p.view()
         wait_idle(p)
-        self.assertIsNone(p.worker_gone())
+
+        def same(line):
+            serving = p.view()["serving"]
+            self.assertEqual((p.worker_gone(), serving["line"], serving["not_serving"]),
+                             (line, line or pool.NO_ANSWER.format(pcs="Server 2"), line is not None))
+        same(None)
         self.engine.stage_wait_at = time.time()
-        self.assertEqual(p.worker_gone(), pool.NO_REACH.format(pcs="Server 2"))
+        same(pool.NO_REACH.format(pcs="Server 2"))
         self.engine.stage_wait_at = time.time() - pool.LOST_S
-        self.assertIsNone(p.worker_gone())
+        same(None)
         self.engine.ready_at, self.engine.stage_err = time.time() - 9, ("lost", time.time(), 0)
-        self.assertEqual(p.worker_gone(), pool.NO_REACH.format(pcs="Server 2"))
+        same(pool.NO_REACH.format(pcs="Server 2"))
         self.engine.ready_at = time.time()
-        self.assertIsNone(p.worker_gone())
+        same(None)
 
     def test_the_workers_that_are_down_are_known_before_the_engine_starts(self):
         """Server 2's agent runs no worker on its port, PC 3's agent is not in the cluster file: both are down; an
@@ -881,7 +887,8 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual(got["serving"], {"model": "m", "pcs": [self.here, self.id], "cuts": [30], "path": "chain",
                                           "estimate": named["estimate"], "measured": None,
                                           "workers": {self.id: "gone"},
-                                          "line": pool.NO_WORKER.format(pcs="Server 2", how=pool_apply.RESTART)})
+                                          "line": pool.NO_WORKER.format(pcs="Server 2", how=pool_apply.RESTART),
+                                          "not_serving": True})
         self.assertEqual(len(calls), len(pool_estimate.RUNS))
 
     def test_nothing_measured_reads_needs_test(self):
@@ -969,6 +976,7 @@ class MeasuredTest(unittest.TestCase):
                                               {"STRATA_REMOTE_TIMING": "1"} if env is None else env, False, None),
                                        gen=1, log_path=str(self.log), first_log_start=0, log_start=0, stage_err=None)
         svc = types.SimpleNamespace(engine=engine, model="m", api_key="", status_lock=threading.Lock(), status={},
+                                    loaded=lambda: True,
                                     history=RUN_2["history"] if history is None else history,
                                     stages=stages.StageMonitor())
         results = {"v": 1, "pcs": {p: {"name": p, "at": self.now, "info": i} for p, i in RUN_2_INFO.items()},

@@ -461,7 +461,7 @@ function keptHtml(p) {
  */
 function drawRun(p) {
   const r = p.fastest_run || {}, tone = lookup(MAP_ENDS, r.result), loud = tone === "down", from = r.result === "cut off" && fastRows(p, r.from);
-  const quiet = (r.result === "cancelled" && !mapFast.seen) || (r.result === "ok" && !String((p.fastest || {}).end).startsWith("before"));
+  const quiet = (r.result === "cancelled" && !mapFast.seen) || (r.result === "ok" && !String((p.fastest || {}).end).startsWith("before")) || (!loud && workerGone(p));
   const put = from && from.length > 1 && mapEditable(p) && JSON.stringify(from) !== JSON.stringify(mapPairs(p))
     ? `<button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-fast="before">Put it back</button>` : "";
   mapFast.seen ||= Boolean(r.running);
@@ -478,14 +478,17 @@ function drawRun(p) {
 }
 
 /**
- * Returns the loud line while a worker of the layout that serves is gone, with the PCs that run none and "Start it
- * again", which loads that layout again; nothing while the test runs.
+ * Returns the loud line while the layout that serves cannot answer: with the PCs that run no worker and "Start it
+ * again", which loads that layout again, else with the PCs that do not answer and no button, since a load cannot reach
+ * them; nothing while the test runs.
  */
 function goneHtml(p) {
   if (!workerGone(p) || fastRunning(p)) return "";
-  const names = Object.entries(p.serving.workers).filter(([, s]) => s === "gone").map(([id]) => esc(pcOf(p.pcs, id).name));
-  return `<p class="pool-banner down loud" role="alert">${icon("error")}Not serving: no worker runs on ${andList(names)}.
-    ${reloadHtml(p, "Start it again")}</p>`;
+  const names = (state) => Object.entries(p.serving.workers || {}).filter(([, s]) => s === state).map(([id]) => esc(pcOf(p.pcs, id).name));
+  const gone = names("gone"), silent = names("silent");
+  const say = gone.length ? `no worker runs on ${andList(gone)}. ${reloadHtml(p, "Start it again")}`
+    : `${andList(silent)} ${silent.length > 1 ? "do not answer. Switch them on." : "does not answer. Switch it on."}`;
+  return `<p class="pool-banner down loud" role="alert">${icon("error")}Not serving: ${say}</p>`;
 }
 
 /** Returns the button that loads the layout that serves again, with its words, off while it cannot. */

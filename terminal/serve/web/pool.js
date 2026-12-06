@@ -791,9 +791,13 @@ function servesNothing(p) {
   return a.running ? Boolean(a.step) && a.step !== "waiting" : a.result === "down";
 }
 
-/** Returns whether GET pool's serving knows a worker of what serves to be gone (its agent answers and runs none on its port) while no apply says so already. */
+/**
+ * Returns whether what serves cannot answer while no apply says so already: GET pool's serving knows a worker of it to be
+ * gone (its agent answers and runs none on its port), or says requests are refused (a PC of it does not answer).
+ */
 function workerGone(p) {
-  return !servesNothing(p) && Object.values((p.serving || {}).workers || {}).includes("gone");
+  const s = p.serving || {};
+  return !servesNothing(p) && (s.not_serving === true || Object.values(s.workers || {}).includes("gone"));
 }
 
 /**
@@ -1884,10 +1888,11 @@ function applyText(a, p) {
  * Shows an apply's progress or result on the Layout page and as the Overview's and the Map's banner, coloured by its
  * result, and marks the buttons. The line is a live region written only when it changes, so a screen reader reads each
  * step once; the seconds tick beside it, outside the region. A running apply closes the Apply dialog unless its own
- * request is still out. The apply of a comparison's or the fastest setup's turn shows nothing (applyOfCompare).
+ * request is still out. The apply of a comparison's or the fastest setup's turn shows nothing (applyOfCompare), nor
+ * an ended one while what serves cannot answer (workerGone), so no old "serves now" stays beside that.
  */
 function showPoolApply(a) {
-  const shown = applyOfCompare(poolState) ? null : a;
+  const shown = applyOfCompare(poolState) || (a && !a.running && workerGone(poolState)) ? null : a;
   const [line, seconds] = applyText(shown, poolState), tone = shown && !shown.running && shown.result ? ` ${shown.result}` : "", fresh = line !== poolApplyLine;
   poolApplyLine = line;
   for (const id of ["pool-apply-over", "pool-apply-lay", "pool-apply-map"]) {

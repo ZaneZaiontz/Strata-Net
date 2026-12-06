@@ -1064,8 +1064,10 @@ class Pool:
         workers, a PC not in the cluster file, no look since the last apply ended, an apply running, which stops
         workers on purpose, a look older than LOOK_KEPT_S, three looks' time, or, with a run config from before
         "pool_members", a PC past the members its cuts are for, which holds no layers).  "line": NO_WORKER for the PCs
-        whose worker is gone, then NO_ANSWER for the silent ones, else None; a gone worker also puts the command that
-        starts the workers in the server's log.  Nothing is refused or cut on this (worker_gone weighs it)."""
+        whose worker is gone, then for the silent ones NO_REACH when the main engine says its chain is broken
+        (chain_broken), else NO_ANSWER; None without either.  "not_serving": whether requests are refused for it, as
+        worker_gone refuses them (a worker gone, or a silent PC and a broken chain).  A gone worker also puts the
+        command that starts the workers in the server's log.  Nothing is refused or cut here (worker_gone weighs it)."""
         specs, names = {p[0]: p[2] for p in g["pcs"]}, {p[0]: p[1] for p in g["pcs"]}
         at, fresh = self.read_at, self.fresh()
         out, held = {}, g["serving"]["pcs"][1:]
@@ -1086,10 +1088,11 @@ class Pool:
         if gone and self.run_config:
             self.say(f"no worker runs on {', '.join(gone)}: start the agent of every worker that does not answer, then "
                      f"run: {restart_command(self.file, self.run_config)}")
+        broken = bool(silent) and self.chain_broken()
         lines = [NO_WORKER.format(pcs=", ".join(gone)) if gone else "",
-                 NO_ANSWER.format(pcs=", ".join(silent)) if silent else ""]
+                 (NO_REACH if broken else NO_ANSWER).format(pcs=", ".join(silent)) if silent else ""]
         self.gone_seen = (lines[0] or None, at, silent)
-        return {"workers": out, "line": " ".join(x for x in lines if x) or None}
+        return {"workers": out, "line": " ".join(x for x in lines if x) or None, "not_serving": bool(gone) or broken}
 
     def stale_limits(self, g: dict) -> set[str]:
         """The PCs of the serving layout whose worker runs with another --vram-reserve-mib than an apply would start
