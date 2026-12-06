@@ -958,13 +958,16 @@ class PoolTab(unittest.TestCase):
 
     def test_one_pc_can_be_laid_out_by_hand_once_the_layers_are_known(self):
         """From one PC the Map offers Use it anyway once GET pool counts the model's layers, and the PC goes in with
-        half of them; while it does not, the main PC's card names no layers."""
+        half of them, at most its room when GET pool gives one; while it does not, the main PC's card names no layers."""
         p = chain_state(1)
         p["pcs"].append(dict(p["pcs"][0], id=PC3, name="PC 3"))
         els = self.map_page(f"""els.shelf = {{innerHTML: $('pool-shelf-groups').innerHTML}};
             press('[data-edit]', {{edit: 'use:{PC3}'}}); els.strip = {{innerHTML: $('pool-map-strip').innerHTML}};""", p)
         self.assertIn("Use it anyway", els["shelf"]["innerHTML"])
         self.assertEqual(re.findall(r'data-n="(\d+)"', els["strip"]["innerHTML"]), ["24", "24"])
+        p["pcs"][1]["room"] = 18
+        els = self.map_page(f"press('[data-edit]', {{edit: 'use:{PC3}'}}); els.strip = {{innerHTML: $('pool-map-strip').innerHTML}};", p)
+        self.assertEqual(re.findall(r'data-n="(\d+)"', els["strip"]["innerHTML"]), ["30", "18"])
         p["models"][0]["layers"] = None
         els = self.map_page("", p)
         self.assertNotIn("Layers 0 to", els["pool-map-chain"]["innerHTML"])
