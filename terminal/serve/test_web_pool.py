@@ -842,6 +842,21 @@ class PoolTab(unittest.TestCase):
         self.assertNotIn("data-check", els["wait"]["innerHTML"])
         self.assertEqual(els["sent"]["innerHTML"], [["pool/check", {"pcs": [S2]}]])
 
+    def test_the_pools_panel_tests_every_link_that_needs_it(self):
+        """Test links sends the test of everything that needs one; with nothing to test the line beside it says so, and
+        a test that starts shows its progress under the panel."""
+        els = self.map_page("""const sent = [], note = {}; let pairs = 0;
+            globalThis.fetch = async (url, opts) => { if (url === 'pool') return {ok: false, status: 500};
+              sent.push([url, JSON.parse(opts.body)]); return {ok: true, status: 200, json: async () => ({ok: true, pairs})}; };
+            const testLinks = () => mapClick({target: {closest: (s) => (s === '[data-check]' ? {dataset: {check: '{}'}, nextElementSibling: note} : null)}});
+            els.side = {innerHTML: $('pool-map-side').innerHTML};
+            testLinks(); await settle(); els.none = {textContent: note.textContent};
+            pairs = 3; testLinks(); await settle(); els.sent = {innerHTML: sent};""")
+        self.assertIn('data-check="{}" aria-label="Test every link that needs a test">Test links</button>', els["side"]["innerHTML"])
+        self.assertEqual(els["none"]["textContent"], "Nothing to test.")
+        self.assertEqual(els["sent"]["innerHTML"], [["pool/check", {}], ["pool/check", {}]])
+        self.assertEqual(els["pool-map-check"]["textContent"], "Testing links: reading the PCs")
+
     def test_the_add_pcs_box_keeps_one_line_open_for_many_pcs(self):
         """The box of an invite for many PCs says until when and how many joined (the count alone changes nothing
         else), with +30 min, Close, the line, Copy, the join files and the line on sending it privately; +30 min moves

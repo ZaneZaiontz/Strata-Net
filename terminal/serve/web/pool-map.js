@@ -349,8 +349,9 @@ function drawSide(p) {
 
 /**
  * Returns the pool's panel: prose as measured while serving (the fastest setup's figures while it serves), else as
- * estimated, the five figures and this layout's totals behind a closed "All figures", Benchmark when the pool can be
- * benchmarked, "Why this setup?", the way back to the layout from before the test, and the fastest setup's button.
+ * estimated, the five figures and this layout's totals behind a closed "All figures", Test links, Benchmark when the
+ * pool can be benchmarked, "Why this setup?", the way back to the layout from before the test, and the fastest setup's
+ * button.
  * While the test runs only the pool's name.
  */
 function poolSide(p) {
@@ -364,8 +365,8 @@ function poolSide(p) {
     ${stat ? `<div class="stat"><strong>${stat[0]}</strong><span class="muted">${stat[1]}</span></div>` : ""}
     <details class="more"><summary>All figures</summary>${poolFiguresHtml(serving, noEstimateText(p, serving), names, benchOf(p, serving))}
       <p class="small muted">This layout: ${totalsHtml({...p, pcs: mapRows(p).map((r) => r.pc)}, model)}</p></details>
-    ${benchRefusal(p, pool) ? "" : `<div class="btns"><button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-bench
-      aria-disabled="${poolBenching() || poolBenchSending}">Benchmark</button></div>`}
+    <div class="btns">${checkButtonHtml("Test links", {}, "Test every link that needs a test")}${benchRefusal(p, pool) ? "" : `<button
+      class="st-btn st-btn--secondary pool-btn-sm" type="button" data-bench aria-disabled="${poolBenching() || poolBenchSending}">Benchmark</button>`}</div>
     ${whyHtml(p)}${keptHtml(p)}${autoHtml(p)}`;
 }
 
