@@ -1352,7 +1352,27 @@ class PoolTab(unittest.TestCase):
         els = self.fast_page(f"""mapEdit([['{S1}', 32], ['{S2}', 16]]); press('[data-edit]', {{edit: 'apply:'}}); seen('inside');
             mapEdit([['{S1}', 28], ['{S2}', 20]]); press('[data-edit]', {{edit: 'apply:'}}); seen('more');""", p)
         self.assertNotIn("data-copy-note", els["inside"]["innerHTML"])
-        self.assertIn("First copies layers 28 to 29 to Server 2, about 1 min.", els["more"]["innerHTML"])
+        self.assertIn("First copies layers 28 to 29 to Server 2, about 35 s.", els["more"]["innerHTML"])
+
+    def test_the_copy_lines_name_only_the_layers_a_pc_lacks(self):
+        """With "holds" the confirm step names only the PCs that lack layers on their drive, and without it the guess from
+        what each serves; one layer reads "layer 30"; a copy that goes on names the layers still to come."""
+        p = fastest_state()
+        p["pcs"][2].update(online=True, has_model=False)
+        p["links"].append({**p["links"][0], "b": PC3})
+        go = f"mapEdit([['{S1}', 22], ['{S2}', 18], ['{PC3}', 8]]); press('[data-edit]', {{edit: 'apply:'}}); seen('two');"
+        self.assertIn("First copies layers to Server 2 and PC 3, about 4 min.", self.fast_page(go, p)["two"]["innerHTML"])
+        p["pcs"][1]["holds"], p["pcs"][2]["holds"] = [[1, 47]], [[30, 30], [42, 43]]
+        self.assertIn("First copies layers 40 to 41 and 44 to 47 to PC 3, about 2 min.", self.fast_page(go, p)["two"]["innerHTML"])
+        one = f"mapEdit([['{S1}', 30], ['{PC3}', 1], ['{S2}', 17]]); press('[data-edit]', {{edit: 'apply:'}}); seen('one');"
+        p["pcs"][2]["holds"] = []
+        self.assertIn("First copies layer 30 to PC 3, about 15 s.", self.fast_page(one, p)["one"]["innerHTML"])
+        p["pcs"][2]["copy"] = {"state": "copying", "layers": [30, 30], "from": "Server 1", "done_bytes": 0, "total_bytes": 9}
+        shelf = self.fast_page("els.shelf = {innerHTML: $('pool-shelf-groups').innerHTML};", p)["shelf"]["innerHTML"]
+        self.assertIn(">Copying layer 30 from Server 1</span>", shelf)
+        p["pcs"][2].update(holds=[[28, 28]], copy={**p["pcs"][2]["copy"], "layers": [28, 29]})
+        shelf = self.fast_page("els.shelf = {innerHTML: $('pool-shelf-groups').innerHTML};", p)["shelf"]["innerHTML"]
+        self.assertIn(">Copying layer 29 from Server 1</span>", shelf)
 
     def test_a_pc_out_of_use_never_shows_a_copy(self):
         """PC 3 is out of use while GET pool still has a copy to it: its chip, panel and card say "Out of use" only."""

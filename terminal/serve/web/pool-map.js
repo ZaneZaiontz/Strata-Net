@@ -280,7 +280,8 @@ function mapBar(width) {
 }
 
 /**
- * Returns the layers being copied to a PC as the Map shows them: one line ("Copying layers 43 to 45 from Main PC") and a
+ * Returns the layers being copied to a PC as the Map shows them: one line ("Copying layers 43 to 45 from Main PC", only
+ * those still to come when GET pool says which it holds) and a
  * thin bar from its bytes, with Cancel off a card unless the fastest setup's job runs (its own Cancel stops it); a copy
  * that failed is its line (on a card "Copy failed", the line in its title); else "", also for a PC out of use.
  */
@@ -288,7 +289,8 @@ function copyHtml(p, pc, card) {
   const c = pc.copy;
   if (!c || pc.off) return "";
   if (c.state === "failed") return card ? `<span class="pc__st bad" title="${esc(c.line)}">Copy failed</span>` : `<span class="chip__why bad">${esc(c.line)}</span>`;
-  const line = `Copying layers ${c.layers[0]} to ${c.layers[1]} from ${esc(c.from)}`, done = c.total_bytes ? Math.min(100, Math.round((c.done_bytes / c.total_bytes) * 100)) : null;
+  const asked = layerSpan(c.layers), left = mapLacks(pc, asked);
+  const line = `Copying ${layersSaid(left && left.length ? left : asked)} from ${esc(c.from)}`, done = c.total_bytes ? Math.min(100, Math.round((c.done_bytes / c.total_bytes) * 100)) : null;
   const stop = card || fastRunning(p) ? "" : `<button class="linkish" type="button" data-fast="copycancel" aria-disabled="${mapCopyStopping}">${mapCopyStopping ? "Cancelling…" : "Cancel"}</button>`;
   return `<span class="${card ? "pc__st now" : "chip__why"}" data-copy="${done ?? ""}">${line}</span>${mapBar(done)}${stop}`;
 }
@@ -1460,26 +1462,48 @@ function draftBarHtml(p, d) {
 }
 
 /**
- * Returns what applying rows copies first, in one line, or "": the layers each PC gets that it does not hold (all it gets
- * when it holds no model, those outside the ones it serves now when it serves), and about how long that takes over each
- * one's link from the main PC, when every such link has a figure. A PC that holds the model and does not serve is taken
- * to hold every layer; when it does not, the apply copies them all the same and its card shows it.
+ * Returns what applying rows copies first, in one line, or "": the layers each PC gets that it does not hold on its
+ * drive (GET pool's "holds"; where that is not known, all it gets when it holds no model and those outside the ones it
+ * serves now when it serves), and about how long that takes over each one's link from the main PC at its measured
+ * speed, when every such link has a figure. Without "holds", a PC that holds the model and does not serve is taken to
+ * hold every layer; when it does not, the apply copies them all the same and its card shows it.
  */
 function copyNote(p, rows) {
   const {model} = servingOf(p), live = mapLive(p), was = draftRanges(live), now = draftRanges(rows);
   const old = Object.fromEntries(live.map(([id], i) => [id, was[i]])), per = model.bytes && model.layers ? model.bytes / model.layers : 0;
   const copies = rows.map(([id], i) => {
-    const pc = pcOf(p.pcs, id), bare = mapBare(pc), r = now[i], o = old[id];
-    if (id === p.self || !r || (!bare && !o)) return null;
-    const need = Array.from({length: r[1] - r[0] + 1}, (_, k) => r[0] + k).filter((l) => bare || l < o[0] || l > o[1]);
+    const pc = pcOf(p.pcs, id), r = now[i], o = old[id];
+    if (id === p.self || !r) return null;
+    const gets = layerSpan(r), need = mapLacks(pc, gets) ?? (mapBare(pc) ? gets : o ? gets.filter((l) => l < o[0] || l > o[1]) : []);
     const mbit = (linkBetween(p.links || [], p.self, id) || {}).mbit || [], slow = mbit.length && mbit.every(Number.isFinite) ? Math.min(...mbit) : 0;
     return need.length ? {pc, need, s: slow && per ? (need.length * per * 8) / (slow * 1e6) : null} : null;
   }).filter(Boolean);
   if (!copies.length) return "";
-  const s = copies.every((c) => c.s != null) ? copies.reduce((sum, c) => sum + c.s, 0) : null, time = s == null ? "" : `, about ${Math.max(1, Math.round(s / 60))} min`;
+  const s = copies.every((c) => c.s != null) ? copies.reduce((sum, c) => sum + c.s, 0) : null;
+  const time = s == null ? "" : s < 55 ? `, about ${Math.max(5, Math.round(s / 5) * 5)} s` : `, about ${Math.round(s / 60)} min`;
   const [one] = copies;
-  return copies.length === 1 ? `First copies layers ${one.need[0]} to ${one.need.at(-1)} to ${esc(one.pc.name)}${time}.`
+  return copies.length === 1 ? `First copies ${layersSaid(one.need)} to ${esc(one.pc.name)}${time}.`
     : `First copies layers to ${andList(copies.map((c) => esc(c.pc.name)))}${time}.`;
+}
+
+/** Returns the layers from first to last, both in, as a list. */
+function layerSpan([first, last]) {
+  return Array.from({length: last - first + 1}, (_, k) => first + k);
+}
+
+/** Returns the layers of a list that a PC does not hold on its drive, by GET pool's "holds", or null while that is not known. */
+function mapLacks(pc, layers) {
+  return Array.isArray(pc.holds) ? layers.filter((l) => !pc.holds.some(([a, b]) => l >= a && l <= b)) : null;
+}
+
+/** Returns layers in order as words: "layer 30", "layers 30 to 47", or "layers 28 and 31 to 33" with gaps. */
+function layersSaid(layers) {
+  const runs = [];
+  for (const l of layers) {
+    if (runs.length && runs.at(-1)[1] === l - 1) runs.at(-1)[1] = l;
+    else runs.push([l, l]);
+  }
+  return `${layers.length > 1 ? "layers" : "layer"} ${andList(runs.map(([a, b]) => (a === b ? `${a}` : `${a} to ${b}`)))}`;
 }
 
 /**
