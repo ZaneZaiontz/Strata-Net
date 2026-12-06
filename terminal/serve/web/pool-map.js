@@ -262,7 +262,7 @@ function codeHtml(pc) {
  */
 function mapPrep(p, pc) {
   const f = pc.fetch || {}, done = f.done_bytes || 0, total = f.total_bytes, bar = mapBar;
-  if ((pc.copy || {}).state === "copying") return ["Copying layers", copyHtml(p, pc, false)];
+  if (!pc.off && (pc.copy || {}).state === "copying") return ["Copying layers", copyHtml(p, pc, false)];
   if (f.state === "getting") {
     return ["Getting the model", `<span class="chip__why">${total ? `Model ${gb(done, 0)} of ${gb(total, 0)} GB` : `Model, ${gb(done, 0)} GB so far`}</span>
       ${bar(total ? Math.min(100, Math.round((done / total) * 100)) : null)}`];
@@ -280,11 +280,11 @@ function mapBar(width) {
 /**
  * Returns the layers being copied to a PC as the Map shows them: one line ("Copying layers 43 to 45 from Main PC") and a
  * thin bar from its bytes, with Cancel off a card unless the fastest setup's job runs (its own Cancel stops it); a copy
- * that failed is its line (on a card "Copy failed", the line in its title); else "".
+ * that failed is its line (on a card "Copy failed", the line in its title); else "", also for a PC out of use.
  */
 function copyHtml(p, pc, card) {
   const c = pc.copy;
-  if (!c) return "";
+  if (!c || pc.off) return "";
   if (c.state === "failed") return card ? `<span class="pc__st bad" title="${esc(c.line)}">Copy failed</span>` : `<span class="chip__why bad">${esc(c.line)}</span>`;
   const line = `Copying layers ${c.layers[0]} to ${c.layers[1]} from ${esc(c.from)}`, done = c.total_bytes ? Math.min(100, Math.round((c.done_bytes / c.total_bytes) * 100)) : null;
   const stop = card || fastRunning(p) ? "" : `<button class="linkish" type="button" data-fast="copycancel" aria-disabled="${mapCopyStopping}">${mapCopyStopping ? "Cancelling…" : "Cancel"}</button>`;
@@ -635,7 +635,7 @@ function pcSide(p, pc) {
   return `${MAP_BACK}<h2>${esc(pc.name)}${here ? ` <span class="muted small">this PC</span>` : ""}</h2>
     <span class="st-badge${tone && ` st-badge--${tone}`}">${state}</span>
     ${waiting ? `<div class="need">Approve if its screen shows${codeHtml(pc)}</div>` : prep ? `<div class="need">${prep[1]}</div>` : copying ? `<div class="need">${copying}</div>` : ""}
-    ${card ? `<p class="need">It has no card its engine can use, so it cannot serve.</p>` : bare && i < 0 ? `<p class="need">${MAP_BARE}: its layers are copied to it when it is used.</p>` : pc.room === 0 && !pc.off ? `<p class="need bad">Its RAM holds no layer of ${esc(model.name)}.</p>` : ""}${edit}
+    ${card ? `<p class="need">It has no card its engine can use, so it cannot serve.</p>` : bare && i < 0 && !pc.off ? `<p class="need">${MAP_BARE}: its layers are copied to it when it is used.</p>` : pc.room === 0 && !pc.off ? `<p class="need bad">Its RAM holds no layer of ${esc(model.name)}.</p>` : ""}${edit}
     <dl class="pool-specs">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
     ${!here && !waiting && pc.approved ? limitHtml(pc) : ""}${acts && `<div class="btns">${acts}</div>`}`;
 }

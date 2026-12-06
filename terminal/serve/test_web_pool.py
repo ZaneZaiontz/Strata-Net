@@ -1325,6 +1325,23 @@ class PoolTab(unittest.TestCase):
         self.assertNotIn("data-copy-note", els["inside"]["innerHTML"])
         self.assertIn("First copies layers 28 to 29 to Server 2, about 1 min.", els["more"]["innerHTML"])
 
+    def test_a_pc_out_of_use_never_shows_a_copy(self):
+        """PC 3 is out of use while GET pool still has a copy to it: its chip, panel and card say "Out of use" only."""
+        p = fastest_state()
+        copying = {"state": "copying", "layers": [40, 47], "from": "Server 1", "done_bytes": 50, "total_bytes": 200}
+        p["pcs"][2].update(online=True, off=True, room=0, has_model=False, copy=copying)
+        els = self.fast_page(f"""els.shelf = {{innerHTML: $('pool-shelf-groups').innerHTML}}; mapChoose('pc:{PC3}');
+            seen('panel');""", p)
+        p["serving"]["pcs"], p["serving"]["cuts"] = [S1, PC3], [40]
+        chain = self.fast_page("seen('chain');", p)["chain"]["chain"]
+        shelf, panel = " ".join(els["shelf"]["innerHTML"].split()), els["panel"]["side"]
+        self.assertIn('<span class="chip__why">Out of use</span>', shelf)
+        self.assertIn('st-badge">Out of use<', panel)
+        self.assertIn('<span class="pc__st bad">Out of use</span>', chain)
+        for html in (shelf, panel, chain):
+            self.assertNotIn("Copying", html)
+            self.assertNotIn("No model here", html)
+
     def test_a_pc_with_no_usable_card_says_so_and_is_kept_out(self):
         """PC 3's agent lists no card (room 0): its chip and panel say why in a few words, with no Use it anyway and no
         room figure, and it does not make the button ready."""
