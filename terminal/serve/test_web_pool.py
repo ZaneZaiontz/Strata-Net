@@ -885,12 +885,24 @@ class PoolTab(unittest.TestCase):
         for text in (">Add PCs</h3>", f"Open until {now}<", ">+30 min</button>", 'data-act="cancel"', ">Copy</button>",
                      "Send privately: it lets PCs ask to join.",'data-save="cmd"', 'data-save="sh"'):
             self.assertIn(text, box)
+        self.assertIn("<summary>This PC must accept TCP 7839 while the invite is open.</summary>", box)
         self.assertEqual(els["open"]["line"], f"strata-net-join {INVITE}")
         self.assertEqual((els["open"]["joined"], els["two"]["joined"]), ("0 joined", "2 joined"))
         self.assertEqual(els["two"]["innerHTML"], els["open"]["innerHTML"])
         self.assertIn(f"Open until {later_text}<", els["more"]["innerHTML"])
         self.assertEqual(els["more"]["line"], els["open"]["line"])
         self.assertEqual(els["closed"]["innerHTML"], "")
+
+    def test_the_add_pcs_box_names_the_invites_port(self):
+        """The port is read from the invite's own address, 7839 when the text is not one, and the firewall rules use it."""
+        import stage_join
+        real = stage_join.make_invite("192.0.2.30:17839", "a" * 64, "t" * 30)
+        els = self.map_page(f"els.fw = {{innerHTML: [invitePort('{real}'), invitePort('{INVITE}'), firewallHtml('17839')]}};")
+        port, fallback, fw = els["fw"]["innerHTML"]
+        self.assertEqual((port, fallback), ("17839", "7839"))
+        self.assertIn("This PC must accept TCP 17839 while the invite is open.", fw)
+        self.assertIn("sudo ufw allow proto tcp to any port 17839<", fw)
+        self.assertIn("-Protocol TCP -LocalPort 17839 -Action Allow<", fw)
 
     def test_after_a_reload_the_map_asks_for_the_line_again(self):
         """An invite for many PCs the Map does not hold is asked for once with show and then drawn; one that cannot be

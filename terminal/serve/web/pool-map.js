@@ -776,11 +776,27 @@ function drawMapInvite(p, ask = true) {
       ${text ? `<div class="join-line"><code id="pool-map-line" title="Run it on each new PC, in its Strata-Net folder (Linux: ./strata-net-join.sh)"></code>${button('id="pool-map-copy"', "Copy the join line", "Copy")}</div>
         <div class="join-files"><span class="small muted">${how}</span><span class="small muted" id="pool-map-copied" role="status"></span>
           ${/^strata-net:[\w-]+$/.test(text) ? ["Windows", "Linux"].map((os, k) => button(`data-save="${k ? "sh" : "cmd"}" title="Save a join file that runs this line"`,
-            `Save a join file for ${os}`, `${icon("download")}${os}`)).join("") : ""}</div>`
+            `Save a join file for ${os}`, `${icon("download")}${os}`)).join("") : ""}</div>${firewallHtml(invitePort(text))}`
         : open.many ? "" : `<p class="small muted">Shown once: close it and add again for a new line.</p>`}</section>`;
     if (text) $("pool-map-line").textContent = `${MAP_JOIN.line} ${text}`;
   }
   if (open && open.many) $("pool-map-joined").textContent = `${open.joined || 0} joined`;
+}
+
+/** The port an invite's joins come in on, read from its text (stage_join.make_invite), else the default 7839. */
+function invitePort(text) {
+  try {
+    return String(Number(JSON.parse(atob(text.slice(11).replace(/-/g, "+").replace(/_/g, "/"))).addr.split(":").pop()) || 7839);
+  } catch (e) {
+    return "7839";
+  }
+}
+
+/** The Add PCs box's line that this PC must accept the joins on `port`, folding the firewall rule for Linux and Windows. */
+function firewallHtml(port) {
+  return `<details class="long"><summary>This PC must accept TCP ${port} while the invite is open.</summary>
+    <span class="small muted">Linux:</span><code class="pool-invite">sudo ufw allow proto tcp to any port ${port}</code>
+    <span class="small muted">Windows, in PowerShell as administrator:</span><code class="pool-invite">New-NetFirewallRule -DisplayName "Strata-Net join" -Direction Inbound -Protocol TCP -LocalPort ${port} -Action Allow</code></details>`;
 }
 
 /**
