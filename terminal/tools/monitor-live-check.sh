@@ -1,5 +1,5 @@
 #!/bin/bash
-# monitor-live-check.sh MAIN WORKER - the Monitor's Workers card (serve/stages.py) against a running remote-stage
+# monitor-live-check.sh MAIN WORKER - the Monitor's Pools card (serve/stages.py) against a running remote-stage
 # split: MAIN is the server's HOST:PORT, WORKER the worker PC's node agent HOST:PORT (tools/stage_node.py).  Only HTTP:
 # the server's /metrics and /v1/chat/completions, and over HTTPS with this PC's key folder (TLS_DIR) the agent's /stop
 # and /start; it starts no server.  One line
@@ -100,7 +100,7 @@ trap 'exit 143' TERM INT
 if want 1; then
     metrics workers=1 > "$TMP/m.json"
     if [ -z "$(js stages < "$TMP/m.json")" ]; then
-        say FAIL 1 "no \"stages\" in /metrics?workers=1 (no remote stage, or a server without the Workers card)"
+        say FAIL 1 "no \"stages\" in /metrics?workers=1 (no remote stage, or a server without the Pools card)"
     elif [ "$(js stages.agents < "$TMP/m.json")" != true ]; then
         say FAIL 1 "a remote stage, but the agents are not asked: \"stage_agents\" is not in the run config"
     else

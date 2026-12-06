@@ -1,4 +1,4 @@
-"""The Monitor's Workers card (serve/stages.py): the main process's log, a worker's log, and the node agent's answers
+"""The Monitor's Pools card (serve/stages.py): the main process's log, a worker's log, and the node agent's answers
 - with tools/stage_node.py's own HTTPS handler in this process (no GPU, no engine, no network beyond 127.0.0.1).
 The keys are made with the openssl command, as `strata --stage-keygen` makes them (tools/test_stage_node.py's
 make_keys; the tests that ask an agent are skipped without it).

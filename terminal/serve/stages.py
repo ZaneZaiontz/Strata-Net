@@ -1,4 +1,4 @@
-"""The Monitor tab's Workers card: a remote stage's workers (docs/REMOTE_STAGE.md), one entry per worker of the chain.
+"""The Monitor tab's Pools card: a remote stage's workers (docs/REMOTE_STAGE.md), one entry per worker of the chain.
 
 The main process's own log says what it knows of its link: the worker's address and layers once the hello is through
 ("strata serve: remote stage HOST:PORT: layers 26-47 there (...)"), the round trips with STRATA_REMOTE_TIMING=1, and
@@ -587,7 +587,7 @@ class Agent:
 
 
 class StageMonitor:
-    """The Workers card's data (GET /metrics "stages"): None when the engine runs no remote stage."""
+    """The Pools card's data (GET /metrics "stages"): None when the engine runs no remote stage."""
 
     def __init__(self):
         self.main_log = MainLog()

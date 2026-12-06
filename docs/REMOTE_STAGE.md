@@ -1299,12 +1299,13 @@ needing a test for its hardware until `check` is run again. A new run keeps the 
 test never wipes a measured result: a pair or a PC whose new test failed keeps its last measured entry, and an entry
 with an error is saved only where nothing measured is.
 
-### The Monitor's Workers card
+### The Monitor's Pools card
 
-With a remote stage the web app's Monitor tab shows one row per worker (a relay's next worker after it): its layers,
-the link's state (Connected, Connecting, Reconnecting, Idle: the link closed with the engine kept, the next request
-connects again; Down), the links made again since the server started, and the round trip per verify window. These
-come from the main engine's log, so the run config needs `"log"`; the round trips also need
+With a remote stage the web app's Monitor tab shows one row per PC in its Pools card, this PC first: its layers, the
+link's state (Connected, Connecting, Reconnecting, Idle: the link closed with the engine kept, the next request
+connects again; Down) with since when, the links made again since the server started, and the network time to it
+(the round trip per verify window when that is not split). A remote stage that no pool holds gets a block of its own
+there. These come from the main engine's log, so the run config needs `"log"`; the round trips also need
 `STRATA_REMOTE_TIMING=1` in its `"env"`. The server reads the log only while a Monitor tab is open; a long log
 since the last look is counted at up to 256 MiB per look (the reconnects show as "≥ N" and the state "catching up"
 until then). A log rotated in place (emptied or cut short, as `copytruncate` does) is followed: what was read keeps
@@ -2108,9 +2109,9 @@ renamed since the start is still stopped); when no entry or more than one has th
 cluster entry without a `"fingerprint"` gets no call at all, so a pool started by hand whose `nodes.json` names such a
 member cannot be applied to from the page: give the entry its `"fingerprint"` (what `approve` writes, see
 [Join with an invite](#join-with-an-invite)), start the pool again with `stage_tune.py start`, then apply. The
-Monitor's Workers card is the one place that still reads the workers' agents with any certificate this PC's key
+Monitor's Pools card is the one place that still reads the workers' agents with any certificate this PC's key
 folder accepts, not pinned to each member: it only reads (`GET /info` and `GET /log`), and only from the addresses in
-the main's own run config ([The Monitor's Workers card](#the-monitors-workers-card)).
+the main's own run config ([The Monitor's Pools card](#the-monitors-pools-card)).
 
 **A removal** is refused for a PC of the serving layout (this PC and the run config's `"pool_members"`), for this PC,
 and while a link test, an apply or a benchmark runs. A run config without `"pool_members"` (one an older

@@ -633,7 +633,7 @@ def run(p, plan: dict) -> tuple[str, str]:
     stage_tune.start_workers, the last first, the engine started on the new layout flags (main_started, whose load a
     cancel of the copy or of the job ends, unless that cancel came before: an apply that puts a layout back), then
     nodes.json, the run config (under the Settings' lock) and apply.json deleted, and the pool's cuts, members and run
-    config follow, and so do the agents the Workers card asks (svc.stages.agents_cfg).  Any failure takes the way back
+    config follow, and so do the agents the Pools card asks (svc.stages.agents_cfg).  Any failure takes the way back
     (back); an exception nothing else catches ends it as "down".  svc.applying is cleared and the pool freed at the end,
     unless it ran inside a caller's hold (see claim).  Returns (result, line), as ended."""
     svc, engine, name, cfg, reqs = p.svc, p.svc.engine, plan["pool"]["name"], plan["cfg"], plan["reqs"]
