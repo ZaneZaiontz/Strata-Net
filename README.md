@@ -178,14 +178,10 @@ What works today, in this tree:
 - **Pools.** The Pools tab of the main PC's page shows the pool on one Map. A PC joins with one command,
   `strata-net-join`, and the owner approves it when its short code matches. Change the layout by hand or let **Test
   and find the fastest setup** pick it. A PC's owner can cap the VRAM and RAM it lends, or pause it. It works on a LAN
-  or through a VPN such as Tailscale. To set one up: [docs/POOLS.md](docs/POOLS.md). The pictures below use made-up
-  PCs.
+  or through a VPN such as Tailscale. To set one up: [docs/POOLS.md](docs/POOLS.md).
 
-  ![Pools Overview](docs/img/pools/overview.png)
-  The Overview: a pool of three PCs and the links between them.
-
-  ![Pools Tests and results page](docs/img/pools/compare.png)
-  Tests and results: a LAN layout compared with one over the internet.
+  ![The Map on the Pools tab](docs/img/pools/map.png)
+  The Map, with made-up PCs: two PCs serve and a third waits on standby.
 
 Slow links have only been tested on a LAN with two PCs (an RTX 3080 and an RTX 5070), through a proxy that slows the
 link to 15 ms and 20 Mbit/s each way. No run between two homes has happened yet.

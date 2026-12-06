@@ -4,8 +4,11 @@ A pool runs one model across two or more PCs. The main PC holds the first layers
 range. This page gets you to a first pool, on a LAN or over the internet. The details are in
 [REMOTE_STAGE.md](REMOTE_STAGE.md). The pictures use made-up PCs.
 
-The Pools tab opens on the Map ([The Map](#the-map) below). The pages in the pictures are still there, after
-"Older pages", and do what they did; the Map does most of it on one page.
+The Pools tab opens on the Map ([The Map](#the-map) below). The older pages in the other pictures are still there,
+after "Older pages", and do what they did; the Map does most of it on one page.
+
+![The Map on the Pools tab](img/pools/map.png)
+The Map: two PCs serve and a third waits on standby.
 
 ![Pools Overview](img/pools/overview.png)
 The Overview: a pool of three PCs and the links between them.
