@@ -422,10 +422,10 @@ it, after a new job that checks every file again (none is downloaded) and rebuil
 running worker uses. The pack is built in a new folder that replaces the old one of that name only when it is whole. A pack that cannot be built fails the job with one line and keeps the downloaded files
 and the old pack.
 
-Only a PC in the agent's `overseers/` (or the PC itself) may use `/fetch`. Downloads are on by default, also on a PC
-that joined with an invite (`join` writes node.json without the setting): the main PC can make it download any
-public model repository. To turn that off, put `"allow_fetch": false` in node.json; `STRATA_NO_ACQUIRE` in the
-agent's environment turns it off too. Only public repositories work (no token is sent).
+Only a PC in the agent's `overseers/` (or the PC itself) may use `/fetch`. Downloads are on for a node.json without
+the setting: the main PC can make it download any public model repository. A join writes `"allow_fetch": false`
+into a new node.json unless the join tool gets `--download`. To turn downloads off, put `"allow_fetch": false` in
+node.json; `STRATA_NO_ACQUIRE` in the agent's environment turns them off too. Only public repositories work (no token is sent).
 
 If the agent stops, its download stops too. On Windows a killed agent takes its download with it. On Linux the
 download ends at its next progress line, about every 2 s while a large file downloads; in the worst case a download

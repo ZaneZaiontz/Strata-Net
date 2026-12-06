@@ -30,12 +30,25 @@ Run the commands from the `terminal/` folder, with `python3` instead of `python`
 commands the tools print already name the Python that runs them. The examples use made-up addresses: 192.0.2.10 for
 the main PC and 192.0.2.11 for the other PC. `~` is your home folder.
 
+## What a member needs
+
+- Strata-Net from the same release, with setup run once (`START-HERE.bat` on Windows, `./setup.sh` on Linux). A Mac
+  cannot be a member yet.
+- The owner's invite line and one command, step 2 below. It writes `~/strata-node/node.json`, this PC's key and a
+  file that starts the agent at login. Downloads stay off unless you add `--download`.
+- The owner's server can then start this PC's own engine with layers and flags from a fixed list, copy files into
+  the data folder (the agent keeps 10 GiB free), let other pool PCs link with this PC's workers, and read the PC's
+  name, OS build, CPU, cards, RAM and free disk.
+- It cannot run another program, write outside the data folder, set the expert cache past your `--max-vram`, or
+  download a model unless you joined with `--download`. `strata-net-join pause` stops it at once, and `leave` removes
+  its certificates and the ones it added.
+
 ## On a LAN
 
 The steps use the command line. The Pools page can do most of them instead. On a server with no pool it shows a
 **Start a pool** button: it makes this PC's key and `pool/cluster.json`, adds the pool to the server's run config and
 opens the Map. Press it on the main PC itself (localhost). On the Map, **+ Add PCs** makes the invite (step 1), an
-approval starts the model download and the link test, and **Test and find the fastest setup**, or **Apply** on a draft
+approval starts the link test (and the model download on a PC that joined with `--download`), and **Test and find the fastest setup**, or **Apply** on a draft
 once the links are tested, gives the pool its first layout. The first time, the engine stops while the model's facts
 are read. When a step fails, the main PC serves alone again.
 
@@ -75,12 +88,15 @@ New-NetFirewallRule -DisplayName "Strata-Net pool" -Direction Inbound -Protocol 
 ```
 
 `strata-net-join pause` stops the agent and takes its start at login away, and `strata-net-join resume` brings both
-back. `strata-net-join leave` pauses and removes the main PC's certificate, so it no longer drives this PC. The key,
+back. `strata-net-join leave` pauses and removes the main PC's certificate, so it no longer drives this PC, and the
+certificates it added so other PCs could link with this one. The key,
 `node.json`, the agent's logs and any model it downloaded stay in `~/strata-node` until you delete that folder.
 `--dry-run` prints each step instead of doing it.
 
-The join takes a few more options. `--data-dir DIR` is where this PC keeps models (`data_dir` in `node.json`), and
-`--no-download` turns downloads onto it off (`allow_fetch`); layers the pool copies from its main PC still arrive.
+The join takes a few more options. `--data-dir DIR` is where this PC keeps models (`data_dir` in `node.json`); the
+join prints it with its drive's free space and stops when this PC cannot write there. Downloads onto this PC are off:
+the pool copies the layers it needs from its main PC. `--download` turns them on (`allow_fetch`), so an approve
+downloads the whole model from Hugging Face onto this PC. A `node.json` from an earlier join keeps its setting.
 `--max-vram GB` and `--max-ram GB` cap what this PC lends the pool ([Limits](#limits) below), and
 `strata-net-join limit --max-vram GB --max-ram GB` changes them later without joining again: 0 takes one away, no
 option shows them, and the agent reads them at each start. A new `node.json` also has an empty `"env"` for values
@@ -108,7 +124,8 @@ python tools/stage_join.py approve 0123456789abcdef pool/cluster.json --config s
 `--config` is the run config the main PC serves the model with alone. It lets `approve` print step 5's command
 whole.
 
-**5. Get the model onto the other PC** (main PC). An approve from the Pools page starts this by itself: the PC
+**5. Get the model onto the other PC** (main PC). Skip this for a PC with downloads off: the first apply copies the
+layers it needs. For one that joined with `--download`, an approve from the Pools page starts this by itself: the PC
 shows "getting the model" until the download is done, then its model is in `pool/cluster.json`. If the download did
 not start or did not finish, fix what its line names and run the command below. After `stage_join.py approve`, run
 the command it printed. It is quoted for the shell of the PC that printed it, and on Linux it looks like this:
@@ -214,11 +231,12 @@ PCs at most.
 first, with nothing to press: Apply, Undo, **Back to the fastest setup**, the first layout and every layout **Test and
 find the fastest setup** loads. A PC with no model gets everything its layers need, so "No model here" is only a fact.
 The layers come from the main PC, the only PC that can send today, over the pool's own link: nothing is downloaded,
-and `--no-download` does not stop it. The old layout serves while they are copied; the pool stops only for the load.
+and downloads being off does not stop it. The old layout serves while they are copied; the pool stops only for the load.
 The confirm step says what is copied and about how long ("First copies layers 40 to 47 to PC 3, about 5 min."), and
 the PC's card and chip show "Copying layers 40 to 47 from Server 1" with a thin bar. Cancel on the chip stops it, and
 what arrived is kept for the next copy. The apply stops before copying when the PC's drive is too full or the layers
-need more RAM than its limit. A failed copy shows "Copy failed" on the card and its line under the chip.
+need more RAM than its limit. The PC's agent also refuses a file that would leave its drive with less than 10 GiB
+free. A failed copy shows "Copy failed" on the card and its line under the chip.
 
 **Test and find the fastest setup.** One button that runs six fixed steps, the same in the same order every time,
 shown as a stepper with the step it is on and Cancel:
@@ -255,7 +273,8 @@ can set the same on their side with the join tool, and the lower of the two coun
 memory shows ("8 of 12 GB").
 
 - **VRAM**: its workers start with `--vram-reserve-mib`, the card's size less the limit, so the engine's automatic
-  expert cache stops there. Nothing else the engine puts on the card is capped.
+  expert cache stops there. Under a lender's limit the agent refuses a start with any other cache size (cluster.json
+  `"cache"`), and a limit larger than the card adds no reserve. Nothing else the engine puts on the card is capped.
 - **RAM**: the room per PC, the planner, the drafts and the apply's fit check use it, so a layout over it stops with
   one line. The lender's agent also refuses a worker whose layers' experts need more RAM than its own limit. The
   memory a running worker takes beyond that is not capped.
