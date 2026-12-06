@@ -34,8 +34,8 @@ the main PC and 192.0.2.11 for the other PC. `~` is your home folder.
 
 - Strata-Net from the same release, with setup run once (`START-HERE.bat` on Windows, `./setup.sh` on Linux). A Mac
   cannot be a member yet.
-- The owner's invite line and one command, step 2 below. It writes `~/strata-node/node.json`, this PC's key and a
-  file that starts the agent at login. Downloads stay off unless you add `--download`.
+- The owner's invite line and one command ([By hand](#by-hand), step 2). It writes `~/strata-node/node.json`, this
+  PC's key and a file that starts the agent at login. Downloads stay off unless you add `--download`.
 - The owner's server can then start this PC's own engine with layers and flags from a fixed list, copy files into
   the data folder (the agent keeps 10 GiB free), let other pool PCs link with this PC's workers, and read the PC's
   name, OS build, CPU, cards, RAM and free disk.
@@ -45,12 +45,23 @@ the main PC and 192.0.2.11 for the other PC. `~` is your home folder.
 
 ## On a LAN
 
-The steps use the command line. The Pools page can do most of them instead. On a server with no pool it shows a
-**Start a pool** button: it makes this PC's key and `pool/cluster.json`, adds the pool to the server's run config and
-opens the Map. Press it on the main PC itself (localhost). On the Map, **+ Add PCs** makes the invite (step 1), an
-approval starts the link test (and the model download on a PC that joined with `--download`), and **Test and find the fastest setup**, or **Apply** on a draft
-once the links are tested, gives the pool its first layout. The first time, the engine stops while the model's facts
-are read. When a step fails, the main PC serves alone again.
+Open the Pools page on the main PC itself (localhost), at the address the server prints, and:
+
+1. **Start a pool.** The "No pool yet" card has the button. It makes this PC's key and `pool/cluster.json`, adds the
+   pool to the server's run config and opens the Map.
+2. **+ Add PCs.** The box shows the join line, with Copy and a join file for Windows and Linux. Send it privately to
+   each new PC's owner, who runs it there ([By hand](#by-hand), steps 2 and 3). This PC must accept TCP 7839 while
+   the invite is open: the box folds out the firewall rule.
+3. **Approve.** A PC that joined waits on the shelf with a short code. Press **Approve** when its screen shows the
+   same code. Its link is then tested. Downloads are off by default, so the PC reads "No model here": the pool
+   copies the layers it needs from the main PC when a layout uses it.
+4. **Test and find the fastest setup.** It turns on once a second PC is ready, then measures the PCs and loads the
+   fastest layout it finds. **Use this PC** and **Apply** do it by hand. The first time, the engine stops while the
+   model's facts are read. When a step fails, the main PC serves alone again.
+
+### By hand
+
+The same from the command line.
 
 **1. Make an invite** (main PC):
 
@@ -337,8 +348,8 @@ python tools/stage_join.py join strata-net:... --address 192.0.2.11             
 
 **"No answer from PC 2: the pool may not be serving. Check that the agent runs there (stage_node.py with its
 node.json)."**, "PC 2 does not answer: start its agent, then try again." or
-"Test failed: timed out": PC 2's agent is not running, or its port 7840 cannot be reached. Start the agent (step 3)
-and check that PC's firewall. If the join changed its `node.json`, restart the agent.
+"Test failed: timed out": PC 2's agent is not running, or its port 7840 cannot be reached. Start the agent
+([By hand](#by-hand), step 3) and check that PC's firewall. If the join changed its `node.json`, restart the agent.
 
 **`stage_join: the invite was refused (used, expired or cancelled): ask for a new one`**: the main PC is waiting on
 a different invite, or this PC already joined or was removed. Ask for a new invite. A removed PC cannot
