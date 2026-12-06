@@ -261,13 +261,19 @@ def join(line: str, address: str | None, dry: bool, node: Path, settings: dict) 
 
 
 def leave(dry: bool, node: Path) -> None:
-    """Pauses, and drops the certificates the join wrote, so the pool's main PC drives this PC no more."""
+    """Pauses, and drops the certificates the join wrote, so the pool's main PC drives this PC no more, and those the
+    main PC added since (stage_node.trust_request's FINGERPRINT.pem in peers/ and link-test/), so the PCs it let in
+    link with this one no more."""
     pause(dry, node)
     cfg, d, _ = stage_join.node_paths(node)
     for p in sorted((d / "overseers").glob("*.*")) if (d / "overseers").is_dir() else []:
         if p.suffix in (".pem", ".crt"):
             for q in (p, d / "peers" / p.name):
                 step(dry, f"remove {q}", lambda q=q: q.unlink(missing_ok=True))
+    for q in sorted(p for f in ("peers", stage_join.stage_node.LINK_DIR) for p in (d / f).glob("*.pem")
+                    if stage_join.FINGERPRINT.fullmatch(p.stem)):
+        step(dry, f"remove {q}, a PC the pool's main PC let link with this one",
+             lambda q=q: q.unlink(missing_ok=True))
     print(f"\nLeaving the pool keeps on this PC: its key and node.json in {node.parent}, the agent's logs there, and "
           f"any model it downloaded in {(cfg or {}).get('data_dir') or node.parent / 'shipped'}. Delete those folders "
           "to remove them. The pool's owner removes this PC on their side.")

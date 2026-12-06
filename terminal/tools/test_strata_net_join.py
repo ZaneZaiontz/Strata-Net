@@ -106,15 +106,17 @@ class AutostartTest(ToolCase):
             text = snj.autostart_text(PurePosixPath('/home/a b/50% "x"/$HOME/node.json'))
         self.assertIn(' "/home/a b/50%% \\"x\\"/$$HOME/node.json"\n', text)
 
-    def test_leave_drops_the_main_pcs_certificate_and_says_what_stays(self):
+    def test_leave_drops_the_main_pcs_certificates_and_says_what_stays(self):
         keys = self.node.parent / "stage-tls"
-        for f in ("overseers/overseer-0123.pem", "peers/overseer-0123.pem", "peers/pc-3.pem"):
+        added = ["peers/" + "a" * 64 + ".pem", "link-test/" + "b" * 64 + ".pem"]
+        for f in ("overseers/overseer-0123.pem", "peers/overseer-0123.pem", "peers/pc-3.pem", *added):
             (keys / f).parent.mkdir(parents=True, exist_ok=True)
             (keys / f).write_text("x")
         with self.windows(False):
             out = self.main("leave")
         self.assertEqual(sorted(str(p.relative_to(keys)) for p in keys.rglob("*")),
-                         ["overseers", "peers", str(Path("peers/pc-3.pem"))])
+                         ["link-test", "overseers", "peers", str(Path("peers/pc-3.pem"))])
+        self.assertIn(f"remove {keys / added[0]}, a PC the pool's main PC let link with this one\n", out)
         self.assertIn(f"Leaving the pool keeps on this PC: its key and node.json in {self.node.parent}", out)
         self.assertIn(f"any model it downloaded in {self.node.parent / 'shipped'}", out)
 
