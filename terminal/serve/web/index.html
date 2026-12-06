@@ -246,16 +246,17 @@
   <section class="view view--pool" id="view-pool" role="tabpanel" aria-labelledby="tab-btn-pool" hidden>
     <div class="monitor" dir="ltr">
       <nav class="st-tabs pool-pages" id="pool-pages" role="tablist" aria-label="Pool pages" hidden>
-        <button class="st-tab" role="tab" id="pool-btn-map" aria-controls="pool-page-map" aria-selected="false" data-tab="pool/map">Map</button>
+        <button class="st-tab" role="tab" id="pool-btn-map" aria-controls="pool-page-map" aria-selected="true" data-tab="pool/map">Map</button>
         <button class="st-tab" role="tab" id="pool-btn-results" aria-controls="pool-page-results" aria-selected="false" data-tab="pool/results">Tests and results</button>
         <button class="st-tab" role="tab" id="pool-btn-security" aria-controls="pool-page-security" aria-selected="false" data-tab="pool/security">Security</button>
-        <span class="pool-older" aria-hidden="true">Older pages</span>
-        <button class="st-tab" role="tab" id="pool-btn-overview" aria-controls="pool-page-overview" aria-selected="true" data-tab="pool/overview">Overview</button>
-        <button class="st-tab" role="tab" id="pool-btn-pcs" aria-controls="pool-page-pcs" aria-selected="false" data-tab="pool/pcs">PCs and links</button>
-        <button class="st-tab" role="tab" id="pool-btn-layout" aria-controls="pool-page-layout" aria-selected="false" data-tab="pool/layout">Layout</button>
-        <button class="st-tab" role="tab" id="pool-btn-estimator" aria-controls="pool-page-estimator" aria-selected="false" data-tab="pool/estimator">Estimator</button>
-        <button class="st-tab" role="tab" id="pool-btn-members" aria-controls="pool-page-members" aria-selected="false" data-tab="pool/members">Members</button>
+        <span class="pool-older" aria-hidden="true" hidden>Older pages</span>
+        <button class="st-tab" role="tab" id="pool-btn-overview" aria-controls="pool-page-overview" aria-selected="false" data-tab="pool/overview" hidden>Overview</button>
+        <button class="st-tab" role="tab" id="pool-btn-pcs" aria-controls="pool-page-pcs" aria-selected="false" data-tab="pool/pcs" hidden>PCs and links</button>
+        <button class="st-tab" role="tab" id="pool-btn-layout" aria-controls="pool-page-layout" aria-selected="false" data-tab="pool/layout" hidden>Layout</button>
+        <button class="st-tab" role="tab" id="pool-btn-estimator" aria-controls="pool-page-estimator" aria-selected="false" data-tab="pool/estimator" hidden>Estimator</button>
+        <button class="st-tab" role="tab" id="pool-btn-members" aria-controls="pool-page-members" aria-selected="false" data-tab="pool/members" hidden>Members</button>
       </nav>
+      <p class="muted small" id="pool-loading" role="status">Loading the pool…</p>
       <div class="st-card wk-card pool-stack" id="pool-none" hidden>
         <span class="card-title">No pool yet</span>
         <p class="wk-note" id="pool-none-away" hidden></p>
@@ -325,7 +326,7 @@
           </aside>
         </div>
       </div>
-      <div class="pool-page" id="pool-page-overview" role="tabpanel" aria-labelledby="pool-btn-overview">
+      <div class="pool-page" id="pool-page-overview" role="tabpanel" aria-labelledby="pool-btn-overview" hidden>
         <p class="pool-banner" id="pool-apply-over" hidden><span id="pool-apply-over-line" role="status"></span><span id="pool-apply-over-time"></span></p>
         <div class="pool-banner" id="pool-bench-over" hidden><span id="pool-bench-over-line" role="status"></span><span id="pool-bench-over-time"></span>
           <button class="st-btn st-btn--secondary pool-btn-sm" type="button" id="pool-bench-over-stop" hidden>Cancel</button>

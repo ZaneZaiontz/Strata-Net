@@ -400,13 +400,15 @@ class PoolTab(unittest.TestCase):
         links = self.render_state(pool_state(), f"showPc({json.dumps(S2)});")["pc-panel"]["innerHTML"]
         self.assertIn("Was relayed, now direct", row(links.split("Links to the other PCs")[1], "PC 3"))
 
-    def test_no_pool_data_keeps_todays_tab(self):
+    def test_no_pool_data_shows_only_the_no_pool_card(self):
         els = self.run_page(f"renderPool({json.dumps(metrics(two_pc()))}); renderPoolState(null);")
-        self.assertIn("Worker PC", els["pool-body"]["innerHTML"])
         self.assertFalse(els["pool-none"]["hidden"])
         self.assertTrue(els["pool-pages"]["hidden"])
-        self.assertFalse(els["pool-page-overview"]["hidden"])
-        self.assertTrue(els["pool-page-pcs"]["hidden"])
+        for name in ("map", "overview", "pcs", "results", "security"):
+            self.assertTrue(els[f"pool-page-{name}"]["hidden"])
+        self.assertTrue(els["pool-loading"]["hidden"])
+        self.assertIn('<p class="muted small" id="pool-loading" role="status">Loading the pool…</p>',
+                      (WEB / "index.html").read_text(encoding="utf-8"))
         html = (WEB / "index.html").read_text(encoding="utf-8")
         self.assertIn("No pool yet", html)
         self.assertIn('<div class="monitor" dir="ltr">', html)
@@ -553,7 +555,8 @@ class PoolTab(unittest.TestCase):
         self.assertTrue(els["focused"]["innerHTML"])
 
     def test_the_map_is_the_first_page_and_the_old_ones_stay(self):
-        """#pool and an unknown page show the Map; #pool/overview and #pool/members still show theirs."""
+        """#pool and an unknown page show the Map; #pool/overview and #pool/members typed by hand still show theirs, but
+        the nav shows only the Map, Tests and results and Security, with the Map chosen."""
         for page, place, shown in (("undefined", "pool", "map"), ("'nope'", "pool", "map"),
                                    ("'overview'", "pool/overview", "overview"), ("'members'", "pool/members", "members")):
             with self.subTest(page=page):
@@ -564,8 +567,11 @@ class PoolTab(unittest.TestCase):
                     self.assertEqual(els[f"pool-btn-{name}"]["aria-selected"], str(name == shown).lower())
         self.assertIn(">Pool A</h2>", self.render_state(pool_state())["pool-map-head"]["innerHTML"])
         html = " ".join((WEB / "index.html").read_text(encoding="utf-8").split())
-        self.assertIn('data-tab="pool/security">Security</button> <span class="pool-older" aria-hidden="true">Older pages</span> '
-                      '<button class="st-tab" role="tab" id="pool-btn-overview"', html)
+        self.assertIn('id="pool-btn-map" aria-controls="pool-page-map" aria-selected="true"', html)
+        self.assertIn('<span class="pool-older" aria-hidden="true" hidden>Older pages</span>', html)
+        for name in ("overview", "pcs", "layout", "estimator", "members"):
+            self.assertRegex(html, rf'id="pool-btn-{name}" [^>]* hidden>')
+        self.assertIn('id="pool-page-overview" role="tabpanel" aria-labelledby="pool-btn-overview" hidden>', html)
         self.assertIn('<script src="web/pool.js"></script> <script src="web/pool-map.js"></script>', html)
 
     def map(self, p, view: str = "rows") -> dict:
@@ -2619,7 +2625,7 @@ class PoolTab(unittest.TestCase):
         self.assertIn('aria-label="Remove &lt;i&gt;Server 2&lt;/i&gt;"', els["pool-mem-body"]["innerHTML"])
         self.assertNotIn("<i>", els["pool-mem-body"]["innerHTML"])
         html = " ".join((WEB / "index.html").read_text(encoding="utf-8").split())
-        for text in ('data-tab="pool/members">Members</button>',
+        for text in ('data-tab="pool/members" hidden>Members</button>',
                      "Compare each id with the one the new PC printed when it joined, and approve it only when the two match.",
                      "Left empty, the server puts in this PC's address on its default route.",
                      "The new PC must reach this PC at the address and port in the invite, and a firewall on this PC must let it in.",

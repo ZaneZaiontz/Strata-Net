@@ -193,7 +193,7 @@ const WHAT_NEEDS_TEST = "No estimate: something it needs has not been measured y
 const WHAT_PARTS = {gpu: "GPU work", network: "Network wait", drive: "Drive wait"};
 const poolPaths = new Map();
 let poolState = null, poolPage = "map", poolAskedAt = 0, poolAsking = false, poolText, poolRunning = false, poolWatched = false;
-let poolWhat = null, poolLayout = null, poolShown = "overview";
+let poolWhat = null, poolLayout = null, poolShown = null;
 
 /**
  * Asks for GET pool at most every 5 s while the Pools tab is open, and every second while a check, an apply or a
@@ -252,7 +252,7 @@ async function loadPoolState() {
 }
 
 /**
- * Shows one page of the Pools tab (the Map unless another is named, the Overview while there is no pool data), scrolls
+ * Shows one page of the Pools tab (the Map unless another is named, none while there is no pool data), scrolls
  * a newly shown page's tab into view, and returns the tab's place for the address. The Map is drawn each time it is shown.
  * The Estimator starts over each time it is shown after another page. The Layout keeps its draft: shown after another
  * page it is drawn again and asks for its estimate again. Tests and results asks for the history and starts Compare over
@@ -260,13 +260,13 @@ async function loadPoolState() {
  */
 function showPoolPage(page = poolPage) {
   poolPage = POOL_PAGES.includes(page) ? page : "map";
-  const shown = poolState ? poolPage : "overview";
+  const shown = poolState ? poolPage : null;
   for (const name of POOL_PAGES) {
     $(`pool-btn-${name}`).setAttribute("aria-selected", String(name === shown));
     $(`pool-page-${name}`).hidden = name !== shown;
   }
   if (shown === "map") drawMap(poolState);
-  if (shown !== poolShown) $(`pool-btn-${shown}`).scrollIntoView?.({block: "nearest", inline: "nearest"});
+  if (shown && shown !== poolShown) $(`pool-btn-${shown}`).scrollIntoView?.({block: "nearest", inline: "nearest"});
   if (shown !== poolShown) forgetInvite();
   if (shown !== "estimator") poolWhat = null;
   else if (!poolWhat) startWhatIf();
@@ -295,8 +295,9 @@ function focusedPoolButton() {
 }
 
 /**
- * Draws the pages of the Pools tab from one GET pool answer, or only the Overview and a note when there is none. All
- * the HTML is built before anything on the page changes, so an answer that cannot be drawn leaves the last draw as it was.
+ * Draws the pages of the Pools tab from one GET pool answer (the loading line goes), or only the card without a pool
+ * when there is none. All the HTML is built before anything on the page changes, so an answer that cannot be drawn
+ * leaves the last draw as it was.
  * A focused button of the PCs page hands its focus to its new copy. The Overview's counts line says how many PCs wait
  * for approval, with a link to the Members page. While the Layout is shown, an answer whose estimates changed (the
  * server worked them out again from new measurements) makes it ask for its own estimate again, so its figures and the
@@ -317,6 +318,7 @@ function renderPoolState(p) {
   const matrix = p ? matrixHtml(p.pcs, p.links || []) : "";
   const away = !MEM_HERE.test(location.hostname);
   poolState = p;
+  $("pool-loading").hidden = true;
   $("pool-none").hidden = Boolean(p);
   $("pool-none-here").hidden = away;
   $("pool-none-away").hidden = !away;
