@@ -421,7 +421,7 @@ function stepperHtml(step) {
 function autoHtml(p) {
   const say = mapFast.say ? `<p class="say" role="status">${mapFast.say}</p>` : "", ready = fastReady(p);
   if (!mapFast.confirm) {
-    return `<button class="st-btn st-btn--primary auto-btn" type="button" data-fast="ask" aria-disabled="${!ready}"${ready ? "" : ` title="${MAP_FEW}"`}>Test and find the fastest setup</button>${say}`;
+    return `<button class="st-btn st-btn--primary auto-btn" type="button" data-fast="ask" aria-disabled="${!ready}"${ready ? "" : ` title="${MAP_FEW}"`}>Test and find the fastest setup</button>${fewHtml(ready)}${say}`;
   }
   return `<section class="auto" aria-labelledby="pool-fast-title"><h3 id="pool-fast-title">Test and find the fastest setup</h3>${stepperHtml(null)}
     <p>Measures the layout now, then each new PC (about 6 min each), then a few minutes more.${mapLive(p).length < 2 ? " With the main PC alone it first reads the model's facts." : ""}
@@ -429,6 +429,11 @@ function autoHtml(p) {
     <p class="promise">Same PCs, test results and starting point: same setup.</p>
     <div class="btns"><button class="st-btn st-btn--primary pool-btn-sm" type="button" data-fast="go" aria-disabled="${mapFast.sending}">${mapFast.sending ? "Starting…" : "Start"}</button>
       <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-fast="notnow">Not now</button></div></section>${say}`;
+}
+
+/** Returns the small line under "Test and find the fastest setup" that says why it is off, or "" while it is ready. */
+function fewHtml(ready) {
+  return ready ? "" : `<p class="small muted">${MAP_FEW}</p>`;
 }
 
 /**
@@ -1483,7 +1488,7 @@ function draftBarHtml(p, d) {
     text = `<span class="why" title="${name} holds ${rows.find(([id]) => id === over[0])[1]}, it has room for ${rooms[over[0]]}">${name}: ${over[1]} over its room</span>`;
   } else if (left > 0) {
     text = `<span class="why" data-left="${left}">${left} layer${left > 1 ? "s" : ""} left to place</span>`;
-  } else if (block && rows.length > 1) {
+  } else if (block) {
     text = `<span class="why">${block}</span>`;
   } else {
     const f = mapFigures.get(JSON.stringify(draftAsk(p, rows)[0])), stat = pool && proseStat(pool), names = Object.fromEntries(p.pcs.map((pc) => [pc.id, pc.name]));

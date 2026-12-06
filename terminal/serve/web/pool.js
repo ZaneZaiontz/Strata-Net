@@ -2066,7 +2066,7 @@ async function cancelBench() {
 function drawBoard(p) {
   const f = p.fastest, r = p.fastest_run || {}, ready = fastReady(p), list = f ? setupsTried(p) : [], rows = fastRows(p);
   const act = r.running ? `<p class="res-now" role="status">Finding the fastest setup${r.doing ? `: ${esc(r.doing)}` : ""}. <a href="#pool">Open the Map</a></p>`
-    : `<button class="st-btn st-btn--primary" type="button" data-again aria-disabled="${!ready}" title="${ready ? "Test and find the fastest setup" : MAP_FEW}">${f ? "Test again" : "Test and find the fastest setup"}</button>`;
+    : `<button class="st-btn st-btn--primary" type="button" data-again aria-disabled="${!ready}" title="${ready ? "Test and find the fastest setup" : MAP_FEW}">${f ? "Test again" : "Test and find the fastest setup"}</button>${fewHtml(ready)}`;
   const end = !r.running && r.result && r.result !== "ok" && r.line
     ? `<p class="res-end">The last test did not finish${r.at ? ` (${esc(clock(r.at))})` : ""}. ${esc(r.line)}</p>` : "";
   const back = !r.running && rows && rows.length > 1 && mapEditable(p) && JSON.stringify(rows) !== JSON.stringify(mapLive(p))

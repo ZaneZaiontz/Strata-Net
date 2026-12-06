@@ -1255,6 +1255,7 @@ class PoolTab(unittest.TestCase):
             pc["online"] = False
         els = self.fast_page("press('[data-fast]', {fast: 'ask'}); seen('off');", p)
         self.assertIn('data-fast="ask" aria-disabled="true" title="A second ready PC is needed."', els["off"]["side"])
+        self.assertIn('<p class="small muted">A second ready PC is needed.</p>', els["off"]["side"])
         self.assertNotIn('data-fast="go"', els["off"]["side"])
 
     def test_the_run_card_while_the_test_runs(self):
@@ -1623,6 +1624,7 @@ class PoolTab(unittest.TestCase):
         self.assertNotIn('data-fast="back"', lines)
         self.assertNotIn("Bring back", els["one"]["side"])
         self.assertIn('data-edit="apply:" aria-disabled="true" title="One PC cannot be applied here."', els["out"]["innerHTML"])
+        self.assertIn('<span class="why">One PC cannot be applied here.</span>', els["out"]["innerHTML"])
 
     def test_the_test_buttons_sit_where_they_test(self):
         p = pool_state()
@@ -3097,6 +3099,7 @@ class PoolTab(unittest.TestCase):
             pc["online"] = False
         els = self.results(again, p)
         self.assertIn('data-again aria-disabled="true" title="A second ready PC is needed."', els["pool-res-board"]["innerHTML"])
+        self.assertIn('<p class="small muted">A second ready PC is needed.</p>', els["pool-res-board"]["innerHTML"])
         self.assertNotIn("tab", els)
 
     def test_the_scoreboard_says_when_the_last_test_failed_and_the_fastest_does_not_serve(self):
