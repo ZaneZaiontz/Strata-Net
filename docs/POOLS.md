@@ -38,14 +38,12 @@ the main PC and 192.0.2.11 for the other PC. `~` is your home folder.
 
 ## On a LAN
 
-The steps use the command line. The Pools page can do step 1 instead: on a server with no pool it shows a
-**Start a pool** button, which makes this PC's key and `pool/cluster.json`, adds the pool to the server's run config so
-it is still there after a restart, and opens the Map, where **+ Add PCs** makes the invite. Press it on
-the main PC itself (localhost). Such a pool can skip steps 5 to 10: on the Map, **+ Add PCs** makes the invite (step
-1), the model download and the link test start by themselves after an approval, and **Test and find the fastest
-setup** gives the pool its first layout. **Apply** on a saved pool or a draft on the Map does that too, once the links
-are tested. The first time, either one reads the model's facts with the engine stopped for that, then starts the
-other PCs' workers and the new layout. When a step fails, the main PC serves alone again.
+The steps use the command line. The Pools page can do most of them instead. On a server with no pool it shows a
+**Start a pool** button: it makes this PC's key and `pool/cluster.json`, adds the pool to the server's run config and
+opens the Map. Press it on the main PC itself (localhost). On the Map, **+ Add PCs** makes the invite (step 1), an
+approval starts the model download and the link test, and **Test and find the fastest setup**, or **Apply** on a draft
+once the links are tested, gives the pool its first layout. The first time, the engine stops while the model's facts
+are read. When a step fails, the main PC serves alone again.
 
 **1. Make an invite** (main PC):
 
@@ -187,8 +185,8 @@ layout uses the new PC.
 
 The Map shows the pool that serves now, on one page:
 
-- **The chain.** One card per PC in chain order, with its layers and how full its room is ("26 of 48": the layers its
-  RAM holds of this model). Between two cards is their link: a line with a head at each end, since the answer comes
+- **The chain.** One card per PC in chain order, with its layers and how full its room is ("26 of 48": it holds 26
+  layers and its RAM has room for 48 of this model). Between two cards is their link: a line with a head at each end, since the answer comes
   back along it, thicker for faster, solid for a LAN, dotted for the internet, dashed when relayed, with its ping. A
   line under the chain adds the pings up ("1 to 3: 9.5 ms · there and back 19.0 ms · links only"), and the strip under
   it shows each PC's part of the model's layers. **Rows** wraps the chain like a snake; **Stops** puts it on one line
@@ -254,13 +252,13 @@ says so in red.
 ### Limits
 
 A PC's panel has **Use at most** VRAM and RAM in GB (empty for all of it), **In use** and **Save**. The PC's lender
-can set the same on his side with the join tool, and the lower of the two counts. A limited PC shows it where its
+can set the same on their side with the join tool, and the lower of the two counts. A limited PC shows it where its
 memory shows ("8 of 12 GB").
 
 - **VRAM**: its workers start with `--vram-reserve-mib`, the card's size less the limit, so the engine's automatic
   expert cache stops there. Nothing else the engine puts on the card is capped.
 - **RAM**: the room per PC, the planner, the drafts and the apply's fit check use it, so a layout over it stops with
-  one line. The lender's agent also refuses a worker whose layers' experts need more RAM than his own limit. The
+  one line. The lender's agent also refuses a worker whose layers' experts need more RAM than its own limit. The
   memory a running worker takes beyond that is not capped.
 - **In use** off: the PC stays on the shelf as "Out of use", with no layers, no link test, no copy and no place in
   the fastest setup. A lender who wants out runs `strata-net-join pause`, and the PC reads "Not answering".
