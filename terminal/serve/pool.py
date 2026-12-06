@@ -108,7 +108,9 @@ CUT_OFF = ("An apply was cut off when the server stopped: the old layout's files
            "apply (the server's log gives the whole command).")
 FIRST_CUT_OFF = f"A first layout did not finish, so {pool_check.MAIN} serves alone, as its run config says."
 FIRST_LEFT = " A worker of that layout may still run on {pcs}: the next apply stops it."
-NO_WORKER = "No worker runs on {pcs}, so requests are not answered until the pool is started again: {how}."
+NO_WORKER = "No worker runs on {pcs}. Open the Pools page and press Start it again."
+NO_REACH = "{pcs} does not answer. Switch it on, then open the Pools page and press Start it again."
+LOST_S = 25.0
 NO_ANSWER = ("No answer from {pcs}: the pool may not be serving. Check that the agent runs there (stage_node.py with "
              "its node.json).")
 
@@ -194,6 +196,29 @@ def first_left(folder: Path) -> list:
         return [n for n in saved["to"]["nodes"] if isinstance(n, dict) and isinstance(n.get("name"), str)
                 and isinstance(n.get("agent"), str) and type(n.get("port")) is int]
     except (OSError, ValueError, TypeError, KeyError):
+        return []
+
+
+def workers_down(run_config: Path, cfg: dict, env: dict) -> list[str]:
+    """The names of the workers of the run config `cfg` (its nodes.json, beside `run_config`) whose agent does not
+    answer or runs no worker on its port, asked before the engine starts, each call for at most
+    stages.AGENT_TIMEOUT_S; an agent too old to list its workers counts as running one.  [] when the cluster file or
+    nodes.json cannot be read: the engine's start then says what is wrong."""
+    try:
+        cluster = json.loads((run_config.parent / cfg["pool"]).read_text(encoding="utf-8"))
+        keys = env.get("STRATA_STAGE_TLS") or cluster.get("tls_dir") or ""
+        nodes = json.loads((run_config.parent / "nodes.json").read_text(encoding="utf-8"))
+        specs = {stage_node.agent_url(str(n.get("agent") or "")): n for n in cluster.get("nodes") or []
+                 if isinstance(n, dict)}
+        down = []
+        for s in nodes:
+            spec = specs.get(stage_node.agent_url(str(s["agent"])))
+            info = members.call(keys, spec, "/info") if spec else {"ok": False}
+            ports = members.report(info)["workers"] if info.get("ok", True) else []
+            if ports is not None and str(s["port"]) not in map(str, ports):
+                down.append(str(s["name"]))
+        return down
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, ssl.SSLError):
         return []
 
 
@@ -841,7 +866,7 @@ class Pool:
         self.copies: dict[str, dict] = {}
         self.copy_stop = threading.Event()
         self.reports: dict[str, dict | None] = {}
-        self.gone_seen: tuple[str | None, float] = (None, 0.0)
+        self.gone_seen: tuple[str | None, float, list] = (None, 0.0, [])
         self.clean: set[str] = set()
         self.removed_seen: tuple | None = None
         self.recovered = False
@@ -974,11 +999,9 @@ class Pool:
         answered and runs none there), "silent" (it did not answer) or "unknown" (an agent too old to list its
         workers, a PC not in the cluster file, no look since the last apply ended, an apply running, which stops
         workers on purpose, a look older than LOOK_KEPT_S, three looks' time, or, with a run config from before
-        "pool_members", a PC past the members its cuts are for, which holds no layers).  "line": NO_WORKER with what
-        to do (the "nothing serves" line's, pool_apply.RESTART) for the PCs whose worker is gone, then NO_ANSWER for
-        the silent ones, else None; a gone worker also puts the command that starts the workers in the server's log.
-        Nothing is refused or cut on this."""
-        from serve import pool_apply
+        "pool_members", a PC past the members its cuts are for, which holds no layers).  "line": NO_WORKER for the PCs
+        whose worker is gone, then NO_ANSWER for the silent ones, else None; a gone worker also puts the command that
+        starts the workers in the server's log.  Nothing is refused or cut on this (worker_gone weighs it)."""
         specs, names = {p[0]: p[2] for p in g["pcs"]}, {p[0]: p[1] for p in g["pcs"]}
         at, fresh = self.read_at, self.fresh()
         out, held = {}, g["serving"]["pcs"][1:]
@@ -999,9 +1022,9 @@ class Pool:
         if gone and self.run_config:
             self.say(f"no worker runs on {', '.join(gone)}: start the agent of every worker that does not answer, then "
                      f"run: {restart_command(self.file, self.run_config)}")
-        lines = [NO_WORKER.format(pcs=", ".join(gone), how=pool_apply.RESTART) if gone else "",
+        lines = [NO_WORKER.format(pcs=", ".join(gone)) if gone else "",
                  NO_ANSWER.format(pcs=", ".join(silent)) if silent else ""]
-        self.gone_seen = (lines[0] or None, at)
+        self.gone_seen = (lines[0] or None, at, silent)
         return {"workers": out, "line": " ".join(x for x in lines if x) or None}
 
     def fresh(self) -> bool:
@@ -1011,10 +1034,22 @@ class Pool:
         return not s["running"] and self.read_at >= (s["at"] or 0) and time.time() - self.read_at < LOOK_KEPT_S
 
     def worker_gone(self) -> str | None:
-        """The NO_WORKER line workers last made, while the look it was made from is still the latest and fresh: a
-        worker of the serving layout is gone, so a request cannot be answered.  Else None."""
-        line, at = self.gone_seen
-        return line if line and at == self.read_at and self.fresh() else None
+        """While the look workers last judged from is still the latest and fresh: its NO_WORKER line when a worker of
+        the serving layout is gone, or NO_REACH for the PCs whose agent did not answer when the main engine says its
+        chain is broken too (chain_broken), so a request cannot be answered.  Else None: a worker whose agent alone
+        went away may still answer."""
+        line, at, silent = self.gone_seen
+        if at != self.read_at or not self.fresh():
+            return None
+        return line or (NO_REACH.format(pcs=", ".join(silent)) if silent and self.chain_broken() else None)
+
+    def chain_broken(self) -> bool:
+        """Whether the main engine itself says it cannot reach its worker: it said within LOST_S that a request waits
+        for it (INFO remote_stage_wait=), its last link error came after its last READY, or it never said READY in
+        this server's life and is not running (a server started while a worker was down)."""
+        e, now = self.svc.engine, time.time()
+        wait, err, ready = (getattr(e, k, None) for k in ("stage_wait_at", "stage_err", "ready_at"))
+        return bool(wait and now - wait < LOST_S) or bool(err and err[1] > (ready or 0))             or (ready is None and not self.svc.loaded())
 
     def view(self) -> dict | None:
         """The answer of GET /pool, None when there is no pool data.  "serving" is the layout that serves now, in a
@@ -1153,11 +1188,13 @@ class Pool:
         threading.Thread(target=self.watched, daemon=True, name="pool-watch").start()
 
     def watched(self) -> None:
-        """Every stages.AGENT_EVERY_S, while this is the server's pool and it is not shutting down: the agents asked
-        (ask, one look at a time) while a layout with other PCs serves and the pool is busy with nothing, so a gone
-        worker is known (worker_gone) without the page open."""
+        """FIRST_WAIT_S after the start, then every stages.AGENT_EVERY_S, while this is the server's pool and it is not
+        shutting down: the agents asked (ask, one look at a time) while a layout with other PCs serves and the pool is
+        busy with nothing, so a gone worker is known (worker_gone) without the page open."""
+        wait = FIRST_WAIT_S
         while True:
-            time.sleep(stages.AGENT_EVERY_S)
+            time.sleep(wait)
+            wait = stages.AGENT_EVERY_S
             if self.svc.pool is not self or self.svc.draining:
                 return
             try:

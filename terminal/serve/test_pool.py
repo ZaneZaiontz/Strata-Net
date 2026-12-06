@@ -457,6 +457,37 @@ class AnswerTest(unittest.TestCase):
         p.apply_state = {**pool.NO_APPLY, "result": "applied", "at": int(time.time()) + 1}
         self.assertEqual((p.view()["serving"]["workers"], p.view()["serving"]["line"]), ({self.id: "unknown"}, None))
 
+    def test_a_silent_agent_refuses_requests_only_when_the_main_engine_lost_its_worker(self):
+        """Server 2's agent does not answer: requests go on while the engine has said nothing; once it says that a
+        request waits for its worker, or its last link error came after its READY, new requests get NO_REACH."""
+        p = self.pool("https://127.0.0.1:1")
+        p.view()
+        wait_idle(p)
+        self.assertIsNone(p.worker_gone())
+        self.engine.stage_wait_at = time.time()
+        self.assertEqual(p.worker_gone(), pool.NO_REACH.format(pcs="Server 2"))
+        self.engine.stage_wait_at = time.time() - pool.LOST_S
+        self.assertIsNone(p.worker_gone())
+        self.engine.ready_at, self.engine.stage_err = time.time() - 9, ("lost", time.time(), 0)
+        self.assertEqual(p.worker_gone(), pool.NO_REACH.format(pcs="Server 2"))
+        self.engine.ready_at = time.time()
+        self.assertIsNone(p.worker_gone())
+
+    def test_the_workers_that_are_down_are_known_before_the_engine_starts(self):
+        """Server 2's agent runs no worker on its port, PC 3's agent is not in the cluster file: both are down; an
+        agent that runs it, or a folder without nodes.json, gives none."""
+        url = self.agent()
+        self.pool(url)
+        run, cfg = Path(self.tmp, "main.json"), {"pool": "cluster.json"}
+        nodes = [{"name": "Server 2", "agent": url, "port": 7841}, {"name": "PC 3", "agent": "https://pc3:1", "port": 1}]
+        Path(self.tmp, "nodes.json").write_text(json.dumps(nodes))
+        self.assertEqual(pool.workers_down(run, cfg, {}), ["Server 2", "PC 3"])
+        Path(self.tmp, "nodes.json").write_text(json.dumps(nodes[:1]))
+        with mock.patch.object(members, "call", return_value={"ok": True, "workers": [7841]}):
+            self.assertEqual(pool.workers_down(run, cfg, {}), [])
+        Path(self.tmp, "nodes.json").unlink()
+        self.assertEqual(pool.workers_down(run, cfg, {}), [])
+
     def test_the_server_knows_a_gone_worker_without_the_page(self):
         """The server's own look, with no GET /pool: Server 2's agent runs no worker, so worker_gone has the line; the
         watch asks only while this is the server's pool."""
