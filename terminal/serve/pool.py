@@ -1049,7 +1049,8 @@ class Pool:
         this server's life and is not running (a server started while a worker was down)."""
         e, now = self.svc.engine, time.time()
         wait, err, ready = (getattr(e, k, None) for k in ("stage_wait_at", "stage_err", "ready_at"))
-        return bool(wait and now - wait < LOST_S) or bool(err and err[1] > (ready or 0))             or (ready is None and not self.svc.loaded())
+        lost = bool(wait and now - wait < LOST_S) or bool(err and err[1] > (ready or 0))
+        return lost or (ready is None and not self.svc.loaded())
 
     def view(self) -> dict | None:
         """The answer of GET /pool, None when there is no pool data.  "serving" is the layout that serves now, in a

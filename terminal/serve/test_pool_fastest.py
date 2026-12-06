@@ -7,6 +7,7 @@ import io
 import json
 import shutil
 import tempfile
+import threading
 import time
 import types
 from pathlib import Path
@@ -168,6 +169,34 @@ class StepsTest(Job):
                 self.assertEqual(self.p.gather()["serving"]["pcs"], [HERE, S2])
                 self.free()
                 self.doCleanups()
+
+    def test_a_cancel_while_the_main_engine_loads_ends_the_load_at_once(self):
+        """The fastest setup's main engine never says READY; a cancel half a second in ends that load, the old layout
+        serves again and the job ends "cancelled", long before the load's own time runs out."""
+        def hang():
+            self.engine.hang = 1
+            threading.Timer(0.5, pool_fastest.cancel, (self.p,)).start()
+        self.hooks[("apply", "Fastest setup")] = hang
+        with mock.patch.object(pool_apply, "MAIN_READY_S", 20.0):
+            t0 = time.monotonic()
+            got = self.found()
+        self.assertLess(time.monotonic() - t0, 15)
+        self.assertEqual((got["result"], got["line"]), ("cancelled", "Cancelled at step 4. Pool A serves, as before."))
+        self.assertEqual((self.applies(), self.p.gather()["serving"]["pcs"]), ([PICKED, BACK], [HERE, S2]))
+        self.free()
+
+    def test_a_cancel_while_setup_2_loads_still_puts_the_old_layout_back(self):
+        """Setup 2's load is cancelled, the fastest setup serves again, and the way back to Pool A is not cut by that
+        same cancel."""
+        def hang():
+            self.engine.hang = 1
+            threading.Timer(0.5, pool_fastest.cancel, (self.p,)).start()
+        self.hooks[("apply", "Setup 2 of 2")] = hang
+        with mock.patch.object(pool_apply, "MAIN_READY_S", 20.0):
+            got = self.found()
+        self.assertEqual((got["result"], got["line"]), ("cancelled", "Cancelled at step 6. Pool A serves, as before."))
+        self.assertEqual((self.applies(), self.p.gather()["serving"]["pcs"]), ([PICKED, BACK, PICKED, BACK], [HERE, S2]))
+        self.free()
 
     def test_a_failure_in_the_middle_puts_the_old_layout_back_and_names_the_step(self):
         def no_setup():
@@ -865,9 +894,9 @@ class AloneTest(Job, First):
         self.cancel_at = 6
         self.hooks[("measure",)] = lambda: self.p.fastest_state["step"] == 5 and seen.setdefault("step 5",
                                                                                                 self.stop_now())
-        with mock.patch.object(pool_apply, "main_started", lambda svc, spawn: (
+        with mock.patch.object(pool_apply, "main_started", lambda svc, spawn, stop=None, first=None: (
                 "--remote-stage" in spawn[1] and "pool_members" not in self.p.written and
-                seen.setdefault("first layout", self.stop_now()), real(svc, spawn))[1]), \
+                seen.setdefault("first layout", self.stop_now()), real(svc, spawn, stop, first))[1]), \
                 mock.patch.object(pool_apply, "back", lambda p, plan, *a, **kw: (
                     plan.get("undo") and seen.setdefault("way back", self.stop_now()), back(p, plan, *a, **kw))[1]):
             got = self.found()

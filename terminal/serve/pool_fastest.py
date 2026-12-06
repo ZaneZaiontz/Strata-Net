@@ -157,8 +157,9 @@ def start(p, req, local: bool = False) -> tuple[int, dict]:
 
 def job(p, run: pool_bench.Run, kept: dict) -> None:
     """The six steps in order, waited for, then the flag cleared and the pool freed (pool_bench.released).  A cancel
-    is seen between steps, before each PC of step 2 and inside the requests of steps 2, 5 and 6; an apply or a link test
-    is never cut.  run.serves follows the layout that serves.  An apply that ends with nothing serving ends the job "not
+    is seen between steps, before each PC of step 2, inside the requests of steps 2, 5 and 6 and in an apply's copy or
+    main engine load, which then puts the layout before back; a link test is never cut.  run.serves follows the layout
+    that serves.  An apply that ends with nothing serving ends the job "not
     restored", but from one PC, after a layout of the job served, the main PC is still taken back alone (stopped),
     since that needs no other PC, unless an engine start could not be ended (pool_apply.NO_RESTART)."""
     run.serves, run.left = kept, {}
@@ -326,13 +327,13 @@ def paired(p, g: dict, pid: str, n: int) -> bool:
 def loaded(p, run: pool_bench.Run, name: str, layout: dict) -> None:
     """`layout` applied as `name` inside the job's hold (pool_apply.apply), run.serves following what serves; Down
     when nothing serves after it, Stop with apply's line when it was refused or the layout before serves again (the
-    main PC alone, after a first layout), or Stop(None) when it changed nothing because the job was cancelled while it
-    copied layers."""
+    main PC alone, after a first layout), or Stop(None) when the job was cancelled while it copied layers or loaded
+    (the layout before serves again then)."""
     result, line = pool_apply.apply(p, name, layout["pcs"], layout["cuts"], inside=run.token, own=True,
                                     local=run.local)
     if result == "down":
         raise Down(line)
-    if result == "unchanged" and run.cancel.is_set():
+    if result in ("unchanged", "back") and run.cancel.is_set():
         raise Stop(None)
     if result != "applied" and line != pool_apply.SERVES:
         raise Stop(line.replace(pool_apply.OLD_SERVES, "").replace(pool_apply.ALONE_SERVES, ""))
@@ -592,8 +593,9 @@ def cut_off(p) -> dict:
 
 
 def cancel(p) -> tuple[int, dict]:
-    """POST /pool/fastest/cancel: the request step 5 runs is cancelled at once, an apply or a link test is never cut
-    (the job stops after it).  200 {"ok": true}, or 409 "fastest_idle" when no job runs."""
+    """POST /pool/fastest/cancel: the request step 5 runs is cancelled at once, and so is a copy or a load of the main
+    engine, which puts the layout before back; a link test and the rest of an apply are never cut (the job stops after
+    them).  200 {"ok": true}, or 409 "fastest_idle" when no job runs."""
     run = p.fastest_run
     if run is None:
         return pool_bench.refused("fastest_idle", IDLE)

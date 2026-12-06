@@ -304,7 +304,7 @@ class FirstFailTest(First):
 
     def test_a_server_stop_in_a_first_apply_is_said_and_the_next_apply_stops_its_worker(self):
         real = pool_apply.main_started
-        with mock.patch.object(pool_apply, "main_started", lambda svc, spawn: (_ for _ in ()).throw(
+        with mock.patch.object(pool_apply, "main_started", lambda svc, spawn, stop=None, first=None: (_ for _ in ()).throw(
                 KeyboardInterrupt) if "--remote-stage" in spawn[1] else real(svc, spawn)), \
                 self.assertRaises(KeyboardInterrupt):
             self.applied()
