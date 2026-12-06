@@ -814,6 +814,20 @@ class PoolTab(unittest.TestCase):
         self.assertNotIn(INVITE, els["pool-map-invite"]["innerHTML"])
         self.assertEqual(els["approved"]["innerHTML"], "done")
 
+    def test_a_pcs_panel_renames_a_member_or_a_waiting_pc(self):
+        """Rename shows for a member and a waiting PC, never for this PC, and sends the typed name from the Members dialog."""
+        els = self.map_page(f"""const sent = [], side = (id) => {{ mapChoose('pc:' + id); return $('pool-map-side').innerHTML; }};
+            globalThis.fetch = async (url, opts) => {{ if (url === 'pool') return {{ok: false, status: 500}};
+              sent.push(JSON.parse(opts.body)); return {{ok: true, status: 200, json: async () => ({{ok: true, message: 'ok'}})}}; }};
+            els.sides = {{innerHTML: [side('{S1}'), side('{S2}'), side('{W4}')]}};
+            press('[data-act]', {{act: 'rename', id: '{W4}'}}); $('pool-mem-name').value = ' Server 4 '; await $('pool-mem-go').onclick();
+            els.sent = {{innerHTML: sent}};""")
+        here, member, waiting = els["sides"]["innerHTML"]
+        self.assertNotIn('data-act="rename"', here)
+        self.assertIn(f'data-act="rename" data-id="{S2}"', member)
+        self.assertIn(f'data-act="rename" data-id="{W4}"', waiting)
+        self.assertEqual(els["sent"]["innerHTML"], [{"rename": W4, "name": "Server 4"}])
+
     def test_the_add_pcs_box_keeps_one_line_open_for_many_pcs(self):
         """The box of an invite for many PCs says until when and how many joined (the count alone changes nothing
         else), with +30 min, Close, the line, Copy, the join files and the line on sending it privately; +30 min moves
