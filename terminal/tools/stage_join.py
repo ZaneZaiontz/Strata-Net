@@ -31,9 +31,9 @@ certificate that is this PC's own, in peers/, waiting, removed or in FILE alread
 long id when the inviting PC is too old to send its random value).  Only
 once the inviting PC said yes, its certificate goes into peers/ (its engine may link with this PC's) and overseers/
 (it drives this PC's agent), and NODE_JSON is written if there is none (new_node): the engine and its library folders
-(engine_libs), the address the join went out on as "bind", port AGENT_PORT, a data_dir and downloads on.  An existing
+(engine_libs), the address the join went out on as "bind", port AGENT_PORT, a data_dir and downloads off.  An existing
 NODE_JSON gets that address as its "bind" and "agent_bind" where they named another one (not an empty one or
-0.0.0.0), the rest kept.  The join tool's --data-dir and --no-download go into it either way.  A join over loopback
+0.0.0.0), the rest kept.  The join tool's --data-dir, --download and --no-download go into it either way.  A join over loopback
 (a tunnel) changes
 nothing there without --address; with it, "bind" is that address when this PC can bind it, else 0.0.0.0.
 
@@ -544,22 +544,24 @@ def invite_command(address: str | None, node_json: Path, cluster: Path, exe: Pat
         srv.server_close()
 
 
-def node_settings(data_dir: Path | None, download: bool, max_vram: float | None = None,
+def node_settings(data_dir: Path | None, download: bool | None, max_vram: float | None = None,
                   max_ram: float | None = None) -> dict:
-    """The node.json fields a join sets from the join tool's options: "data_dir" when given, "allow_fetch" false when
-    downloads are off, and the most VRAM and RAM this PC lends in GB, "max_vram_gb" and "max_ram_gb", when given."""
+    """The node.json fields a join sets from the join tool's options: "data_dir" when given, "allow_fetch" when
+    `download` is True or False (None keeps node.json's, off in a new one), and the most VRAM and RAM this PC lends in
+    GB, "max_vram_gb" and "max_ram_gb", when given."""
     return {**({"data_dir": str(Path(data_dir).resolve())} if data_dir else {}),
-            **({} if download else {"allow_fetch": False}),
+            **({} if download is None else {"allow_fetch": download}),
             **({"max_vram_gb": max_vram} if max_vram else {}), **({"max_ram_gb": max_ram} if max_ram else {})}
 
 
 def new_node(node_json: Path, d: Path, exe: Path, bind: str, settings: dict) -> dict:
     """The node.json a join writes when there is none: the engine and its library folders (engine_libs), an empty "env"
     for what the engine needs in its environment on this PC, `bind`, port AGENT_PORT, the logs beside it, the key
-    folder `d`, a data_dir and downloads on, then `settings` (node_settings)."""
+    folder `d`, a data_dir and downloads off (the pool copies the layers this PC needs), then `settings`
+    (node_settings)."""
     return {"exe": str(exe), "lib_dirs": engine_libs(exe), "env": {}, "bind": bind, "agent_port": AGENT_PORT,
             "log_dir": str(node_json.parent), "tls_dir": str(d), "data_dir": str(node_json.parent / "shipped"),
-            "allow_fetch": True, **settings}
+            "allow_fetch": False, **settings}
 
 
 def timed_out(port: int, me: str) -> str:

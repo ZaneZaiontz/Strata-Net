@@ -127,7 +127,7 @@ class AutostartTest(ToolCase):
 class DryRunTest(ToolCase):
     def test_the_dry_run_lists_each_step_in_order_and_does_none(self):
         joins = ["make this PC's key in", "join the pool at 192.0.2.10:7839", f"write {self.node}:",
-                 f"downloads on, models in {self.node.parent / 'shipped'}", "start the agent each time you log in"]
+                 f"downloads off, models in {self.node.parent / 'shipped'}", "start the agent each time you log in"]
         for windows, steps in ((True, [*joins, "stop the agent if it runs", "start the agent now"]),
                                (False, [*joins, "systemctl --user daemon-reload", "systemctl --user enable",
                                         "systemctl --user restart"])):
@@ -154,6 +154,22 @@ class DryRunTest(ToolCase):
         self.assertIn(f"keep {self.node}, exe: {self.exe}, env: none, allow_fetch: False, bind:", out)
         self.assertIn("downloads off, models in x\n", out)
         self.assertEqual(json.loads(self.node.read_text()), {"bind": "192.0.2.11", "data_dir": "x"})
+
+    def test_downloads_are_off_unless_asked_and_an_old_node_json_keeps_its_own(self):
+        off, on = ("Downloads: off. The pool copies the layers this PC needs.\n",
+                   "Downloads: on. The pool's owner can download a whole model onto this PC.\n")
+        with self.windows(True):
+            out = self.main("--dry-run", INVITE)
+            self.assertIn(off, out)
+            self.assertIn("\n    allow_fetch: False\n", out)
+            out = self.main("--dry-run", "--download", INVITE)
+            self.assertIn(on, out)
+            self.assertIn("\n    allow_fetch: True\n", out)
+            self.node.parent.mkdir()
+            self.node.write_text(json.dumps({"bind": "192.0.2.11", "allow_fetch": True}))
+            out = self.main("--dry-run", INVITE)
+        self.assertIn(on, out)
+        self.assertIn(f"keep {self.node}, exe: {self.exe}, env: none, bind:", out)
 
     def test_the_data_folder_is_checked_and_its_free_space_said(self):
         models = (self.root / "models" / "new").resolve()

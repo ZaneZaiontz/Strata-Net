@@ -2,7 +2,7 @@
 strata-net-join.cmd (Windows) or strata-net-join.sh (Linux) in the Strata-Net folder, where START-HERE.bat is:
 
     strata-net-join INVITE [--address HOST]   join the pool, start the agent now and each time you log in
-        [--data-dir DIR] [--no-download]      where this PC keeps models, and no downloads onto it (node.json)
+        [--data-dir DIR] [--download]         where this PC keeps models, and downloads onto it (node.json)
         [--max-vram GB] [--max-ram GB]        the most VRAM and RAM this PC lends the pool (node.json)
     strata-net-join limit [--max-vram GB] [--max-ram GB]
                                               change those later (0 takes a limit away), or show them
@@ -203,6 +203,14 @@ def data_line(node: Path, settings: dict) -> str:
     return f"Files for the pool go in {folder}: {drive['free_mib'] / 1024:.0f} GB free on that drive."
 
 
+def downloads_line(node: Path, settings: dict) -> str:
+    """Whether the join leaves downloads onto this PC on (--download, else node.json's; off in a new one)."""
+    cfg = stage_join.node_paths(node)[0]
+    on = settings.get("allow_fetch", cfg.get("allow_fetch", True) if cfg else False)
+    return ("Downloads: on. The pool's owner can download a whole model onto this PC." if on else
+            "Downloads: off. The pool copies the layers this PC needs.")
+
+
 def pause(dry: bool, node: Path) -> None:
     """Stops the agent and takes its start at login away."""
     f = autostart_file()
@@ -262,6 +270,7 @@ def join(line: str, address: str | None, dry: bool, node: Path, settings: dict) 
     if not stage_join.stage_node.gpu_info():
         print("strata-net-join: no graphics card here that the engine can use: this PC can join, but it cannot serve.")
     print(data_line(node, settings))
+    print(downloads_line(node, settings))
     plan = node_plan(node, settings, exe) if dry else []
     for said in plan[:1]:
         step(dry, said)
@@ -301,8 +310,11 @@ def main() -> None:
     ap.add_argument("what", help="the line from the pool's owner (strata-net:...), or limit, pause, resume or leave")
     ap.add_argument("--address", help="HOST the other PCs reach this one at (stage_join.py join --address)")
     ap.add_argument("--data-dir", type=Path, help="DIR this PC keeps its models in (node.json data_dir)")
-    ap.add_argument("--no-download", action="store_true",
-                    help="never download a model onto this PC (node.json allow_fetch false)")
+    fetch = ap.add_mutually_exclusive_group()
+    fetch.add_argument("--download", action="store_true",
+                       help="let the pool download a whole model onto this PC (node.json allow_fetch true)")
+    fetch.add_argument("--no-download", action="store_true",
+                       help="never download a model onto this PC (node.json allow_fetch false, the default)")
     ap.add_argument("--max-vram", type=gb, metavar="GB", help="the most VRAM this PC lends (node.json max_vram_gb)")
     ap.add_argument("--max-ram", type=gb, metavar="GB", help="the most RAM this PC lends (node.json max_ram_gb)")
     ap.add_argument("--dry-run", action="store_true", help="print each step instead of doing it")
@@ -322,7 +334,8 @@ def main() -> None:
             leave(a.dry_run, node)
         else:
             join(a.what, a.address, a.dry_run, node,
-                 stage_join.node_settings(a.data_dir, not a.no_download, a.max_vram, a.max_ram))
+                 stage_join.node_settings(a.data_dir, True if a.download else False if a.no_download else None,
+                                          a.max_vram, a.max_ram))
     except (OSError, ValueError) as e:
         sys.exit(f"strata-net-join: {e}")
 
