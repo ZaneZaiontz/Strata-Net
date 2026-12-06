@@ -1240,29 +1240,61 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(els["same"]["innerHTML"], "")
         self.assertNotIn("Bring back", els["same"]["side"])
 
-    def test_a_pc_that_holds_no_model_is_shown_calmly_and_kept_out(self):
-        """PC 3 holds no model: the shelf and its panel say so calmly with no Use it anyway and no room figure, its room
-        is not counted, it raises no "PCs changed" and does not make the button ready, Why says it was left out, and a
-        draft with it is stopped with one line."""
+    def test_a_pc_that_holds_no_model_can_be_used_and_gets_its_layers(self):
+        """PC 3 holds no model: the shelf says so as a fact beside Use it anyway, its room counts, its panel says its
+        layers come when it is used and makes the button ready, and Apply's confirm step says what is copied first and
+        about how long over its link from the main PC."""
         p = fastest_state()
         p["pcs"][2].update(has_model=False, online=True)
-        p["fastest"]["reasons"][PC3] = {"code": "no_model", "figure": None, "pc": None}
-        els = self.fast_page(f"""seen('lines'); els.shelf = {{innerHTML: $('pool-shelf-groups').innerHTML}};
-            els.totals = {{innerHTML: $('pool-map-totals').innerHTML}}; mapWhyOpen = true; drawSide(poolState); seen('why');
-            mapChoose('pc:{PC3}'); seen('panel'); mapEdit([['{S1}', 30], ['{S2}', 10], ['{PC3}', 8]]); seen('draft');""", p)
+        p["links"].append({**p["links"][0], "b": PC3, "mbit": [400.0, 800.0]})
+        els = self.fast_page(f"""els.shelf = {{innerHTML: $('pool-shelf-groups').innerHTML}};
+            els.totals = {{innerHTML: $('pool-map-totals').innerHTML}}; mapChoose('pc:{PC3}'); seen('panel');
+            mapEdit([['{S1}', 30], ['{S2}', 10], ['{PC3}', 8]]); press('[data-edit]', {{edit: 'apply:'}}); seen('confirm');""", p)
         shelf = " ".join(els["shelf"]["innerHTML"].split())
         self.assertIn('<span class="chip__why">No model here</span>', shelf)
-        self.assertNotIn("Use it anyway", shelf + els["panel"]["side"])
-        self.assertIn('data-room="66"', els["totals"]["innerHTML"])
-        self.assertNotIn("PCs changed", els["lines"]["innerHTML"])
-        self.assertIn("<b>PC 3:</b> out, holds no model", els["why"]["side"])
-        self.assertIn('<span class="st-badge">No model</span>', els["panel"]["side"])
-        self.assertIn("It holds no model, so it does no work.", els["panel"]["side"])
-        self.assertNotIn("<dt>Room</dt>", els["panel"]["side"])
-        self.assertIn('<span class="why">PC 3 holds no model.</span>', els["draft"]["innerHTML"])
+        self.assertIn("Use it anyway", shelf + els["panel"]["side"])
+        self.assertIn('data-room="82"', els["totals"]["innerHTML"])
+        self.assertIn('<span class="st-badge">On standby</span>', els["panel"]["side"])
+        self.assertIn("No model here: its layers are copied to it when it is used.", els["panel"]["side"])
+        self.assertIn("<dt>Room</dt>", els["panel"]["side"])
+        self.assertIn("<span data-copy-note>First copies layers 40 to 47 to PC 3, about 5 min.</span>",
+                      els["confirm"]["innerHTML"])
         p["pcs"] = p["pcs"][:1] + p["pcs"][2:]
         p["serving"]["pcs"], p["serving"]["cuts"] = [S1], []
-        self.assertIn('data-fast="ask" aria-disabled="true"', self.fast_page("seen('one');", p)["one"]["side"])
+        self.assertIn('data-fast="ask" aria-disabled="false"', self.fast_page("seen('one');", p)["one"]["side"])
+
+    def test_a_copy_shows_on_the_card_and_the_shelf_and_can_be_cancelled(self):
+        """Layers copied to PC 3 on the shelf: its chip is getting ready with the line, a bar from its bytes and Cancel,
+        which sends POST pool/copy/cancel once; in the chain its card has the line and the bar but no Cancel; a failed
+        copy is its line on the chip and "Copy failed" on the card; Apply's confirm step names only the layers a PC that
+        serves does not serve now."""
+        p = fastest_state()
+        copying = {"state": "copying", "layers": [40, 47], "from": "Server 1", "done_bytes": 50, "total_bytes": 200}
+        p["pcs"][2].update(online=True, copy=copying)
+        els = self.fast_page("""els.shelf = {innerHTML: $('pool-shelf-groups').innerHTML};
+            press('[data-fast]', {fast: 'copycancel'}); press('[data-fast]', {fast: 'copycancel'}); await settle();""", p)
+        shelf = " ".join(els["shelf"]["innerHTML"].split())
+        self.assertIn('data-group="prep"', shelf)
+        self.assertIn('<span class="chip__why" data-copy="25">Copying layers 40 to 47 from Server 1</span>', shelf)
+        self.assertIn('style="width:25%"', shelf)
+        self.assertIn('data-fast="copycancel"', shelf)
+        self.assertEqual(els["sent"]["innerHTML"], [["pool/copy/cancel", {}]])
+        p["serving"]["pcs"], p["serving"]["cuts"] = [S1, PC3], [40]
+        chain = self.fast_page("seen('chain');", p)["chain"]["chain"]
+        self.assertIn('<span class="pc__st now" data-copy="25">Copying layers 40 to 47 from Server 1</span>', chain)
+        self.assertNotIn("copycancel", chain)
+        failed = {"state": "failed", "layers": [40, 47], "from": "Server 1", "line": "Layers 40 to 47 could not be copied."}
+        p["pcs"][2]["copy"] = failed
+        self.assertIn('<span class="pc__st bad" title="Layers 40 to 47 could not be copied.">Copy failed</span>',
+                      self.fast_page("seen('chain');", p)["chain"]["chain"])
+        p["serving"]["pcs"], p["serving"]["cuts"] = [S1, S2], [30]
+        shelf = self.fast_page("els.shelf = {innerHTML: $('pool-shelf-groups').innerHTML};", p)["shelf"]["innerHTML"]
+        self.assertIn('<span class="chip__why bad">Layers 40 to 47 could not be copied.</span>', shelf)
+        p["pcs"][1]["room"] = 48
+        els = self.fast_page(f"""mapEdit([['{S1}', 32], ['{S2}', 16]]); press('[data-edit]', {{edit: 'apply:'}}); seen('inside');
+            mapEdit([['{S1}', 28], ['{S2}', 20]]); press('[data-edit]', {{edit: 'apply:'}}); seen('more');""", p)
+        self.assertNotIn("data-copy-note", els["inside"]["innerHTML"])
+        self.assertIn("First copies layers 28 to 29 to Server 2, about 1 min.", els["more"]["innerHTML"])
 
     def test_a_pc_with_no_usable_card_says_so_and_is_kept_out(self):
         """PC 3's agent lists no card (room 0): its chip and panel say why in a few words, with no Use it anyway and no

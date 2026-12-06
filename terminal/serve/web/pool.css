@@ -255,6 +255,7 @@
 .pmap .pc--stop .pc__top { flex: 0 1 11rem; }
 .pmap .pc--stop .pc__layers { flex: none; width: 8.5rem; }
 .pmap .pc--stop .hold { flex: 0 0 7rem; }
+.pmap .pc--stop .st-progress { flex: 1 1 140px; min-width: 90px; }
 .pmap .gantt { position: relative; flex: 1 1 140px; min-width: 90px; height: 10px; border-radius: 5px; background: var(--st-line); }
 .pmap .gantt i { position: absolute; top: 0; bottom: 0; border-radius: 5px; background: var(--c); }
 
