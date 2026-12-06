@@ -427,6 +427,7 @@ class AnswerTest(unittest.TestCase):
             got = p.view()["serving"]
         self.assertEqual((got["workers"], got["line"]),
                          ({self.id: "gone"}, pool.NO_WORKER.format(pcs="Server 2", how=pool_apply.RESTART)))
+        self.assertEqual(p.worker_gone(), got["line"])
         self.assertIn(f"no worker runs on Server 2: start the agent of every worker that does not answer, then run: "
                       f"{pool.restart_command(p.file, p.run_config)}", log.getvalue())
         for report, state, line in ((members.report({"workers": [7841]}), "runs", None),
@@ -437,6 +438,7 @@ class AnswerTest(unittest.TestCase):
             self.assertEqual((got["workers"], got["line"]), ({self.id: state}, line), state)
         p.reports[self.id] = members.report({"workers": []})
         p.read_at -= pool.LOOK_KEPT_S
+        self.assertIsNone(p.worker_gone())
         self.assertEqual((p.view()["serving"]["workers"], p.view()["serving"]["line"]), ({self.id: "unknown"}, None))
         p.read_at = time.time()
         p.apply_state = {**pool.NO_APPLY, "result": "applied", "at": int(time.time()) + 1}

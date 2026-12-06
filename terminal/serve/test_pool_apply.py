@@ -516,10 +516,12 @@ class ApplyTest(Setup):
 
     def test_a_gone_worker_is_started_again_by_applying_the_layout_that_serves(self):
         """Server 2's agent restarted and runs no worker: the layout that serves is not refused as serving, and
-        applying it again starts that worker."""
+        applying it again starts that worker, cancelling the requests that run first, since they cannot finish."""
         self.agents.ports["Server 2"] = {}
         self.p.reports[S2], self.p.read_at = {"trust": None, "workers": []}, time.time()
-        self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30]), ("applied", "Pool A serves now."))
+        with mock.patch.object(self.svc, "cancel_owned_requests") as cancel:
+            self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30]), ("applied", "Pool A serves now."))
+        cancel.assert_called_once_with()
         self.assertEqual(self.after_checks(), [(pool_check.MAIN, "unload", None), ("Server 2", "/stop", 7841),
                                                start("Server 2"), (pool_check.MAIN, "restart", "192.0.2.12:7841")])
 
@@ -1163,6 +1165,13 @@ class FlagTest(unittest.TestCase):
             first.join()
         self.svc.fifo.release()
         self.assertEqual((before, after), ([(200, None, 40)], [(503, "30", pool_apply.WORDS)]))
+
+    def test_a_request_while_a_worker_is_gone_gets_503_at_once(self):
+        line = pool.NO_WORKER.format(pcs="PC 2", how=pool_apply.RESTART)
+        self.svc.pool = types.SimpleNamespace(worker_gone=lambda: line)
+        after = []
+        self.ask(after)
+        self.assertEqual(after, [(503, "30", line)])
 
     def test_a_drain_that_times_out_changes_nothing(self):
         self.svc.applying = pool_apply.WORDS

@@ -9191,10 +9191,11 @@ def make_handler(svc: Service):
             reserved = False
             try:
                 if path in ("/completion", "/v1/chat/completions", "/v1/messages", "/v1/responses"):
-                    reserved = svc.reserve_inference()
+                    gone = svc.pool.worker_gone() if svc.pool else None
+                    reserved = None if gone else svc.reserve_inference()
                     if reserved is None:
                         from serve.pool import flag_kind
-                        applying = svc.applying
+                        applying = svc.applying or gone
                         error = {"type": "server_error", "code": flag_kind(applying)[0] if applying else "server_draining",
                                  "message": applying or "this instance is draining; retry against the next instance"}
                         body = responses_error_body(error["message"], "server_error", code=error["code"]) \

@@ -606,10 +606,11 @@ def unrecord(outdir: Path) -> None:
 
 
 def run(p, plan: dict) -> tuple[str, str]:
-    """A claimed apply (claim's plan), waited for: the layers members lack copied to them first, while the old layout
-    serves (copied), without saved facts (a first layout) those read then (probe), then
-    requests drained (drain; past WAIT_S nothing is changed), the checks asked again (checked_again: a refusal now,
-    or layers still to copy, changes nothing either), apply.json written, the engine unloaded, the old workers stopped (one that does not stop
+    """A claimed apply (claim's plan), waited for: the requests that run cancelled first while a worker of the serving
+    layout is gone (Pool.worker_gone: they cannot finish), the layers members lack copied to them while the old layout
+    serves (copied), without saved facts (a first layout) those read then (probe), then requests drained (drain; past
+    WAIT_S nothing is changed), the checks asked again (checked_again: a refusal now, or layers still to copy, changes
+    nothing either), apply.json written, the engine unloaded, the old workers stopped (one that does not stop
     counts as a failed start), the new ones started through
     stage_tune.start_workers, the last first, the engine started on the new layout flags (main_started), then
     nodes.json, the run config (under the Settings' lock) and apply.json deleted, and the pool's cuts, members and run
@@ -618,6 +619,8 @@ def run(p, plan: dict) -> tuple[str, str]:
     unless it ran inside a caller's hold (see claim).  Returns (result, line), as ended."""
     svc, engine, name, cfg, reqs = p.svc, p.svc.engine, plan["pool"]["name"], plan["cfg"], plan["reqs"]
     outdir, old_spawn = plan["outdir"], engine.spawn
+    if p.worker_gone():
+        svc.cancel_owned_requests()
     p.apply_state, p.step_at = {**pools.NO_APPLY, "running": True, "pool": name, "step": "waiting",
                                 "steps": 3 + len(reqs) + plan["probe"] + len(plan["copies"])}, time.time()
     started, why = [], None

@@ -837,6 +837,7 @@ class Pool:
         self.copies: dict[str, dict] = {}
         self.copy_stop = threading.Event()
         self.reports: dict[str, dict | None] = {}
+        self.gone_seen: tuple[str | None, float] = (None, 0.0)
         self.clean: set[str] = set()
         self.removed_seen: tuple | None = None
         self.recovered = False
@@ -975,8 +976,7 @@ class Pool:
         Nothing is refused or cut on this."""
         from serve import pool_apply
         specs, names = {p[0]: p[2] for p in g["pcs"]}, {p[0]: p[1] for p in g["pcs"]}
-        s = self.apply_state
-        fresh = not s["running"] and self.read_at >= (s["at"] or 0) and time.time() - self.read_at < LOOK_KEPT_S
+        at, fresh = self.read_at, self.fresh()
         out, held = {}, g["serving"]["pcs"][1:]
         if "pool_members" not in self.config:
             held = held[:len(g["serving"]["cuts"])]
@@ -997,7 +997,20 @@ class Pool:
                      f"run: {restart_command(self.file, self.run_config)}")
         lines = [NO_WORKER.format(pcs=", ".join(gone), how=pool_apply.RESTART) if gone else "",
                  NO_ANSWER.format(pcs=", ".join(silent)) if silent else ""]
+        self.gone_seen = (lines[0] or None, at)
         return {"workers": out, "line": " ".join(x for x in lines if x) or None}
+
+    def fresh(self) -> bool:
+        """Whether the agents' last look may judge the workers: no apply runs, the look began after the last apply
+        ended and it is younger than LOOK_KEPT_S."""
+        s = self.apply_state
+        return not s["running"] and self.read_at >= (s["at"] or 0) and time.time() - self.read_at < LOOK_KEPT_S
+
+    def worker_gone(self) -> str | None:
+        """The NO_WORKER line workers last made, while the look it was made from is still the latest and fresh: a
+        worker of the serving layout is gone, so a request cannot be answered.  Else None."""
+        line, at = self.gone_seen
+        return line if line and at == self.read_at and self.fresh() else None
 
     def view(self) -> dict | None:
         """The answer of GET /pool, None when there is no pool data.  "serving" is the layout that serves now, in a
