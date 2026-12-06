@@ -419,10 +419,11 @@ class PoolTab(unittest.TestCase):
         from serve import pool_start
         card = block((WEB / "index.html").read_text(encoding="utf-8"), 'id="pool-none"', 'id="pool-page-overview"')
         commands = re.findall(r'<code class="pool-invite">python (tools/\S+\.py) (\S+)([^<]*)</code>', card)
-        self.assertEqual([c[:2] for c in commands], [("tools/stage_join.py", "invite"), ("tools/stage_join.py", "join"),
-                                                     ("tools/stage_node.py", "~/strata-node/node.json"),
-                                                     ("tools/stage_join.py", "approve"), ("tools/stage_fetch.py", "start"),
-                                                     ("tools/stage_tune.py", "start")])
+        self.assertEqual([c[:2] for c in commands], [("tools/stage_join.py", "invite"), ("tools/stage_join.py", "approve"),
+                                                     ("tools/stage_fetch.py", "start"), ("tools/stage_tune.py", "start")])
+        self.assertIn('<code class="pool-invite">strata-net-join strata-net:...</code>', card)
+        self.assertLess(card.index('id="pool-start"'), card.index("<summary>By hand instead</summary>"))
+        self.assertLess(card.index("<summary>By hand instead</summary>"), card.index('class="pool-invite"'))
         for tool, sub, rest in commands:
             source = (Path(__file__).resolve().parents[1] / tool).read_text(encoding="utf-8")
             for word in [*([] if "/" in sub else [sub]), *re.findall(r"--[a-z-]+", rest)]:

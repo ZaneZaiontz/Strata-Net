@@ -262,15 +262,18 @@
         <p class="wk-note" id="pool-none-away" hidden></p>
         <div class="pool-stack" id="pool-none-here">
         <p class="wk-note">A pool runs one model across this PC and other PCs: each holds part of the model's layers, and this PC, the main PC, answers the requests. A PC joins with an invite and becomes a member only once you approve it on this PC.</p>
-        <p class="muted small wk-note">To start one, run these from this install's <code>terminal</code> folder:</p>
+        <div><button class="st-btn st-btn--primary pool-btn-sm" type="button" id="pool-start">Start a pool</button></div>
+        <p class="muted small wk-note">Start a pool makes this PC's key and <code>pool/cluster.json</code> if they are missing, adds the pool to this server's run config, then opens the Map, where you add PCs. It works only on this PC itself (localhost). A server started without a run config keeps the pool in memory only, so it is gone after a restart.</p>
+        <p class="small wk-note" id="pool-start-line" role="status"></p>
+        <details class="pool-stack res-fold"><summary>By hand instead</summary>
+        <p class="muted small wk-note">Run these from this install's <code>terminal</code> folder:</p>
         <ol class="pool-list pool-steps">
           <li>On this PC, with HOST the address the other PC reaches this one at:
             <code class="pool-invite">python tools/stage_join.py invite --address HOST --cluster pool/cluster.json</code>
             It prints one line that starts with <code>strata-net:</code> and waits up to an hour for one PC to join. Send that line to the other PC. The join comes in on port 7839 (or the port given as HOST:PORT), so open that port on this PC.</li>
-          <li>On the other PC:
-            <code class="pool-invite">python tools/stage_join.py join strata-net:...</code>
-            <code class="pool-invite">python tools/stage_node.py ~/strata-node/node.json</code>
-            The join ends with a short code. This PC prints the same code, with the name it gave the PC (PC 2, PC 3 and so on).</li>
+          <li>On the other PC, in its Strata-Net folder:
+            <code class="pool-invite">strata-net-join strata-net:...</code>
+            The join starts the PC's agent and ends with a short code. This PC prints the same code, with the name it gave the PC (PC 2, PC 3 and so on).</li>
           <li>On this PC, once the two codes match:
             <code class="pool-invite">python tools/stage_join.py approve ID pool/cluster.json</code>
             The PC is now a member. The command also prints the download command for it, with its address and this PC's key folder filled in.</li>
@@ -281,9 +284,7 @@
             <code class="pool-invite">python tools/stage_tune.py start pool/cluster.json pool --layer-split K --config RUN_CONFIG</code>
             It starts the member's worker, writes <code>pool/main.json</code> and prints the command that serves it. It does not start the server: restart this server with that command, and this tab shows the pool.</li>
         </ol>
-        <div><button class="st-btn st-btn--primary pool-btn-sm" type="button" id="pool-start">Start a pool</button></div>
-        <p class="muted small wk-note">Start a pool makes this PC's key and <code>pool/cluster.json</code> if they are missing, adds the pool to this server's run config, then opens the Map, where you add PCs. It works only on this PC itself (localhost). A server started without a run config keeps the pool in memory only, so it is gone after a restart.</p>
-        <p class="small wk-note" id="pool-start-line" role="status"></p>
+        </details>
         </div>
       </div>
       <div class="pool-page" id="pool-page-map" role="tabpanel" aria-labelledby="pool-btn-map" hidden>
