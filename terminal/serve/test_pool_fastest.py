@@ -8,14 +8,16 @@ import json
 import shutil
 import tempfile
 import time
+import types
 from pathlib import Path
 from unittest import mock
 
 from serve.test_pool_apply import FACTS, HERE, S2, S3
 from serve.test_pool_bench import EST, EXPECTED, Route
 from serve.test_pool_first import ALONE, MAIN, First
-from serve import pool, pool_apply, pool_bench, pool_fastest
+from serve import pool, pool_apply, pool_bench, pool_copy, pool_fastest
 import pool_check
+import stage_ship
 import stage_tune
 
 S4 = "88bb00cc11dd22ee"
@@ -432,19 +434,27 @@ class NearTest(Job):
                                     S2: {"code": "picked", "figure": 66.67, "pc": None},
                                     S3: {"code": "not_answering", "figure": None, "pc": None}}))
 
-    def test_a_pc_that_holds_no_model_is_left_out(self):
-        """PC 3's cluster entry names no model, so it is not measured or tried: it counts as skipped, its reason says
-        so, and the job ends as it does without it."""
+    def test_a_pc_that_holds_no_model_is_measured_too(self):
+        """PC 3's cluster entry names no model and its drive holds none: it is measured in step 2 as any PC, its apply
+        copying it the layers first, which the line under the stepper says."""
         cluster = json.loads((self.tmp / "cluster.json").read_text())
         del cluster["nodes"][1]["model"]
         (self.tmp / "cluster.json").write_text(json.dumps(cluster))
-        self.figured = {HERE}
-        got = self.found()
-        self.assertEqual((got["result"], got["line"], got["measuring"]),
-                         ("ok", "The fastest setup serves now. There was no other setup to try.",
-                          {"pc": None, "n": 1, "of": 1, "skipped": 1}))
-        self.assertNotIn(("apply", "Main PC and PC 3"), self.order)
-        self.assertEqual(self.kept()["reasons"][S3], {"code": "no_model", "figure": None, "pc": None})
+        self.figured, self.lacking, words = {HERE, S2}, ["models/x/m.gguf" + stage_ship.LACKS], []
+
+        def send(job, stop_when):
+            stop_when(1)
+            words.append(pool_fastest.shown(self.p)["doing"])
+            self.lacking = []
+
+        with mock.patch.object(stage_ship, "wanted", return_value=[]), \
+                mock.patch.object(stage_ship, "to_send", side_effect=lambda ask, items: [
+                    types.SimpleNamespace(nbytes=10)] if self.lacking else []), \
+                mock.patch.object(pool_copy, "send", side_effect=send):
+            got = self.found()
+        self.assertEqual((got["result"], got["measuring"]), ("ok", {"pc": None, "n": 1, "of": 1, "skipped": 1}))
+        self.assertIn(("apply", "Main PC and PC 3"), self.order)
+        self.assertEqual(words, ["Measuring each PC: copying layers 24 to 47 to PC 3"])
 
     def test_a_cancel_while_the_winner_loads_puts_the_old_layout_back(self):
         self.fourth()
