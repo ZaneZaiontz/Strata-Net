@@ -1352,6 +1352,20 @@ class PoolTab(unittest.TestCase):
         self.assertIn('data-room="76"', els["totals"]["innerHTML"])
         self.assertIn(">3 PCs ·", els["totals"]["innerHTML"])
 
+    def test_the_confirm_step_gives_way_to_a_limit_or_the_off_switch(self):
+        """Apply's confirm step says what is copied to PC 3; once PC 3 is out of use or its limit leaves it too little
+        room, the draft bar says that instead and no longer promises the copy."""
+        p = fastest_state()
+        p["pcs"][2].update(online=True, has_model=False)
+        els = self.fast_page(f"""mapEdit([['{S1}', 30], ['{S2}', 10], ['{PC3}', 8]]); press('[data-edit]', {{edit: 'apply:'}});
+            seen('confirm'); poolState.pcs[2].room = 4; drawMap(poolState); seen('over');
+            poolState.pcs[2].room = 16; poolState.pcs[2].off = true; drawMap(poolState); seen('off');""", p)
+        self.assertIn("First copies layers 40 to 47 to PC 3", els["confirm"]["innerHTML"])
+        self.assertIn("PC 3: 4 over its room", els["over"]["innerHTML"])
+        self.assertIn('<span class="why">PC 3 is out of use.</span>', els["off"]["innerHTML"])
+        for k in ("over", "off"):
+            self.assertNotIn("First copies", els[k]["innerHTML"])
+
     def test_a_pc_with_no_usable_card_says_so_and_is_kept_out(self):
         """PC 3's agent lists no card (room 0): its chip and panel say why in a few words, with no Use it anyway and no
         room figure, and it does not make the button ready."""

@@ -1417,7 +1417,7 @@ function mapBlock(p) {
  * Draws the draft bar while there is a draft: the PC over its room and by how much, else the layers left to place with
  * "Share out the rest", else a PC out of use, else the draft's estimate beside the figure of the layout that serves; a line when that layout
  * changed since the draft started; Undo, Discard and Apply (off with its reason in a title). Apply's confirm step says
- * what loading costs, with "Apply now" and "Not now". Under it the lines on the fastest setup (fastLinesHtml).
+ * what loading costs, with "Apply now" and "Not now", until the draft is stopped (mapBlock). Under it the lines on the fastest setup (fastLinesHtml).
  */
 function drawDraft(p) {
   $("pool-map-draft").innerHTML = (mapDraft && !fastRunning(p) ? draftBarHtml(p, mapDraft) : "") + fastLinesHtml(p);
@@ -1428,7 +1428,7 @@ function draftBarHtml(p, d) {
   const {pool} = servingOf(p), rows = d.rows, rooms = mapRooms(p), [over] = draftOvers(rows, rooms), left = draftLeft(rows, servingOf(p).model.layers);
   const block = mapBlock(p), button = (act, text, primary, off = false, title = "") => `<button class="st-btn st-btn--${primary ? "primary" : "secondary"} pool-btn-sm"
     type="button" data-edit="${act}:" aria-disabled="${off}"${title ? ` title="${title}"` : ""}>${text}</button>`;
-  if (d.confirm) {
+  if (d.confirm && !block) {
     const copy = copyNote(p, rows);
     return `<div class="draft" role="region" aria-label="Your changes"><div class="draft__text">${copy && `<span data-copy-note>${copy}</span> `}Loading takes 1 to 2 minutes. Clients get "try again" meanwhile.
       ${rows.length > 2 ? `<span class="small muted">${CHAIN_CERTS}</span>` : ""}</div>
