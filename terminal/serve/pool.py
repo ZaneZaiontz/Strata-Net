@@ -113,8 +113,8 @@ FIRST_LEFT = " A worker of that layout may still run on {pcs}: the next apply st
 NO_WORKER = "No worker runs on {pcs}. Open the Pools page and press Start it again."
 NO_REACH = "{pcs} does not answer. Switch it on, then open the Pools page and press Start it again."
 LOST_S = 25.0
-NO_ANSWER = ("No answer from {pcs}: the pool may not be serving. Check that the agent runs there (stage_node.py with "
-             "its node.json).")
+NO_ANSWER = ("No answer from {pcs}: the pool may not be serving. Check that the PC is on and someone is logged in "
+             "there, or run strata-net-join resume on it.")
 
 
 def flag_kind(words: str) -> tuple[str, str]:
