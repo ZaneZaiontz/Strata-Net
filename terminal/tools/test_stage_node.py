@@ -417,6 +417,13 @@ class LentTest(unittest.TestCase):
             self.assertEqual(argv[-2:], ["--vram-reserve-mib", "5000"])
         self.assertEqual(sn.vram_reserve([], 6144, []), [])
 
+    def test_the_vram_limit_holds_against_the_caller(self):
+        self.assertEqual(sn.vram_reserve([], 12288, [{"vram_mib": 10240}]), [])
+        w = self.workers(**self.node(max_vram_gb=6))
+        with mock.patch.object(sn.subprocess, "Popen", side_effect=AssertionError("started")):
+            self.assertIn("lends at most 6 GB of VRAM (node.json max_vram_gb), so its expert cache must be auto, not 8",
+                          w.start({"begin": 0, "cache": 8})["error"])
+
 
 @unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")
 class EnvTest(unittest.TestCase):

@@ -886,9 +886,9 @@ def experts_mib(native: str, begin: int, end: int | None) -> float:
 def vram_reserve(args: list, limit_mib: int | None, gpus: list) -> list[str]:
     """The --vram-reserve-mib a worker gets under the lender's VRAM limit: the card's size (the one CUDA numbers 0,
     else the first) less the limit, or the reserve `args` ask already when that is more, so the expert cache stops
-    at the limit; [] without a limit or a card size."""
+    at the limit; [] without a limit, a card size or a card no larger than the limit."""
     card = next((g for g in gpus if g.get("cuda") == 0), gpus[0]) if gpus else {}
-    if limit_mib is None or not card.get("vram_mib"):
+    if limit_mib is None or not card.get("vram_mib") or card["vram_mib"] <= limit_mib:
         return []
     asked = [int(v) for f, v in zip(args, args[1:]) if f == "--vram-reserve-mib" and str(v).isdigit()]
     return ["--vram-reserve-mib", str(max([card["vram_mib"] - limit_mib, *asked[-1:]]))]
@@ -1523,7 +1523,8 @@ class Workers:
 
     def _refusal(self, req: dict) -> dict | None:
         """A start's answer when it cannot run here (a number that is not one, flags not allowed, a relay without
-        both end and next, a model not shipped here, layers whose experts take more RAM than this PC lends, lent);
+        both end and next, a model not shipped here, an expert cache other than auto while this PC lends a set VRAM
+        or layers whose experts take more RAM than this PC lends, lent);
         None when it can."""
         try:
             int(req.get("port", 7841)), int(req["begin"]), int(req.get("prefill", 2048))
@@ -1546,7 +1547,11 @@ class Workers:
             native = self.model(req)["native"]
         except ValueError as e:
             return {"ok": False, "error": str(e)}
-        ram = lent(self.cfg)["ram_mib"]
+        limits = lent(self.cfg)
+        vram, ram = limits["vram_mib"], limits["ram_mib"]
+        if vram is not None and str(req.get("cache", "auto")) != "auto":
+            return {"ok": False, "error": f"this PC lends at most {vram / 1024:g} GB of VRAM (node.json max_vram_gb), "
+                                          f"so its expert cache must be auto, not {req['cache']}"}
         if ram is None:
             return None
         end = None if req.get("end") is None else int(req["end"])
