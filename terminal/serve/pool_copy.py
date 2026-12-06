@@ -15,12 +15,14 @@ from __future__ import annotations
 
 import urllib.parse
 
+import stage_node
 import stage_ship
 import stage_tune
 from serve import members, pool as pools
 
 ASK_S = 10
 NO_DISK = "{pc} has too little free disk for layers {layers}: they need {need} GB, it has {free} GB."
+OVER = "{pc} may use at most {most} GB of RAM, and layers {layers} need {need} GB."
 FAILED = "Layers {layers} could not be copied to {pc}: {why}."
 CANCELLED = "Cancelled while layers {layers} were copied to {pc}. What arrived is kept for next time."
 WHY_FULL = "its drive is full"
@@ -89,6 +91,22 @@ def short(job: dict, info: dict) -> str | None:
         return None
     return NO_DISK.format(pc=job["name"], layers=layers(job), need=f"{job['bytes'] / 1e9:.1f}",
                           free=f"{(free << 20) / 1e9:.1f}")
+
+
+def over(job: dict, cfg: dict, most: int | None) -> str | None:
+    """OVER when the experts of the layers the copy `job` is for need more RAM than `most`, the PC's RAM limit in MiB
+    (pool.limits': the lower of its lender's and the owner's), read from the headers of the run config `cfg`'s model
+    as the agent reads them at /start (stage_node.experts_mib); None without a limit, within it, or when the headers
+    cannot be read (the agent then decides)."""
+    if most is None:
+        return None
+    try:
+        need = stage_node.experts_mib(str(stage_tune.model_files(cfg)[0]), job["layers"][0], job["layers"][1] + 1)
+    except (SystemExit, OSError, ValueError) as e:
+        log(f"the size of layers {layers(job)} cannot be read: {e}")
+        return None
+    return OVER.format(pc=job["name"], most=f"{most / 1024:g}", layers=layers(job), need=f"{need / 1024:.1f}") \
+        if need > most else None
 
 
 def layers(job: dict) -> str:

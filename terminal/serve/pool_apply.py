@@ -181,7 +181,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     (stage_tune.prepare from the run config as its file holds it) cannot be made; a member whose agent would refuse a
     flag of its new worker (its /info's "extra_allow"; an agent too old to list them is not checked), or that does not
     hold every byte of its new layers (stage_tune.check_held, a member that names no model given this PC's) and they
-    cannot be copied there (NOT_HELD, pool_copy.planned) or its drive is too full for them (pool_copy.short); a member's
+    cannot be copied there (NOT_HELD, pool_copy.planned), its drive is too full for them (pool_copy.short) or its RAM
+    limit too small (pool_copy.over); a member's
     new port running, supervised or waiting to restart a worker that the old nodes.json does not name; an old worker
     that runs other layers than the old nodes.json's (one its agent does not know at all is gone, which an apply
     starts again), or a first worker that is not the one the engine links to
@@ -276,7 +277,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
                 top = spec.get("end") or facts.get("layers")
                 return NOT_HELD.format(pc=names[pid], layers=f"{spec['begin']} to {top - 1}" if top else
                                        f"from {spec['begin']}"), None
-            line = job and pool_copy.short(job, infos[pid])
+            line = job and (pool_copy.short(job, infos[pid])
+                            or pool_copy.over(job, cfg, pools.limits(infos[pid], specs[pid])["ram_mib"]))
             if line:
                 return line, None
             copies += [job] if job else []

@@ -1068,6 +1068,14 @@ class CopyTest(Setup):
                                                        "7.0 GB, it has 1.1 GB."))
         self.assertEqual(self.seen, [])
 
+    def test_a_copy_beyond_the_ram_limit_is_refused_before_it_starts(self):
+        self.agents.info["PC 3"] = {"limit": {"vram_mib": None, "ram_mib": 16384}}
+        with mock.patch.object(pool_copy.stage_node, "experts_mib", return_value=18 * 1024) as size:
+            self.assertEqual(self.applied(), ("unchanged", "PC 3 may use at most 16 GB of RAM, and layers 30 to 47 "
+                                                           "need 18.0 GB."))
+        self.assertEqual(size.call_args.args[1:], (30, 48))
+        self.assertEqual(self.seen, [])
+
     def test_a_cancel_or_a_cut_off_copy_changes_nothing(self):
         for answer, line, state in (
                 (None, pool_copy.CANCELLED.format(layers="30 to 47", pc="PC 3"), None),
