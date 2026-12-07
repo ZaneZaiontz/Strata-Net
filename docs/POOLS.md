@@ -45,7 +45,8 @@ the main PC and 192.0.2.11 for the other PC. `~` is your home folder.
 
 ## On a LAN
 
-Open the Pools page on the main PC itself (localhost), at the address the server prints, and:
+Open the Pools page on the main PC (localhost), or from another PC on its LAN by the main PC's IP address
+(`http://10.0.0.10:8095/`, not a name), and:
 
 1. **Start a pool.** The "No pool yet" card has the button. It makes this PC's key and `pool/cluster.json`, adds the
    pool to the server's run config and opens the Map.
@@ -165,8 +166,8 @@ python tools/stage_tune.py start pool/cluster.json pool --layer-split 30 --confi
 It starts PC 2's worker and ends with `start the server: python ...`. Run that command.
 
 **7. Open the Pools page** on the main PC at the address the server prints once it is up, as `open
-http://127.0.0.1:8095/#pool for the Pools page`. The Map shows "Pool A". Open it on the main PC itself: adding,
-approving and removing PCs is refused from any other address.
+http://127.0.0.1:8095/#pool for the Pools page`. The Map shows "Pool A". Open it on the main PC, or by the main PC's IP
+address from a PC on its LAN: adding, approving and removing PCs is refused from anywhere else.
 
 **8. Test the links.** On the Map, press **Test links** in the panel beside it. It takes seconds and stops nothing.
 Then the link shows its ping; pick it for its speed each way.
@@ -331,19 +332,33 @@ The steps are the same. What changes:
 
 ## Three or more PCs
 
-Add each PC as in "To add a PC later", then put them in a layout on the Map, or let **Test and
-find the fastest setup** do it. A worker hands its rows straight
-to the next one, so neighbours must trust each other, and the join only made each PC trust the main PC. So apply or
-compare a layout of three or more PCs from the Pools page **on the main PC itself** (localhost, or through an ssh
-tunnel to it): the main PC then hands each PC its neighbours' certificates. The Map's Apply says what that allows:
-"When this is started on the main PC itself, the main PC gives each worker in the chain its chain neighbours'
-certificates. From then on those neighbours can drive that worker's engine, until they are removed from the pool."
-The Security page then drops "members take orders only from this PC and themselves". Started from another PC, Apply
-is refused with a line that says to start it on the main PC once.
+Add each PC as in "To add a PC later", then put them in a layout on the Map, or let **Test and find the fastest setup**
+do it. A worker hands its rows straight to the next one, so neighbours must trust each other, and the join only made
+each PC trust the main PC. So apply or compare a layout of three or more PCs from the Pools page **on the main PC or its
+LAN** ([Who manages the pool](#who-manages-the-pool)): the main PC then hands each PC its neighbours' certificates. The
+Map's Apply says what that allows: "When this is started on the main PC or from its LAN, the main PC gives each worker
+in the chain its chain neighbours' certificates. From then on those neighbours can drive that worker's engine, until
+they are removed from the pool." The Security page then drops "members take orders only from this PC and themselves".
+Started from anywhere else, Apply is refused with a line that says to start it from there once.
 
 A first `stage_tune.py start` of three or more PCs hands out nothing: copy the certificates by hand first, as in
 [Two neighbours cannot link](#two-neighbours-cannot-link), or start with two PCs and apply the bigger layout from the
 page.
+
+## Who manages the pool
+
+Starting a pool, inviting, approving, refusing, renaming and removing PCs, and setting a PC's limits and "In use" work
+on the main PC and from any PC on its LAN: a private address (`10.x`, `172.16-31.x`, `192.168.x`, link-local, IPv6
+`fc00::/7` and `fe80::/10`). A tailnet address (`100.64.0.0/10`), a public address and a request through a reverse
+proxy are refused. On a server with an API key, the page needs the key too. Without one, anyone on the LAN
+who can open the page can do all of this, so set a key on a network you share.
+
+Open the page by the main PC's IP address, such as `http://10.0.0.10:8095/`, not by a name. A web page under another
+name can point that name at the main PC's address, and the browser then lets it send requests as if it were the
+page; an address cannot be borrowed that way. Opened by a name, the page says "Open this page by the main PC's IP
+address (numbers such as 10.0.0.10), not by a name, to manage members."
+
+To go back to the main PC only, set `"pool_lan": false` in the server's run config and restart the server.
 
 ## Known limits
 
@@ -380,9 +395,10 @@ join again with the same certificate: delete the key folder the message names, a
 **`stage_join: the pool has too many PCs waiting for approval`**: 32 PCs already wait on the main PC. Its owner
 approves or refuses some, then this PC joins again with the same line while the invite is open.
 
-**"Members are managed on the main PC itself: open this page there (localhost) or through an ssh tunnel."**: open
-`http://localhost:8095/` on the main PC, or tunnel it from another PC with `ssh -N -L 8095:127.0.0.1:8095
-USER@192.0.2.10`.
+**"Members are managed on the main PC or from its LAN: open this page on the main PC, from its LAN by its IP address,
+or through an ssh tunnel."**: open `http://localhost:8095/` on the main PC, `http://10.0.0.10:8095/` from a PC on its
+LAN, or tunnel it from anywhere else with `ssh -N -L 8095:127.0.0.1:8095 USER@192.0.2.10`. With `"pool_lan": false`
+the line is "Members are managed on the main PC itself: ...", and only the main PC or a tunnel works.
 
 ### Two neighbours cannot link
 

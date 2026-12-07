@@ -298,7 +298,7 @@ python tools/stage_join.py rename 0123456789abcdef "Server 2" pool/cluster.json
 python tools/stage_join.py remove 0123456789abcdef pool/cluster.json --config pool/main.json
 ```
 
-The server does each of these as well, for the main PC itself only: see [Members](#members-post-poolmembers).
+The server does each of these as well, for the main PC and its LAN: see [Members](#members-post-poolmembers).
 
 Both sides use `~/strata-node/node.json` unless given another (its `tls_dir`, else `stage-tls/` next to it) and make
 the key with this install's engine when there is none: node.json's `exe`, else `terminal/engine/`. For an engine
@@ -559,22 +559,22 @@ clients count too: a PC that ships or tunes needs its certificate on every node)
 also fine.
 
 A PC that joined with an invite holds only the main PC's certificate in its `peers/`; the other members' certificates
-that the server hands out for link tests go into its `link-test/`, which no engine reads. When the Pools page applies
-or compares a layout and every other check has passed, the server gives each worker the certificates of its neighbours
-in the chain that its `peers/` lacks, through the agent's `POST /trust` with `"peers": true`. It does this only when
-the apply or comparison was started on the main PC itself, under the same rule as managing members (a page on
-localhost, or through an ssh tunnel); started from another PC, it is refused with "Server 2 and PC 3 are neighbours in
-this layout but do not hold each other's cert.pem yet, ...: start it there once, or copy them by hand". That rule is a
-choice made for the owner, who can change it. It sends only the certificate of an approved member, from the main PC's
-own `peers/`, matched by the fingerprint of that member's cluster entry, and only to a member whose agent takes orders
-from the main PC. A member that refuses or does not answer stops the apply with "PC 3 did not take the certificates of
-its neighbours in this layout: ...", and the members before it in the chain keep what they were given. An agent too old
-to take `"peers"` writes them into its `link-test/` instead, so its neighbours still do not link: the apply is refused
-("... were sent each other's cert.pem but still cannot link: update their agents, ...") and the copy by hand is still
-needed. A PC in a member's `peers/` may also drive that member's worker as its main process, so the Pools page then no
-longer shows the line that members take orders only from this PC and themselves. A handed-out certificate stays when
-the layout changes, and is taken back when its PC is removed from the pool; a copy made by hand is not (unless it is
-named exactly as `/trust` names one), so it has to be deleted there by hand.
+that the server hands out for link tests go into its `link-test/`, which no engine reads. When the Pools page applies or
+compares a layout and every other check has passed, the server gives each worker the certificates of its neighbours in
+the chain that its `peers/` lacks, through the agent's `POST /trust` with `"peers": true`. It does this only when the
+apply or comparison was started under the same rule as managing members (the main PC or its LAN, see
+[Members](#members-post-poolmembers)); started from anywhere else, it is refused with "Server 2 and PC 3 are neighbours
+in this layout but do not hold each other's cert.pem yet, ...: start it from there once, or copy them by hand". That
+rule is a choice made for the owner, who can change it. It sends only the certificate of an approved member, from the
+main PC's own `peers/`, matched by the fingerprint of that member's cluster entry, and only to a member whose agent
+takes orders from the main PC. A member that refuses or does not answer stops the apply with "PC 3 did not take the
+certificates of its neighbours in this layout: ...", and the members before it in the chain keep what they were given.
+An agent too old to take `"peers"` writes them into its `link-test/` instead, so its neighbours still do not link: the
+apply is refused ("... were sent each other's cert.pem but still cannot link: update their agents, ...") and the copy by
+hand is still needed. A PC in a member's `peers/` may also drive that member's worker as its main process, so the Pools
+page then no longer shows the line that members take orders only from this PC and themselves. A handed-out certificate
+stays when the layout changes, and is taken back when its PC is removed from the pool; a copy made by hand is not
+(unless it is named exactly as `/trust` names one), so it has to be deleted there by hand.
 
 ## Images (`--vision`)
 
@@ -1618,7 +1618,7 @@ stopped, and nothing is written but, at the last check, the neighbours' certific
 | No `nodes.json` beside the run config, or a run config without `"pool_members"`, while a layout over members serves | This pool was started by an older stage_tune.py: start it once more from the command line. |
 | The run config's file changed since the server started (a Settings save, an edit by hand) | The run config changed since this server started. Restart the server, then apply. |
 | Two neighbouring members, neither of them this PC, of whom one does not hold the other in its `peers/` and this PC holds no certificate of one of them (the `"peers"` of its agent's `"trust"` in `/info`; an agent too old to report it is not checked), so their workers cannot link ([More than two PCs](#more-than-two-pcs-relay-workers)) | Server 2 and PC 3 are neighbours in this layout, but their workers cannot link without each other's cert.pem: copy Server 2's from its key folder into PC 3's peers/ folder and PC 3's into Server 2's, where it is missing, then try again. Nothing was changed. |
-| The same, when the apply or comparison was not started on the main PC itself (members.on_this_pc: a page on localhost or through an ssh tunnel) | Server 2 and PC 3 are neighbours in this layout but do not hold each other's cert.pem yet, and the main PC hands them out only when this is started on it: start it there once, or copy them by hand. Nothing was changed. |
+| The same, when the apply or comparison was not started by a PC that may manage the pool (members.refusal: the main PC or its LAN) | Server 2 and PC 3 are neighbours in this layout but do not hold each other's cert.pem yet, and the main PC hands them out only when this is started on it or from its LAN: start it from there once, or copy them by hand. Nothing was changed. |
 | A member that lacks a chain neighbour in its `peers/` does not take that neighbour's certificate (its agent refuses `/trust` or does not answer) | PC 3 did not take the certificates of its neighbours in this layout: make sure its agent runs and this PC is in its overseers/ folder, or copy them into its peers/ folder by hand, then try again. Nothing was stopped, and the members before it in the chain keep any certificates they were given. |
 | A member took them, but its agent still does not report them (an agent too old to take `"peers"`) | Server 2 and PC 3 were sent each other's cert.pem but still cannot link: update their agents, or copy Server 2's from its key folder into PC 3's peers/ folder and PC 3's into Server 2's by hand, then try again. Nothing was stopped. |
 | An agent's answer cannot be read | The checks could not be finished: the server's log says why. |
@@ -2006,20 +2006,32 @@ but `cancel`, `more` and `show` first finishes a change a crash cut off, as the 
 {"network": ["0123456789abcdef", "9f2c41d07a3be118"], "name": "Home"}
 ```
 
-**Who may call it: the main PC itself.** On top of the guard of `POST /pool/check` (JSON from the server's own page,
-else 415; the API key when there is one), a request must come from a loopback address (`::ffff:127.0.0.1` counts), carry
-no `Forwarded`, `X-Forwarded-For`, `X-Real-IP` or `CF-Connecting-IP` header, have a `Host` of `localhost`, `127.0.0.1`
-or `[::1]` (any port), and an `Origin` that is absent or that same host. This holds whatever the API key or
-`allowed_hosts` say: without the `Host` rule, a web page opened on the main PC under a name that points at 127.0.0.1
-could make an invite, join its own PC and approve it. Any other request gets 403 "Members are managed on the main PC
-itself: open this page there (localhost) or through an ssh tunnel." Loopback lets in anyone who can open a connection on
-the main PC: its other users, programs the server runs (model tools), and whatever forwards a port to loopback without a
+**Who may call it: the main PC and its LAN** (`members.refusal`; `POST /pool/start` and the `local` of an
+apply, a benchmark and the fastest setup follow the same rule). On top of the guard of `POST /pool/check` (JSON from
+the server's own page, else 415; the API key when there is one), a request needs no `Forwarded`, `X-Forwarded-For`,
+`X-Real-IP` or `CF-Connecting-IP` header, an `Origin` that is absent or its own `Host`, and one of:
+
+- a loopback peer (`::ffff:127.0.0.1` counts) with a `Host` of `localhost`, `127.0.0.1` or `[::1]` (any port);
+- a peer on the LAN (RFC 1918 or link-local IPv4, IPv6 `fc00::/7` or `fe80::/10`, an IPv4-mapped one by its
+  IPv4; not `100.64.0.0/10`, so not a tailnet) with a `Host` that is a private or loopback address literal (any port),
+  and the API key when the server has one. `"pool_lan": false` in the run config turns this one off.
+
+This holds whatever `allowed_hosts` says. A name is never taken as `Host`: a web page under a name that points at the
+main PC's address (127.0.0.1 on the main PC, its LAN address elsewhere) is the same origin to the browser, so without
+this rule it could make an invite, join its own PC and approve it. A request from the LAN with a name gets 403 "Open
+this page by the main PC's IP address (numbers such as 10.0.0.10), not by a name, to manage members.", any other
+refused request "Members are managed on the main PC or from its LAN: open this page on the main PC, from its LAN by its
+IP address, or through an ssh tunnel." (with `"pool_lan": false`, "Members are managed on the main PC itself: open this
+page there (localhost) or through an ssh tunnel."). Without an API key, anyone on the LAN who can open the page can
+manage the pool, so set one on a network you share. Loopback lets in anyone who can open a connection on the
+main PC: its other users, programs the server runs (model tools), and whatever forwards a port to loopback without a
 header (`ssh -R`, socat, `netsh portproxy`, WSL's forwarding; the client sets the `Host` then). A reverse proxy in front
-of the server must add `X-Forwarded-For` or not end on loopback, and a tunnel or port forwarder on the main PC makes the
-requests it carries count as this PC's own. The guard does not stop a file tool: without an API key anyone who reaches
-the server, and with one every key holder, can use an MCP tool that writes files, when the server runs one, to change
-the main PC's `peers/` or `overseers/`. So when the server runs such a tool, the guard protects the members only on a
-server with an API key whose holders are all trusted. The command line stays a second way to do each action.
+of the server must add `X-Forwarded-For` or not end on loopback or a LAN address, and a tunnel or port forwarder on the
+main PC makes the requests it carries count as this PC's own. The guard does not stop a file tool: without an API key
+anyone who reaches the server, and with one every key holder, can use an MCP tool that writes files, when the server
+runs one, to change the main PC's `peers/` or `overseers/`. So when the server runs such a tool, the guard protects the
+members only on a server with an API key whose holders are all trusted. The command line stays a second way to do each
+action.
 
 **The key folder.** The server's key folder (`STRATA_STAGE_TLS` in the engine's environment, the run config's `"env"`
 included, else the cluster file's `tls_dir`) must be the cluster file's `tls_dir`, as `invite` checks on the command
