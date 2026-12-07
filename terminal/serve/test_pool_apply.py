@@ -697,6 +697,28 @@ class ApplyTest(Setup):
         self.assertNotIn((pool_check.MAIN, "restart", "192.0.2.12:7841"), self.after_checks())
         self.assertEqual((self.svc.applying, self.p.view()["apply"]["result"]), (None, "down"))
 
+    def test_an_old_worker_whose_pc_is_off_is_left_behind(self):
+        """Server 2 is off: a layout without it is applied, its worker is not asked to stop and the line says so; a
+        layout that uses it is still refused."""
+        self.agents.say[("Server 2", "/info")] = {"ok": False, "error": "timed out", "unanswered": True}
+        self.assertEqual(self.applied("Pool B"), ("unchanged", pool_apply.SILENT.format(pc="Server 2")))
+        self.assertEqual(self.applied("Pool C"), ("applied", "Pool C serves now. Server 2 did not answer, so its "
+                                                             "worker was not stopped."))
+        self.assertEqual(self.after_checks(), [(pool_check.MAIN, "unload", None), start("PC 3"),
+                                               (pool_check.MAIN, "restart", "192.0.2.13:7841")])
+
+    def test_a_way_back_to_a_pc_that_is_off_ends_down_and_the_next_apply_goes_on(self):
+        """Server 2 is off and PC 3's worker does not start: the old layout cannot come back, so nothing is started on
+        Server 2 or Main PC and the line says why; the next apply is not blocked."""
+        self.agents.say[("Server 2", "/info")] = {"ok": False, "error": "timed out", "unanswered": True}
+        self.agents.say[("PC 3", "/start")] = {"ok": False, "error": "no model"}
+        self.assertEqual(self.applied("Pool C"), ("down", "Pool C could not start: PC 3's worker did not start. The "
+                                                          "old layout cannot come back either, as Server 2 does not "
+                                                          "answer. Nothing serves now: apply another layout."))
+        self.assertEqual([c for c in self.after_checks() if c[0] == "Server 2" or c[1] == "restart"], [])
+        del self.agents.say[("PC 3", "/start")]
+        self.assertEqual(self.applied("Pool C")[0], "applied")
+
     def test_after_down_the_old_pool_is_not_called_serving(self):
         """The files still name the old layout after "down", so it was refused as serving; now it can be applied again,
         which starts its gone worker, until the engine is loaded again.  The log names the command with this Python and
@@ -1250,7 +1272,7 @@ class RefusedTest(unittest.TestCase):
     def test_a_refused_link_names_the_worker_that_refused(self):
         """PC 2's relay ends because PC 4's worker refused its link: the line names PC 4, the one that refused."""
         reqs = [{"name": "PC 2", "port": 7841}, {"name": "PC 4", "port": 7841}]
-        plan = {"old": [], "strays": [], "reqs": reqs, "node": lambda s: s["name"], "ctx": None}
+        plan = {"old": [], "gone": [], "strays": [], "reqs": reqs, "node": lambda s: s["name"], "ctx": None}
         p = types.SimpleNamespace(apply_state={"step": None, "done": 0, "steps": 4})
         said = "'the worker exited'\nrelay: remote stage: the worker refused: the main process's window (12) is larger"
         with mock.patch.object(pool_apply.stage_tune, "stop_workers", return_value=[]), \
