@@ -408,6 +408,17 @@ class LentTest(unittest.TestCase):
         with need:
             self.assertEqual(self.argv_of(w, {"begin": 2})[:6], self.BASE[:4] + ["--stage-begin", "2"])
 
+    def test_a_start_over_the_free_ram_is_refused(self):
+        """No limit set, 8 GB available: layers of 4000 MiB do not fit beside a worker's own 4.5 GB, 3000 MiB do."""
+        w = self.workers(**self.node())
+        free = mock.patch.object(sn, "ram_info", return_value={"total_mib": 65536, "available_mib": 8192})
+        with free, mock.patch.object(sn, "experts_mib", return_value=4000), \
+                mock.patch.object(sn.subprocess, "Popen", side_effect=AssertionError("started")):
+            self.assertEqual(w.start({"begin": 2})["error"], "these layers need 3.9 GB of RAM, and this PC has 8.0 GB "
+                                                             "free, of which it keeps 4.5 GB for the worker itself")
+        with free, mock.patch.object(sn, "experts_mib", return_value=3000):
+            self.assertEqual(self.argv_of(w, {"begin": 2})[:6], self.BASE[:4] + ["--stage-begin", "2"])
+
     def test_the_vram_limit_is_a_reserve(self):
         cfg = self.node(max_vram_gb=6)
         with mock.patch.object(sn, "gpu_info", return_value=[{"vram_mib": 4096}, {"vram_mib": 10240, "cuda": 0}]):

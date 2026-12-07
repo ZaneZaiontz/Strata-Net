@@ -1528,8 +1528,11 @@ class Workers:
     def _refusal(self, req: dict) -> dict | None:
         """A start's answer when it cannot run here (a number that is not one, flags not allowed, a relay without
         both end and next, a model not shipped here, an expert cache other than auto while this PC lends a set VRAM
-        or layers whose experts take more RAM than this PC lends, lent);
-        None when it can."""
+        or layers whose experts take more RAM than this PC lends, lent, or than its available RAM less FREE_KEEP_MIB,
+        what it keeps for the worker itself, as the pool's server counts it);
+        None when it can.  The available RAM is read now, or while a worker of this agent runs (its RAM comes back
+        when it stops) it is the reading from before it started (note_idle).  Without a RAM limit, layers whose size
+        cannot be read are not refused."""
         try:
             int(req.get("port", 7841)), int(req["begin"]), int(req.get("prefill", 2048))
             if req.get("end") is not None:
@@ -1556,17 +1559,22 @@ class Workers:
         if vram is not None and str(req.get("cache", "auto")) != "auto":
             return {"ok": False, "error": f"this PC lends at most {vram / 1024:g} GB of VRAM (node.json max_vram_gb), "
                                           f"so its expert cache must be auto, not {req['cache']}"}
-        if ram is None:
-            return None
+        free = (self.idle if self.running() else ram_info()).get("available_mib")
         end = None if req.get("end") is None else int(req["end"])
         try:
             need = experts_mib(native, int(req["begin"]), end)
         except (OSError, ValueError) as e:
+            if ram is None:
+                return None
             return {"ok": False, "error": f"this PC lends at most {ram / 1024:g} GB of RAM (node.json max_ram_gb), and "
                                           f"the size of these layers cannot be read: {e}"}
-        if need > ram:
+        if ram is not None and need > ram:
             return {"ok": False, "error": f"these layers need {need / 1024:.1f} GB of RAM, and this PC lends at most "
                                           f"{ram / 1024:g} GB (node.json max_ram_gb)"}
+        if isinstance(free, int) and need > free - FREE_KEEP_MIB:
+            return {"ok": False, "error": f"these layers need {need / 1024:.1f} GB of RAM, and this PC has "
+                                          f"{free / 1024:.1f} GB free, of which it keeps {FREE_KEEP_MIB / 1024:g} GB "
+                                          f"for the worker itself"}
         return None
 
     def _start(self, req: dict, gen: int) -> dict:
