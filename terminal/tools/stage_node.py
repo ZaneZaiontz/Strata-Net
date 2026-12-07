@@ -884,18 +884,35 @@ def experts_mib(native: str, begin: int, end: int | None) -> float:
     return sum(t.expected_bytes() or 0 for m, t in hits if m and begin <= int(m[1]) < top) / 2**20
 
 
-def vram_reserve(args: list, limit_mib: int | None, gpus: list, free: bool = False) -> list[str]:
+def vram_reserve(args: list, limit_mib: int | None, gpus: list, free: bool = False,
+                 windows: bool = os.name == "nt") -> list[str]:
     """The --vram-reserve-mib a worker gets under a VRAM limit: the card's size (the one CUDA numbers 0, else the
     first) less the limit, or the reserve `args` ask already when that is more, so the expert cache stops at the
     limit; [] without a limit, a card size or a card no larger than the limit.  With `free` (the agent at a worker's
     start) the card's free VRAM counts instead of its size when gpu_info read it: the engine sizes its cache from the
-    VRAM free after its weights, so the worker then takes at most the limit whatever else holds the card."""
+    VRAM free after its weights, so the worker then takes at most the limit whatever else holds the card.  On
+    `windows` it is instead the card's size less the lower of the limit and its free VRAM, with or without a limit,
+    and only when that is above what `args` ask and the engine's own default (engine_reserve_mib).
+    Why Windows differs: there the engine's own free reading misses most of what other programs hold, so what they
+    hold has to be in the reserve.  A card that shares the system's memory keeps the rule by its size."""
     card = next((g for g in gpus if g.get("cuda") == 0), gpus[0]) if gpus else {}
-    size = card["free_mib"] if free and isinstance(card.get("free_mib"), int) else card.get("vram_mib")
+    asked = [int(v) for f, v in zip(args, args[1:]) if f == "--vram-reserve-mib" and str(v).isdigit()]
+    seen = free and isinstance(card.get("free_mib"), int) and not card.get("shared")
+    if seen and windows and card.get("vram_mib"):
+        reserve = card["vram_mib"] - min(card["free_mib"], limit_mib or card["free_mib"])
+        top = max([engine_reserve_mib(card["vram_mib"]), *asked[-1:]])
+        return ["--vram-reserve-mib", str(reserve)] if reserve > top else []
+    size = card["free_mib"] if seen else card.get("vram_mib")
     if limit_mib is None or not size or size <= limit_mib:
         return []
-    asked = [int(v) for f, v in zip(args, args[1:]) if f == "--vram-reserve-mib" and str(v).isdigit()]
     return ["--vram-reserve-mib", str(max([size - limit_mib, *asked[-1:]]))]
+
+
+def engine_reserve_mib(card_mib: int) -> int:
+    """The VRAM reserve the CUDA engine takes by itself on a Windows card of `card_mib` (engine low_vram_rules.hpp
+    wddm_effective_reserve_mib): its 700 MiB default, raised to the WDDM floor of 1280 MiB from 15 GiB and 960 MiB
+    from 9.5 GiB."""
+    return 1280 if card_mib >= 15360 else 960 if card_mib >= 9728 else 700
 
 
 def bus_key(bus_id: str) -> str:
@@ -1612,7 +1629,7 @@ class Workers:
             args += session_args(c) or []   # before extra: an extra ending in a flag cannot take its value)
         args += extra
         limit = lent(c)["vram_mib"]
-        if limit is not None:
+        if limit is not None or os.name == "nt":
             args += vram_reserve(args, limit, gpu_info(), free=True)
         env = dict(os.environ)
         env.pop("STRATA_STAGE_TOKEN", None)

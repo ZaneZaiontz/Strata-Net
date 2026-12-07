@@ -294,7 +294,10 @@ memory shows ("8 of 12 GB").
 
 - **VRAM**: its workers start with `--vram-reserve-mib`, so the engine's automatic expert cache stops at the limit.
   Under the lender's limit that is the card's free VRAM at the worker's start less the limit, so the worker takes at
-  most the limit even while other programs hold part of the card; under yours alone it is the card's size less it. Under a lender's limit the agent refuses a start with any other cache size (cluster.json
+  most the limit even while other programs hold part of the card; under yours alone it is the card's size less it.
+  On Windows the engine does not see most of what other programs hold, so there the reserve is the card's size less
+  the lower of the limit and the free VRAM, with or without a limit: a worker can get less than the limit while a
+  game holds the card, never more. Under a lender's limit the agent refuses a start with any other cache size (cluster.json
   `"cache"`), and a limit larger than the card adds no reserve. Nothing else the engine puts on the card is capped.
 - **RAM**: the room per PC, the planner, the drafts and the apply's fit check use it, so a layout over it stops with
   one line. The lender's agent also refuses a worker whose layers' experts need more RAM than its own limit. The
