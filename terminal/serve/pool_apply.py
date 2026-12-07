@@ -120,6 +120,7 @@ OUTSIDE = ("The pool was changed from outside since it was started: start it aga
            "then apply.")
 NO_RAM = "{pc}'s RAM is not known yet, so the fit cannot be checked: run a link test first."
 NO_FIT = "This layout does not fit: {why}."
+FREE_NOW = " Other programs on {pc} leave {gb:.1f} GB of its RAM free."
 FIT_UNKNOWN = "The fit could not be checked: the server's log says why."
 DRAINING = "The server is shutting down."
 NO_FACTS = "The model's facts were never saved: start the pool once more with stage_tune.py start, then apply."
@@ -200,12 +201,14 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     (the pool was changed from outside); an old worker whose agent does not answer while the new layout uses that agent
     (one it does not use is the plan's "gone": it cannot be stopped, so the apply goes on without it); no saved facts
     (NO_LAYOUT for a run config without "pool_members", which never laid the pool out over members); a PC of the
-    layout without a RAM figure in check.json; a layout that does not fit, or whose fit the planner could not tell (pool.probed, keep and limits: one without a
-    speed yet passes); a neighbour link never tested; a before_load command or model_control on this server; a member
-    with a download running, or whose agent does not answer for it; no old nodes.json or a run config that is not a
-    pool's; a run config whose file changed since the server started; last, two neighbouring members that do not hold
-    each other in their peers/ (neighbours, which hands them the certificates when `local`).  The new run config keeps
-    the run config's model name (stage_tune.prepare would add "-stages" to the one a first layout kept).  While this
+    layout without a RAM figure in check.json; a layout that does not fit, or whose fit the planner could not tell
+    (pool.probed, keep and limits: one without a speed yet passes), counted with each PC's newest reading of what is
+    free (Pool.live's, as GET /pool counts room), its line naming every PC whose free RAM lowered its room and how
+    much is free (FREE_NOW); a neighbour link never tested; a before_load command or model_control on this server; a
+    member with a download running, or whose agent does not answer for it; no old nodes.json or a run config that is
+    not a pool's; a run config whose file changed since the server started; last, two neighbouring members that do not
+    hold each other in their peers/ (neighbours, which hands them the certificates when `local`).  The new run config
+    keeps the run config's model name (stage_tune.prepare would add "-stages" to the one a first layout kept).  While this
     PC serves alone (a first layout) there are no old workers, no nodes.json is read, the new run config keeps the
     model name clients use and its own "log" (none when it had none), and the engine also gets its key folder and
     timing lines (STRATA_STAGE_TLS, STRATA_REMOTE_TIMING);
@@ -337,9 +340,14 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
             return OUTSIDE, None
     if not facts and not alone:
         return (NO_FACTS if "pool_members" in p.config else NO_LAYOUT), None
-    rooms = {pid: pools.reserve((g["results"]["pcs"].get(pid) or {}).get("info") or {},
-                                g.get("main") if specs[pid] is None else specs[pid], p.node_facts, pid == g["here"])
-             for pid in pool["pcs"]}
+
+    def room_of(pid: str, info: dict) -> dict:
+        return pools.reserve(info, g.get("main") if specs[pid] is None else specs[pid], p.node_facts, pid == g["here"])
+
+    current = {pid: {**((g["results"]["pcs"].get(pid) or {}).get("info") or {}),
+                     **({"idle": p.live[pid]["idle"]} if (p.live.get(pid) or {}).get("idle") else {})}
+               for pid in pool["pcs"]}
+    rooms = {pid: room_of(pid, current[pid]) for pid in pool["pcs"]}
     no_ram = next((pid for pid in pool["pcs"] if "ram_room" not in rooms[pid]), None)
     if no_ram:
         return NO_RAM.format(pc=names[no_ram]), None
@@ -350,7 +358,10 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
         log("the planner could not tell whether the layout fits")
         return FIT_UNKNOWN, None
     if why != "needs test":
-        return NO_FIT.format(why=pools.with_names(why, names)), None
+        tight = [pid for pid in pool["pcs"]
+                 if rooms[pid].get("ram_room") != room_of(pid, {**current[pid], "idle": None}).get("ram_room")]
+        return NO_FIT.format(why=pools.with_names(why, names)) + "".join(
+            FREE_NOW.format(pc=names[pid], gb=current[pid]["idle"]["available_mib"] / 1024) for pid in tight), None
     latest = {frozenset((e["a"], e["b"])): e for e in p.links(g)}
     for a, b in zip(pool["pcs"], pool["pcs"][1:]):
         e = latest.get(frozenset((a, b)))

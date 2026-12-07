@@ -306,6 +306,17 @@ class RefusalTest(Setup):
         room = probed.call_args.args[5][S3]
         self.assertEqual((room["ram_room"], room["vram_room"]), (8192 * 2**20, 4096 * 2**20))
 
+    def test_the_fit_check_counts_with_the_newest_reading(self):
+        """PC 3's agent reads 12 GB free now: the fit check gets that less a worker's keep, and the line of a layout
+        that does not fit says what is free there."""
+        self.p.live[S3] = {"ram_mib": 65536, "idle": {"free_mib": [], "available_mib": 12288, "at": 1}}
+        self.why = f"{S3}'s RAM cannot hold the experts of layers 30-47 (21.0 GiB, 7.5 GiB free)"
+        with mock.patch.object(pool, "probed", side_effect=lambda *a: {"why": self.why}) as probed:
+            line, _ = pool_apply.refusal(self.p, self.p.gather(), self.named("Pool C"))
+        self.assertEqual(probed.call_args.args[5][S3]["ram_room"], (12288 - 4608) * 2**20)
+        self.assertEqual(line, "This layout does not fit: PC 3's RAM cannot hold the experts of layers 30-47 (21.0 GiB, "
+                               "7.5 GiB free). Other programs on PC 3 leave 12.0 GB of its RAM free.")
+
     def test_the_layout_to_put_back_is_checked_while_it_serves(self):
         line, plan = pool_apply.refusal(self.p, self.p.gather(), self.named("Pool A"), serves_ok=True)
         self.assertEqual((line, plan["cfg"]["pool_cuts"], [r["begin"] for r in plan["reqs"]]), (None, [30], [30]))
