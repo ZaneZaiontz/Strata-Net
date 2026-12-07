@@ -1408,8 +1408,11 @@ The answer holds no address, URL, path or error text. A PC goes by the name the 
 that joined with `stage_join.py` is `PC 2`, `PC 3` and so on until it is renamed (`stage_join.py rename`).
 
 Each PC also has `"room"`, how many of the serving model's layers its RAM holds by the planner's RAM rule (the most
-layers of which any run fits, each its experts' arena plus its pinned K/V copies, within the RAM less the keep; a
-Windows member about half its RAM at most), null without a RAM figure or the model's facts, and `"network"`, the name
+layers of which any run fits, each its experts' arena plus its pinned K/V copies, within the RAM less the keep, and
+within the available RAM less 4608 MiB when its agent read it; a Windows member about half its RAM at most), null
+without a RAM figure or the model's facts, `"free"`, what its agent last read free while none of its workers ran
+(`{"vram_mib", "ram_mib", "at", "sets_room"}`, `sets_room` true when that lowers its room; null for the main PC and an
+older agent), and `"network"`, the name
 of its network ([Members](#members-post-poolmembers)), else null. `"other_models"` lists the other models this PC
 holds, the GGUF models in the serving model's folder and, when that folder sits in a `models` folder, in the folders
 beside it: `[{"name", "layers", "bytes", "rooms": {ID: N or null}}]`, each PC's room for it by the same rule without
@@ -1537,7 +1540,9 @@ straight back to the main; the engine has only the chain, so a ring row is a pre
 - **Memory.** In a what-if row each PC's RAM room is its RAM less the cluster file's `ram_keep_mib` for it, else 6144
   MiB (what a worker was measured to take besides its experts and K/V, plus the engine's own floor), and the pinned K/V
   copies count against it (`kv_host_layer`, which `stage_tune.py start` saves as the run config's
-  `"pool_node_facts"`), so a PC that would run short of RAM in use does not read as fitting. The serving layout with
+  `"pool_node_facts"`), so a PC that would run short of RAM in use does not read as fitting. With its agent's reading
+  of what is free, the room is also at most the available RAM less 4608 MiB (a worker's 3.7 GiB beside its layers and
+  some to spare), and its VRAM room at most the free VRAM. The serving layout with
   nothing made up holds neither: it serves, so it fits, and that row is exactly the pool's estimate in `GET /pool`.
   A typed link between two of its PCs makes it a what-if row like any other, keep and K/V copies included.
 
@@ -1604,7 +1609,7 @@ stopped, and nothing is written but, at the last check, the neighbours' certific
 | The run config has no `"pool_facts"`, and a layout over members serves | The model's facts were never saved: start the pool once more with stage_tune.py start, then apply. |
 | The same, and the run config has no `"pool_members"` either (the engine links to a worker of a pool set up by hand) | This pool has no layout yet: run stage_tune.py start, then restart the server on the run config it writes (pool/main.json). |
 | A PC of the layout has no RAM figure in `check.json` (a link test fills it in) | PC 3's RAM is not known yet, so the fit cannot be checked: run a link test first. |
-| It does not fit (each PC's RAM less 6144 MiB, or its `ram_keep_mib`; a PC without a measured speed does fit) | This layout does not fit: REASON. |
+| It does not fit (each PC's RAM less 6144 MiB, or its `ram_keep_mib`, and its free RAM less 4608 MiB by its agent's newest reading; a PC without a measured speed does fit) | This layout does not fit: REASON. With free RAM the reason it adds: Other programs on PC 3 leave 12.0 GB of its RAM free. |
 | The planner failed or took too long, so the fit is not known | The fit could not be checked: the server's log says why. |
 | A link between neighbours of the chain was never tested | The link between Main PC and PC 3 was never tested: run a link test first. |
 | A `before_load` command or `model_control` in the run config (another program could take the GPU meanwhile) | This server runs a before_load command or model_control, so another program could take the GPU while the engines restart: apply by hand (stage_tune.py start). |

@@ -221,7 +221,7 @@ The Map shows the pool that serves now, on one page:
 - **The shelf** under it: PCs waiting for approval (with their codes), getting the model, having layers copied or
   testing their link, on standby, and not answering.
 - **The panel** beside it shows what you pick: the pool (its measured or estimated speed, Test links, Benchmark, "Why
-  this setup?"), a PC (its cards, RAM, room, layers, link, limits, Test, Take out, Rename, Remove), a link (ping, speed
+  this setup?"), a PC (its cards, RAM, free memory, room, layers, link, limits, Test, Take out, Rename, Remove), a link (ping, speed
   each way, Test again) or the model (its size, the room each PC has for it, and one line for each other model on this PC: "Every
   PC can hold it", "Mini PC cannot hold it" or "Does not fit this pool"). Choosing another model there changes
   nothing.
@@ -277,14 +277,24 @@ back. If the server stops in the middle, the next start says so on the Map and n
 of two PCs or more, **Put it back** makes it a draft to apply. A run that could not put the layout from before back
 says so in red.
 
+### Free memory
+
+A member's agent reads its free VRAM and RAM while none of its workers runs, and the PC's panel shows it as **Free
+now** ("4.8 of 16 GB, 19 of 62 GB", with the time it was read while a worker runs there). A PC lends no more than is
+free: its room is at most that free RAM less 4.5 GiB for the worker itself, and the Room row then says "set by free
+RAM". An idle PC keeps the room its total RAM gives. The apply's fit check uses the newest reading, and the PC's agent
+refuses a worker whose layers do not fit what is free at the moment it starts. The main PC's own free memory is not
+counted.
+
 ### Limits
 
 A PC's panel has **Use at most** VRAM and RAM in GB (empty for all of it), **In use** and **Save**. The PC's lender
 can set the same on their side with the join tool, and the lower of the two counts. A limited PC shows it where its
 memory shows ("8 of 12 GB").
 
-- **VRAM**: its workers start with `--vram-reserve-mib`, the card's size less the limit, so the engine's automatic
-  expert cache stops there. Under a lender's limit the agent refuses a start with any other cache size (cluster.json
+- **VRAM**: its workers start with `--vram-reserve-mib`, so the engine's automatic expert cache stops at the limit.
+  Under the lender's limit that is the card's free VRAM at the worker's start less the limit, so the worker takes at
+  most the limit even while other programs hold part of the card; under yours alone it is the card's size less it. Under a lender's limit the agent refuses a start with any other cache size (cluster.json
   `"cache"`), and a limit larger than the card adds no reserve. Nothing else the engine puts on the card is capped.
 - **RAM**: the room per PC, the planner, the drafts and the apply's fit check use it, so a layout over it stops with
   one line. The lender's agent also refuses a worker whose layers' experts need more RAM than its own limit. The
