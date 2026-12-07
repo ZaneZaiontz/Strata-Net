@@ -832,6 +832,23 @@ class PoolTab(unittest.TestCase):
         self.assertIn(">Not answering<", silent)
         self.assertIn(f'Approve if its screen shows<code class="code">{W4}</code>', waiting)
 
+    def test_a_pcs_panel_shows_what_is_free_now(self):
+        """The agent's reading as a Free now row, with its time while a worker runs there, free RAM in the Room row
+        and in the line of a PC with no room; a PC without a reading has no such row."""
+        p = members_state()
+        p["pcs"][1].update(room=11, free={"vram_mib": 4915, "ram_mib": 19456, "at": 1764201600, "sets_room": True})
+        p["pcs"][2].update(online=True, room=0,
+                           free={"vram_mib": 16000, "ram_mib": 4000, "at": 1764201600, "sets_room": True})
+        els = self.map_page(f"""const seen = [], side = () => seen.push($('pool-map-side').innerHTML);
+            mapChoose('pc:{S2}'); side(); mapChoose('pc:{PC3}'); side(); mapChoose('pc:{S1}'); side();
+            els.seen = {{innerHTML: seen, when: clock(1764201600)}};""", p)
+        s2, pc3, s1 = [" ".join(x.split()) for x in els["seen"]["innerHTML"]]
+        self.assertIn(f"<dt>Free now</dt><dd>4.8 of 12 GB VRAM, 19 of 32 GB RAM, read at {els['seen']['when']}</dd>", s2)
+        self.assertIn("<dt>Room</dt><dd>11 layers, set by its free RAM</dd>", s2)
+        self.assertIn("<dt>Free now</dt><dd>15.6 of 16 GB VRAM, 4 of 32 GB RAM</dd>", pc3)
+        self.assertIn("Its free RAM holds no layer of Model A.", pc3)
+        self.assertNotIn("Free now", s1)
+
     def test_the_map_buttons_send_what_the_older_pages_send(self):
         """Approve at once, Remove through the Members dialog, Refuse, Close, Test again, Try again and Benchmark send
         the bodies the Members, PCs and Overview pages send, Add PCs opens an invite for 30 minutes; the invite's line
