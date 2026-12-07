@@ -49,8 +49,8 @@ BAD_APPLY = 'send {"name": NAME, "pcs": [IDS], "cuts": [CUTS]} of a saved pool'
 NO_POOL = "no saved pool of that name"
 SAVING = "The settings are being saved. Try again in a moment."
 APPLIED = "{pool} serves now."
-GONE = " {pcs} did not answer, so its worker was not stopped."
-OLD_GONE = ("{pool} could not start: {why}. The old layout cannot come back either, as {pcs} does not answer. Nothing "
+GONE = " {pcs} did not answer, so nothing was stopped there."
+OLD_GONE = ("{pool} could not start: {why}. The old layout cannot come back either, as {pcs} did not answer. Nothing "
             "serves now: apply another layout.")
 DRAINED = "Nothing was changed: a request still ran after 5 minutes. Try again when the server is idle."
 NOT_RECORDED = "Nothing was changed: apply.json could not be written beside the run config."
@@ -120,7 +120,7 @@ OUTSIDE = ("The pool was changed from outside since it was started: start it aga
            "then apply.")
 NO_RAM = "{pc}'s RAM is not known yet, so the fit cannot be checked: run a link test first."
 NO_FIT = "This layout does not fit: {why}."
-FREE_NOW = " Other programs on {pc} leave {gb:.1f} GB of its RAM free."
+FREE_NOW = " Other programs on {pc} leave {gb:.1f} GiB of its RAM free."
 FIT_UNKNOWN = "The fit could not be checked: the server's log says why."
 DRAINING = "The server is shutting down."
 NO_FACTS = "The model's facts were never saved: start the pool once more with stage_tune.py start, then apply."
@@ -208,8 +208,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     member with a download running, or whose agent does not answer for it; no old nodes.json or a run config that is
     not a pool's; a run config whose file changed since the server started; last, two neighbouring members that do not
     hold each other in their peers/ (neighbours, which hands them the certificates when `local`).  The new run config
-    keeps the run config's model name (stage_tune.prepare would add "-stages" to the one a first layout kept).  While this
-    PC serves alone (a first layout) there are no old workers, no nodes.json is read, the new run config keeps the
+    keeps the run config's model name (stage_tune.prepare would add "-stages" to the one a first layout kept).  While
+    this PC serves alone (a first layout) there are no old workers, no nodes.json is read, the new run config keeps the
     model name clients use and its own "log" (none when it had none), and the engine also gets its key folder and
     timing lines (STRATA_STAGE_TLS, STRATA_REMOTE_TIMING);
     without saved facts, or with facts saved for other engine args than the new run config's (pool.args_differ with
@@ -726,7 +726,7 @@ def run(p, plan: dict) -> tuple[str, str]:
         p.config = {**p.config, "pool_cuts": cfg["pool_cuts"], "pool_members": cfg["pool_members"]}
         svc.stages.agents_cfg = cfg["stage_agents"]
         unrecord(outdir)
-        gone = ", ".join(s["name"] for s in plan["gone"])
+        gone = ", ".join(dict.fromkeys(s["name"] for s in plan["gone"]))
         return ended(p, "applied", APPLIED.format(pool=name) + (GONE.format(pcs=gone) if gone else ""))
     except Exception as e:
         log(f"the apply stopped: {e!r}")
@@ -834,7 +834,7 @@ def back(p, plan: dict, started: list, old_spawn: tuple, why: str, workers: bool
     whether it serves alone again (ALONE_SERVES, UNDONE).  When an old worker's agent did not answer (refusal's "gone"),
     the old layout cannot come back: no old worker and no engine is started, and the line is OLD_GONE ("down")."""
     name, alone, undo, got = plan["pool"]["name"], not plan["old"], plan.get("undo"), None
-    gone = ", ".join(s["name"] for s in plan.get("gone", []))
+    gone = ", ".join(dict.fromkeys(s["name"] for s in plan.get("gone", [])))
     step(p, "back", steps=p.apply_state["done"] + 2)
     p.svc.engine.spawn = old_spawn
     left = []

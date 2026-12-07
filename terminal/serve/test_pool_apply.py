@@ -315,7 +315,7 @@ class RefusalTest(Setup):
             line, _ = pool_apply.refusal(self.p, self.p.gather(), self.named("Pool C"))
         self.assertEqual(probed.call_args.args[5][S3]["ram_room"], (12288 - 4608) * 2**20)
         self.assertEqual(line, "This layout does not fit: PC 3's RAM cannot hold the experts of layers 30-47 (21.0 GiB, "
-                               "7.5 GiB free). Other programs on PC 3 leave 12.0 GB of its RAM free.")
+                               "7.5 GiB free). Other programs on PC 3 leave 12.0 GiB of its RAM free.")
 
     def test_the_layout_to_put_back_is_checked_while_it_serves(self):
         line, plan = pool_apply.refusal(self.p, self.p.gather(), self.named("Pool A"), serves_ok=True)
@@ -713,8 +713,8 @@ class ApplyTest(Setup):
         layout that uses it is still refused."""
         self.agents.say[("Server 2", "/info")] = {"ok": False, "error": "timed out", "unanswered": True}
         self.assertEqual(self.applied("Pool B"), ("unchanged", pool_apply.SILENT.format(pc="Server 2")))
-        self.assertEqual(self.applied("Pool C"), ("applied", "Pool C serves now. Server 2 did not answer, so its "
-                                                             "worker was not stopped."))
+        self.assertEqual(self.applied("Pool C"), ("applied", "Pool C serves now. Server 2 did not answer, so "
+                                                             "nothing was stopped there."))
         self.assertEqual(self.after_checks(), [(pool_check.MAIN, "unload", None), start("PC 3"),
                                                (pool_check.MAIN, "restart", "192.0.2.13:7841")])
 
@@ -724,7 +724,7 @@ class ApplyTest(Setup):
         self.agents.say[("Server 2", "/info")] = {"ok": False, "error": "timed out", "unanswered": True}
         self.agents.say[("PC 3", "/start")] = {"ok": False, "error": "no model"}
         self.assertEqual(self.applied("Pool C"), ("down", "Pool C could not start: PC 3's worker did not start. The "
-                                                          "old layout cannot come back either, as Server 2 does not "
+                                                          "old layout cannot come back either, as Server 2 did not "
                                                           "answer. Nothing serves now: apply another layout."))
         self.assertEqual([c for c in self.after_checks() if c[0] == "Server 2" or c[1] == "restart"], [])
         del self.agents.say[("PC 3", "/start")]
