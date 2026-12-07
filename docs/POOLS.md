@@ -280,11 +280,11 @@ says so in red.
 ### Free memory
 
 A member's agent reads its free VRAM and RAM while none of its workers runs, and the PC's panel shows it as **Free
-now** ("4.8 of 16 GB, 19 of 62 GB", with the time it was read while a worker runs there). A PC lends no more than is
-free: its room is at most that free RAM less 4.5 GiB for the worker itself, and the Room row then says "set by free
-RAM". An idle PC keeps the room its total RAM gives. The apply's fit check uses the newest reading, and the PC's agent
-refuses a worker whose layers do not fit what is free at the moment it starts. The main PC's own free memory is not
-counted.
+now** ("4.8 of 16 GB VRAM, 19 of 62 GB RAM", with the time it was read while a worker runs there). A PC lends no
+more than is free: its room is at most that free RAM less 4.5 GiB for the worker itself, and the Room row then says
+"set by its free RAM". An idle PC keeps the room its total RAM gives. The apply's fit check uses the newest reading,
+and the PC's agent refuses a worker whose layers need more than its free RAM less those 4.5 GiB when it starts. The
+main PC's own free memory is not counted.
 
 ### Limits
 
@@ -297,8 +297,8 @@ memory shows ("8 of 12 GB").
   most the limit even while other programs hold part of the card; under yours alone it is the card's size less it.
   On Windows the engine does not see most of what other programs hold, so there the reserve is the card's size less
   the lower of the limit and the free VRAM, with or without a limit: a worker can get less than the limit while a
-  game holds the card, never more. Under a lender's limit the agent refuses a start with any other cache size (cluster.json
-  `"cache"`), and a limit larger than the card adds no reserve. Nothing else the engine puts on the card is capped.
+  game holds the card, never more. Under a lender's limit the agent refuses a start with any other cache size
+  (cluster.json `"cache"`), and a limit larger than the card adds no reserve. Nothing else the engine puts on the card is capped.
 - **RAM**: the room per PC, the planner, the drafts and the apply's fit check use it, so a layout over it stops with
   one line. The lender's agent also refuses a worker whose layers' experts need more RAM than its own limit. The
   memory a running worker takes beyond that is not capped.
