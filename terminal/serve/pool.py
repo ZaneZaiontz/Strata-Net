@@ -625,14 +625,18 @@ def reserve(info: dict, spec, node_facts: dict, main: bool = False) -> dict:
     picture reader and the saved prompts, measured at 5.9 GiB with 30 layers where a worker used 3.7 GiB, so both keep
     the same 2.4 GiB to spare.  With its agent's reading (free_now) ram_room is also at most the available RAM less
     stage_node.FREE_KEEP_MIB, the worker's 3.7 GiB beside its layers and 0.8 GiB to spare: the PC's own system, which
-    the keep of the total also covers, is not in the available RAM, so an idle PC keeps the room it had."""
+    the keep of the total also covers, is not in the available RAM, so an idle PC keeps the room it had.  vram_room is
+    also at most the reading's free VRAM of its card, except on a card that shares the system's memory ("shared").  The
+    planner sizes only the expert cache from it, and the estimates price no cache misses, so it moves no estimate."""
     keep = spec.get("ram_keep_mib") if isinstance(spec, dict) else None
     keep = keep if number(keep) else MAIN_KEEP_MIB if main else RAM_KEEP_MIB
     ram, most, free = info.get("ram_mib"), limits(info, spec), free_now(info) or {}
     avail = free["ram_mib"] - stage_node.FREE_KEEP_MIB if number(free.get("ram_mib")) else math.inf
-    card = ((info.get("gpus") or [{}])[0] or {}).get("vram_mib")
-    vram = min(most["vram_mib"], card if number(card, 1) else math.inf) if most["vram_mib"] else None
-    return {**node_facts, **({"vram_room": int(vram * 2**20)} if vram else {}),
+    gpu = (info.get("gpus") or [{}])[0] or {}
+    card = gpu["vram_mib"] if most["vram_mib"] and number(gpu.get("vram_mib"), 1) else None
+    spare = free.get("vram_mib") if number(free.get("vram_mib")) and not gpu.get("shared") else None
+    vram = min([v for v in (most["vram_mib"], card, spare) if v is not None], default=None)
+    return {**node_facts, **({"vram_room": int(vram * 2**20)} if vram is not None else {}),
             **({"ram_room": max(1, int((min(ram - keep, most["ram_mib"] or math.inf, avail)) * 2**20))}
                if number(ram, 1) else {})}
 
