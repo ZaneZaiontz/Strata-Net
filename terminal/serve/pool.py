@@ -1283,7 +1283,8 @@ class Pool:
         return 409, {"error": {"type": kind, "message": line}}
 
     def start_apply(self, req, local: bool = False) -> tuple[int, dict]:
-        """POST /pool/apply (serve/pool_apply.py's start); `local`: sent from this PC itself (members.on_this_pc)."""
+        """POST /pool/apply (serve/pool_apply.py's start); `local`: sent by a PC that may manage the pool
+        (members.refusal)."""
         from serve import pool_apply
         return pool_apply.start(self, req, local)
 

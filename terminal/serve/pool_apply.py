@@ -6,8 +6,8 @@ request that was reserved, running or queued before that is answered on the old 
 
 Everything that refuses an apply is asked before anything stops (refusal): the agents are only asked, nothing is
 written but the chain neighbours' certificates a member lacks in its peers/, and those only when every other check
-passed and the apply was started on this PC itself.  A PC goes by its name in the cluster file in every line; an
-agent's or the engine's own text goes only to the server's log.
+passed and the apply was started by a PC that may manage the pool (members.refusal).  A PC goes by its name in the
+cluster file in every line; an agent's or the engine's own text goes only to the server's log.
 
 The apply (run): the layers a member lacks copied to it from this PC (serve/pool_copy.py) while the old layout still
 serves, apply.json written beside the run config, this PC's engine unloaded, every old worker stopped, the
@@ -103,8 +103,8 @@ NEIGHBOURS = ("{a} and {b} are neighbours in this layout, but their workers cann
               "copy {a}'s from its key folder into {b}'s peers/ folder and {b}'s into {a}'s, where it is missing, then "
               "try again. Nothing was changed.")
 FROM_HERE = ("{a} and {b} are neighbours in this layout but do not hold each other's cert.pem yet, and the main PC "
-             "hands them out only when this is started on it: start it there once, or copy them by hand. Nothing was "
-             "changed.")
+             "hands them out only when this is started on it or from its LAN: start it from there once, or copy them "
+             "by hand. Nothing was changed.")
 SENT = ("{a} and {b} were sent each other's cert.pem but still cannot link: update their agents, or copy {a}'s from "
         "its key folder into {b}'s peers/ folder and {b}'s into {a}'s by hand, then try again. Nothing was stopped.")
 HANDED = ("{pc} did not take the certificates of its neighbours in this layout: make sure its agent runs and this PC "
@@ -400,11 +400,11 @@ def neighbours(p, g: dict, members: list, infos: dict, local: bool, node) -> str
     """The last of refusal's checks: each two neighbouring members of the chain hold each other in the peers/ their
     workers read (their /info's "trust" in `infos`; an agent too old to report it is not checked).  A pair that does
     not is refused with NEIGHBOURS, before anything is written, when this PC holds no certificate of one of them
-    (held_certs), and with FROM_HERE when the apply or comparison was not started on this PC itself (`local`, as
-    members.on_this_pc tells).  Otherwise each member that lacks a neighbour is given that neighbour's certificate
-    in its peers/ through its /trust (`node(pid)`, pinned to the member), only an approved member's that this PC holds
-    under the fingerprint of its cluster entry, and its /info is read again: HANDED when a member does not take them,
-    SENT when a pair still does not report each other after that.  None when every pair holds each other."""
+    (held_certs), and with FROM_HERE when the apply or comparison was not started by a PC that may manage the pool
+    (`local`, as members.refusal tells).  Otherwise each member that lacks a neighbour is given that neighbour's
+    certificate in its peers/ through its /trust (`node(pid)`, pinned to the member), only an approved member's that
+    this PC holds under the fingerprint of its cluster entry, and its /info is read again: HANDED when a member does not
+    take them, SENT when a pair still does not report each other after that.  None when every pair holds each other."""
     specs = {pid: spec for pid, _, spec, _ in g["pcs"]}
     names = {pid: name for pid, name, _, _ in g["pcs"]}
 

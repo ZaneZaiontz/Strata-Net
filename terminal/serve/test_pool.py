@@ -1852,6 +1852,31 @@ class GuardTest(unittest.TestCase):
         two["Host"] = "evil.example"
         self.assertFalse(members.on_this_pc("127.0.0.1", two))
 
+    def test_the_local_network_manages_the_pool_by_address(self):
+        """A private peer may manage the pool with a private or loopback address as Host and no proxy header; a name as
+        Host, a public or tailnet peer, a missing API key or the switch off is refused, and loopback is unchanged."""
+        lan = {"Host": "10.0.0.2:8081"}
+        for peer, host in (("10.0.0.5", "10.0.0.2:8081"), ("192.168.1.5", "192.168.1.2"), ("172.16.0.5", "127.0.0.1"),
+                           ("169.254.3.4", "169.254.1.1:80"), ("::ffff:10.0.0.5", "10.0.0.2"),
+                           ("fd00::5", "[fd00::2]:8081"), ("fe80::5", "[fe80::2]")):
+            self.assertIsNone(members.refusal(peer, headers(Host=host, Origin=f"http://{host}")), peer)
+        for host in ("pc.example:8081", "pc.local", "10.0.0.2.evil.example", "[fd00::2"):
+            self.assertEqual(members.refusal("10.0.0.5", headers(Host=host)), members.BY_ADDRESS, host)
+        for peer in ("192.0.2.5", "100.64.0.5", "100.100.1.2", "::ffff:192.0.2.5", "2001:db8::5", "not an address"):
+            self.assertEqual(members.refusal(peer, headers(**lan)), members.ONLY_HERE, peer)
+        for bad in ({"Host": "192.0.2.1:8081"}, {"Host": "100.64.0.1"}, {**lan, "X-Forwarded-For": "10.0.0.5"},
+                    {**lan, "Forwarded": "for=10.0.0.5"}, {**lan, "Origin": "http://evil.example"}, {}):
+            self.assertEqual(members.refusal("10.0.0.5", headers(**bad)), members.ONLY_HERE, bad)
+        self.assertEqual(members.refusal("10.0.0.5", headers(**lan), "k"), members.ONLY_HERE)
+        self.assertEqual(members.refusal("10.0.0.5", headers(**lan, Authorization="Bearer x"), "k"), members.ONLY_HERE)
+        self.assertIsNone(members.refusal("10.0.0.5", headers(**lan, Authorization="Bearer k"), "k"))
+        self.assertIsNone(members.refusal("10.0.0.5", headers(**lan, X_Api_Key="k"), "k"))
+        self.assertEqual(members.refusal("10.0.0.5", headers(**lan), from_lan=False), members.ONLY_MAIN)
+        local = headers(Host="127.0.0.1:8081")
+        self.assertIsNone(members.refusal("127.0.0.1", local, "k", from_lan=False))
+        self.assertIsNone(members.refusal("::1", local, "k"))
+        self.assertEqual(members.refusal("127.0.0.1", headers(Host="10.0.0.2:8081")), members.ONLY_HERE)
+
 
 class LookTest(unittest.TestCase):
     """What a look at the PCs leaves behind, with the members' files and agents stood in for."""
@@ -2014,6 +2039,27 @@ class MembersTest(unittest.TestCase):
         self.assertEqual(self.post(json.dumps({"cancel": True}).encode(), Authorization="Bearer k")[:2],
                          (409, {"error": {"type": "members_refused", "message": members.NO_INVITE}}))
         self.assertEqual(self.post(b"[]", Authorization="Bearer k")[:2], (400, {"error": {"message": members.BAD_BODY}}))
+
+    def test_the_route_answers_a_pc_of_the_local_network(self):
+        """From a private peer by the server's address the route is answered; by a name it is told to use the address,
+        and with "pool_lan" false it gets the main PC's line."""
+        self.pool([])
+        httpd = serve(self.svc, port=0)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        port = httpd.server_address[1]
+        self.url = f"http://127.0.0.1:{port}/pool/members"
+        finish = httpd.finish_request
+        httpd.finish_request = lambda request, address: finish(request, ("10.0.0.5", address[1]))
+        cancel, lan = json.dumps({"cancel": True}).encode(), f"10.0.0.2:{port}"
+        self.assertEqual(self.post(cancel, Host=lan)[:2],
+                         (409, {"error": {"type": "members_refused", "message": members.NO_INVITE}}))
+        self.svc.allowed_hosts = ["*"]
+        self.assertEqual(self.post(cancel, Host="pc.example")[:2],
+                         (403, {"error": {"type": "forbidden", "message": members.BY_ADDRESS}}))
+        self.svc.pool_lan = False
+        self.assertEqual(self.post(cancel, Host=lan)[:2],
+                         (403, {"error": {"type": "forbidden", "message": members.ONLY_MAIN}}))
 
     def test_show_is_refused_to_any_other_caller(self):
         """The open line goes only to this PC itself: a foreign Host or Origin gets 403 and no line."""
@@ -2719,7 +2765,7 @@ class ReadyLineTest(unittest.TestCase):
                 p.communicate()
         port = lines[0].split("/v1")[0].rsplit(":", 1)[1]
         self.assertEqual(lines[2].strip(), f"open http://127.0.0.1:{port}/#pool for the Pools page; adding and approving "
-                                           "PCs works only on this PC", lines)
+                                           "PCs works on this PC and from its LAN, by its IP address", lines)
 
 
 if __name__ == "__main__":

@@ -1,12 +1,12 @@
 """A pool's members from the server (docs/REMOTE_STAGE.md, "Members"): POST /pool/members, the certificates handed
 between members, and GET /pool's waiting PCs, invite and the protection lines that rest on the members' reports.
 
-Only the main PC itself manages members (on_this_pc).  Each action is tools/pool_members.py's, under its lock and after
-its recover(), with the server's key folder, which must be the cluster file's "tls_dir" (keys_of).  The invite is
-tools/stage_join.py's listener, run here, one at a time.  Every call the pool code makes to a member (the Pools page,
-the link test, the apply and these actions) is pinned to that member's own certificate (node), so a cluster entry that
-gives another member's agent address reaches nobody.  A waiting PC is read from members.json alone and gets no
-call.
+The main PC and, unless the run config's "pool_lan" is false, its LAN manage members (refusal).  Each action is
+tools/pool_members.py's, under its lock and after its recover(), with the server's key folder, which must be the
+cluster file's "tls_dir" (keys_of).  The invite is tools/stage_join.py's listener, run here, one at a time.  Every
+call the pool code makes to a member (the Pools page, the link test, the apply and these actions) is pinned to that
+member's own certificate (node), so a cluster entry that gives another member's agent address reaches nobody.  A
+waiting PC is read from members.json alone and gets no call.
 """
 from __future__ import annotations
 
@@ -28,8 +28,16 @@ import stage_node
 import stage_ship
 import stage_tune
 from serve import stages
+from serve.server_parts.http_api import key_matches
 
-ONLY_HERE = "Members are managed on the main PC itself: open this page there (localhost) or through an ssh tunnel."
+ONLY_HERE = ("Members are managed on the main PC or from its LAN: open this page on the main PC, from its LAN by its "
+             "IP address, or through an ssh tunnel.")
+ONLY_MAIN = "Members are managed on the main PC itself: open this page there (localhost) or through an ssh tunnel."
+BY_ADDRESS = ("Open this page by the main PC's IP address (numbers such as 10.0.0.10), not by a name, to manage "
+              "members.")
+LAN = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16",
+                                                "fc00::/7", "fe80::/10"))
+ADDRESS_HOST = re.compile(r"(?:\[([0-9A-Fa-f.]*:[0-9A-Fa-f:.]*)\]|(\d{1,3}(?:\.\d{1,3}){3}))(?::\d{1,5})?")
 LOCAL_HOST = re.compile(r"(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?")
 FORWARDED = ("Forwarded", "X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP")
 MAX_MINUTES = 120
@@ -63,16 +71,56 @@ def on_this_pc(peer: str, headers) -> bool:
     """Whether a request comes from this PC itself, and not from a web page of another name: a loopback peer (an
     IPv4-mapped one too), none of the headers a proxy adds (FORWARDED), one Host of localhost, 127.0.0.1 or [::1] with
     any port, and an Origin that is absent or that Host itself.  The API key and allowed_hosts change nothing here."""
+    ip, hosts = address(peer), headers.get_all("Host") or []
+    if ip is None or not ip.is_loopback or any(h in headers for h in FORWARDED) or len(hosts) != 1 \
+            or not LOCAL_HOST.fullmatch(hosts[0]):
+        return False
+    return own_origin(headers, hosts[0])
+
+
+def address(text: str):
+    """text as an address, an IPv4-mapped IPv6 one as its IPv4, or None when it is not one."""
     try:
-        ip = ipaddress.ip_address(peer)
+        ip = ipaddress.ip_address(text)
     except ValueError:
-        return False
-    ip = getattr(ip, "ipv4_mapped", None) or ip
-    hosts, origins = headers.get_all("Host") or [], headers.get_all("Origin") or []
-    if not ip.is_loopback or any(h in headers for h in FORWARDED) or len(hosts) != 1 \
-            or not LOCAL_HOST.fullmatch(hosts[0]) or len(origins) > 1:
-        return False
-    return not origins or origins[0].rstrip("/") in (f"http://{hosts[0]}", f"https://{hosts[0]}")
+        return None
+    return getattr(ip, "ipv4_mapped", None) or ip
+
+
+def on_lan(ip) -> bool:
+    """Whether ip (an address or None) is in LAN, the private ranges of a local network."""
+    return ip is not None and any(ip in n for n in LAN)
+
+
+def own_origin(headers, host: str) -> bool:
+    """Whether a request has no Origin header, or one that is the page of `host` itself."""
+    origins = headers.get_all("Origin") or []
+    return not origins or len(origins) == 1 and origins[0].rstrip("/") in (f"http://{host}", f"https://{host}")
+
+
+def refusal(peer: str, headers, api_key="", from_lan: bool = True) -> str | None:
+    """None when a request may manage the pool, else the line that refuses it.  This PC itself always may
+    (on_this_pc).  With `from_lan`, so may a request from the LAN: a peer in LAN (RFC 1918 or link-local
+    IPv4, unique-local or link-local IPv6, never a tailnet's 100.64.0.0/10), none of the headers a proxy adds
+    (FORWARDED), one Host that is a LAN or loopback address with any port (a name may be another web page's, pointed
+    at this address), an Origin that is absent or that Host itself, and `api_key` when the server has one."""
+    if on_this_pc(peer, headers):
+        return None
+    if not from_lan:
+        return ONLY_MAIN
+    hosts = headers.get_all("Host") or []
+    if not on_lan(address(peer)) or any(h in headers for h in FORWARDED) or len(hosts) != 1:
+        return ONLY_HERE
+    m = ADDRESS_HOST.fullmatch(hosts[0])
+    if not m:
+        return BY_ADDRESS
+    host = address(m[1] or m[2])
+    auth = headers.get("Authorization", "")
+    given = auth[7:].strip() if auth.lower().startswith("bearer ") else headers.get("x-api-key", "")
+    if not (on_lan(host) or host is not None and host.is_loopback) or not own_origin(headers, hosts[0]) \
+            or api_key and not key_matches(given, api_key):
+        return ONLY_HERE
+    return None
 
 
 def node(keys: str, spec: dict) -> pool_check.Node:
