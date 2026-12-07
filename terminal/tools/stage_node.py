@@ -884,15 +884,18 @@ def experts_mib(native: str, begin: int, end: int | None) -> float:
     return sum(t.expected_bytes() or 0 for m, t in hits if m and begin <= int(m[1]) < top) / 2**20
 
 
-def vram_reserve(args: list, limit_mib: int | None, gpus: list) -> list[str]:
-    """The --vram-reserve-mib a worker gets under the lender's VRAM limit: the card's size (the one CUDA numbers 0,
-    else the first) less the limit, or the reserve `args` ask already when that is more, so the expert cache stops
-    at the limit; [] without a limit, a card size or a card no larger than the limit."""
+def vram_reserve(args: list, limit_mib: int | None, gpus: list, free: bool = False) -> list[str]:
+    """The --vram-reserve-mib a worker gets under a VRAM limit: the card's size (the one CUDA numbers 0, else the
+    first) less the limit, or the reserve `args` ask already when that is more, so the expert cache stops at the
+    limit; [] without a limit, a card size or a card no larger than the limit.  With `free` (the agent at a worker's
+    start) the card's free VRAM counts instead of its size when gpu_info read it: the engine sizes its cache from the
+    VRAM free after its weights, so the worker then takes at most the limit whatever else holds the card."""
     card = next((g for g in gpus if g.get("cuda") == 0), gpus[0]) if gpus else {}
-    if limit_mib is None or not card.get("vram_mib") or card["vram_mib"] <= limit_mib:
+    size = card["free_mib"] if free and isinstance(card.get("free_mib"), int) else card.get("vram_mib")
+    if limit_mib is None or not size or size <= limit_mib:
         return []
     asked = [int(v) for f, v in zip(args, args[1:]) if f == "--vram-reserve-mib" and str(v).isdigit()]
-    return ["--vram-reserve-mib", str(max([card["vram_mib"] - limit_mib, *asked[-1:]]))]
+    return ["--vram-reserve-mib", str(max([size - limit_mib, *asked[-1:]]))]
 
 
 def bus_key(bus_id: str) -> str:
@@ -1602,7 +1605,7 @@ class Workers:
         args += extra
         limit = lent(c)["vram_mib"]
         if limit is not None:
-            args += vram_reserve(args, limit, gpu_info())
+            args += vram_reserve(args, limit, gpu_info(), free=True)
         env = dict(os.environ)
         env.pop("STRATA_STAGE_TOKEN", None)
         env["STRATA_STAGE_TLS"] = str(c["_tls"])

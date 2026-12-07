@@ -417,6 +417,16 @@ class LentTest(unittest.TestCase):
             self.assertEqual(argv[-2:], ["--vram-reserve-mib", "5000"])
         self.assertEqual(sn.vram_reserve([], 6144, []), [])
 
+    def test_the_vram_limit_counts_from_the_free_vram_at_the_start(self):
+        """Other programs hold 11 GB of a 16 GB card: a 4 GB limit leaves 1 GB of the 5 free, and with less free than
+        the limit there is no reserve; the server's own figure still counts from the card's size."""
+        w = self.workers(**self.node(max_vram_gb=4))
+        for free, tail in ((5120, ["--vram-reserve-mib", "1024"]), (3000, [])):
+            with mock.patch.object(sn, "gpu_info", return_value=[{"vram_mib": 16384, "free_mib": free, "cuda": 0}]):
+                self.assertEqual(self.argv_of(w, {"begin": 40})[len(self.BASE):], tail)
+        self.assertEqual(sn.vram_reserve([], 4096, [{"vram_mib": 16384, "free_mib": 5120}]),
+                         ["--vram-reserve-mib", "12288"])
+
     def test_the_vram_limit_holds_against_the_caller(self):
         self.assertEqual(sn.vram_reserve([], 12288, [{"vram_mib": 10240}]), [])
         w = self.workers(**self.node(max_vram_gb=6))
