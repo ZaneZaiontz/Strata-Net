@@ -1172,19 +1172,20 @@ class Pool:
         workers (workers).  Each PC's "room" is room's, from its facts now (its agent's last answer, else its
         check.json facts, as pc_view shows them), so a check's verdict does not outlive the facts it was made from,
         its "limit" the most VRAM and RAM the pool may use there (limits: the lower of its lender's and the owner's),
-        its "free" what its agent last read free there (free_view), its "cap" the owner's alone, "off" whether the owner took it out of use (off), its "network" the name of its
-        network (network), "has_model" whether it holds the model (this PC, or a member whose cluster entry names it;
-        an apply copies any other the layers it gives it), its "fetch" its model download (members.fetch_view) and
-        its "copy" the layers an apply copies to it (serve/pool_copy.py's copy):
+        its "free" what its agent last read free there (free_view), its "cap" the owner's alone, "off" whether the owner
+        took it out of use (off), its "network" the name of its network (network), "has_model" whether it holds the
+        model (this PC, or a member whose cluster entry names it; an apply copies any other the layers it gives it), its
+        "fetch" its model download (members.fetch_view) and its "copy" the layers an apply copies to it
+        (serve/pool_copy.py's copy):
         {"state": "copying", "layers": [FIRST, LAST], "from": the sending PC's name, "done_bytes", "total_bytes"},
-        {"state": "failed", "layers", "from", "line"}, or null.  The serving model's "layers" are its facts', else counted from
-        its file (refresh), so a pool of one PC can be laid out by hand.  Before the facts give the experts' sizes,
-        "room" is counted from the model file's headers (room_facts).  "holds" is what holds_of read at the last look,
-        absent when not known.  "other_models" are the other models this PC holds (held), with
-        each PC's room for one by the same rule from its experts' sizes alone (no pinned K/V copies), or "rooms" null
-        when its file does not give those.  A PC's "stale_limit" is true when its worker of the serving layout runs
-        with an older limit (stale_limits).  "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's
-        shown) and "fastest" is the setup it last found, or None (its saved)."""
+        {"state": "failed", "layers", "from", "line"}, or null.  The serving model's "layers" are its facts', else
+        counted from its file (refresh), so a pool of one PC can be laid out by hand.  Before the facts give the
+        experts' sizes, "room" is counted from the model file's headers (room_facts).  "holds" is what holds_of read at
+        the last look, absent when not known.  "other_models" are the other models this PC holds (held), with each PC's
+        room for one by the same rule from its experts' sizes alone (no pinned K/V copies), or "rooms" null when its
+        file does not give those.  A PC's "stale_limit" is true when its worker of the serving layout runs with an older
+        limit (stale_limits).  "fastest_run" follows the job of "Test and find the fastest setup"
+        (serve/pool_fastest.py's shown) and "fastest" is the setup it last found, or None (its saved)."""
         from serve import pool_apply, pool_bench, pool_fastest
         g = self.gather()
         if g is None:
