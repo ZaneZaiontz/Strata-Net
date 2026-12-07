@@ -165,6 +165,7 @@ RESTART_FIRST_S = 5.0      # a worker that ended by itself starts again after th
 RESTART_MAX_S = 300.0
 RESTART_STABLE_S = 600.0   # ... back to RESTART_FIRST_S after a run at least this long
 FREE_MARGIN = 10 << 30
+FREE_KEEP_MIB = 4608
 
 
 HANDSHAKE_TIMEOUT_S = 10  # a peer's TLS handshake, as a worker allows its main process

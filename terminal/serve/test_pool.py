@@ -259,6 +259,19 @@ class PureTest(unittest.TestCase):
         self.assertEqual(pool.free_now({"idle": {"free_mib": []}}), {"vram_mib": None, "ram_mib": None, "at": None})
         self.assertIsNone(pool.free_now({"ram_mib": 30623, "idle": None}))
 
+    def test_free_ram_counts_in_the_room(self):
+        """An idle PC (its own system holds 1 GiB) keeps the room of its total; one whose programs hold most of its RAM
+        gets the available RAM less FREE_KEEP_MIB, and GET /pool's "free" says the reading set it."""
+        idle = {"ram_mib": 30623, "idle": {"free_mib": [11000], "available_mib": 30623 - 1024, "at": 1}}
+        busy = {**idle, "idle": {**idle["idle"], "available_mib": 19456}}
+        self.assertEqual(pool.reserve(idle, {}, {}), {"ram_room": (30623 - 6144) * 2**20})
+        self.assertEqual(pool.reserve(busy, {}, {}), {"ram_room": (19456 - 4608) * 2**20})
+        facts = {"layers": 32, "layer_arena_bytes": 2**30}
+        self.assertEqual([pool.room(i, None, facts, {}, True) for i in (idle, busy)], [23, 14])
+        self.assertEqual([pool.free_view(i, None, facts, {}, True)["sets_room"] for i in (idle, busy)], [False, True])
+        gone = {**idle, "idle": {**idle["idle"], "available_mib": 4000}}
+        self.assertEqual((pool.reserve(gone, {}, {}), pool.room(gone, None, facts, {}, True)), ({"ram_room": 1}, 0))
+
     def test_room_is_the_most_layers_any_run_of_which_fits_the_ram(self):
         """1 GiB of experts a layer and a quarter GiB of K/V on every fourth, within RAM less the 6 GiB keep (8.5 GiB
         on the main PC); a Windows member pins half its RAM at most, and room stops at the model's 32 layers."""

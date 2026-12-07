@@ -623,14 +623,17 @@ def reserve(info: dict, spec, node_facts: dict, main: bool = False) -> dict:
     is less), and `node_facts` (the model's kv_host_layer, so its pinned K/V copies count against that room).  No
     ram_room without a RAM figure.  The main PC keeps more: besides the layers it runs the server, the drafter, the
     picture reader and the saved prompts, measured at 5.9 GiB with 30 layers where a worker used 3.7 GiB, so both keep
-    the same 2.4 GiB to spare."""
+    the same 2.4 GiB to spare.  With its agent's reading (free_now) ram_room is also at most the available RAM less
+    stage_node.FREE_KEEP_MIB, the worker's 3.7 GiB beside its layers and 0.8 GiB to spare: the PC's own system, which
+    the keep of the total also covers, is not in the available RAM, so an idle PC keeps the room it had."""
     keep = spec.get("ram_keep_mib") if isinstance(spec, dict) else None
     keep = keep if number(keep) else MAIN_KEEP_MIB if main else RAM_KEEP_MIB
-    ram, most = info.get("ram_mib"), limits(info, spec)
+    ram, most, free = info.get("ram_mib"), limits(info, spec), free_now(info) or {}
+    avail = free["ram_mib"] - stage_node.FREE_KEEP_MIB if number(free.get("ram_mib")) else math.inf
     card = ((info.get("gpus") or [{}])[0] or {}).get("vram_mib")
     vram = min(most["vram_mib"], card if number(card, 1) else math.inf) if most["vram_mib"] else None
     return {**node_facts, **({"vram_room": int(vram * 2**20)} if vram else {}),
-            **({"ram_room": max(1, int((min(ram - keep, most["ram_mib"] or math.inf)) * 2**20))}
+            **({"ram_room": max(1, int((min(ram - keep, most["ram_mib"] or math.inf, avail)) * 2**20))}
                if number(ram, 1) else {})}
 
 
@@ -664,6 +667,14 @@ def room(info: dict, spec, facts: dict, node_facts: dict, member: bool) -> int |
     flags = per_layer(facts.get("layer_kv"), n) or [0] * n
     sums = list(itertools.accumulate((a + kv * f for a, f in zip(arena, flags)), initial=0))
     return sum(max(sums[i + k] - sums[i] for i in range(n - k + 1)) <= limit for k in range(1, n + 1))
+
+
+def free_view(info: dict, spec, facts: dict, node_facts: dict, member: bool) -> dict | None:
+    """GET /pool's "free" of a PC: free_now, with "sets_room" true when that reading lowers its room (room's
+    arguments), so free memory, not its total or its limit, is what sets it."""
+    free = free_now(info)
+    return free and {**free, "sets_room": room(info, spec, facts, node_facts, member)
+                     != room({**info, "idle": None}, spec, facts, node_facts, member)}
 
 
 def network(spec) -> str | None:
@@ -1157,7 +1168,7 @@ class Pool:
         workers (workers).  Each PC's "room" is room's, from its facts now (its agent's last answer, else its
         check.json facts, as pc_view shows them), so a check's verdict does not outlive the facts it was made from,
         its "limit" the most VRAM and RAM the pool may use there (limits: the lower of its lender's and the owner's),
-        its "free" what its agent last read free there (free_now), its "cap" the owner's alone, "off" whether the owner took it out of use (off), its "network" the name of its
+        its "free" what its agent last read free there (free_view), its "cap" the owner's alone, "off" whether the owner took it out of use (off), its "network" the name of its
         network (network), "has_model" whether it holds the model (this PC, or a member whose cluster entry names it;
         an apply copies any other the layers it gives it), its "fetch" its model download (members.fetch_view) and
         its "copy" the layers an apply copies to it (serve/pool_copy.py's copy):
@@ -1192,7 +1203,8 @@ class Pool:
                                    getattr(self.svc, "gpu_index", None) if pid == here else None),
                          "room": room(*facts[pid], *self.room_facts(), pid != here),
                          **({"holds": self.holds[pid]} if self.holds.get(pid) is not None else {}),
-                         "limit": limits(*facts[pid]), "free": free_now(facts[pid][0]),
+                         "limit": limits(*facts[pid]),
+                         "free": free_view(*facts[pid], *self.room_facts(), pid != here),
                          "cap": limits({}, spec), "off": off(spec),
                          "network": network(facts[pid][1]), "has_model": spec is None or bool(spec.get("model")),
                          "fetch": members.fetch_view(self, pid), "copy": self.copies.get(pid),
