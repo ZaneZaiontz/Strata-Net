@@ -606,6 +606,16 @@ def limits(info: dict, spec) -> dict:
             for k in ("vram_mib", "ram_mib")}
 
 
+def free_now(info: dict) -> dict | None:
+    """What is free on a PC by its agent's reading (its facts' "idle"): {"vram_mib": the first card's free VRAM,
+    "ram_mib": the available RAM, "at": when it was read}, None where the reading gives none, and None for a PC whose
+    agent gave no reading (an older agent, or this PC)."""
+    idle = info.get("idle")
+    if not isinstance(idle, dict):
+        return None
+    return {"vram_mib": (idle.get("free_mib") or [None])[0], "ram_mib": idle.get("available_mib"), "at": idle.get("at")}
+
+
 def reserve(info: dict, spec, node_facts: dict, main: bool = False) -> dict:
     """A PC's room in a what-if row: its RAM (check.json's "info") less a keep, the cluster file entry's ram_keep_mib
     (`spec`) or else RAM_KEEP_MIB, MAIN_KEEP_MIB for the `main` PC, and at most its RAM limit (limits), as ram_room (at
@@ -1147,7 +1157,7 @@ class Pool:
         workers (workers).  Each PC's "room" is room's, from its facts now (its agent's last answer, else its
         check.json facts, as pc_view shows them), so a check's verdict does not outlive the facts it was made from,
         its "limit" the most VRAM and RAM the pool may use there (limits: the lower of its lender's and the owner's),
-        its "cap" the owner's alone, "off" whether the owner took it out of use (off), its "network" the name of its
+        its "free" what its agent last read free there (free_now), its "cap" the owner's alone, "off" whether the owner took it out of use (off), its "network" the name of its
         network (network), "has_model" whether it holds the model (this PC, or a member whose cluster entry names it;
         an apply copies any other the layers it gives it), its "fetch" its model download (members.fetch_view) and
         its "copy" the layers an apply copies to it (serve/pool_copy.py's copy):
@@ -1182,7 +1192,7 @@ class Pool:
                                    getattr(self.svc, "gpu_index", None) if pid == here else None),
                          "room": room(*facts[pid], *self.room_facts(), pid != here),
                          **({"holds": self.holds[pid]} if self.holds.get(pid) is not None else {}),
-                         "limit": limits(*facts[pid]),
+                         "limit": limits(*facts[pid]), "free": free_now(facts[pid][0]),
                          "cap": limits({}, spec), "off": off(spec),
                          "network": network(facts[pid][1]), "has_model": spec is None or bool(spec.get("model")),
                          "fetch": members.fetch_view(self, pid), "copy": self.copies.get(pid),

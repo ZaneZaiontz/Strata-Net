@@ -253,6 +253,12 @@ class PureTest(unittest.TestCase):
         self.assertEqual(pool.reserve({"ram_mib": 2048}, None, {}), {"ram_room": 1})
         self.assertEqual(pool.reserve({}, None, kv), kv)
 
+    def test_free_now_is_the_agents_idle_reading(self):
+        idle = {"free_mib": [4915, 900], "available_mib": 19456, "at": 1764201600.5}
+        self.assertEqual(pool.free_now({"idle": idle}), {"vram_mib": 4915, "ram_mib": 19456, "at": 1764201600.5})
+        self.assertEqual(pool.free_now({"idle": {"free_mib": []}}), {"vram_mib": None, "ram_mib": None, "at": None})
+        self.assertIsNone(pool.free_now({"ram_mib": 30623, "idle": None}))
+
     def test_room_is_the_most_layers_any_run_of_which_fits_the_ram(self):
         """1 GiB of experts a layer and a quarter GiB of K/V on every fourth, within RAM less the 6 GiB keep (8.5 GiB
         on the main PC); a Windows member pins half its RAM at most, and room stops at the model's 32 layers."""
