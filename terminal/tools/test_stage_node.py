@@ -557,7 +557,8 @@ class ClocksTest(unittest.TestCase):
         run = lambda args, **kw: (self.calls.append(args[1:]),   # noqa: E731
                                   subprocess.CompletedProcess(args, self.rc, "", "Insufficient Permissions"))[1]
         self.patches = [mock.patch.object(sn.shutil, "which", return_value="nvidia-smi"),
-                        mock.patch.object(sn.subprocess, "run", side_effect=run)]
+                        mock.patch.object(sn.subprocess, "run", side_effect=run),
+                        mock.patch.object(sn, "gpu_info", return_value=[])]
         for p in self.patches:
             p.start()
         self.w = sn.Workers({"exe": "x", "bind": "x",
@@ -646,6 +647,7 @@ class SupervisionTest(unittest.TestCase):
                         mock.patch.object(sn, "LISTEN_POLL_S", 0.05),
                         mock.patch.object(sn, "RESTART_FIRST_S", 0.2),
                         mock.patch.object(sn, "RESTART_MAX_S", 0.8),
+                        mock.patch.object(sn, "gpu_info", return_value=[]),
                         mock.patch.dict(os.environ, {"FAKE_WORKER": "exit", "FAKE_LIFE": "0.1"})]
         for p in self.patches:
             p.start()
