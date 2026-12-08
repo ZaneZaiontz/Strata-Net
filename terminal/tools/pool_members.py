@@ -412,6 +412,21 @@ def set_limit(cluster: Path, pc_id: str, vram_mib: int | None, ram_mib: int | No
     return True, f"{name} is out of use now." if off else f"{name}'s limits are saved."
 
 
+def set_drive(cluster: Path, on: bool) -> tuple[bool, str]:
+    """Whether the main PC serving alone may read from its drive what its memory cannot hold, as "drive_read" in the
+    cluster file's "main" block: false is kept there, true (the default) takes it away."""
+    with locked(cluster):
+        cl = json.loads(cluster.read_text(encoding="utf-8"))
+        if not isinstance(cl.get("main"), dict):
+            cl["main"] = {}
+        if on:
+            cl["main"].pop("drive_read", None)
+        else:
+            cl["main"]["drive_read"] = False
+        stage_join.write_json(cluster, cl)
+    return True, "Reading from the drive is on." if on else "Reading from the drive is off."
+
+
 def recover(cluster: Path, d: Path) -> list[str]:
     """Finishes what a crash cut off, under the lock (at start, never while a page is read): a waiting PC that has a
     cluster entry gets its certificate in peers/ and loses its waiting entry; a removed PC's certificate and cluster

@@ -1,6 +1,6 @@
 """Tests for tools/strata_net_join.py, the join tool.  Nothing here touches this PC: the Startup folder (%APPDATA%), the
 unit folder ($XDG_CONFIG_HOME) and the home folder point at a temporary folder, and every command the tool would run
-(systemctl, powershell, taskkill, the start of the agent) is a mock.
+(systemctl, powershell, taskkill, the start of the agent) is a mock, and so are the user's PATH and the registry.
 
     python -m unittest tools.test_strata_net_join
 """
@@ -11,9 +11,11 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
+import venv
 from pathlib import Path, PurePosixPath
 from unittest import mock
 
@@ -50,11 +52,23 @@ class ToolCase(unittest.TestCase):
         drive = mock.patch.object(sj.stage_node, "drive_info", return_value={"writable": True, "free_mib": 512000})
         self.drive = drive.start()
         self.addCleanup(drive.stop)
+        kill = mock.patch.object(snj.os, "kill")
+        self.kills = kill.start()
+        self.addCleanup(kill.stop)
+        on_path = mock.patch.object(snj, "on_path")
+        self.on_path = on_path.start()
+        self.addCleanup(on_path.stop)
         for patch in (mock.patch.object(sj.stage_node, "gpu_info", return_value=[{"name": "GPU", "vram_mib": 8192}]),
                       mock.patch.object(snj, "LINGER_DIR", self.root / "linger"),
                       mock.patch.object(snj.getpass, "getuser", return_value="someone")):
             patch.start()
             self.addCleanup(patch.stop)
+
+    def agent_runs(self) -> None:
+        """ps lists an agent with this node.json, as one started by hand; the engine says its version."""
+        self.runs.side_effect = lambda argv, **kw: mock.Mock(
+            returncode=0, stderr="", stdout=f"41 python stage_node.py {self.node}\n" if argv[0] == "ps" else
+            "ggml_cuda_init: found 1 CUDA device\nstrata 0.1.74\n")
 
     def windows(self, on: bool):
         return mock.patch.object(snj, "WINDOWS", on)
@@ -77,7 +91,7 @@ class AutostartTest(ToolCase):
             snj.start(False, self.node)
         stage_node = Path(snj.__file__).with_name("stage_node.py")
         self.assertEqual(launcher.read_bytes().decode(), (
-            "@echo off\r\nrem Starts this PC's Strata-Net pool agent when you log in. \"strata-net-join pause\" "
+            "@echo off\r\nrem Starts this PC's Strata-Net pool agent when you log in. \"stratanet pause\" "
             "removes this file.\r\nchcp 65001 >nul\r\n"
             f'start "Strata-Net agent" /min "{sys.executable}" "{stage_node}" "{self.node}"\r\n'))
         started.assert_called_once_with(launcher)
@@ -86,7 +100,7 @@ class AutostartTest(ToolCase):
         with self.windows(True):
             out = self.main("pause")
         self.assertFalse(launcher.exists())
-        self.assertIn("To come back: strata-net-join resume", out)
+        self.assertIn("To come back: stratanet resume", out)
 
     def test_linux_writes_an_enabled_user_unit_and_pause_removes_it(self):
         unit = self.root / "config/systemd/user/strata-net-agent.service"
@@ -95,7 +109,7 @@ class AutostartTest(ToolCase):
         stage_node = Path(snj.__file__).with_name("stage_node.py")
         quoted = " ".join('"' + str(a).replace("\\", "\\\\") + '"' for a in (sys.executable, stage_node, self.node))
         self.assertEqual(unit.read_bytes().decode(), (
-            "[Unit]\nDescription=Strata-Net pool agent (\"./strata-net-join.sh pause\" removes it)\n\n[Service]\n"
+            "[Unit]\nDescription=Strata-Net pool agent (\"stratanet pause\" removes it)\n\n[Service]\n"
             f"ExecStart={quoted}\nRestart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n"))
         with self.windows(False):
             self.main("pause")
@@ -133,11 +147,12 @@ class DryRunTest(ToolCase):
                                         "systemctl --user restart"])):
             with self.subTest(windows=windows), self.windows(windows):
                 out = self.main("--dry-run", INVITE)
-                said = [line.split(": ", 1)[1] for line in out.splitlines() if line.startswith("strata-net-join (dry")]
+                said = [line.split(": ", 1)[1] for line in out.splitlines() if line.startswith("stratanet (dry")]
                 self.assertEqual(len(said), len(steps), out)
                 self.assertTrue(all(s.startswith(w) for s, w in zip(said, steps)), said)
                 self.assertEqual(("New-NetFirewallRule" in out), windows)
                 self.assertTrue(out.endswith(f"To leave:  {snj.tool()} leave\n"))
+                self.on_path.assert_called_with(True)
         self.assertEqual({c.args[0][1] for c in self.runs.call_args_list}, {"--version"})
         self.assertFalse((self.root / "appdata").exists() or (self.root / "config").exists() or self.node.exists())
 
@@ -180,7 +195,7 @@ class DryRunTest(ToolCase):
         self.drive.return_value = {"writable": False, "free_mib": 512000}
         with self.windows(True), self.assertRaises(SystemExit) as e:
             self.main("--data-dir", str(models), INVITE)
-        self.assertEqual(str(e.exception), f"strata-net-join: this PC cannot write in {models}: choose another folder "
+        self.assertEqual(str(e.exception), f"stratanet: this PC cannot write in {models}: choose another folder "
                                            "with --data-dir.")
         self.assertFalse(self.node.exists())
 
@@ -215,7 +230,7 @@ class DryRunTest(ToolCase):
     def test_a_pc_without_a_usable_card_is_told_and_still_joins(self):
         with mock.patch.object(sj.stage_node, "gpu_info", return_value=[]), self.windows(True):
             out = self.main("--dry-run", INVITE)
-        self.assertIn("strata-net-join: no graphics card here that the engine can use: this PC can join, but it "
+        self.assertIn("stratanet: no graphics card here that the engine can use: this PC can join, but it "
                       "cannot serve.\n", out)
         self.assertIn("join the pool at 192.0.2.10:7839", out)
 
@@ -223,8 +238,8 @@ class DryRunTest(ToolCase):
         self.exe.unlink()
         with self.windows(True), self.assertRaises(SystemExit) as e:
             self.main(INVITE)
-        self.assertEqual(str(e.exception), f"strata-net-join: Strata-Net is not set up on this PC yet (no engine at "
-                                           f"{self.exe}): run START-HERE.bat in this folder first, then run this "
+        self.assertEqual(str(e.exception), f"stratanet: Strata-Net is not set up on this PC yet (no engine at "
+                                           f"{self.exe}): run START-HERE.bat in {snj.TOP} first, then run this "
                                            "again.")
         self.exe.touch()
         self.runs.return_value = mock.Mock(returncode=127, stdout="", stderr="strata: error while loading shared "
@@ -238,7 +253,7 @@ class DryRunTest(ToolCase):
     def test_a_mac_is_refused_before_anything_is_sent(self):
         with mock.patch.object(snj.sys, "platform", "darwin"), self.assertRaises(SystemExit) as e:
             self.main(INVITE)
-        self.assertEqual(str(e.exception), "strata-net-join: a Mac cannot be a pool member yet: its engine cannot "
+        self.assertEqual(str(e.exception), "stratanet: a Mac cannot be a pool member yet: its engine cannot "
                                            "serve layers for a pool.")
         self.assertEqual(self.runs.call_args_list, [])
 
@@ -298,7 +313,7 @@ class JoinTest(ListenerCase, ToolCase):
         self.assertTrue(started.call_args.args[0].exists())
         self.assertIn(str(self.exe.parent), json.loads(self.node.read_text())["lib_dirs"])
         self.assertTrue(out.endswith("\nThis PC joins the pool whenever it is on and you are logged in.\n"
-                                     "To pause:  strata-net-join pause\nTo leave:  strata-net-join leave\n"))
+                                     "To pause:  stratanet pause\nTo leave:  stratanet leave\n"))
 
     def test_the_options_go_into_node_json(self):
         with self.windows(True), mock.patch.object(snj.os, "startfile", create=True):
@@ -306,6 +321,295 @@ class JoinTest(ListenerCase, ToolCase):
                       "--data-dir", str(self.root / "models"))
         node = json.loads(self.node.read_text())
         self.assertEqual((node["data_dir"], node["allow_fetch"]), (str(self.root / "models"), False))
+
+
+class WordsTest(ToolCase):
+    def test_the_join_word_is_optional_and_other_words_go_to_strata(self):
+        with self.windows(True):
+            self.assertEqual(self.main("--dry-run", "join", INVITE), self.main("--dry-run", INVITE))
+        command = [sys.executable, str(snj.STRATA), "serve", "--port", "8081"]
+        with mock.patch.object(snj.subprocess, "call") as call, self.assertRaises(SystemExit) as e:
+            self.main("serve")
+        call.assert_not_called()
+        self.assertEqual(str(e.exception), "stratanet: an invite starts with strata-net:")
+        os.environ["STRATANET_COMMAND"] = "1"
+        with self.windows(True), mock.patch.object(snj.subprocess, "call", return_value=3) as call, \
+                mock.patch.object(snj.signal, "signal") as handler, self.assertRaises(SystemExit) as e:
+            self.main("serve", "--port", "8081")
+        call.assert_called_once_with(command)
+        handler.assert_called_once_with(snj.signal.SIGINT, snj.signal.SIG_IGN)
+        self.assertEqual(e.exception.code, 3)
+        with self.windows(False), mock.patch.object(snj.os, "execv", side_effect=SystemExit(0)) as execv, \
+                self.assertRaises(SystemExit):
+            self.main("serve", "--port", "8081")
+        execv.assert_called_once_with(sys.executable, command)
+        self.assertTrue(snj.STRATA.is_file())
+
+    def test_no_word_prints_the_commands_and_join_needs_its_line(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit) as e:
+            snj.main([])
+        self.assertEqual(e.exception.code, 0)
+        self.assertIn("stratanet join LINE", out.getvalue())
+        self.assertIn("Any other command goes to this install's strata command", out.getvalue())
+        with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+            snj.main(["join"])
+        self.assertIn("join needs the line from the pool's owner", err.getvalue())
+
+
+class StatusTest(ToolCase):
+    def test_status_says_the_pool_agent_limits_and_engine_and_no_key(self):
+        self.agent_runs()
+        free = mock.patch.object(snj.shutil, "disk_usage", return_value=mock.Mock(free=500 * 2 ** 30))
+        free.start()
+        self.addCleanup(free.stop)
+        with self.windows(False):
+            self.assertEqual(self.main("status"), "Pool: none. To join: stratanet join LINE\nEngine: strata 0.1.74\n")
+        keys = self.node.parent / "stage-tls"
+        (keys / "overseers").mkdir(parents=True)
+        (keys / "overseers" / "overseer-0123.pem").write_text("x")
+        (keys / "key.pem").write_text("SECRET")
+        self.node.write_text(json.dumps({"bind": "192.0.2.11", "max_vram_gb": 8, "allow_fetch": False}))
+        with self.windows(False):
+            out = self.main("status")
+        self.assertEqual(out, (
+            f"Pool: joined. The main PC's certificate is in {keys.resolve() / 'overseers'}.\n"
+            "Agent: running, does not start at login.\n"
+            "Linux: the agent stops when you log out. To keep it running, once, as root:\n"
+            "    sudo loginctl enable-linger someone\n"
+            "Limits: VRAM 8 GB, RAM no limit.\n"
+            "Downloads: off. The pool copies the layers this PC needs.\n"
+            f"Files for the pool go in {self.node.parent / 'shipped'}: 500 GB free on that drive.\n"
+            "Engine: strata 0.1.74\n"))
+        (keys / "overseers" / "overseer-0123.pem").unlink()
+        self.runs.side_effect = None
+        with self.windows(True):
+            out = self.main("status")
+        self.assertIn("Pool: none, this PC left its pool. To join again: stratanet join LINE\n"
+                      "Agent: not running, does not start at login.\nLimits:", out)
+        self.assertNotIn("SECRET", out)
+        self.assertEqual({c.args[0][0] for c in self.runs.call_args_list}, {"ps", "powershell", str(self.exe)})
+        self.drive.assert_not_called()
+
+    def test_status_says_a_main_pc_and_a_folder_it_cannot_write_in(self):
+        self.node.parent.mkdir()
+        self.node.write_text("{}")
+        cluster = self.root / "pool" / "cluster.json"
+        cluster.parent.mkdir()
+        cluster.write_text("{}")
+        with mock.patch.object(snj, "CLUSTER", cluster), mock.patch.object(snj.os, "access", return_value=False), \
+                self.windows(True):
+            out = self.main("status")
+        self.assertIn(f"Pool: this PC is the main PC of the pool in {cluster}.\n", out)
+        self.assertIn(f"Files for the pool go in {self.node.parent / 'shipped'}, where this PC cannot write: choose "
+                      "another folder with stratanet join LINE --data-dir DIR.\n", out)
+
+
+class VersionTest(ToolCase):
+    def test_version_says_strata_net_and_the_engine(self):
+        self.agent_runs()
+        version = (snj.TOP / "LINK_VERSION").read_text(encoding="utf-8").strip()
+        self.assertEqual(self.main("--version"), f"Strata-Net {version}\nEngine: strata 0.1.74\n")
+
+
+class UpdateTest(ToolCase):
+    def setUp(self):
+        super().setUp()
+        (self.root / ".git").mkdir()
+        top = mock.patch.object(snj, "TOP", self.root)
+        top.start()
+        self.addCleanup(top.stop)
+        self.node.parent.mkdir()
+        self.node.write_text("{}")
+
+    def test_the_dry_run_stops_updates_and_starts_the_agent_and_runs_nothing(self):
+        self.agent_runs()
+        unit = self.root / "config" / "systemd" / "user" / snj.UNIT
+        unit.parent.mkdir(parents=True)
+        unit.touch()
+        with self.windows(False), mock.patch.object(snj.subprocess, "call") as call:
+            out = self.main("update", "--dry-run")
+        call.assert_not_called()
+        said = [line.split(": ", 1)[1] for line in out.splitlines() if line.startswith("stratanet (dry run)")]
+        self.assertEqual(said[:4], [f"systemctl --user stop {snj.UNIT}", "stop the agent if it runs",
+                                    "get the newest code, the Python packages and the engine: setup.py --update",
+                                    "update the engine as well when no model is installed here"])
+        self.assertTrue(said[4].startswith("start the agent each time you log in"), said)
+        self.assertEqual(said[5:], ["systemctl --user daemon-reload", f"systemctl --user enable {snj.UNIT}",
+                                    f"systemctl --user restart {snj.UNIT}"])
+        self.on_path.assert_called_once_with(True)
+
+    def test_setup_runs_then_the_engine_alone_and_a_failure_still_restarts_the_agent(self):
+        here = snj.STRATA.parent
+        with self.windows(True), mock.patch.object(snj.subprocess, "call", return_value=0) as call:
+            self.main("update")
+        self.assertEqual(call.call_args_list, [mock.call([sys.executable, "setup.py", "--update"], cwd=here),
+                                               mock.call([sys.executable, "-c", snj.MEMBER_ENGINE], cwd=here)])
+        self.assertTrue((here / "setup.py").is_file())
+        self.agent_runs()
+        with self.windows(False), mock.patch.object(snj.subprocess, "call", return_value=1) as call, \
+                self.assertRaises(SystemExit) as e:
+            self.main("update")
+        self.assertEqual((call.call_count, e.exception.code), (1, 1))
+        self.kills.assert_called_once_with(41, snj.signal.SIGTERM)
+        self.assertEqual(self.runs.call_args_list[-1].args[0][2:], ["restart", snj.UNIT])
+        self.runs.reset_mock()
+        with self.windows(False), mock.patch.object(snj.subprocess, "call", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.main("update")
+        self.assertEqual(self.runs.call_args_list[-1].args[0][2:], ["restart", snj.UNIT])
+
+    def test_the_engine_step_runs_only_without_a_model(self):
+        for configs, calls in (([], 1), (["strata-model.json"], 0)):
+            fake = mock.Mock(PREBUILT_URL="https://example.invalid/")
+            fake.installed_configs.return_value = configs
+            with mock.patch.dict(sys.modules, {"setup": fake}), mock.patch.dict("os.environ"), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                os.environ.pop("STRATA_PREBUILT_URL", None)
+                exec(snj.MEMBER_ENGINE, {})
+            self.assertEqual(fake.update_installed_engine.call_args_list,
+                             [mock.call("https://example.invalid/")] * calls)
+            self.assertEqual(out.getvalue(), "  Updating the engine anyway: a pool member needs no model of its own.\n"
+                             * calls)
+
+    def test_an_engine_setup_did_not_install_is_named_once(self):
+        built = (self.root / "build-hip" / "strata").resolve()
+        built.parent.mkdir()
+        built.touch()
+        (self.exe.parent / "BUILD.json").write_text("{}")
+        for exe, said in ((built, 1), (self.exe, 0)):
+            self.node.write_text(json.dumps({"exe": str(exe)}))
+            with self.windows(True), mock.patch.object(snj.subprocess, "call") as call:
+                out = self.main("update", "--dry-run")
+            call.assert_not_called()
+            self.assertEqual(out.count(f"stratanet: this PC's engine, {built}, was not installed by setup, so update "
+                                       "leaves it as it is. To rebuild it by hand, see Build in docs/AMD_HIP.md.\n"),
+                             said)
+
+    def test_outside_a_git_checkout_it_says_so_in_one_line(self):
+        (self.root / ".git").rmdir()
+        with mock.patch.object(snj.subprocess, "call") as call, self.assertRaises(SystemExit) as e:
+            self.main("update")
+        self.assertEqual(str(e.exception),
+                         f"stratanet: update works only in a git checkout, and {self.root} is not one.")
+        call.assert_not_called()
+
+
+class PathTest(unittest.TestCase):
+    """The PATH step with a temporary home and Strata-Net folder; the link, the registry and the broadcast are mocks."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.top = self.root / "Strata-Net"
+        for patch in (mock.patch.object(snj, "TOP", self.top),
+                      mock.patch.dict("os.environ", {"HOME": str(self.root), "USERPROFILE": str(self.root),
+                                                     "LOCALAPPDATA": str(self.root / "local"),
+                                                     "PATH": os.pathsep.join(["/usr/bin", "/bin"])})):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_linux_links_the_command_into_local_bin_and_says_how_to_reach_that(self):
+        link = self.root / ".local" / "bin" / "stratanet"
+        with mock.patch.object(snj, "WINDOWS", False), mock.patch.object(Path, "symlink_to", autospec=True) as made, \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            snj.on_path(True)
+            self.assertFalse(link.parent.exists())
+            made.assert_not_called()
+            snj.on_path(False)
+        made.assert_called_once_with(link, self.top / "stratanet")
+        self.assertIn(f"stratanet (dry run): put stratanet on your PATH: link {link} to {self.top / 'stratanet'}\n",
+                      out.getvalue())
+        self.assertIn(f"{link.parent} is not on your PATH. To add it: echo 'export PATH=\"$HOME/.local/bin:$PATH\"' "
+                      ">> ~/.profile, then log in again.\n", out.getvalue())
+
+    def test_a_file_of_the_users_own_is_left_and_a_failed_link_still_ends_well(self):
+        link = self.root / ".local" / "bin" / "stratanet"
+        link.parent.mkdir(parents=True)
+        link.write_text("my own script")
+        with mock.patch.object(snj, "WINDOWS", False), contextlib.redirect_stdout(io.StringIO()) as out:
+            snj.on_path(False)
+        self.assertEqual(link.read_text(), "my own script")
+        self.assertEqual(out.getvalue(), f"stratanet: {link} is a file of your own, so it is left alone. This install "
+                                         f"runs by its full path: {self.top / 'stratanet'}\n")
+        link.unlink()
+        with mock.patch.object(snj, "WINDOWS", False), contextlib.redirect_stdout(io.StringIO()) as out, \
+                mock.patch.object(Path, "symlink_to", side_effect=PermissionError("Permission denied")):
+            snj.on_path(False)
+        self.assertIn("stratanet: could not put stratanet on your PATH (Permission denied). It still runs by its full "
+                      f"path: {self.top / 'stratanet'}\n", out.getvalue())
+
+    def test_a_link_from_another_install_is_replaced(self):
+        link = self.root / ".local" / "bin" / "stratanet"
+        link.parent.mkdir(parents=True)
+        try:
+            link.symlink_to(self.root / "old" / "stratanet")
+        except OSError:
+            self.skipTest("this PC cannot make symbolic links")
+        with mock.patch.object(snj, "WINDOWS", False), contextlib.redirect_stdout(io.StringIO()):
+            snj.on_path(False)
+        self.assertEqual(Path(os.readlink(link).removeprefix("\\\\?\\")), self.top / "stratanet")
+
+    def test_windows_writes_the_two_launchers_and_adds_their_folder_once(self):
+        bin_dir = self.root / "local" / "Strata-Net" / "bin"
+        reg = mock.MagicMock(KEY_READ=1, KEY_SET_VALUE=2, REG_EXPAND_SZ=2)
+        key = reg.OpenKey.return_value.__enter__.return_value
+        reg.QueryValueEx.return_value = ("%USERPROFILE%\\bin;C:\\Tools;", 2)
+        with mock.patch.object(snj, "WINDOWS", True), mock.patch.dict(sys.modules, {"winreg": reg}), \
+                mock.patch("ctypes.windll", create=True) as windll, contextlib.redirect_stdout(io.StringIO()) as out:
+            snj.on_path(True)
+            self.assertFalse(bin_dir.exists())
+            self.assertEqual(reg.OpenKey.call_args.args[3], 1)
+            reg.SetValueEx.assert_not_called()
+            snj.on_path(False)
+            reg.SetValueEx.assert_called_once_with(key, "Path", 0, 2, f"%USERPROFILE%\\bin;C:\\Tools;{bin_dir}")
+            windll.user32.SendMessageTimeoutW.assert_called_once()
+            reg.SetValueEx.reset_mock()
+            for entry in (f'"{str(bin_dir).upper()}\\"', "%LOCALAPPDATA%\\Strata-Net\\bin"):
+                reg.QueryValueEx.return_value = (f"C:\\Tools;{entry}", 2)
+                snj.on_path(False)
+        reg.SetValueEx.assert_not_called()
+        self.assertEqual((bin_dir / "stratanet.cmd").read_bytes().decode(), f'@"{self.top / "stratanet.cmd"}" %*\r\n')
+        self.assertEqual((bin_dir / "stratanet").read_text(),
+                         f"#!/bin/sh\nexec '{self.top.as_posix()}/stratanet' \"$@\"\n")
+        self.assertIn(f"stratanet (dry run): put stratanet on your PATH: write {bin_dir / 'stratanet.cmd'}\n",
+                      out.getvalue())
+        self.assertIn(f"stratanet (dry run): put stratanet on your PATH: add {bin_dir} to it\n", out.getvalue())
+        self.assertEqual(out.getvalue().count("Open a new terminal to use stratanet from any folder.\n"), 1)
+        self.assertEqual(out.getvalue().count(": write "), 4)
+
+
+class LauncherTest(unittest.TestCase):
+    """The top folder's launchers, run for real in a temporary copy whose tool only prints what it got."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.top = self.root / "Strata-Net"
+        (self.top / "terminal" / "tools").mkdir(parents=True)
+        for name in ("stratanet", "stratanet.cmd"):
+            shutil.copy(snj.TOP / name, self.top / name)
+        (self.top / "terminal" / "tools" / "strata_net_join.py").write_text(
+            "import os, sys\nprint(os.environ.get('STRATANET_COMMAND'), *sys.argv[1:])\nsys.exit(3)\n")
+
+    @unittest.skipIf(os.name == "nt" or not shutil.which("sh"), "needs sh and symbolic links")
+    def test_the_sh_launcher_works_through_a_link(self):
+        python = self.top / "terminal" / ".venv" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.symlink_to(sys.executable)
+        link = self.root / "bin" / "stratanet"
+        link.parent.mkdir()
+        link.symlink_to(os.path.relpath(self.top / "stratanet", link.parent))
+        r = subprocess.run(["sh", str(link), "join", "a b"], capture_output=True, text=True, cwd=self.root)
+        self.assertEqual((r.returncode, r.stdout), (3, "1 join a b\n"))
+
+    @unittest.skipUnless(os.name == "nt", "cmd.exe")
+    def test_the_cmd_launcher_keeps_a_bracket_and_the_exit_code(self):
+        venv.create(self.top / "terminal" / ".venv", with_pip=False)
+        r = subprocess.run(["cmd", "/c", str(self.top / "stratanet.cmd"), "join", "--data-dir", "D:\\Data(1)"],
+                           capture_output=True, text=True, cwd=self.root)
+        self.assertEqual((r.returncode, r.stdout), (3, "1 join --data-dir D:\\Data(1)\n"))
 
 
 class TimeoutTest(ToolCase):

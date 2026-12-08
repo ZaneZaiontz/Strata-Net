@@ -45,7 +45,7 @@ MAX_OPEN_MINUTES = 240
 BAD_BODY = ('send one of {"invite": {"address": "HOST[:PORT]", "minutes": 1 to 120}}, {"more": 1 to 120}, '
             '{"show": true}, {"cancel": true}, {"approve": ID}, {"refuse": ID}, {"refuse_all": true}, {"remove": ID}, '
             '{"rename": ID, "name": NAME}, {"network": [IDS], "name": NAME}, '
-            '{"limit": ID, "vram_mib": N or null, "ram_mib": N or null, "off": true or false}')
+            '{"limit": ID, "vram_mib": N or null, "ram_mib": N or null, "off": true or false}, {"drive": true or false}')
 OPEN = "An invite is already open. Cancel it first."
 NO_INVITE = "No invite is open."
 ONE_PC = "This invite is for one PC: it cannot be made longer or shown again."
@@ -350,7 +350,8 @@ def keys_of(p, g: dict) -> Path | None:
 def members_body(req) -> tuple[str, object] | None:
     """A POST /pool/members body as (action, its argument), None for any other shape.  {"network": [IDS], "name": NAME}
     names the network of those PCs (pool_members.name_network); {"limit": ID, "vram_mib": N or null, "ram_mib": N or
-    null, "off": true or false} sets the owner's limits on a member (pool_members.set_limit)."""
+    null, "off": true or false} sets the owner's limits on a member (pool_members.set_limit); {"drive": true or false}
+    lets the main PC alone read from its drive or not (pool_members.set_drive)."""
     if not isinstance(req, dict):
         return None
     if set(req) == {"rename", "name"}:
@@ -378,6 +379,8 @@ def members_body(req) -> tuple[str, object] | None:
         return (kind, (arg.get("address"), arg.get("minutes"))) if ok else None
     if kind == "approve":
         return (kind, (arg, None)) if type(arg) is str else None
+    if kind == "drive":
+        return (kind, arg) if type(arg) is bool else None
     return (kind, arg) if kind in ("refuse", "remove") and type(arg) is str else None
 
 
@@ -436,6 +439,8 @@ def act(p, req) -> tuple[int, dict]:
             ok, said = pool_members.name_network(p.file, keys, *arg)
         elif kind == "limit":
             ok, said = pool_members.set_limit(p.file, *arg)
+        elif kind == "drive":
+            ok, said = pool_members.set_drive(p.file, arg)
         else:
             ok, said = pool_members.rename(p.file, *arg)
     except (OSError, ValueError) as e:

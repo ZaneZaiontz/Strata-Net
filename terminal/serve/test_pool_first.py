@@ -48,9 +48,9 @@ class First(Setup):
         self.p = pool.Pool(self.svc, self.tmp / "cluster.json", facts, None, cfg, copy.deepcopy(cfg), self.run)
         self.svc.pool, self.p.waited = self.p, True
 
-    def applied(self, name: str = "Pool C", pcs: tuple = (HERE, S3)) -> tuple[str, str]:
+    def applied(self, name: str = "Pool C", pcs: tuple = (HERE, S3), cuts: list | None = None) -> tuple[str, str]:
         with mock.patch.object(pool_apply, "MAIN_READY_S", 0.3), mock.patch.object(pool_apply, "END_S", 0.3):
-            return pool_apply.apply(self.p, name, list(pcs), [30])
+            return pool_apply.apply(self.p, name, list(pcs), [30] if cuts is None else cuts)
 
     def restarted(self) -> str:
         """The server started again on its files, its engine not loaded yet: its log.  self.p is its new Pool."""
@@ -367,6 +367,17 @@ class FirstFailTest(First):
                                        if k not in pool_apply.FACT_KEYS}, "nodes.json" in files),
                                      (self.one, name == "nodes.json stays"))
                 self.doCleanups()
+
+    def test_main_pc_alone_starts_again_after_an_apply_ended_down(self):
+        self.pools.append({"name": "Pool M", "model": "m", "pcs": [HERE], "cuts": [], "path": "chain"})
+        self.save_pools()
+        self.engine.fail = 2
+        self.assertEqual(self.applied()[0], "down")
+        self.assertFalse(self.engine.up)
+        self.calls.clear()
+        self.assertEqual(self.applied("Pool M", (HERE,), []), ("applied", "Pool M serves now."))
+        self.assertEqual(self.done(), [("unload", MAIN), ("restart", None)])
+        self.alone_again()
 
     def test_a_way_back_that_ends_down_leaves_no_foreign_worker(self):
         self.agents.say[("PC 3", "/stop")] = {"ok": False, "error": "no answer"}

@@ -1,0 +1,28 @@
+#!/bin/sh
+# The stratanet command (docs/POOLS.md): joins this PC to a pool and runs the rest of Strata, from any folder.
+#   stratanet join strata-net:...    stratanet status    stratanet update    stratanet --help
+self=$0
+while [ -L "$self" ]; do
+  dir=$(CDPATH= cd -- "$(dirname -- "$self")" && pwd -P)
+  target=$(readlink "$self")
+  case $target in
+    /*) self=$target ;;
+    *) self=$dir/$target ;;
+  esac
+done
+top=$(CDPATH= cd -- "$(dirname -- "$self")" && pwd -P)
+STRATANET_COMMAND=1; export STRATANET_COMMAND
+for py in python/bin/python3 python/python.exe; do
+  if [ -x "$top/terminal/$py" ]; then
+    PYTHONNOUSERSITE=1; export PYTHONNOUSERSITE
+    unset PYTHONHOME PYTHONPATH
+    exec "$top/terminal/$py" "$top/terminal/tools/strata_net_join.py" "$@"
+  fi
+done
+for py in .venv/bin/python .venv/Scripts/python.exe; do
+  if [ -x "$top/terminal/$py" ]; then
+    exec "$top/terminal/$py" "$top/terminal/tools/strata_net_join.py" "$@"
+  fi
+done
+echo "stratanet: Strata-Net is not set up on this PC yet (no Python in $top/terminal/.venv): run ./setup.sh in $top first, then run this again." >&2
+exit 1

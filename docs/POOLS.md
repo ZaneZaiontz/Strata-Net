@@ -40,7 +40,7 @@ the main PC and 192.0.2.11 for the other PC. `~` is your home folder.
   the data folder (the agent keeps 10 GiB free), let other pool PCs link with this PC's workers, and read the PC's
   name, OS build, CPU, cards, RAM and free disk.
 - It cannot run another program, write outside the data folder, set the expert cache past your `--max-vram`, or
-  download a model unless you joined with `--download`. `strata-net-join pause` stops it at once, and `leave` removes
+  download a model unless you joined with `--download`. `stratanet pause` stops it at once, and `leave` removes
   its certificates and the ones it added.
 
 ## On a LAN
@@ -73,13 +73,18 @@ python tools/stage_join.py invite --address 192.0.2.10 --cluster pool/cluster.js
 It prints a line starting with `strata-net:` and waits. Send that line to the other PC's owner privately: whoever
 has it can join. It is good for one PC and one hour.
 
-**2. Join** (other PC), once setup has run there. Run the join tool in the Strata-Net folder, where `START-HERE.bat`
-and `setup.sh` are, not in `terminal/`:
+**2. Join** (other PC), once setup has run there. The first time, run the `stratanet` command in the Strata-Net
+folder, where `START-HERE.bat` and `setup.sh` are, not in `terminal/`:
 
 ```
-strata-net-join strata-net:...            Windows
-./strata-net-join.sh strata-net:...       Linux
+stratanet join strata-net:...             Windows
+./stratanet join strata-net:...           Linux
 ```
+
+The join puts `stratanet` on your PATH, so later it works from any folder: a link in `~/.local/bin` on Linux, a small
+launcher in `%LOCALAPPDATA%\Strata-Net\bin` on Windows (open a new terminal first). The newest install you joined from
+wins. The old names `strata-net-join` and `./strata-net-join.sh` still work. Any other command goes to `strata`:
+`stratanet serve` runs `strata serve`.
 
 It checks that setup ran on this PC and says in one line what is missing if not; it does not install anything
 itself. Then it joins, writes `~/strata-node/node.json` if there is none, and shows a short code such as
@@ -99,18 +104,23 @@ Run it once in PowerShell as administrator:
 New-NetFirewallRule -DisplayName "Strata-Net pool" -Direction Inbound -Protocol TCP -LocalPort 7840,7841 -RemoteAddress LocalSubnet -Action Allow
 ```
 
-`strata-net-join pause` stops the agent and takes its start at login away, and `strata-net-join resume` brings both
-back. `strata-net-join leave` pauses and removes the main PC's certificate, so it no longer drives this PC, and the
+`stratanet pause` stops the agent and takes its start at login away, and `stratanet resume` brings both
+back. `stratanet leave` pauses and removes the main PC's certificate, so it no longer drives this PC, and the
 certificates it added so other PCs could link with this one. The key,
 `node.json`, the agent's logs and the model files it got stay in `~/strata-node` until you delete that folder.
 `--dry-run` prints each step instead of doing it.
+
+`stratanet status` shows where this PC stands: its pool, whether the agent runs and starts at login, the limits, the
+data folder and the engine. `stratanet update` gets the newest code and engine in a git checkout and restarts the
+agent if it was running. On a PC with no model it also updates the engine, which `START-HERE.bat --update` and
+`./setup.sh --update` skip.
 
 The join takes a few more options. `--data-dir DIR` is where this PC keeps models (`data_dir` in `node.json`); the
 join prints it with its drive's free space and stops when this PC cannot write there. Downloads onto this PC are off:
 the pool copies the layers it needs from its main PC. `--download` turns them on (`allow_fetch`), so an approve
 downloads the whole model from Hugging Face onto this PC. A `node.json` from an earlier join keeps its setting.
 `--max-vram GB` and `--max-ram GB` cap what this PC lends the pool ([Limits](#limits) below), and
-`strata-net-join limit --max-vram GB --max-ram GB` changes them later without joining again: 0 takes one away, no
+`stratanet limit --max-vram GB --max-ram GB` changes them later without joining again: 0 takes one away, no
 option shows them, and the agent reads them at each start. A new `node.json` also has an empty `"env"` for values
 this PC's engine needs in its environment, such as `"HSA_ENABLE_SDMA": "0"`. The agent and every worker it starts get
 them; restart the agent after a change.
@@ -236,8 +246,10 @@ chain, take it out. Drag a card, or drag a border on the strip (or move it with 
 puts a PC on standby into the chain with half the layers of the PC before it, and shows what that costs. Every change
 is a draft with its estimate beside the speed now, **Undo** and **Discard**. **Apply** saves it as the serving pool
 and loads it, after a confirm step; clients get "try again" for a minute or two. Apply stays off while a PC holds
-more than its room, layers are left to place, a PC is out of use, or the draft is the main PC alone. A pool holds 8
-PCs at most.
+more than its room, layers are left to place, or a PC is out of use. The main PC alone can be applied too: when the
+model does not fit its memory, it reads the rest from its drive, which is slower. With "Read from the drive when
+memory is short" off in its panel, Apply stays off for such a layout. Only the main PC reads from its drive. A pool
+holds 8 PCs at most.
 
 **Layers are copied by themselves.** When a layout gives a PC layers it does not hold, the apply copies them there
 first, with nothing to press: Apply, Undo, **Back to the fastest setup**, the first layout and every layout **Test and
@@ -266,7 +278,7 @@ button never leaves the pool slower than it found it, as far as the benchmark te
 results and the same starting point give the same setup. Count on about 6 minutes for each PC step 2 measures and a
 few minutes for each benchmark; clients get "try again" until it ends. Afterwards "Why this setup?" says in a few
 words why each PC is where it is, or left out, and the line under the strip offers **Back to the fastest setup**
-whenever the Map shows something else (not when it is the main PC alone, which no apply can bring back). When PCs were
+whenever the Map shows something else. When PCs were
 added or removed since, it says once that the fastest setup may differ.
 
 What it cannot reach: the planner learns speeds only from chains of two PCs, so a chain of three or more is planned
@@ -304,7 +316,7 @@ memory shows ("8 of 12 GB").
   one line. The lender's agent also refuses a worker whose layers' experts need more RAM than its own limit. The
   memory a running worker takes beyond that is not capped.
 - **In use** off: the PC stays on the shelf as "Out of use", with no layers, no link test, no copy and no place in
-  the fastest setup. A lender who wants out runs `strata-net-join pause`, and the PC reads "Not answering".
+  the fastest setup. A lender who wants out runs `stratanet pause`, and the PC reads "Not answering".
 
 The main PC has no limits on the Map.
 
@@ -384,7 +396,7 @@ python tools/stage_join.py join strata-net:... --address 192.0.2.11             
 ```
 
 **"No answer from PC 2: the pool may not be serving. Check that the PC is on and someone is logged in there, or run
-strata-net-join resume on it."**, "PC 2 does not answer: start its agent, then try again." or
+stratanet resume on it."**, "PC 2 does not answer: start its agent, then try again." or
 "Test failed: timed out": PC 2's agent is not running, or its port 7840 cannot be reached. Start the agent
 ([By hand](#by-hand), step 3) and check that PC's firewall. If the join changed its `node.json`, restart the agent.
 

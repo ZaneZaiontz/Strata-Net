@@ -75,7 +75,9 @@ ALONE_STUCK = NOT_ALONE + RESTART_ALONE
 ALONE_POOL = f"{pool_check.MAIN} alone"
 UNDONE = f"{pool_check.MAIN} did not come back serving alone: {{why}}. Nothing serves now"
 NOT_WRITTEN = "Nothing was changed: the run config could not be written."
+NODES_UNREAD = "Nothing was changed: nodes.json could not be read."
 FACT_KEYS = ("pool_facts", "pool_node_facts", "pool_args")
+POOL_KEYS = ("pool_cuts", "pool_members")
 FACTS_LOST = "The model's facts could not be read or saved: the server's log says why." + ALONE_SERVES
 WHY_UNLOAD = f"{pool_check.MAIN}'s engine did not stop"
 WHY_STOP = "{pc}'s worker did not stop"
@@ -120,6 +122,8 @@ OUTSIDE = ("The pool was changed from outside since it was started: start it aga
            "then apply.")
 NO_RAM = "{pc}'s RAM is not known yet, so the fit cannot be checked: run a link test first."
 NO_FIT = "This layout does not fit: {why}."
+NO_DRIVE = (f"{pool_check.MAIN}'s RAM holds about {{held}} of the {{needed}} GiB the model needs there. Turn on "
+            "\"Read from the drive when memory is short\" in its panel to apply this layout.")
 FREE_NOW = " Other programs on {pc} leave {gb:.1f} GiB of its RAM free."
 FIT_UNKNOWN = "The fit could not be checked: the server's log says why."
 DRAINING = "The server is shutting down."
@@ -230,7 +234,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     what the apply needs, the engine's new arguments and the copies the apply makes first ("copies") included).  The
     agents are only asked, each call for at most
     ASK_S seconds; nothing is started or stopped, and nothing is written but what neighbours hands out once every other
-    check passed."""
+    check passed.  After "already serving", a pool of this PC alone is one_pc's to check."""
     names = {pid: name for pid, name, _, _ in g["pcs"]}
     specs = {pid: spec for pid, _, spec, _ in g["pcs"]}
     members, alone = pool["pcs"][1:], not g["serving"]["pcs"][1:]
@@ -241,6 +245,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     if not serves_ok and p.applied(pool, g) and shown(p)["result"] != "down" \
             and "gone" not in p.workers(g)["workers"].values() and not p.stale_limits(g):
         return SERVES, None
+    if not members:
+        return one_pc(p, g, pool, alone)
     for pid in members:
         if pid not in g["approved"]:
             return NOT_APPROVED.format(pc=names.get(pid, pid)), None
@@ -310,10 +316,6 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
             if line:
                 return line, None
             copies += [job] if job else []
-
-    def runs(info: dict, port: int) -> bool:
-        state = (info.get("ports") or {}).get(str(port)) or {}
-        return any(state.get(k) for k in ("running", "supervised", "next_restart_at"))
 
     left = pools.first_left(outdir) if alone else []
     try:
@@ -390,11 +392,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
             return FETCHING.format(pc=names[pid]), None
     if not alone and (old is None or "pool_members" not in p.written):
         return OLD_CONFIG, None
-    try:
-        now = json.loads(p.run_config.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        now = None
-    if now != p.written:
+    if changed(p):
         return CHANGED, None
     line = neighbours(p, g, members, infos, local, lambda pid: node(specs[pid], names[pid]))
     if line:
@@ -405,6 +403,55 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     return None, {"pool": pool, "cfg": cfg, "reqs": reqs, "old": old, "strays": strays, "ctx": ctx, "outdir": outdir,
                   "node": lambda s: member_node(g, s), "spawn": spawn, "probe": not facts, "copies": copies,
                   "gone": gone}
+
+
+def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None]:
+    """refusal for a pool of this PC alone: OLD_CONFIG while a pool of more PCs serves without its run config's
+    "pool_members" or its nodes.json; with the cluster file's "main" block turning reading from the drive off
+    (pool.drive_read), NO_RAM when this PC's memory for the model is not known (pool.memory) and NO_DRIVE when it is
+    short; HOOKS and CHANGED as for any pool.  Else run's plan: the old workers (none while this PC serves alone, as
+    after an apply that ended "down"), those whose agent does not answer as "gone", the workers an unfinished first
+    layout may have left that still run as "strays", no new worker, the run config less POOL_KEYS and the layout flags
+    (pool.LAYOUT), and the engine's spawn without them."""
+    outdir = p.run_config.parent if p.run_config else None
+    if outdir is None or not alone and ("pool_members" not in p.written or not (outdir / "nodes.json").exists()):
+        return OLD_CONFIG, None
+    info = p.live.get(g["here"]) or (g["results"]["pcs"].get(g["here"]) or {}).get("info") or {}
+    held = pools.memory(info, g.get("main"), *p.room_facts())
+    if not pools.drive_read(g.get("main")) and (held is None or held[0] < held[1]):
+        return (NO_RAM.format(pc=pool_check.MAIN) if held is None else
+                NO_DRIVE.format(held=held[0] // 2**30, needed=round(held[1] / 2**30))), None
+    if getattr(p.svc, "before_load", None) or getattr(p.svc, "model_control", None):
+        return HOOKS, None
+    if changed(p):
+        return CHANGED, None
+    try:
+        ctx = stage_node.tls_context(Path(g["keys"]), False)
+        old = [] if alone else json.loads((outdir / "nodes.json").read_text(encoding="utf-8"))
+    except (OSError, ssl.SSLError, ValueError) as e:
+        log(f"the old layout cannot be read: {e}")
+        return NOT_MADE, None
+    gone = [s for s in old if not member_node(g, s).call("/info", timeout=ASK_S).get("ok")]
+    strays = [s for s in pools.first_left(outdir) if runs(member_node(g, s).call("/info", timeout=ASK_S), s["port"])]
+    cfg = {k: v for k, v in p.written.items() if k not in POOL_KEYS}
+    cfg["args"] = without(cfg["args"], pools.LAYOUT)
+    return None, {"pool": pool, "cfg": cfg, "reqs": [], "old": old, "strays": strays, "ctx": ctx, "outdir": outdir,
+                  "node": lambda s: member_node(g, s), "spawn": respawned(p.svc.engine.spawn, cfg), "probe": False,
+                  "copies": [], "gone": gone}
+
+
+def runs(info: dict, port: int) -> bool:
+    """Whether an agent's /info answer has a worker on `port`: running, supervised or waiting to restart."""
+    state = (info.get("ports") or {}).get(str(port)) or {}
+    return any(state.get(k) for k in ("running", "supervised", "next_restart_at"))
+
+
+def changed(p) -> bool:
+    """Whether the run config's file no longer holds what this server last wrote or read there."""
+    try:
+        return json.loads(p.run_config.read_text(encoding="utf-8-sig")) != p.written
+    except (OSError, ValueError):
+        return True
 
 
 def neighbours(p, g: dict, members: list, infos: dict, local: bool, node) -> str | None:
@@ -569,23 +616,29 @@ def respawned(spawn: tuple, cfg: dict, swap: tuple = pools.LAYOUT) -> tuple:
     runs DFlash2 (the main PC's Auto picked it while it served alone), its drafter options and --spec are swapped for
     the run config's MTP ones, as a server start on that run config decides (drafting.blocked_by: DFlash2 does not run
     beside a remote stage, and the engine ends at once without an MTP to fall back on)."""
-    args, out, i, given, mtp = list(spawn[1]), [], 0, pools.flags(cfg["args"]), []
+    args, given, mtp = list(spawn[1]), pools.flags(cfg["args"]), []
     if "--remote-stage" in given and pools.flags(args).get("--draft") == "dflash2":
         args, swap = drafting.strip_mtp_flags(drafting.strip_draft_flags(args)), swap + ("--spec",)
         mtp = [x for f in drafting.MTP_ONLY_FLAGS if f in given
                for x in ((f,) if given[f] is True else (f, str(given[f])))]
-    while i < len(args):
-        if args[i] in swap:
-            i += 2
-        else:
-            out.append(args[i])
-            i += 1
-    out += [x for f in swap if f in given for x in (f, str(given[f]))] + mtp
+    out = without(args, swap) + [x for f in swap if f in given for x in (f, str(given[f]))] + mtp
     env = dict(os.environ if spawn[4] is None else spawn[4])
     env.pop("STRATA_REMOTE_ROWS", None)
     rows = (cfg.get("env") or {}).get("STRATA_REMOTE_ROWS")
     env.update({} if rows is None else {"STRATA_REMOTE_ROWS": rows})
     return (spawn[0], out, spawn[2], spawn[3], env, *spawn[5:])
+
+
+def without(args: list, names: tuple) -> list:
+    """`args` with every flag of `names` dropped, each with the value after it."""
+    out, i = [], 0
+    while i < len(args):
+        if args[i] in names:
+            i += 2
+        else:
+            out.append(args[i])
+            i += 1
+    return out
 
 
 def main_started(svc, spawn: tuple, stop=None, first: str | None = None) -> str | None:
@@ -666,7 +719,8 @@ def run(p, plan: dict) -> tuple[str, str]:
     nodes.json, the run config (under the Settings' lock) and apply.json deleted, and the pool's cuts, members and run
     config follow, and so do the agents the Pools card asks (svc.stages.agents_cfg).  Any failure takes the way back
     (back); an exception nothing else catches ends it as "down".  svc.applying is cleared and the pool freed at the end,
-    unless it ran inside a caller's hold (see claim).  Returns (result, line), as ended."""
+    unless it ran inside a caller's hold (see claim).  A pool of this PC alone starts no worker, removes nodes.json and
+    takes "pool_cuts" and "pool_members" out of the pool's run config.  Returns (result, line), as ended."""
     svc, engine, name, cfg, reqs = p.svc, p.svc.engine, plan["pool"]["name"], plan["cfg"], plan["reqs"]
     outdir, old_spawn = plan["outdir"], engine.spawn
     if p.worker_gone():
@@ -720,7 +774,10 @@ def run(p, plan: dict) -> tuple[str, str]:
             why = main_started(svc, plan["spawn"], stop, reqs[0]["name"] if reqs else None)
         if why is None:
             try:
-                pool_check.write_results(outdir / "nodes.json", reqs)
+                if reqs:
+                    pool_check.write_results(outdir / "nodes.json", reqs)
+                else:
+                    (outdir / "nodes.json").unlink(missing_ok=True)
                 with svc.config_lock:
                     pool_check.write_results(p.run_config, cfg)
             except Exception as e:
@@ -733,9 +790,10 @@ def run(p, plan: dict) -> tuple[str, str]:
                 why = WHY_FILES
         if why is not None:
             return back(p, plan, started, old_spawn, why, restart=why != WHY_UNLOAD)
-        p.cuts, p.written, p.asked_at = cfg["pool_cuts"], cfg, 0.0
-        p.config = {**p.config, "pool_cuts": cfg["pool_cuts"], "pool_members": cfg["pool_members"]}
-        svc.stages.agents_cfg = cfg["stage_agents"]
+        p.cuts, p.written, p.asked_at = cfg.get("pool_cuts"), cfg, 0.0
+        p.config = {**{k: v for k, v in p.config.items() if k not in POOL_KEYS},
+                    **{k: cfg[k] for k in POOL_KEYS if k in cfg}}
+        svc.stages.agents_cfg = cfg.get("stage_agents")
         unrecord(outdir)
         gone = ", ".join(dict.fromkeys(s["name"] for s in plan["gone"]))
         return ended(p, "applied", APPLIED.format(pool=name) + (GONE.format(pcs=gone) if gone else ""))
@@ -891,12 +949,16 @@ def undone(p, cfg: dict, spawn: tuple) -> tuple[str, str]:
     cleared up as one (pool.cut_off, pool.first_left), the one-PC run config `cfg` written back with the facts saved
     since (FACT_KEYS) and nodes.json removed, the engine unloaded; then the way back of a first layout (back) stops
     every worker of nodes.json and starts the engine on `spawn`, its arguments from before.  Returns (result, line) as
-    back does, or "unchanged" with DRAINED, NOT_RECORDED or NOT_WRITTEN when nothing was changed."""
+    back does, or "unchanged" with NODES_UNREAD, DRAINED, NOT_RECORDED or NOT_WRITTEN when nothing was changed."""
     svc, outdir, g = p.svc, p.run_config.parent, p.gather()
-    nodes = json.loads((outdir / "nodes.json").read_text(encoding="utf-8"))
     new = {**cfg, **{k: p.written[k] for k in FACT_KEYS if k in p.written}}
     p.apply_state, p.step_at = {**pools.NO_APPLY, "running": True, "pool": ALONE_POOL, "step": "waiting",
                                 "steps": 3}, time.time()
+    try:
+        nodes = json.loads((outdir / "nodes.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        log(f"nodes.json cannot be read: {e}")
+        return ended(p, "unchanged", NODES_UNREAD)
     if not drain(svc, WAIT_S):
         return ended(p, "unchanged", DRAINED)
     try:

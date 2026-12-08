@@ -176,7 +176,7 @@ What works today, in this tree:
 - **fragtion's split planner**, with link speed and delay added to its costs. `strata --plan-split` runs it, and
   `stage_tune.py plan` and the Pools tab use it for their estimates, the best layout and the fit check.
 - **Pools.** The Pools tab of the main PC's page shows the pool on one Map. A PC joins with one command,
-  `strata-net-join`, and the owner approves it when its short code matches. Change the layout by hand or let **Test
+  `stratanet join`, and the owner approves it when its short code matches. Change the layout by hand or let **Test
   and find the fastest setup** pick it. A PC's owner can cap the VRAM and RAM it lends, or pause it. It works on a LAN
   or through a VPN such as Tailscale. To set one up: [docs/POOLS.md](docs/POOLS.md).
 

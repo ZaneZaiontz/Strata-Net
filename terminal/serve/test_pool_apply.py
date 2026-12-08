@@ -1082,6 +1082,86 @@ class ApplyTest(Setup):
         self.assertEqual(pool_apply.respawned(spawn[:4] + ({},) + spawn[5:], cfg)[4], {"STRATA_REMOTE_ROWS": "bf16"})
 
 
+class OnePcTest(Setup):
+    """Pool M, Main PC alone, applied while Pool A serves, then Pool A applied back."""
+
+    def setUp(self):
+        super().setUp()
+        self.pools.append({"name": "Pool M", "model": "m", "pcs": [HERE], "cuts": [], "path": "chain"})
+        self.save_pools()
+
+    def test_main_pc_alone_is_applied_and_put_back(self):
+        self.assertEqual(pool_apply.apply(self.p, "Pool M", [HERE], []), ("applied", "Pool M serves now."))
+        self.assertEqual([c[:2] for c in self.calls if c[1] != "/info"],
+                         [(pool_check.MAIN, "unload"), ("Server 2", "/stop"), (pool_check.MAIN, "restart")])
+        args = self.calls[-1][2][0]
+        self.assertFalse({"--layer-split", "--split-device", "--remote-stage"} & set(args))
+        files = self.files()
+        self.assertNotIn("nodes.json", files)
+        self.assertNotIn("apply.json", files)
+        main = json.loads(files["main.json"])
+        self.assertEqual(("pool_cuts" in main, "pool_members" in main, main["pool_facts"]), (False, False, FACTS))
+        got = self.p.view()
+        self.assertEqual((got["apply"]["result"], got["apply"]["pool"], got["serving"]["pcs"]),
+                         ("applied", "Pool M", [HERE]))
+        self.assertEqual([x["name"] for x in got["pools"] if x["applied"]], ["Pool M"])
+        self.assertEqual((self.svc.applying, self.p.doing), (None, None))
+        self.assertEqual(pool_apply.apply(self.p, "Pool M", [HERE], []), ("unchanged", pool_apply.SERVES))
+        self.calls.clear()
+        self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30]), ("applied", "Pool A serves now."))
+        self.assertEqual(pool.flags(self.calls[-1][2][0])["--remote-stage"], "192.0.2.12:7841")
+        self.assertEqual(self.p.view()["serving"]["pcs"], [HERE, S2])
+
+    def test_a_restart_on_its_run_config_serves_main_pc_alone(self):
+        """The run config the apply leaves has no remote stage, so the server starts the engine alone without asking
+        any worker (server.py), and the pool it makes shows Pool M serving."""
+        self.assertEqual(pool_apply.apply(self.p, "Pool M", [HERE], []), ("applied", "Pool M serves now."))
+        cfg = json.loads((self.tmp / "main.json").read_text())
+        self.assertNotIn("--remote-stage", cfg["args"])
+        p = pool.Pool(self.svc, self.tmp / "cluster.json", cfg.get("pool_facts"), cfg.get("pool_cuts"), cfg,
+                      copy.deepcopy(cfg), self.tmp / "main.json")
+        p.waited = True
+        got = p.view()
+        self.assertEqual((got["serving"]["pcs"], got["apply"]["result"]), ([HERE], None))
+        self.assertEqual([x["name"] for x in got["pools"] if x["applied"]], ["Pool M"])
+
+    def test_a_failed_start_alone_puts_the_pool_back(self):
+        self.engine.fail = 1
+        before = self.files()
+        line = pool_apply.BACK.format(pool="Pool M", why=pool_apply.WHY_MAIN)
+        self.assertEqual(pool_apply.apply(self.p, "Pool M", [HERE], []), ("back", line))
+        self.assertEqual([c[:2] for c in self.calls if c[1] not in ("/info", "/fetch")],
+                         [(pool_check.MAIN, "unload"), ("Server 2", "/stop"), (pool_check.MAIN, "restart"),
+                          ("Server 2", "/start"), (pool_check.MAIN, "restart")])
+        self.assertEqual(pool.flags(self.calls[-1][2][0])["--remote-stage"], "192.0.2.12:7841")
+        self.assertEqual(self.files(), before)
+        self.assertEqual(self.p.view()["serving"]["pcs"], [HERE, S2])
+
+    def test_main_pc_alone_reads_from_its_drive_unless_that_is_off(self):
+        """2 GiB of experts a layer: 64 GiB of RAM, less the main PC's keep, hold about 55 of the 96 GiB."""
+        self.p.facts = {**FACTS, "layer_arena_bytes": str(2 * 2**30)}
+        self.assertIsNone(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool M"))[0])
+        self.assertEqual(pool_members.set_drive(self.tmp / "cluster.json", False), (True, "Reading from the drive is off."))
+        self.assertEqual(json.loads((self.tmp / "cluster.json").read_text())["main"], {"drive_read": False})
+        line = pool_apply.NO_DRIVE.format(held=55, needed=96)
+        self.assertEqual(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool M")), (line, None))
+        self.assertFalse(next(x for x in self.p.view()["pcs"] if x["id"] == HERE)["drive_read"])
+        pool_members.set_drive(self.tmp / "cluster.json", True)
+        self.assertTrue(next(x for x in self.p.view()["pcs"] if x["id"] == HERE)["drive_read"])
+
+    def test_an_unknown_memory_is_refused_only_with_the_switch_off(self):
+        del self.facts[HERE]["info"]["ram_mib"]
+        (self.tmp / "check.json").write_text(json.dumps({"v": 1, "pcs": self.facts, "links": self.links}))
+        self.assertIsNone(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool M"))[0])
+        pool_members.set_drive(self.tmp / "cluster.json", False)
+        self.assertEqual(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool M")),
+                         (pool_apply.NO_RAM.format(pc=pool_check.MAIN), None))
+
+    def test_main_pc_alone_is_refused_without_a_pools_files(self):
+        (self.tmp / "nodes.json").unlink()
+        self.assertEqual(pool_apply.apply(self.p, "Pool M", [HERE], []), ("unchanged", pool_apply.OLD_CONFIG))
+
+
 class CopyTest(Setup):
     """Pool C gives PC 3 layers 30 to 47 its drive lacks: the apply copies them first (pool_copy.send stands in for the
     ship), while the old layout serves."""

@@ -1378,7 +1378,7 @@ looks' time, 45 s, or, with a run config without `"pool_members"`, a PC approved
 as there are cuts held layers then). `"line"` says it in words: for a gone worker "No worker runs on Server 2, so
 requests are not answered until the pool is started again: ..." with the steps of the "nothing serves" line (and the
 server's log gets the command), for a silent agent "No answer from Server 2: the pool may not be serving. Check that
-the PC is on and someone is logged in there, or run strata-net-join resume on it."; otherwise it is null. The Map then says the pool does
+the PC is on and someone is logged in there, or run stratanet resume on it."; otherwise it is null. The Map then says the pool does
 not serve for a gone worker, and marks a silent PC "Not answering". The server only says it: it refuses
 no request on it.
 
@@ -1637,6 +1637,16 @@ that Main PC did not come back serving alone either. A first layout that did not
 way back ended `down`) leaves `apply.json`: the next start says "A first layout did not finish, so Main PC serves
 alone, as its run config says. A worker of that layout may still run on PC 3: the next apply stops it.", and the next
 apply counts those workers as the pool's own and stops each one that still runs where no new worker takes its port.
+
+**Main PC alone.** A saved pool of Main PC alone (`"pcs": [MAIN], "cuts": []`) is applied as any other: the
+workers stop, `nodes.json` is removed, and the engine starts on the run config without `"pool_cuts"`,
+`"pool_members"` and the layout flags. If it does not start, the pool from before is put back. After an apply that
+ended `down` it starts the engine again. When the model needs more RAM than Main PC has, the engine reads the rest
+from its drive by its own rule, which is slower. `"drive_read": false` in the cluster file's `"main"` block (the
+switch "Read from the drive when memory is short" in Main PC's panel) refuses such a layout instead: "Main PC's
+RAM holds about 47 of the 54 GiB the model needs there. Turn on "Read from the drive when memory is short" in its
+panel to apply this layout.", or, with its RAM not known, the line for that above. Only Main PC reads from its
+drive. The run config keeps the pool's `--prefill`, `--max-context` and model name.
 
 Then the apply, in this order:
 
@@ -1982,8 +1992,8 @@ because the next one could not be written): `{"v": 1, "at", "pcs" (the PCs it ch
 "prose_tok_s"}], "before": {"pcs", "cuts", "prose_tok_s"}, "end", "reasons": {ID: {"code", "figure", "pc"}}}`.
 `"end"` is `new`, `before_faster` or `before_within_2pct`; the reason codes are `head`, `before`, `won`,
 `fastest_link`, `picked`, `within_2pct`, `measured_slower`, `estimated_slower`, `does_not_fit`, `no_figure` and
-`not_answering`. The setup can be the main PC alone (`"pcs": [MAIN], "cuts": []`). No apply brings a layout of one PC
-back, so the Map offers no way back to it.
+`not_answering`. The setup can be the main PC alone (`"pcs": [MAIN], "cuts": []`), which the Map applies as any
+other ([Applying a layout](#applying-a-layout-post-poolapply), "Main PC alone").
 
 ### Members (`POST /pool/members`)
 

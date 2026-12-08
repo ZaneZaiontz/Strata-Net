@@ -1,15 +1,22 @@
-"""The join tool: lends this PC to someone's pool in one command (docs/POOLS.md, steps 2 and 3).  Run through
-strata-net-join.cmd (Windows) or strata-net-join.sh (Linux) in the Strata-Net folder, where START-HERE.bat is:
+"""The stratanet command: lends this PC to someone's pool in one command (docs/POOLS.md, steps 2 and 3), from any
+folder.  Run through stratanet (Linux) or stratanet.cmd (Windows) in the Strata-Net folder, where START-HERE.bat is,
+or by name from any folder: a join, resume or update puts it on the PATH.  strata-net-join.sh and strata-net-join.cmd
+run it too.
 
-    strata-net-join INVITE [--address HOST]   join the pool, start the agent now and each time you log in
+    stratanet join LINE [--address HOST]      join the pool, start the agent now and each time you log in
         [--data-dir DIR] [--download]         where this PC keeps models, and downloads onto it (node.json)
         [--max-vram GB] [--max-ram GB]        the most VRAM and RAM this PC lends the pool (node.json)
-    strata-net-join limit [--max-vram GB] [--max-ram GB]
+    stratanet limit [--max-vram GB] [--max-ram GB]
                                               change those later (0 takes a limit away), or show them
-    strata-net-join pause                     stop the agent, and its start at login
-    strata-net-join resume                    start it again, now and at login
-    strata-net-join leave                     pause, and stop taking orders from the pool's main PC
+    stratanet pause                           stop the agent, and its start at login
+    stratanet resume                          start it again, now and at login
+    stratanet leave                           pause, and stop taking orders from the pool's main PC
+    stratanet status                          show this PC's pool, agent, limits, data folder and engine
+    stratanet update                          get the newest code and engine (git checkouts only)
+    stratanet --version                       show this install's Strata-Net and engine versions
     --dry-run                                 print each step, and what it writes, instead of doing it
+
+Any other command goes to this install's strata command: stratanet serve runs strata serve.
 
 It checks that setup ran here (the engine and its libraries), joins as tools/stage_join.py join does, and starts the
 agent (tools/stage_node.py ~/strata-node/node.json) without an administrator: from a .cmd file in the user's Startup
@@ -23,7 +30,11 @@ from __future__ import annotations
 import argparse
 import getpass
 import ipaddress
+import ntpath
 import os
+import re
+import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -37,12 +48,20 @@ LAUNCHER = "Strata-Net agent.cmd"
 WORKER_PORT = 7841
 TAILNET = ipaddress.ip_network("100.64.0.0/10")
 LINGER_DIR = Path("/var/lib/systemd/linger")
-BUILT = Path(__file__).resolve().parents[2] / "build-hip"
+TOP = Path(__file__).resolve().parents[2]
+BUILT = TOP / "build-hip"
+STRATA = TOP / "terminal" / "strata.py"
+CLUSTER = STRATA.parent / "pool" / "cluster.json"
+MEMBER_ENGINE = ("import os, setup\n"
+                 "if not setup.installed_configs():\n"
+                 "    print('  Updating the engine anyway: a pool member needs no model of its own.')\n"
+                 "    setup.update_installed_engine(os.environ.get('STRATA_PREBUILT_URL', setup.PREBUILT_URL))\n")
+WORDS = ("join", "limit", "pause", "resume", "leave", "status", "update")
 
 
 def tool() -> str:
-    """How the user runs this tool from the Strata-Net folder."""
-    return "strata-net-join" if WINDOWS else "./strata-net-join.sh"
+    """How the user runs this tool."""
+    return "stratanet"
 
 
 def node_json() -> Path:
@@ -72,7 +91,7 @@ def autostart_text(node: Path) -> str:
 
 def step(dry: bool, what: str, do=None) -> None:
     """Says what this tool does next and does it (`do`), unless this is a dry run."""
-    print(f"strata-net-join{' (dry run)' if dry else ''}: {what}", flush=True)
+    print(f"stratanet{' (dry run)' if dry else ''}: {what}", flush=True)
     if not dry and do is not None:
         do()
 
@@ -81,7 +100,7 @@ def run(argv: list[str]) -> None:
     """Runs a command; one plain line and the end of this tool when it fails."""
     r = subprocess.run(argv, capture_output=True, text=True)
     if r.returncode != 0:
-        sys.exit(f"strata-net-join: {' '.join(argv)} failed: {(r.stderr or r.stdout).strip()}")
+        sys.exit(f"stratanet: {' '.join(argv)} failed: {(r.stderr or r.stdout).strip()}")
 
 
 def systemctl(dry: bool, *args: str) -> None:
@@ -89,38 +108,67 @@ def systemctl(dry: bool, *args: str) -> None:
 
 
 def agent_pids(node: Path) -> list[int]:
-    """Windows: the processes running the agent with node.json `node`, read from the command lines."""
-    r = subprocess.run(["powershell", "-NoProfile", "-Command",
-                        "Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | "
-                        "ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }"], capture_output=True, text=True)
-    return [int(line.split(" ", 1)[0]) for line in r.stdout.splitlines()
-            if "stage_node.py" in line and str(node) in line]
+    """The processes running the agent with node.json `node`, read from the command lines (CIM on Windows, ps on
+    Linux), so an agent started by hand counts as well as the one the login start runs."""
+    argv = (["powershell", "-NoProfile", "-Command",
+             "Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | "
+             "ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }"] if WINDOWS else ["ps", "-eo", "pid=,args="])
+    try:
+        out = subprocess.run(argv, capture_output=True, text=True).stdout
+    except OSError:
+        return []
+    return [int(line.split(None, 1)[0]) for line in out.splitlines() if "stage_node.py" in line and str(node) in line]
 
 
-def stop_windows(node: Path) -> None:
-    """Ends the agent and its workers.  A venv's python.exe runs the agent as its child, so a later pid can be gone
-    already: taskkill's answer is not read."""
+def agent_running(node: Path) -> bool:
+    """Whether this PC's agent runs (agent_pids)."""
+    return bool(agent_pids(node))
+
+
+def stop(dry: bool, node: Path) -> None:
+    """Stops the agent now, the login start's and one started by hand; its start at login stays."""
+    if not WINDOWS and autostart_file().exists():
+        systemctl(dry, "stop", UNIT)
+    step(dry, "stop the agent if it runs", lambda: end_agent(node))
+
+
+def end_agent(node: Path) -> None:
+    """Ends the agent and its workers: taskkill on Windows, SIGTERM on Linux (the agent stops its workers then).  A
+    venv's python.exe runs the agent as its child, so a later pid can be gone already: that is not an error."""
     for pid in agent_pids(node):
-        subprocess.run(["taskkill", "/pid", str(pid), "/t", "/f"], capture_output=True)
+        if WINDOWS:
+            subprocess.run(["taskkill", "/pid", str(pid), "/t", "/f"], capture_output=True)
+        else:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
 
 
 def missing(node: Path, exe: Path | None = None) -> str | None:
-    """What setup has not put on this PC yet, None when nothing is missing: the engine (`exe`, else node.json's), or
-    the libraries it needs, asked of the engine itself (`--version` with the library folders on the loader path), so a
-    CUDA build and an AMD (HIP) build are judged alike.  When it does not start, the end of what it or the loader
-    said."""
+    """What setup has not put on this PC yet, None when nothing is missing (engine_says)."""
+    started, said = engine_says(node, exe)
+    return None if started else said
+
+
+def engine_says(node: Path, exe: Path | None = None) -> tuple[bool, str]:
+    """Whether the engine (`exe`, else node.json's) starts here, and what it said: asked of the engine itself
+    (`--version` with the library folders on the loader path), so a CUDA build and an AMD (HIP) build are judged
+    alike.  When it does not start, what is missing: the engine, or the end of what it or the loader said."""
     cfg, _, exe = stage_join.node_paths(node, exe)
     if not exe.exists():
-        return f"no engine at {exe}"
+        return False, f"no engine at {exe}"
     dirs = list(dict.fromkeys([*(cfg or {}).get("lib_dirs", []), *stage_join.engine_libs(exe)]))
     env = stage_join.stage_node.with_libs(dict(os.environ), dirs)
     try:
         r = subprocess.run([str(exe), "--version"], capture_output=True, text=True, env=env, timeout=stage_join.KEYGEN_S)
     except (OSError, subprocess.TimeoutExpired) as e:
-        return f"{exe} --version did not run: {e}"
+        return False, f"{exe} --version did not run: {e}"
     said = (r.stderr or r.stdout or "").strip()
-    return None if r.returncode == 0 else (f"the engine does not start with the libraries in {', '.join(dirs)}"
-                                           + (f": {said[-300:]}" if said else f", exit {r.returncode}"))
+    if r.returncode == 0:
+        return True, said
+    return False, (f"the engine does not start with the libraries in {', '.join(dirs)}"
+                   + (f": {said[-300:]}" if said else f", exit {r.returncode}"))
 
 
 def engine_for(node: Path) -> Path | None:
@@ -154,15 +202,20 @@ def start(dry: bool, node: Path) -> None:
          lambda: (f.parent.mkdir(parents=True, exist_ok=True),
                   f.write_text(autostart_text(node), encoding="utf-8", newline="")))
     if WINDOWS:
-        step(dry, "stop the agent if it runs", lambda: stop_windows(node))
+        stop(dry, node)
         step(dry, "start the agent now, in a minimized window", lambda: os.startfile(f))
         return
     for args in (("daemon-reload",), ("enable", UNIT), ("restart", UNIT)):
         systemctl(dry, *args)
+    if linger_line():
+        print(f"\n{linger_line()}\n")
+
+
+def linger_line() -> str:
+    """Linux: the line that keeps the agent running after logout (lingering, it needs root); "" when it is on."""
     user = getpass.getuser()
-    if not (LINGER_DIR / user).exists():
-        print(f"\nLinux: the agent stops when you log out. To keep it running, once, as root:\n"
-              f"    sudo loginctl enable-linger {user}\n")
+    return "" if (LINGER_DIR / user).exists() else ("Linux: the agent stops when you log out. To keep it running, "
+                                                    f"once, as root:\n    sudo loginctl enable-linger {user}")
 
 
 def field_text(key: str, value) -> str:
@@ -190,16 +243,20 @@ def node_plan(node: Path, settings: dict, exe: Path | None = None) -> list[str]:
     return [key, said, f"downloads {downloads}, models in {fields.get('data_dir') or node.parent / 'shipped'}"]
 
 
-def data_line(node: Path, settings: dict) -> str:
-    """Where a join keeps the pool's files (--data-dir, else node.json's, else beside it) and its drive's free GB.  The
-    nearest folder of that path that exists is checked, so nothing is made yet; SystemExit when this PC cannot write
-    there."""
+def data_folder(node: Path, settings: dict) -> tuple[Path, Path | None]:
+    """Where a join keeps the pool's files (--data-dir, else node.json's, else beside it), and the nearest folder of
+    that path that exists (None when none does), which is what gets checked, so nothing is made yet."""
     folder = Path(settings.get("data_dir") or (stage_join.node_paths(node)[0] or {}).get("data_dir")
                   or node.parent / "shipped")
-    base = next((p for p in (folder, *folder.parents) if p.exists()), None)
+    return folder, next((p for p in (folder, *folder.parents) if p.exists()), None)
+
+
+def data_line(node: Path, settings: dict) -> str:
+    """The data folder (data_folder) and its drive's free GB; SystemExit when this PC cannot write there."""
+    folder, base = data_folder(node, settings)
     drive = base and stage_join.stage_node.drive_info(str(base))
     if not drive or not drive["writable"]:
-        sys.exit(f"strata-net-join: this PC cannot write in {folder}: choose another folder with --data-dir.")
+        sys.exit(f"stratanet: this PC cannot write in {folder}: choose another folder with --data-dir.")
     return f"Files for the pool go in {folder}: {drive['free_mib'] / 1024:.0f} GB free on that drive."
 
 
@@ -215,7 +272,7 @@ def pause(dry: bool, node: Path) -> None:
     """Stops the agent and takes its start at login away."""
     f = autostart_file()
     if WINDOWS:
-        step(dry, "stop the agent if it runs", lambda: stop_windows(node))
+        stop(dry, node)
     elif f.exists():
         systemctl(dry, "disable", "--now", UNIT)
     step(dry, f"remove {f}", lambda: f.unlink(missing_ok=True))
@@ -229,19 +286,137 @@ def limit(dry: bool, node: Path, max_vram: float | None, max_ram: float | None) 
     no restart; a worker running now keeps its size until it starts again."""
     cfg = stage_join.node_paths(node)[0]
     if cfg is None:
-        sys.exit(f"strata-net-join: this PC is in no pool yet: run {tool()} with the pool owner's line")
+        sys.exit(f"stratanet: this PC is in no pool yet: run {tool()} join with the pool owner's line")
     new = dict(cfg)
     for key, gb in (("max_vram_gb", max_vram), ("max_ram_gb", max_ram)):
         if gb == 0:
             new.pop(key, None)
         elif gb:
             new[key] = gb
-    said = ", ".join(f"{word} {new[key]:g} GB" if key in new else f"{word} no limit"
-                     for word, key in (("VRAM", "max_vram_gb"), ("RAM", "max_ram_gb")))
+    said = limits_text(new)
     if new == cfg:
         print(f"This PC lends the pool at most: {said}.")
         return
     step(dry, f"write {node}: lend the pool at most {said}", lambda: stage_join.write_json(node, new))
+
+
+def on_path(dry: bool) -> None:
+    """Puts stratanet on this user's PATH, without an administrator, when it is not there yet (link_command on Linux,
+    add_user_path on Windows).  Best effort: when it cannot, one line says why, and the command it ran for still
+    ends as a success."""
+    try:
+        if WINDOWS:
+            add_user_path(dry)
+        else:
+            link_command(dry)
+    except (OSError, ValueError) as e:
+        print(f"stratanet: could not put stratanet on your PATH ({e}). It still runs by its full path: "
+              f"{TOP / ('stratanet.cmd' if WINDOWS else 'stratanet')}")
+
+
+def link_command(dry: bool) -> None:
+    """Linux: a link to this install's stratanet in ~/.local/bin, and the line that adds that folder when the PATH
+    lacks it.  A link there is replaced, so the newest install wins; a file of the user's own is left alone."""
+    link, target = Path.home() / ".local" / "bin" / "stratanet", TOP / "stratanet"
+    if link.resolve() == target.resolve():
+        return
+    if link.exists() and not link.is_symlink():
+        print(f"stratanet: {link} is a file of your own, so it is left alone. This install runs by its full path: "
+              f"{target}")
+        return
+
+    def make() -> None:
+        link.parent.mkdir(parents=True, exist_ok=True)
+        if link.is_symlink():
+            link.unlink()
+        link.symlink_to(target)
+    step(dry, f"put stratanet on your PATH: link {link} to {target}", make)
+    if str(link.parent) not in os.environ.get("PATH", "").split(os.pathsep):
+        print(f"{link.parent} is not on your PATH. To add it: echo 'export PATH=\"$HOME/.local/bin:$PATH\"' >> "
+              "~/.profile, then log in again.")
+
+
+def add_user_path(dry: bool) -> None:
+    """Windows: writes two small launchers into %LOCALAPPDATA%/Strata-Net/bin, stratanet.cmd and a stratanet sh file
+    for Git Bash, each running this install's, so the newest install wins; then adds that folder to the user's PATH
+    (HKCU\\Environment) once and tells the open programs.  An entry already there in another spelling (%VAR%, quotes,
+    case) counts; the value keeps its type, so %VAR% entries still expand."""
+    import ctypes
+    import winreg
+
+    bin_dir = Path(os.environ["LOCALAPPDATA"], "Strata-Net", "bin")
+    sh = TOP.as_posix().replace("'", "'\\''")
+    files = {bin_dir / "stratanet.cmd": ('@"' + str(TOP / "stratanet.cmd").replace("%", "%%") + '" %*\r\n')
+             .encode("oem" if sys.platform == "win32" else "utf-8"),
+             bin_dir / "stratanet": f"#!/bin/sh\nexec '{sh}/stratanet' \"$@\"\n".encode()}
+    for f, data in files.items():
+        if not f.exists() or f.read_bytes() != data:
+            step(dry, f"put stratanet on your PATH: write {f}",
+                 lambda f=f, data=data: (f.parent.mkdir(parents=True, exist_ok=True), f.write_bytes(data)))
+    access = winreg.KEY_READ if dry else winreg.KEY_READ | winreg.KEY_SET_VALUE
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, access) as key:
+        try:
+            value, kind = winreg.QueryValueEx(key, "Path")
+        except FileNotFoundError:
+            value, kind = "", winreg.REG_EXPAND_SZ
+        if spelled(str(bin_dir)) in (spelled(p) for p in value.split(";") if p.strip()):
+            return
+        step(dry, f"put stratanet on your PATH: add {bin_dir} to it",
+             lambda: winreg.SetValueEx(key, "Path", 0, kind, ";".join(filter(None, [*value.split(";"), str(bin_dir)]))))
+    if not dry:
+        ctypes.windll.user32.SendMessageTimeoutW(0xFFFF, 0x1A, 0, "Environment", 2, 5000, None)
+        print("Open a new terminal to use stratanet from any folder.")
+
+
+def spelled(entry: str) -> str:
+    """A PATH entry as Windows reads it: no quotes, %VAR% expanded, one case, one kind of slash."""
+    return ntpath.normcase(ntpath.normpath(ntpath.expandvars(entry.strip().strip('"'))))
+
+
+def limits_text(cfg: dict) -> str:
+    """The most VRAM and RAM node.json `cfg` lends: "VRAM 8 GB, RAM no limit"."""
+    return ", ".join(f"{word} {cfg[key]:g} GB" if key in cfg else f"{word} no limit"
+                     for word, key in (("VRAM", "max_vram_gb"), ("RAM", "max_ram_gb")))
+
+
+def status(node: Path) -> None:
+    """Says this PC's part in a pool, read from this PC alone and without writing anything: whether it is a pool's
+    main PC (CLUSTER), node.json and the main PC's certificate, the agent and its start at login (and lingering on
+    Linux), the limits, downloads, the data folder and the engine.  No key."""
+    cfg, d, _ = stage_join.node_paths(node)
+    if CLUSTER.exists():
+        print(f"Pool: this PC is the main PC of the pool in {CLUSTER}.")
+    elif cfg is None:
+        print(f"Pool: none. To join: {tool()} join LINE")
+    elif not [p for p in (d / "overseers").glob("*.*") if p.suffix in (".pem", ".crt")]:
+        print(f"Pool: none, this PC left its pool. To join again: {tool()} join LINE")
+    else:
+        print(f"Pool: joined. The main PC's certificate is in {d / 'overseers'}.")
+    if cfg is not None:
+        print(f"Agent: {'running' if agent_running(node) else 'not running'}, "
+              f"{'starts' if autostart_file().exists() else 'does not start'} at login.")
+        if not WINDOWS:
+            print(linger_line() or "Linux: lingering is on, so the agent keeps running after you log out.")
+        print(f"Limits: {limits_text(cfg)}.")
+        print(downloads_line(node, {}))
+        folder, base = data_folder(node, {})
+        if base and os.access(base, os.W_OK):
+            print(f"Files for the pool go in {folder}: {shutil.disk_usage(base).free / 2 ** 30:.0f} GB free on that "
+                  "drive.")
+        else:
+            print(f"Files for the pool go in {folder}, where this PC cannot write: choose another folder with "
+                  f"{tool()} join LINE --data-dir DIR.")
+    print(engine_line(node))
+
+
+def engine_line(node: Path) -> str:
+    """"Engine: " and the line of the engine's --version output that has its version (a loader can print first), or
+    what is missing."""
+    started, said = engine_says(node)
+    if started:
+        lines = said.splitlines() or ["starts"]
+        said = next((line for line in lines if re.search(r"\d+\.\d+", line)), lines[0])
+    return f"Engine: {said}"
 
 
 def gb(text: str) -> float:
@@ -258,17 +433,17 @@ def join(line: str, address: str | None, dry: bool, node: Path, settings: dict) 
     agent's /info would list none) still joins: it is said once, plainly.  A Mac stops first, before anything is
     sent: its engine runs no remote stage."""
     if sys.platform == "darwin":
-        sys.exit("strata-net-join: a Mac cannot be a pool member yet: its engine cannot serve layers for a pool.")
+        sys.exit("stratanet: a Mac cannot be a pool member yet: its engine cannot serve layers for a pool.")
     addr, exe = stage_join.parse_invite(line)["addr"], engine_for(node)
     why = missing(node, exe)
     if why:
         said = (f"Strata-Net is not set up on this PC yet ({why}): run {'START-HERE.bat' if WINDOWS else './setup.sh'} "
-                "in this folder first, then run this again.")
+                f"in {TOP} first, then run this again.")
         if not dry:
-            sys.exit(f"strata-net-join: {said}")
+            sys.exit(f"stratanet: {said}")
         step(dry, f"stop here: {said}")
     if not stage_join.stage_node.gpu_info():
-        print("strata-net-join: no graphics card here that the engine can use: this PC can join, but it cannot serve.")
+        print("stratanet: no graphics card here that the engine can use: this PC can join, but it cannot serve.")
     print(data_line(node, settings))
     print(downloads_line(node, settings))
     plan = node_plan(node, settings, exe) if dry else []
@@ -284,6 +459,7 @@ def join(line: str, address: str | None, dry: bool, node: Path, settings: dict) 
     start(dry, node)
     print(f"\nThis PC joins the pool whenever it is on and you are logged in.\nTo pause:  {tool()} pause\n"
           f"To leave:  {tool()} leave")
+    on_path(dry)
 
 
 def leave(dry: bool, node: Path) -> None:
@@ -305,9 +481,62 @@ def leave(dry: bool, node: Path) -> None:
           "to remove them. The pool's owner removes this PC on their side.")
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(prog=tool(), description=__doc__.split("\n\n")[0])
-    ap.add_argument("what", help="the line from the pool's owner (strata-net:...), or limit, pause, resume or leave")
+def update(dry: bool, node: Path) -> None:
+    """Updates a git checkout: stops the agent when it runs (Windows keeps a running engine locked), runs setup.py
+    --update (the newest code, the Python packages and the engine), then MEMBER_ENGINE in a new Python, so it runs
+    the new code: setup.py --update skips the engine when no model is installed, and a pool member has none.  An
+    engine with no BUILD.json beside it was not installed by setup and is left as it is, with one line saying so.
+    Starts the agent again when it ran, and exits with setup's code when it fails."""
+    if not (TOP / ".git").exists():
+        sys.exit(f"stratanet: update works only in a git checkout, and {TOP} is not one.")
+    running = agent_running(node)
+    if running:
+        stop(dry, node)
+    codes = []
+    try:
+        step(dry, "get the newest code, the Python packages and the engine: setup.py --update",
+             lambda: codes.append(subprocess.call([sys.executable, "setup.py", "--update"], cwd=STRATA.parent)))
+        if not any(codes):
+            step(dry, "update the engine as well when no model is installed here",
+                 lambda: codes.append(subprocess.call([sys.executable, "-c", MEMBER_ENGINE], cwd=STRATA.parent)))
+        exe = stage_join.node_paths(node)[2].resolve()
+        if exe.exists() and not (exe.parent / "BUILD.json").exists():
+            print(f"stratanet: this PC's engine, {exe}, was not installed by setup, so update leaves it as it is. "
+                  "To rebuild it by hand, see Build in docs/AMD_HIP.md.")
+    finally:
+        if running:
+            start(dry, node)
+    on_path(dry)
+    if any(codes):
+        sys.exit(max(codes))
+
+
+def pass_on(argv: list[str]) -> None:
+    """Runs this install's strata command with `argv` and ends with its exit code.  Ctrl+C reaches strata alone, so
+    it can stop its engines itself: on Linux strata takes this process's place, on Windows this process ignores it."""
+    command = [sys.executable, str(STRATA), *argv]
+    if not WINDOWS:
+        os.execv(sys.executable, command)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    sys.exit(subprocess.call(command))
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Runs one stratanet command.  When run through the stratanet launchers (STRATANET_COMMAND=1), a first word that
+    is not one of its own goes on to this install's strata command; strata-net-join keeps its own words only."""
+    argv = sys.argv[1:] if argv is None else argv
+    first = argv[0] if argv else "--help"
+    if os.environ.get("STRATANET_COMMAND") == "1" and not (
+            first.startswith("-") or first in WORDS or first.strip().startswith(stage_join.INVITE_PREFIX)):
+        pass_on(argv)
+    if first == "--version":
+        print(f"Strata-Net {(TOP / 'LINK_VERSION').read_text(encoding='utf-8').strip()}\n{engine_line(node_json())}")
+        return
+    parts = __doc__.split("\n\n")
+    ap = argparse.ArgumentParser(prog=tool(), usage=f"{tool()} COMMAND [options]", description=parts[1],
+                                 epilog=parts[2], formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("what", help=argparse.SUPPRESS)
+    ap.add_argument("line", nargs="?", help=argparse.SUPPRESS)
     ap.add_argument("--address", help="HOST the other PCs reach this one at (stage_join.py join --address)")
     ap.add_argument("--data-dir", type=Path, help="DIR this PC keeps its models in (node.json data_dir)")
     fetch = ap.add_mutually_exclusive_group()
@@ -318,7 +547,11 @@ def main() -> None:
     ap.add_argument("--max-vram", type=gb, metavar="GB", help="the most VRAM this PC lends (node.json max_vram_gb)")
     ap.add_argument("--max-ram", type=gb, metavar="GB", help="the most RAM this PC lends (node.json max_ram_gb)")
     ap.add_argument("--dry-run", action="store_true", help="print each step instead of doing it")
-    a = ap.parse_args()
+    a = ap.parse_args(argv or ["--help"])
+    if a.what == "join" and not a.line:
+        ap.error("join needs the line from the pool's owner (strata-net:...)")
+    if a.line and a.what != "join":
+        ap.error(f"unrecognized arguments: {a.line}")
     node = node_json()
     try:
         if a.what == "limit":
@@ -328,16 +561,21 @@ def main() -> None:
             print(f"\nPaused: the agent is stopped and does not start at login. To come back: {tool()} resume")
         elif a.what == "resume":
             if not node.exists():
-                sys.exit(f"strata-net-join: this PC is in no pool yet: run {tool()} with the pool owner's line")
+                sys.exit(f"stratanet: this PC is in no pool yet: run {tool()} join with the pool owner's line")
             start(a.dry_run, node)
+            on_path(a.dry_run)
         elif a.what == "leave":
             leave(a.dry_run, node)
+        elif a.what == "status":
+            status(node)
+        elif a.what == "update":
+            update(a.dry_run, node)
         else:
-            join(a.what, a.address, a.dry_run, node,
+            join(a.line or a.what, a.address, a.dry_run, node,
                  stage_join.node_settings(a.data_dir, True if a.download else False if a.no_download else None,
                                           a.max_vram, a.max_ram))
     except (OSError, ValueError) as e:
-        sys.exit(f"strata-net-join: {e}")
+        sys.exit(f"stratanet: {e}")
 
 
 if __name__ == "__main__":

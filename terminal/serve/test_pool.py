@@ -507,7 +507,7 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual((got["serving"]["workers"], got["serving"]["line"]),
                          ({self.id: "silent"}, pool.NO_ANSWER.format(pcs="Server 2")))
         self.assertTrue(got["serving"]["line"].endswith("Check that the PC is on and someone is logged in there, or run "
-                                                        "strata-net-join resume on it."))
+                                                        "stratanet resume on it."))
         text = json.dumps(got)
         for word in ("127.0.0.1", self.tmp, "refused", "Errno", "https"):
             self.assertNotIn(word, text)
@@ -2181,6 +2181,12 @@ class MembersTest(unittest.TestCase):
                          (200, {"ok": True, "message": "2 waiting PCs refused: nothing of them is kept here."}))
         self.assertEqual((p.view()["waiting"], self.act(p, {"refuse_all": True})),
                          ([], (409, {"error": {"type": "members_refused", "message": "No PC is waiting."}})))
+
+    def test_the_drive_switch_is_kept_in_the_main_block(self):
+        p = self.pool([])
+        self.assertEqual(self.act(p, {"drive": False}), (200, {"ok": True, "message": "Reading from the drive is off."}))
+        self.assertEqual(json.loads(self.cluster.read_text())["main"]["drive_read"], False)
+        self.assertEqual(self.act(p, {"drive": 1}), (400, {"error": {"message": members.BAD_BODY}}))
 
     def test_a_waiting_pc_shows_the_code_of_its_join(self):
         p = self.pool([])

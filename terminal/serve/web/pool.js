@@ -912,7 +912,8 @@ function workerGone(p) {
 /**
  * Returns the Overview's card of one pool: its name (the layout's name in the comparison while a comparison benchmarks
  * it; marked when it is a draft, or when it is the applied saved pool while nothing serves or a worker of it is gone) and model, the chain / ring switch for three or more PCs, the
- * server's line about the workers of what serves (unless an apply's line says it already), why a draft can never be
+ * server's line about the workers of what serves (unless an apply's line says it already), that the main PC alone reads
+ * from its drive (driveLine), why a draft can never be
  * applied in the Layout page's words, its map, and where to add a PC when it is only this PC.
  */
 function poolCardHtml(p, pool, i) {
@@ -924,10 +925,11 @@ function poolCardHtml(p, pool, i) {
   const saved = (p.pools || []).includes(pool);
   const mark = !pool.applied ? "Draft, not applied" : servesNothing(p) && saved ? POOL_OFF : workerGone(p) && saved ? POOL_NOT_SERVING : "";
   const line = pool.applied && !servesNothing(p) && p.serving && p.serving.line;
+  const drive = pool.applied && !servesNothing(p) ? driveLine(p, poolLinks(pool, p.pcs, "chain").ok) : "";
   const b = p.bench || {}, title = pool.applied && b.running && b.kind === "compare" && b.step === "bench" ? b.pool : pool.name;
   return `<div class="st-card wk-card" data-pool="${i}">
     <div class="req-head"><div><span class="card-title">${esc(title)}</span>${mark ? ` <span class="pool-ex">${mark}</span>` : ""} <span class="muted small">${about}</span></div>${pick}</div>
-    ${line ? `<p class="pool-est-note">${esc(line)}</p>` : ""}
+    ${line ? `<p class="pool-est-note">${esc(line)}</p>` : ""}${drive ? `<p class="muted small wk-note">${drive}</p>` : ""}
     ${never.map((x) => `<p class="muted small wk-note">${x}</p>`).join("")}
     <div class="pool-cols2" data-draw>${poolDrawHtml(p, pool, path)}</div>${pool.applied && p.pcs.length < 2 ? `<p class="muted small wk-note">${POOL_ALONE}</p>` : ""}</div>`;
 }
@@ -974,7 +976,7 @@ function showPc(id) {
     ${pc.approved ? `<div>${checkButtonHtml("Test system", {pcs: [id]}, `Test ${pc.name} and its links`)}</div>` : ""}
     <div class="pool-panel__part"><b>Hardware</b><dl class="pool-specs">${specsHtml(pc)}</dl></div>
     <div class="pool-panel__part"><b>Storage</b><dl class="pool-specs">${storage}</dl>
-      <p class="muted small">A pool does not use the drive. It counts only when this PC runs a model alone and the model does not fit in its memory, which is usually slower.</p></div>
+      <p class="muted small">The drive is used only when the main PC serves alone and the model does not fit in its memory, which is slower.</p></div>
     <div class="pool-panel__part"><b>This PC alone</b>
       <table class="st-table pool-solo"><thead><tr><th>Model</th><th>In memory / from drive</th><th>Prose</th></tr></thead><tbody>${solo}</tbody></table></div>
     <div class="pool-panel__part"><b>Links to the other PCs</b><table class="st-table"><tbody>${links}</tbody></table></div></div>`;
@@ -996,6 +998,25 @@ function servingOf(p) {
   const pool = (p.pools || []).find((x) => x.applied) || p.serving;
   const models = p.models || [];
   return {pool, model: models.find((m) => pool && m.name === pool.model) || models[0] || {}};
+}
+
+/**
+ * Returns the line for the main PC alone (ids) when GET pool's "memory" of it is not known or short of what the model
+ * needs in RAM: about how many GiB it holds and that the rest is read from its drive, which is slower; when off, why
+ * the server refuses it instead (its NO_RAM and NO_DRIVE). Else "".
+ */
+function driveLine(p, ids, off = false) {
+  const pc = ids.length === 1 && ids[0] === p.self && pcOf(p.pcs, p.self), m = pc && pc.memory;
+  if (!pc || (m && m[0] >= m[1])) return "";
+  if (!m) return off ? `${esc(pc.name)}'s RAM is not known yet, so the fit cannot be checked: run a link test first.`
+    : `${esc(pc.name)}'s RAM is not known yet. If the model does not fit, the rest is read from its drive, which is slower.`;
+  return `${esc(pc.name)}'s RAM holds about ${Math.floor(m[0] / 2 ** 30)} of the ${Math.round(m[1] / 2 ** 30)} GiB the model needs there. ${off
+    ? `Turn on &quot;${MAP_DRIVE}&quot; in its panel to apply this layout.` : "The rest is read from its drive, which is slower."}`;
+}
+
+/** Returns why the server refuses the main PC alone (ids) while its drive switch is off, else "". */
+function driveRefusal(p, ids) {
+  return pcOf(p.pcs, p.self).drive_read === false ? driveLine(p, ids, true) : "";
 }
 
 /** Returns the cuts a layout of n PCs starts with: the serving layout's when it has n PCs, else an even split of the model's layers. */
@@ -1054,7 +1075,9 @@ function whatIfFormHtml(w, p) {
       <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-remove="${esc(pc.id)}" aria-label="Remove ${esc(pc.name)}">Remove</button></div>`;
   });
   const top = model.layers ? ` max="${model.layers - 1}"` : "";
-  const cuts = on.length < 2 ? `<p class="muted small wk-note">${on.length ? `${esc(on[0].name)} holds every layer.` : "Tick at least one PC."}</p>`
+  const alone = on.length && (on[0].id !== p.self ? `${esc(on[0].name)} cannot serve alone: the main PC runs the first and last part of the model.`
+    : driveLine(p, [on[0].id]) || `${esc(on[0].name)} holds every layer.`);
+  const cuts = on.length < 2 ? `<p class="muted small wk-note">${alone || "Tick at least one PC."}</p>`
     : `<div class="pool-grid">${on.slice(1).map((pc, i) => `<label class="st-field">${esc(pc.name)} starts at layer
         <input class="st-input" type="number" min="1"${top} step="1" required data-cut="${i}" value="${esc(w.cuts[i])}"></label>`).join("")}</div>
       <p class="muted small wk-note">Filled in from the serving layout when it has as many PCs, else split evenly. Each start must be higher than the one before.</p>`;
@@ -1882,7 +1905,8 @@ function layoutUnsaved(w, p) {
 
 /**
  * Returns why the page will not apply the selected pool, before any request: a benchmark, an apply, a link test or a
- * save in flight, an unsaved change, a pool that can never be applied, or one that already serves (not said while
+ * save in flight, an unsaved change, a pool that can never be applied, the main PC alone that its drive switch stops
+ * (driveRefusal), or one that already serves (not said while
  * nothing serves); else "".
  */
 function applyRefusal(w, p) {
@@ -1891,7 +1915,8 @@ function applyRefusal(w, p) {
   if (!w.pools[w.selected]) return LAY_NO_POOL;
   if (layoutUnsaved(w, p)) return LAY_UNSAVED;
   const pool = p.pools[w.selected];
-  return neverLines(p, pool)[0] || (pool.applied && !servesNothing(p) ? LAY_SERVES : "");
+  return neverLines(p, pool)[0] || driveRefusal(p, poolLinks(pool, p.pcs, "chain").ok)
+    || (pool.applied && !servesNothing(p) ? LAY_SERVES : "");
 }
 
 /** Returns why no apply can start now (a benchmark, an apply, a link test or a save in flight), else "". */
@@ -2126,7 +2151,7 @@ function drawBoard(p) {
     : `<button class="st-btn st-btn--primary" type="button" data-again aria-disabled="${!ready}" title="${ready ? "Test and find the fastest setup" : MAP_FEW}">${f ? "Test again" : "Test and find the fastest setup"}</button>${fewHtml(ready)}`;
   const end = !r.running && r.result && r.result !== "ok" && r.line
     ? `<p class="res-end">The last test did not finish${r.at ? ` (${esc(clock(r.at))})` : ""}. ${esc(r.line)}</p>` : "";
-  const back = !r.running && rows && rows.length > 1 && mapEditable(p) && JSON.stringify(rows) !== JSON.stringify(mapLive(p))
+  const back = !r.running && rows && mapEditable(p) && JSON.stringify(rows) !== JSON.stringify(mapLive(p))
     ? `<p class="res-end">The fastest setup does not serve now. <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-back>Back to the fastest setup</button></p>` : "";
   $("pool-res-board").innerHTML = !f ? `<div class="res-top"><p class="muted">${end ? "No result yet." : "No test yet."}</p>${act}</div>${end}`
     : `<div class="res-top"><span class="stat"><strong>${fmt(f.measured.prose_tok_s, 1)}</strong><span class="muted">tok/s · ${esc(setupName(p, f.setup))} · ${esc(clock(f.at))}</span></span>${act}</div>

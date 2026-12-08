@@ -254,7 +254,7 @@
             <code class="pool-invite">python tools/stage_join.py invite --address HOST --cluster pool/cluster.json</code>
             It prints one line that starts with <code>strata-net:</code> and waits up to an hour for one PC to join. Send that line to the other PC. The join comes in on port 7839 (or the port given as HOST:PORT), so open that port on this PC.</li>
           <li>On the other PC, in its Strata-Net folder:
-            <code class="pool-invite">strata-net-join strata-net:...</code>
+            <code class="pool-invite">stratanet join strata-net:...</code>
             The join starts the PC's agent and ends with a short code. This PC prints the same code, with the name it gave the PC (PC 2, PC 3 and so on).</li>
           <li>On this PC, once the two codes match:
             <code class="pool-invite">python tools/stage_join.py approve ID pool/cluster.json</code>

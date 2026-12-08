@@ -114,7 +114,7 @@ NO_WORKER = "No worker runs on {pcs}. Open the Pools page and press Start it aga
 NO_REACH = "{pcs} does not answer. Switch it on, then open the Pools page and press Start it again."
 LOST_S = 25.0
 NO_ANSWER = ("No answer from {pcs}: the pool may not be serving. Check that the PC is on and someone is logged in "
-             "there, or run strata-net-join resume on it.")
+             "there, or run stratanet resume on it.")
 
 
 def flag_kind(words: str) -> tuple[str, str]:
@@ -596,6 +596,13 @@ def off(spec) -> bool:
     return isinstance(spec, dict) and spec.get("off") is True
 
 
+def drive_read(spec) -> bool:
+    """Whether a pool of the main PC alone may be applied when its memory looks too small for the model (the engine
+    then reads the rest from its drive by its own rule): the cluster file's "main" block (`spec`) says so unless its
+    "drive_read" is false."""
+    return not (isinstance(spec, dict) and spec.get("drive_read") is False)
+
+
 def limits(info: dict, spec) -> dict:
     """The most VRAM and RAM the pool may use on a PC, {"vram_mib", "ram_mib"}: the lower of its lender's (its facts'
     "limit", stage_node.lent) and the owner's (its cluster entry's max_vram_mib and max_ram_mib), None where neither
@@ -661,16 +668,34 @@ def room(info: dict, spec, facts: dict, node_facts: dict, member: bool) -> int |
     if member and (info.get("gpus") == [] or off(spec)):
         return 0
     r, n = reserve(info, spec, node_facts, not member), facts.get("layers")
-    arena = per_layer(facts.get("layer_arena_bytes"), n)
-    if "ram_room" not in r or arena is None:
+    sizes = layer_sizes(r, facts)
+    if "ram_room" not in r or sizes is None:
         return None
     limit = r["ram_room"]
     if member and str(info.get("system") or "").startswith("Windows"):
         limit = min(limit, int(info["ram_mib"] * 2**19))
+    sums = list(itertools.accumulate(sizes, initial=0))
+    return sum(max(sums[i + k] - sums[i] for i in range(n - k + 1)) <= limit for k in range(1, n + 1))
+
+
+def layer_sizes(r: dict, facts: dict) -> list[int] | None:
+    """What each of the model's layers takes in RAM by room's rule: its experts' arena plus, on a layer_kv layer,
+    kv_copies of its pinned K/V copy (reserve's `r` gives its size).  None without the experts' sizes."""
+    n = facts.get("layers")
+    arena = per_layer(facts.get("layer_arena_bytes"), n)
+    if arena is None:
+        return None
     kv = int(r.get("kv_host_layer") or 0) * max(int(facts.get("kv_copies") or 1), 1)
     flags = per_layer(facts.get("layer_kv"), n) or [0] * n
-    sums = list(itertools.accumulate((a + kv * f for a, f in zip(arena, flags)), initial=0))
-    return sum(max(sums[i + k] - sums[i] for i in range(n - k + 1)) <= limit for k in range(1, n + 1))
+    return [a + kv * f for a, f in zip(arena, flags)]
+
+
+def memory(info: dict, spec, facts: dict, node_facts: dict) -> list[int] | None:
+    """What the main PC's RAM holds of the model by room's rule and what the model needs there, in bytes:
+    [held, needed], held at most needed.  None without a RAM figure or without the experts' sizes."""
+    r = reserve(info, spec, node_facts, True)
+    sizes = layer_sizes(r, facts)
+    return None if "ram_room" not in r or sizes is None else [min(r["ram_room"], sum(sizes)), sum(sizes)]
 
 
 def free_view(info: dict, spec, facts: dict, node_facts: dict, member: bool) -> dict | None:
@@ -1184,8 +1209,9 @@ class Pool:
         the last look, absent when not known.  "other_models" are the other models this PC holds (held), with each PC's
         room for one by the same rule from its experts' sizes alone (no pinned K/V copies), or "rooms" null when its
         file does not give those.  A PC's "stale_limit" is true when its worker of the serving layout runs with an older
-        limit (stale_limits).  "fastest_run" follows the job of "Test and find the fastest setup"
-        (serve/pool_fastest.py's shown) and "fastest" is the setup it last found, or None (its saved)."""
+        limit (stale_limits).  This PC also has "drive_read" (drive_read) and "memory" (memory).  "fastest_run"
+        follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's shown) and "fastest" is the setup
+        it last found, or None (its saved)."""
         from serve import pool_apply, pool_bench, pool_fastest
         g = self.gather()
         if g is None:
@@ -1213,7 +1239,9 @@ class Pool:
                          "cap": limits({}, spec), "off": off(spec),
                          "network": network(facts[pid][1]), "has_model": spec is None or bool(spec.get("model")),
                          "fetch": members.fetch_view(self, pid), "copy": self.copies.get(pid),
-                         "stale_limit": pid in stale}
+                         "stale_limit": pid in stale,
+                         **({"drive_read": drive_read(g.get("main")),
+                             "memory": memory(*facts[pid], *self.room_facts())} if pid == here else {})}
                         for pid, name, spec, ok in g["pcs"]],
                 "links": [link_view(e, self.kind_now(e, here), now) for e in self.links(g)],
                 "models": [{"name": self.svc.model, "layers": self.facts.get("layers") or self.file_layers,

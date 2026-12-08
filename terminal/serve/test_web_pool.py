@@ -466,7 +466,7 @@ class PoolTab(unittest.TestCase):
         commands = re.findall(r'<code class="pool-invite">python (tools/\S+\.py) (\S+)([^<]*)</code>', card)
         self.assertEqual([c[:2] for c in commands], [("tools/stage_join.py", "invite"), ("tools/stage_join.py", "approve"),
                                                      ("tools/stage_fetch.py", "start"), ("tools/stage_tune.py", "start")])
-        self.assertIn('<code class="pool-invite">strata-net-join strata-net:...</code>', card)
+        self.assertIn('<code class="pool-invite">stratanet join strata-net:...</code>', card)
         self.assertLess(card.index('id="pool-start"'), card.index("<summary>By hand instead</summary>"))
         self.assertLess(card.index("<summary>By hand instead</summary>"), card.index('class="pool-invite"'))
         for tool, sub, rest in commands:
@@ -782,6 +782,24 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(els["sent"]["innerHTML"], [{"limit": S2, "vram_mib": 6144, "ram_mib": None, "off": True}])
         self.assertEqual(els["block"]["innerHTML"], "PC 3 is out of use.")
 
+    def test_the_drive_switch_sits_in_the_main_pcs_panel(self):
+        """The main PC's panel has the switch and sends it; a member's says it cannot read from its drive yet."""
+        p = members_state(waiting=[])
+        p["pcs"][0]["drive_read"] = True
+        els = self.map_page(f"""const sent = [];
+            globalThis.fetch = async (url, opts) => {{ if (url === 'pool') return {{ok: false, status: 500}};
+              sent.push(JSON.parse(opts.body)); return {{ok: true, status: 200, json: async () => ({{ok: true, message: 'off'}})}}; }};
+            mapChoose('pc:{S1}'); els.main = {{innerHTML: $('pool-map-side').innerHTML}};
+            mapChoose('pc:{S2}'); els.member = {{innerHTML: $('pool-map-side').innerHTML}};
+            mapClick({{target: {{closest: (s) => (s === '[data-drive]' ? {{checked: false}} : null)}}}}); await settle();
+            els.sent = {{innerHTML: sent}};""", p)
+        self.assertIn("data-drive checked", els["main"]["innerHTML"])
+        self.assertIn("Read from the drive when memory is short</label>", els["main"]["innerHTML"])
+        self.assertNotIn("data-drive", els["member"]["innerHTML"])
+        self.assertIn("Only the main PC reads from its drive, and only when it serves alone.",
+                      els["member"]["innerHTML"])
+        self.assertEqual(els["sent"]["innerHTML"], [{"drive": False}])
+
     def map_page(self, after: str, p: dict | None = None) -> dict:
         """The Map drawn from `p` (members_state() by default), then `after`, which can press(selector, dataset) one of
         its buttons and settle() until what that sent is answered."""
@@ -875,7 +893,7 @@ class PoolTab(unittest.TestCase):
             ["pool/members", {"approve": W4, "code": None}], ["pool/members", {"refuse": W4}], ["pool/members", {"remove": PC3}],
             ["pool/members", {"invite": {"minutes": 30}}], ["pool/members", {"cancel": True}], ["pool/check", {"pair": [S1, S2]}],
             ["pool/check", {"pcs": [PC3]}], ["pool/bench", {}]])
-        self.assertEqual(els["line"]["innerHTML"], f"strata-net-join {INVITE}")
+        self.assertEqual(els["line"]["innerHTML"], f"stratanet join {INVITE}")
         self.assertNotIn(INVITE, els["pool-map-invite"]["innerHTML"])
         self.assertEqual(els["approved"]["innerHTML"], "done")
 
@@ -950,7 +968,7 @@ class PoolTab(unittest.TestCase):
                      "Send privately: it lets PCs ask to join.",'data-save="cmd"', 'data-save="sh"'):
             self.assertIn(text, box)
         self.assertIn("<summary>This PC must accept TCP 7839 while the invite is open.</summary>", box)
-        self.assertEqual(els["open"]["line"], f"strata-net-join {INVITE}")
+        self.assertEqual(els["open"]["line"], f"stratanet join {INVITE}")
         self.assertEqual((els["open"]["joined"], els["two"]["joined"]), ("0 joined", "2 joined"))
         self.assertEqual(els["two"]["innerHTML"], els["open"]["innerHTML"])
         self.assertIn(f"Open until {later_text}<", els["more"]["innerHTML"])
@@ -985,8 +1003,8 @@ class PoolTab(unittest.TestCase):
                                     members_state(invite=invite))
                 self.assertEqual(els["sent"]["innerHTML"], [] if name == "one" else [{"show": True}])
                 box = els["pool-map-invite"]["innerHTML"]
-                self.assertEqual(els["line"]["innerHTML"], {"shown": f"strata-net-join {INVITE}",
-                                                            "odd": "strata-net-join strata-net:a b"}.get(name, ""))
+                self.assertEqual(els["line"]["innerHTML"], {"shown": f"stratanet join {INVITE}",
+                                                            "odd": "stratanet join strata-net:a b"}.get(name, ""))
                 self.assertEqual("data-save" in box, name == "shown")
                 self.assertEqual("Shown once" in box, name == "one")
 
@@ -1012,8 +1030,8 @@ class PoolTab(unittest.TestCase):
         say = ("Joins this PC to the pool. Put it in the Strata-Net folder and run it. Keep it private: whoever has "
                "it can ask to join.")
         self.assertEqual(els["f"]["innerHTML"], [
-            {"name": "strata-join.cmd", "body": f'@echo off\r\nrem {say}\r\ncd /d "%~dp0"\r\ncall strata-net-join.cmd {INVITE}\r\npause\r\n'},
-            {"name": "strata-join.sh", "body": f"#!/bin/sh\n# {say}\ncd \"$(dirname \"$0\")\" || exit 1\nexec sh ./strata-net-join.sh '{INVITE}'\n"}])
+            {"name": "strata-join.cmd", "body": f'@echo off\r\nrem {say}\r\ncd /d "%~dp0"\r\ncall stratanet.cmd join {INVITE}\r\npause\r\n'},
+            {"name": "strata-join.sh", "body": f"#!/bin/sh\n# {say}\ncd \"$(dirname \"$0\")\" || exit 1\nexec sh ./stratanet join '{INVITE}'\n"}])
 
     def test_a_waiting_pc_shows_its_code_and_approve_ticked_sends_each(self):
         """A waiting PC with a code shows it large with its long id behind "Show the long id", one without its long id;
@@ -1694,19 +1712,55 @@ class PoolTab(unittest.TestCase):
         self.assertIn('class="pool-banner back"', run)
         self.assertIn(f": {no_room}</p>", run)
 
-    def test_no_way_back_to_one_pc(self):
-        """A fastest setup of the main PC alone gets its figure and one line in place of the button, a kept layout of one PC
-        no "Bring back", and a draft of one PC an Apply that is off with why."""
+    def test_the_main_pc_alone_is_applied_as_any_layout(self):
+        """A fastest setup of the main PC alone gets its way back, a kept layout of one PC "Bring back", and a draft of
+        one PC an Apply that saves and applies it."""
         p = fastest_state()
         p["fastest"]["setup"] = {"pcs": [S1], "cuts": [], "path": "chain"}
-        els = self.fast_page(f"seen('one'); press('[data-edit]', {{edit: 'out:{S2}'}}); seen('out');", p,
+        els = self.fast_page(f"seen('one'); press('[data-edit]', {{edit: 'out:{S2}'}}); seen('out');"
+                             "press('[data-edit]', {edit: 'apply:'}); press('[data-edit]', {edit: 'go:'}); await settle();", p,
                              kept={"strata.poolMapKept": json.dumps([[S1, 48]])})
-        lines = " ".join(els["one"]["innerHTML"].split())
-        self.assertIn("Fastest <b>52.3</b> tok/s, Server 1 alone. One PC cannot be applied here.</span>", lines)
-        self.assertNotIn('data-fast="back"', lines)
-        self.assertNotIn("Bring back", els["one"]["side"])
-        self.assertIn('data-edit="apply:" aria-disabled="true" title="One PC cannot be applied here."', els["out"]["innerHTML"])
-        self.assertIn('<span class="why">One PC cannot be applied here.</span>', els["out"]["innerHTML"])
+        self.assertIn('data-fast="back"', els["one"]["innerHTML"])
+        self.assertIn("Bring back", els["one"]["side"])
+        self.assertIn('data-edit="apply:" aria-disabled="false"', els["out"]["innerHTML"])
+        self.assertNotIn('class="why"', els["out"]["innerHTML"])
+        layout, apply = els["sent"]["innerHTML"]
+        mine = next(x for x in layout[1]["pools"] if S1 in x["pcs"])
+        self.assertEqual(apply, ["pool/apply", {"name": mine["name"], "pcs": [S1], "cuts": []}])
+
+    def test_the_main_pc_alone_short_of_memory_reads_from_its_drive(self):
+        """47.5 of 54 GiB in memory: the draft, the Overview and the Estimator say about how much and that the rest is
+        read from the drive, with no figure; with the switch off the draft is stopped with the switch's name. A memory not
+        known is said too, and a member ticked alone in the Estimator gets why it cannot serve alone."""
+        p = fastest_state()
+        p["pcs"][0]["memory"] = [int(47.5 * 2**30), 54 * 2**30]
+        line = "Server 1's RAM holds about 47 of the 54 GiB the model needs there. The rest is read from its drive, which is slower."
+        els = self.fast_page(f"press('[data-edit]', {{edit: 'out:{S2}'}}); seen('out');", p)
+        self.assertIn(f"<span>{line}</span>", els["out"]["innerHTML"])
+        self.assertNotIn("estimated", els["out"]["innerHTML"])
+        p["pcs"][0]["drive_read"] = False
+        els = self.fast_page(f"press('[data-edit]', {{edit: 'out:{S2}'}}); seen('out');", p)
+        self.assertIn('aria-disabled="true" title="Server 1\'s RAM holds about 47 of the 54 GiB the model needs there. Turn on '
+                      '&quot;Read from the drive when memory is short&quot; in its panel to apply this layout.">Apply', els["out"]["innerHTML"])
+        p["pcs"][0]["drive_read"] = True
+        what = f"""startWhatIf(); poolWhat.pcs.forEach((pc) => pc.on = pc.id === '{S1}'); drawWhatIf(); els.one = {{innerHTML: $('pool-est-form').innerHTML}};
+            poolWhat.pcs.forEach((pc) => pc.on = pc.id === '{S2}'); drawWhatIf(); els.member = {{innerHTML: $('pool-est-form').innerHTML}};"""
+        els = self.render_state(p, what)
+        self.assertIn(line, els["one"]["innerHTML"])
+        self.assertIn("Server 2 cannot serve alone: the main PC runs the first and last part of the model.", els["member"]["innerHTML"])
+        p["serving"] = {**p["serving"], "pcs": [S1], "cuts": []}
+        p["pools"] = [{**p["pools"][0], "pcs": [S1], "cuts": [], "applied": True}]
+        self.assertIn(line, self.render_state(p)["pool-maps"]["innerHTML"])
+        p["pcs"][0]["memory"] = None
+        self.assertIn("Server 1's RAM is not known yet. If the model does not fit, the rest is read from its drive, which is slower.",
+                      self.render_state(p)["pool-maps"]["innerHTML"])
+
+    def test_the_layout_page_refuses_the_main_pc_alone_with_the_switch_off(self):
+        p = apply_state()
+        p["pcs"][0].update(drive_read=False, memory=None)
+        p["pools"][0].update(pcs=[S1], cuts=[])
+        self.assertEqual(self.apply_page("openApply();", p)["pool-lay-note"]["innerHTML"],
+                         "Server 1's RAM is not known yet, so the fit cannot be checked: run a link test first.")
 
     def test_the_test_buttons_sit_where_they_test(self):
         p = pool_state()
