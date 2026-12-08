@@ -2011,7 +2011,7 @@ class GpuInfoTest(unittest.TestCase):
         """An AMD PC lists its cards; a chip that shares the RAM gets the engine's room for its cache: the RAM less the
         desktop's reserve (8 GiB, or STRATA_UMA_RESERVE_GIB), within its GTT pool."""
         import setup
-        cards = [{"name": "AMD Radeon (gfx1013)", "arch": "gfx1013", "vram_gb": 0.5, "pci_id": 1},
+        cards = [{"name": "AMD Radeon (gfx1103)", "arch": "gfx1103", "vram_gb": 0.5, "pci_id": 1},
                  {"name": "AMD Radeon RX 7900 series (gfx1100)", "arch": "gfx1100", "vram_gb": 24.0, "pci_id": 2}]
         with mock.patch.object(sn.shutil, "which", return_value=None), \
                 mock.patch.object(setup, "amd_gpus", return_value=cards), \
