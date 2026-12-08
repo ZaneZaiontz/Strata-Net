@@ -14,6 +14,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 import venv
@@ -26,6 +27,7 @@ import strata_net_join as snj  # noqa: E402
 from test_stage_join import OPENSSL, ListenerCase  # noqa: E402
 
 INVITE = sj.make_invite("192.0.2.10:7839", "ab" * 32, "t" * 43)
+RELEASES = "https://github.com/ZaneZaiontz/Strata-Net/releases/latest/download"
 
 
 class ToolCase(unittest.TestCase):
@@ -818,6 +820,107 @@ def fake_uname(root: Path, system: str) -> dict:
     (bin_dir / "uname").write_text(f"#!/bin/sh\necho {system}\n", newline="")
     (bin_dir / "uname").chmod(0o755)
     return {**os.environ, "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"]}
+
+
+class InstallScriptTest(unittest.TestCase):
+    """tools/stratanet-install.sh and .ps1 against a release in a temporary folder (--from), installing into another
+    one (--dir).  The archive's stratanet only prints what it got."""
+
+    SCRIPTS = snj.TOP / "tools"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.release = self.root / "release"
+        self.release.mkdir()
+        self.dir = self.root / "Strata-Net"
+        archive = self.release / "strata-net.tar.gz"
+        with tarfile.open(archive, "w:gz") as tar:
+            for name, text in (("LINK_VERSION", "0.1.74-net.1\n"), ("stratanet", 'echo "stratanet $*"\n'),
+                               ("stratanet.cmd", "@echo stratanet.cmd %*\r\n")):
+                data = text.encode()
+                info = tarfile.TarInfo(f"Strata-Net/{name}")
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+        self.sum = hashlib.sha256(archive.read_bytes()).hexdigest()
+        self.write_sums(self.sum)
+
+    def write_sums(self, sha: str) -> None:
+        (self.release / "SHA256.txt").write_text(f"{'0' * 64} *strata-linux-x64.zip\n{sha} *strata-net.tar.gz\n")
+
+    def check(self, run, joined: str, shown: str) -> None:
+        """Installs and joins with the extra options, installs alone without a line, and a wrong checksum installs
+        nothing."""
+        r = run(INVITE, "--max-vram", "8")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"Strata-Net 0.1.74-net.1 is in {shown} (checked against SHA256.txt).\n", r.stdout)
+        self.assertTrue(r.stdout.endswith(f"{joined} join {INVITE} --max-vram 8\n"), r.stdout)
+        r = run()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("To join a pool: ", r.stdout)
+        self.assertNotIn(f"\n{joined} join", r.stdout)
+        shutil.rmtree(self.dir)
+        self.write_sums("1" * 64)
+        r = run(INVITE)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("stratanet: strata-net.tar.gz does not match the release's SHA256.txt. Nothing was installed.",
+                      r.stderr)
+        self.assertFalse(self.dir.exists())
+
+    @unittest.skipUnless(shutil.which("sh") and shutil.which("sha256sum") and shutil.which("tar"), "needs sh")
+    def test_the_sh_script(self):
+        script = (self.SCRIPTS / "stratanet-install.sh").as_posix()
+        env = fake_uname(self.root, "Linux")
+
+        def run(*args: str) -> subprocess.CompletedProcess:
+            return subprocess.run(["sh", script, *args[1:], "--dir", self.dir.as_posix(), "--from",
+                                   self.release.as_posix(), *args[:1]], capture_output=True, text=True, env=env)
+        self.check(run, "stratanet", self.dir.as_posix())
+        r = subprocess.run(["sh", script, INVITE], capture_output=True, text=True, env=fake_uname(self.root, "Darwin"))
+        self.assertEqual((r.returncode, r.stderr), (1, "stratanet: a Mac cannot be a pool member yet: its engine "
+                                                       "cannot serve layers for a pool.\n"))
+        r = subprocess.run(["sh", script, "--dry-run", INVITE, "--max-vram", "8"], capture_output=True, text=True,
+                           env={**fake_uname(self.root, "Linux"), "HOME": self.root.as_posix(), "XDG_DATA_HOME": ""})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex(r.stdout, (
+            rf"^stratanet \(dry run\): download SHA256.txt and strata-net.tar.gz from {RELEASES}, check the archive, "
+            r"unpack it into (\S+)/\.local/share/strata-net\n"
+            r"stratanet \(dry run\): then run: sh \1/\.local/share/strata-net/stratanet join "
+            rf"{INVITE} --max-vram 8\n$"))
+        self.assertFalse((self.root / ".local").exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell")
+    def test_the_powershell_script(self):
+        script = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                  str(self.SCRIPTS / "stratanet-install.ps1")]
+
+        def run(*args: str) -> subprocess.CompletedProcess:
+            return subprocess.run([*script, *args[1:], "-Dir", str(self.dir), "-From", str(self.release), *args[:1]],
+                                  capture_output=True, text=True)
+        self.check(run, "stratanet.cmd", str(self.dir))
+        r = subprocess.run([*script, INVITE, "--data-dir", "D:\\models", "--dry-run"], capture_output=True, text=True,
+                           env={**os.environ, "LOCALAPPDATA": str(self.root)})
+        folder = self.root / "Programs" / "Strata-Net"
+        self.assertEqual((r.returncode, r.stdout), (0, (
+            f"stratanet (dry run): download SHA256.txt and strata-net.tar.gz from {RELEASES}, check the archive, "
+            f"unpack it into {folder}\nstratanet (dry run): then run: & \"{folder / 'stratanet.cmd'}\" join {INVITE} "
+            "--data-dir D:\\models\n")))
+        self.assertFalse(folder.exists())
+
+
+class TimeoutTest(ToolCase):
+    def test_a_join_that_times_out_names_the_port_and_the_owners_lines(self):
+        with mock.patch.object(sj, "ensure_key"), mock.patch.object(sj, "default_address", return_value="192.0.2.5"), \
+                mock.patch.object(sj.http.client.HTTPSConnection, "connect", side_effect=TimeoutError("timed out")), \
+                self.assertRaises(SystemExit) as e:
+            sj.join_command(INVITE, self.node)
+        self.assertEqual(str(e.exception), (
+            "stage_join: the main PC did not answer on port 7839. Most likely its firewall drops that port. Its owner "
+            "lets this PC in once with one of these lines, then you run this again:\n"
+            "    Linux:    sudo ufw allow proto tcp from 192.0.2.5 to any port 7839\n"
+            "    Windows (PowerShell as administrator):  New-NetFirewallRule -DisplayName \"Strata-Net join\" "
+            "-Direction Inbound -Protocol TCP -LocalPort 7839 -RemoteAddress 192.0.2.5 -Action Allow"))
 
 
 if __name__ == "__main__":

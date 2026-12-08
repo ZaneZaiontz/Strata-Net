@@ -126,6 +126,16 @@ class Pack(unittest.TestCase):
                        for n in ("strata-windows-x64-cuda12.zip", "strata-windows-x64.zip"))
         self.assertEqual(sums, want)
 
+    def test_sums_again_keeps_the_lines_of_other_files(self):
+        quiet(make_release.pack, engine_build(self.tmp / "e"), vision_build(self.tmp / "v"), self.out, "windows",
+              LINK, None)
+        other = f"{'1' * 64} *strata-net.tar.gz\n{'2' * 64} *stratanet-install.sh\n"
+        sums = self.out / make_release.SUMS
+        sums.write_text(f"{'3' * 64} *strata-windows-x64.zip\n{other}", encoding="ascii")
+        zip_sum = hashlib.sha256((self.out / "strata-windows-x64.zip").read_bytes()).hexdigest()
+        self.assertEqual(make_release.write_sums(self.out).read_text(encoding="ascii"),
+                         f"{zip_sum} *strata-windows-x64.zip\n{other}")
+
     def test_what_is_not_a_release_is_refused(self):
         cases = {
             "native": dict(e=dict(portable="OFF")),
