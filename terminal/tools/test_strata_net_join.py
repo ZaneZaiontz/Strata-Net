@@ -1,6 +1,6 @@
 """Tests for tools/strata_net_join.py, the join tool.  Nothing here touches this PC: the Startup folder (%APPDATA%), the
 unit folder ($XDG_CONFIG_HOME) and the home folder point at a temporary folder, and every command the tool would run
-(systemctl, powershell, taskkill, the start of the agent) is a mock.
+(systemctl, powershell, taskkill, the start of the agent) is a mock, and so are the user's PATH and the registry.
 
     python -m unittest tools.test_strata_net_join
 """
@@ -11,6 +11,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -50,6 +51,9 @@ class ToolCase(unittest.TestCase):
         drive = mock.patch.object(sj.stage_node, "drive_info", return_value={"writable": True, "free_mib": 512000})
         self.drive = drive.start()
         self.addCleanup(drive.stop)
+        on_path = mock.patch.object(snj, "on_path")
+        self.on_path = on_path.start()
+        self.addCleanup(on_path.stop)
         for patch in (mock.patch.object(sj.stage_node, "gpu_info", return_value=[{"name": "GPU", "vram_mib": 8192}]),
                       mock.patch.object(snj, "LINGER_DIR", self.root / "linger"),
                       mock.patch.object(snj.getpass, "getuser", return_value="someone")):
@@ -138,6 +142,7 @@ class DryRunTest(ToolCase):
                 self.assertTrue(all(s.startswith(w) for s, w in zip(said, steps)), said)
                 self.assertEqual(("New-NetFirewallRule" in out), windows)
                 self.assertTrue(out.endswith(f"To leave:  {snj.tool()} leave\n"))
+                self.on_path.assert_called_with(True)
         self.assertEqual({c.args[0][1] for c in self.runs.call_args_list}, {"--version"})
         self.assertFalse((self.root / "appdata").exists() or (self.root / "config").exists() or self.node.exists())
 
@@ -381,6 +386,7 @@ class UpdateTest(ToolCase):
         self.assertTrue(said[3].startswith("start the agent each time you log in"), said)
         self.assertEqual(said[4:], ["systemctl --user daemon-reload", f"systemctl --user enable {snj.UNIT}",
                                     f"systemctl --user restart {snj.UNIT}"])
+        self.on_path.assert_called_once_with(True)
 
     def test_setup_runs_then_the_engine_alone_and_a_failure_still_restarts_the_agent(self):
         here = snj.STRATA.parent
@@ -412,6 +418,117 @@ class UpdateTest(ToolCase):
         self.assertEqual(str(e.exception),
                          f"stratanet: updating needs a git checkout for now, and {self.root} is not one.")
         call.assert_not_called()
+
+
+class PathTest(unittest.TestCase):
+    """The PATH step with a temporary home and Strata-Net folder; the link, the registry and the broadcast are mocks."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.top = self.root / "Strata-Net"
+        for patch in (mock.patch.object(snj, "TOP", self.top),
+                      mock.patch.dict("os.environ", {"HOME": str(self.root), "USERPROFILE": str(self.root),
+                                                     "LOCALAPPDATA": str(self.root / "local"),
+                                                     "PATH": os.pathsep.join(["/usr/bin", "/bin"])})):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_linux_links_the_command_into_local_bin_and_says_how_to_reach_that(self):
+        link = self.root / ".local" / "bin" / "stratanet"
+        with mock.patch.object(snj, "WINDOWS", False), mock.patch.object(Path, "symlink_to", autospec=True) as made, \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            snj.on_path(True)
+            self.assertFalse(link.parent.exists())
+            made.assert_not_called()
+            snj.on_path(False)
+        made.assert_called_once_with(link, self.top / "stratanet")
+        self.assertIn(f"stratanet (dry run): put stratanet on your PATH: link {link} to {self.top / 'stratanet'}\n",
+                      out.getvalue())
+        self.assertIn(f"{link.parent} is not on your PATH. To add it: echo 'export PATH=\"$HOME/.local/bin:$PATH\"' "
+                      ">> ~/.profile, then log in again.\n", out.getvalue())
+
+    def test_a_file_of_the_users_own_is_left_and_a_failed_link_still_ends_well(self):
+        link = self.root / ".local" / "bin" / "stratanet"
+        link.parent.mkdir(parents=True)
+        link.write_text("my own script")
+        with mock.patch.object(snj, "WINDOWS", False), contextlib.redirect_stdout(io.StringIO()) as out:
+            snj.on_path(False)
+        self.assertEqual(link.read_text(), "my own script")
+        self.assertEqual(out.getvalue(), f"stratanet: {link} is a file of your own, so it is left alone. This one runs "
+                                         f"by its full path: {self.top / 'stratanet'}\n")
+        link.unlink()
+        with mock.patch.object(snj, "WINDOWS", False), contextlib.redirect_stdout(io.StringIO()) as out, \
+                mock.patch.object(Path, "symlink_to", side_effect=PermissionError("Permission denied")):
+            snj.on_path(False)
+        self.assertIn("stratanet: could not put stratanet on your PATH (Permission denied). It still runs by its full "
+                      f"path: {self.top / 'stratanet'}\n", out.getvalue())
+
+    def test_a_link_from_another_install_is_replaced(self):
+        link = self.root / ".local" / "bin" / "stratanet"
+        link.parent.mkdir(parents=True)
+        try:
+            link.symlink_to(self.root / "old" / "stratanet")
+        except OSError:
+            self.skipTest("this PC cannot make symbolic links")
+        with mock.patch.object(snj, "WINDOWS", False), contextlib.redirect_stdout(io.StringIO()):
+            snj.on_path(False)
+        self.assertEqual(Path(os.readlink(link)), self.top / "stratanet")
+
+    def test_windows_writes_the_two_launchers_and_adds_their_folder_once(self):
+        bin_dir = self.root / "local" / "Strata-Net" / "bin"
+        reg = mock.MagicMock(KEY_READ=1, KEY_SET_VALUE=2, REG_EXPAND_SZ=2)
+        key = reg.OpenKey.return_value.__enter__.return_value
+        reg.QueryValueEx.return_value = ("%USERPROFILE%\\bin;C:\\Tools;", 2)
+        with mock.patch.object(snj, "WINDOWS", True), mock.patch.dict(sys.modules, {"winreg": reg}), \
+                mock.patch("ctypes.windll", create=True) as windll, contextlib.redirect_stdout(io.StringIO()) as out:
+            snj.on_path(True)
+            self.assertFalse(bin_dir.exists())
+            self.assertEqual(reg.OpenKey.call_args.args[3], 1)
+            reg.SetValueEx.assert_not_called()
+            snj.on_path(False)
+            reg.SetValueEx.assert_called_once_with(key, "Path", 0, 2, f"%USERPROFILE%\\bin;C:\\Tools;{bin_dir}")
+            windll.user32.SendMessageTimeoutW.assert_called_once()
+            reg.SetValueEx.reset_mock()
+            for entry in (f'"{str(bin_dir).upper()}\\"', "%LOCALAPPDATA%\\Strata-Net\\bin"):
+                reg.QueryValueEx.return_value = (f"C:\\Tools;{entry}", 2)
+                snj.on_path(False)
+        reg.SetValueEx.assert_not_called()
+        self.assertEqual((bin_dir / "stratanet.cmd").read_bytes().decode(), f'@"{self.top / "stratanet.cmd"}" %*\r\n')
+        self.assertEqual((bin_dir / "stratanet").read_text(),
+                         f"#!/bin/sh\nexec '{self.top.as_posix()}/stratanet' \"$@\"\n")
+        self.assertIn(f"stratanet (dry run): put stratanet on your PATH: write {bin_dir / 'stratanet.cmd'}\n",
+                      out.getvalue())
+        self.assertIn(f"stratanet (dry run): put stratanet on your PATH: add {bin_dir} to it\n", out.getvalue())
+        self.assertEqual(out.getvalue().count("Open a new terminal to use stratanet from any folder.\n"), 1)
+        self.assertEqual(out.getvalue().count(": write "), 4)
+
+
+class LauncherTest(unittest.TestCase):
+    """The top folder's launchers, run for real in a temporary copy whose tool only prints what it got."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.top = self.root / "Strata-Net"
+        (self.top / "terminal" / "tools").mkdir(parents=True)
+        for name in ("stratanet", "stratanet.cmd"):
+            shutil.copy(snj.TOP / name, self.top / name)
+        (self.top / "terminal" / "tools" / "strata_net_join.py").write_text(
+            "import os, sys\nprint(os.environ.get('STRATANET_COMMAND'), *sys.argv[1:])\nsys.exit(3)\n")
+
+    @unittest.skipIf(os.name == "nt" or not shutil.which("sh"), "needs sh and symbolic links")
+    def test_the_sh_launcher_works_through_a_link(self):
+        python = self.top / "terminal" / ".venv" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.symlink_to(sys.executable)
+        link = self.root / "bin" / "stratanet"
+        link.parent.mkdir()
+        link.symlink_to(os.path.relpath(self.top / "stratanet", link.parent))
+        r = subprocess.run(["sh", str(link), "join", "a b"], capture_output=True, text=True, cwd=self.root)
+        self.assertEqual((r.returncode, r.stdout), (3, "1 join a b\n"))
 
 
 class TimeoutTest(ToolCase):

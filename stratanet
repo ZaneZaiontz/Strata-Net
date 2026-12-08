@@ -11,13 +11,17 @@ while [ -L "$self" ]; do
   esac
 done
 top=$(CDPATH= cd -- "$(dirname -- "$self")" && pwd -P)
-if [ -x "$top/terminal/python/bin/python3" ]; then
-  PYTHONNOUSERSITE=1; export PYTHONNOUSERSITE
-  unset PYTHONHOME PYTHONPATH
-  exec "$top/terminal/python/bin/python3" "$top/terminal/tools/strata_net_join.py" "$@"
-fi
-if [ -x "$top/terminal/.venv/bin/python" ]; then
-  exec "$top/terminal/.venv/bin/python" "$top/terminal/tools/strata_net_join.py" "$@"
-fi
+for py in python/bin/python3 python/python.exe; do
+  if [ -x "$top/terminal/$py" ]; then
+    PYTHONNOUSERSITE=1; export PYTHONNOUSERSITE
+    unset PYTHONHOME PYTHONPATH
+    exec "$top/terminal/$py" "$top/terminal/tools/strata_net_join.py" "$@"
+  fi
+done
+for py in .venv/bin/python .venv/Scripts/python.exe; do
+  if [ -x "$top/terminal/$py" ]; then
+    exec "$top/terminal/$py" "$top/terminal/tools/strata_net_join.py" "$@"
+  fi
+done
 echo "stratanet: Strata-Net is not set up on this PC yet (no Python in $top/terminal/.venv): run ./setup.sh in $top first, then run this again." >&2
 exit 1

@@ -1,6 +1,7 @@
 """The stratanet command: lends this PC to someone's pool in one command (docs/POOLS.md, steps 2 and 3), from any
 folder.  Run through stratanet (Linux) or stratanet.cmd (Windows) in the Strata-Net folder, where START-HERE.bat is,
-or by name once a join has put it on the PATH.  strata-net-join.sh and strata-net-join.cmd run it too.
+or by name from any folder: a join, resume or update puts it on the PATH.  strata-net-join.sh and strata-net-join.cmd
+run it too.
 
     stratanet join LINE [--address HOST]      join the pool, start the agent now and each time you log in
         [--data-dir DIR] [--download]         where this PC keeps models, and downloads onto it (node.json)
@@ -28,6 +29,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import ipaddress
+import ntpath
 import os
 import subprocess
 import sys
@@ -281,6 +283,78 @@ def limit(dry: bool, node: Path, max_vram: float | None, max_ram: float | None) 
     step(dry, f"write {node}: lend the pool at most {said}", lambda: stage_join.write_json(node, new))
 
 
+def on_path(dry: bool) -> None:
+    """Puts stratanet on this user's PATH, without an administrator, when it is not there yet (link_command on Linux,
+    add_user_path on Windows).  Best effort: when it cannot, one line says why, and the command it ran for still
+    ends as a success."""
+    try:
+        if WINDOWS:
+            add_user_path(dry)
+        else:
+            link_command(dry)
+    except (OSError, ValueError) as e:
+        print(f"stratanet: could not put stratanet on your PATH ({e}). It still runs by its full path: "
+              f"{TOP / ('stratanet.cmd' if WINDOWS else 'stratanet')}")
+
+
+def link_command(dry: bool) -> None:
+    """Linux: a link to this install's stratanet in ~/.local/bin, and the line that adds that folder when the PATH
+    lacks it.  A link there is replaced, so the newest install wins; a file of the user's own is left alone."""
+    link, target = Path.home() / ".local" / "bin" / "stratanet", TOP / "stratanet"
+    if link.resolve() == target.resolve():
+        return
+    if link.exists() and not link.is_symlink():
+        print(f"stratanet: {link} is a file of your own, so it is left alone. This one runs by its full path: {target}")
+        return
+
+    def make() -> None:
+        link.parent.mkdir(parents=True, exist_ok=True)
+        if link.is_symlink():
+            link.unlink()
+        link.symlink_to(target)
+    step(dry, f"put stratanet on your PATH: link {link} to {target}", make)
+    if str(link.parent) not in os.environ.get("PATH", "").split(os.pathsep):
+        print(f"{link.parent} is not on your PATH. To add it: echo 'export PATH=\"$HOME/.local/bin:$PATH\"' >> "
+              "~/.profile, then log in again.")
+
+
+def add_user_path(dry: bool) -> None:
+    """Windows: writes two small launchers into %LOCALAPPDATA%/Strata-Net/bin, stratanet.cmd and a stratanet sh file
+    for Git Bash, each running this install's, so the newest install wins; then adds that folder to the user's PATH
+    (HKCU\\Environment) once and tells the open programs.  An entry already there in another spelling (%VAR%, quotes,
+    case) counts; the value keeps its type, so %VAR% entries still expand."""
+    import ctypes
+    import winreg
+
+    bin_dir = Path(os.environ["LOCALAPPDATA"], "Strata-Net", "bin")
+    sh = TOP.as_posix().replace("'", "'\\''")
+    files = {bin_dir / "stratanet.cmd": ('@"' + str(TOP / "stratanet.cmd").replace("%", "%%") + '" %*\r\n')
+             .encode("oem" if sys.platform == "win32" else "utf-8"),
+             bin_dir / "stratanet": f"#!/bin/sh\nexec '{sh}/stratanet' \"$@\"\n".encode()}
+    for f, data in files.items():
+        if not f.exists() or f.read_bytes() != data:
+            step(dry, f"put stratanet on your PATH: write {f}",
+                 lambda f=f, data=data: (f.parent.mkdir(parents=True, exist_ok=True), f.write_bytes(data)))
+    access = winreg.KEY_READ if dry else winreg.KEY_READ | winreg.KEY_SET_VALUE
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, access) as key:
+        try:
+            value, kind = winreg.QueryValueEx(key, "Path")
+        except FileNotFoundError:
+            value, kind = "", winreg.REG_EXPAND_SZ
+        if spelled(str(bin_dir)) in (spelled(p) for p in value.split(";") if p.strip()):
+            return
+        step(dry, f"put stratanet on your PATH: add {bin_dir} to it",
+             lambda: winreg.SetValueEx(key, "Path", 0, kind, ";".join(filter(None, [*value.split(";"), str(bin_dir)]))))
+    if not dry:
+        ctypes.windll.user32.SendMessageTimeoutW(0xFFFF, 0x1A, 0, "Environment", 2, 5000, None)
+        print("Open a new terminal to use stratanet from any folder.")
+
+
+def spelled(entry: str) -> str:
+    """A PATH entry as Windows reads it: no quotes, %VAR% expanded, one case, one kind of slash."""
+    return ntpath.normcase(ntpath.normpath(ntpath.expandvars(entry.strip().strip('"'))))
+
+
 def limits_text(cfg: dict) -> str:
     """The most VRAM and RAM node.json `cfg` lends: "VRAM 8 GB, RAM no limit"."""
     return ", ".join(f"{word} {cfg[key]:g} GB" if key in cfg else f"{word} no limit"
@@ -352,6 +426,7 @@ def join(line: str, address: str | None, dry: bool, node: Path, settings: dict) 
     start(dry, node)
     print(f"\nThis PC joins the pool whenever it is on and you are logged in.\nTo pause:  {tool()} pause\n"
           f"To leave:  {tool()} leave")
+    on_path(dry)
 
 
 def leave(dry: bool, node: Path) -> None:
@@ -391,6 +466,7 @@ def update(dry: bool, node: Path) -> None:
              lambda: codes.append(subprocess.call([sys.executable, "-c", MEMBER_ENGINE], cwd=STRATA.parent)))
     if running:
         start(dry, node)
+    on_path(dry)
     if any(codes):
         sys.exit(max(codes))
 
@@ -432,6 +508,7 @@ def main(argv: list[str] | None = None) -> None:
             if not node.exists():
                 sys.exit(f"stratanet: this PC is in no pool yet: run {tool()} join with the pool owner's line")
             start(a.dry_run, node)
+            on_path(a.dry_run)
         elif a.what == "leave":
             leave(a.dry_run, node)
         elif a.what == "status":
