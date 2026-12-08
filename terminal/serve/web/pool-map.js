@@ -793,7 +793,7 @@ function fitText(p, m) {
  * Draws the Add PCs box while an invite is open (Other address hidden meanwhile): until when, how many PCs joined on it, +30 min and Close, and the join
  * command to copy or save as a join file while the Map holds the invite (as text only). An invite for many PCs that
  * the Map does not hold (after a reload) is asked for again while the Pools tab shows it, unless not ask (leaving the page
- * forgets the line and must not ask for it); a one-PC invite from the Members page is shown once. Drawn
+ * forgets the line and must not ask for it); a one-PC invite is shown once. Drawn
  * only when that changes, the count apart, so Copy keeps focus.
  */
 function drawMapInvite(p, ask = true) {
@@ -852,7 +852,7 @@ async function showMapInvite(until) {
     mapShowFail = until;
   }
   mapShowing = false;
-  if (poolState) drawInvite(poolState);
+  if (poolState) drawMapInvite(poolState);
 }
 
 /**

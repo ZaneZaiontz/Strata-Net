@@ -603,19 +603,19 @@ class PoolTab(unittest.TestCase):
     def test_the_map_is_the_first_page_and_the_old_ones_stay(self):
         """#pool and an unknown page show the Map; #pool/overview and #pool/members typed by hand still show theirs, but
         the nav shows only the Map, Tests and results and Security, with the Map chosen."""
-        for page, place, shown in (("undefined", "pool", "map"), ("'nope'", "pool", "map"),
-                                   ("'overview'", "pool/overview", "overview"), ("'members'", "pool/members", "members")):
+        for page, place, shown in (("undefined", "pool", "map"), ("'nope'", "pool", "map"), ("'members'", "pool", "map"),
+                                   ("'overview'", "pool/overview", "overview")):
             with self.subTest(page=page):
                 els = self.render_state(pool_state(), f"poolPage = 'map'; els.place = {{innerHTML: showPoolPage({page})}};")
                 self.assertEqual(els["place"]["innerHTML"], place)
-                for name in ("map", "overview", "members", "pcs"):
+                for name in ("map", "overview", "pcs"):
                     self.assertEqual(els[f"pool-page-{name}"]["hidden"], name != shown)
                     self.assertEqual(els[f"pool-btn-{name}"]["aria-selected"], str(name == shown).lower())
         self.assertIn(">Pool A</h2>", self.render_state(pool_state())["pool-map-head"]["innerHTML"])
         html = " ".join((WEB / "index.html").read_text(encoding="utf-8").split())
         self.assertIn('id="pool-btn-map" aria-controls="pool-page-map" aria-selected="true"', html)
         self.assertIn('<span class="pool-older" aria-hidden="true" hidden>Older pages</span>', html)
-        for name in ("overview", "pcs", "members"):
+        for name in ("overview", "pcs"):
             self.assertRegex(html, rf'id="pool-btn-{name}" [^>]* hidden>')
         self.assertIn('id="pool-page-overview" role="tabpanel" aria-labelledby="pool-btn-overview" hidden>', html)
         self.assertIn('<script src="web/pool.js"></script> <script src="web/pool-map.js"></script>', html)
@@ -1007,8 +1007,7 @@ class PoolTab(unittest.TestCase):
                 self.assertEqual("Shown once" in box, name == "one")
 
     def test_leaving_the_page_forgets_the_line_without_asking_again(self):
-        """pagehide forgets the line and takes it off the Map with no show (a reload asks once, from the new page);
-        the Members page says the Map shows the line of an invite for many PCs again."""
+        """pagehide forgets the line and takes it off the Map with no show (a reload asks once, from the new page)."""
         many = {"until": UNTIL, "many": True, "joined": 1}
         els = self.map_page(f"""const sent = [];
             globalThis.fetch = async (url, opts) => {{ sent.push(JSON.parse(opts.body)); return {{ok: true, status: 200,
@@ -1017,9 +1016,6 @@ class PoolTab(unittest.TestCase):
             handlers.pagehide(); await settle(); els.sent = {{innerHTML: sent}};""", members_state(invite=many))
         self.assertEqual(els["sent"]["innerHTML"], [])
         self.assertNotIn("data-save", els["pool-map-invite"]["innerHTML"])
-        self.assertEqual(els["pool-inv-until"]["textContent"],
-                         f"An invite for many PCs is open until {self.run_page(f'els.c = {{innerHTML: clock({UNTIL})}};')['c']['innerHTML']}. "
-                         "The Map shows its line again.")
 
     def test_the_join_files_run_the_join_with_the_invite_inside(self):
         """The Windows file goes to its own folder, runs the join tool with the invite and waits so the code stays on
@@ -2328,104 +2324,33 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(els["pool-maps"]["innerHTML"], "")
 
     def members(self, after: str, p: dict | None = None) -> dict:
-        """The Members page drawn from `p` (members_state() by default), then `after`, which can press(act, id) one of
-        its buttons and settle() until what that sent is answered."""
-        return self.render_state(p or members_state(), "const press = (act, id) => $('pool-page-members').onclick("
+        """The Map drawn from `p` (members_state() by default), then `after`, which can press(act, id) a members button
+        and settle() until what that sent is answered."""
+        return self.render_state(p or members_state(), "const press = (act, id) => membersClick("
                                  "{target: {closest: () => ({dataset: {act, id}, isConnected: true, focus() {}})}});\n"
-                                 "const settle = (ms = 5) => new Promise((r) => setTimeout(r, ms));\n"
-                                 "$('pool-inv-addr').value = ''; showPoolPage('members');\n" + after)
-
-    def test_the_members_page_from_get_pool(self):
-        """Every PC with its place and whether it answers, Rename and Remove for all but this PC, and the protection
-        line; the waiting PC with its id, when it joined and its three buttons; the open invite without its text; the
-        Overview's "1 waiting" linking here, and no waiting PC on the PCs page.  With none of them the page says so, and
-        with nothing serving the protection line still says what holds."""
-        els = self.members("els.when = {innerHTML: [clock(1764201600), clock(1764205200)]};")
-        joined, until = els["when"]["innerHTML"]
-        body, wait = els["pool-mem-body"]["innerHTML"], els["pool-mem-wait"]["innerHTML"]
-        s1, s2, pc3 = row(body, "Server 1"), row(body, "Server 2"), row(body, "PC 3")
-        self.assertFalse(els["pool-page-members"]["hidden"])
-        for text in ("This PC", "Head of Serving now · layers 0–29", ">Answers<"):
-            self.assertIn(text, s1)
-        self.assertNotIn("data-act", s1)
-        for text in ("Stage of Serving now · layers 30–47", 'data-act="rename"', 'aria-label="Remove Server 2"'):
-            self.assertIn(text, s2)
-        self.assertIn("On standby", pc3)
-        self.assertIn(">No answer<", pc3)
-        self.assertFalse(any(i in re.sub(r' data-id="[^"]*"', "", body) for i in (S1, S2, PC3)))
-        self.assertEqual(els["pool-mem-protect"]["textContent"],
-                         "Protection now: 3 PCs approved · 1 encrypted link · members take orders only from this PC and themselves")
-        self.assertIn(">PC 4<", wait)
-        self.assertIn(f"<code>{W4}</code>", wait)
-        self.assertIn(f">{joined}<", wait)
-        self.assertEqual(re.findall(r'data-act="(\w+)" data-id="([0-9a-f]+)"', wait), [("approve", W4), ("refuse", W4), ("rename", W4)])
-        self.assertEqual([els[k]["hidden"] for k in ("pool-inv-form", "pool-inv-new", "pool-inv-open")], [True, True, False])
-        self.assertEqual(els["pool-inv-until"]["textContent"], f"An invite is open until {until}. {OPEN}")
-        self.assertEqual(els["pool-wait"]["innerHTML"], ' · <a href="#pool/map">1 waiting</a>')
-        self.assertNotIn("PC 4", els["pool-pcs"]["innerHTML"] + els["pool-links"]["innerHTML"])
-        p = apply_state()
-        p["waiting"], p["invite"], p["protection"] = [], None, []
-        p["pcs"][1]["name"] = "<i>Server 2</i>"
-        els = self.members("", p)
-        self.assertIn("No PC is waiting.", els["pool-mem-wait"]["innerHTML"])
-        self.assertEqual([els[k]["hidden"] for k in ("pool-inv-form", "pool-inv-new", "pool-inv-open")], [False, True, True])
-        self.assertEqual((els["pool-wait"]["innerHTML"], els["pool-mem-protect"]["textContent"]), ("", ""))
-        idle = members_state()
-        del idle["serving"]
-        self.assertEqual(self.members("", idle)["pool-mem-protect"]["textContent"],
-                         "Protection now: 3 PCs approved · members take orders only from this PC and themselves")
-        self.assertIn('aria-label="Remove &lt;i&gt;Server 2&lt;/i&gt;"', els["pool-mem-body"]["innerHTML"])
-        self.assertNotIn("<i>", els["pool-mem-body"]["innerHTML"])
-        html = " ".join((WEB / "index.html").read_text(encoding="utf-8").split())
-        for text in ('data-tab="pool/members" hidden>Members</button>',
-                     "Compare each id with the one the new PC printed when it joined, and approve it only when the two match.",
-                     "Left empty, the server puts in this PC's address on its default route.",
-                     "The new PC must reach this PC at the address and port in the invite, and a firewall on this PC must let it in.",
-                     '<label class="st-field">Address the new PC reaches this PC at <input class="st-input" id="pool-inv-addr"'):
-            self.assertIn(text, html)
+                                 "const settle = (ms = 5) => new Promise((r) => setTimeout(r, ms));\n" + after)
 
     def test_each_request_the_page_builds(self):
-        """Approve and Remove open their dialog and send nothing before its button; Rename sends the typed name from its
-        dialog; Refuse and Cancel invite send at once, once for two quick clicks; an invite with the typed address, or
-        none for the server's own."""
+        """Remove opens its dialog and sends nothing before its button; Rename sends the typed name from its dialog;
+        Refuse and Cancel invite send at once, once for two quick clicks."""
         els = self.members("""const sent = [], seen = [];
             globalThis.fetch = async (url, opts) => { if (url === 'pool') return {ok: false, status: 500};
               sent.push([url, opts.method, opts.headers['Content-Type'], JSON.parse(opts.body)]);
               return {ok: true, status: 200, json: async () => ({ok: true, message: 'done'})}; };
             const dialog = () => [sent.length, $('pool-mem-dialog').open, $('pool-mem-title').innerHTML, $('pool-mem-go').textContent];
-            press('approve', '5e6f7a8b9c0d1e2f'); seen.push(dialog(), $('pool-mem-text').innerHTML); await $('pool-mem-go').onclick();
             press('remove', '77aa88bb99cc0011'); seen.push(dialog(), $('pool-mem-text').innerHTML); await $('pool-mem-go').onclick();
             press('rename', '5e6f7a8b9c0d1e2f'); seen.push(dialog()); $('pool-mem-name').value = '  Server 4 '; await $('pool-mem-go').onclick();
             press('refuse', '5e6f7a8b9c0d1e2f'); press('refuse', '5e6f7a8b9c0d1e2f'); await settle();
             press('cancel'); await settle();
-            for (const typed of [' 192.0.2.5:7900 ', '']) { $('pool-inv-addr').value = typed; $('pool-inv-form').onsubmit({preventDefault() {}}); await settle(); }
             els.seen = {innerHTML: seen, sent, open: $('pool-mem-dialog').open};""")
         seen, sent = els["seen"]["innerHTML"], els["seen"]["sent"]
-        self.assertEqual([seen[0], seen[2], seen[4]], [[0, True, "Approve PC 4?", "Approve"], [1, True, "Remove PC 3?", "Remove"],
-                                                       [2, True, "Rename PC 4", "Rename"]])
-        approve, remove = " ".join(seen[1].split()), " ".join(seen[3].split())
-        self.assertIn(f"Its id is <code>{W4}</code>. Approve it only when PC 4 printed this same id when it joined.", approve)
-        self.assertIn("PC 4 then becomes a member of the pool: it can be given layers and its links can be tested.", approve)
+        self.assertEqual([seen[0], seen[2]], [[0, True, "Remove PC 3?", "Remove"], [1, True, "Rename PC 4", "Rename"]])
+        remove = " ".join(seen[1].split())
         self.assertIn("its certificate leaves this PC's key folder, its entry leaves the cluster file", remove)
         self.assertIn("Engines started before now still accept it until they restart", remove)
-        self.assertEqual([s[:3] for s in sent], [["pool/members", "POST", "application/json"]] * 7)
-        self.assertEqual([s[3] for s in sent], [{"approve": W4, "code": None}, {"remove": PC3}, {"rename": W4, "name": "Server 4"},
-                                                {"refuse": W4}, {"cancel": True}, {"invite": {"address": "192.0.2.5:7900"}},
-                                                {"invite": {}}])
+        self.assertEqual([s[:3] for s in sent], [["pool/members", "POST", "application/json"]] * 4)
+        self.assertEqual([s[3] for s in sent], [{"remove": PC3}, {"rename": W4, "name": "Server 4"}, {"refuse": W4}, {"cancel": True}])
         self.assertFalse(els["seen"]["open"])
-
-    def test_an_approve_shows_the_download_command_to_copy(self):
-        """An approve's answer with "fetch" shows where to run it, the command (escaped) and Copy, which copies it."""
-        els = self.members("""Object.defineProperty(globalThis, 'navigator', {value: {clipboard: {writeText: async (t) => { els.copied = {textContent: t}; }}}});
-            globalThis.fetch = async (url) => (url === 'pool' ? {ok: false, status: 500}
-              : {ok: true, status: 200, json: async () => ({ok: true, message: 'PC 4 approved.', fetch: 'python stage_fetch.py <x>'})});
-            press('approve', '5e6f7a8b9c0d1e2f'); await $('pool-mem-go').onclick(); await $('pool-fetch-copy').onclick();""")
-        note = " ".join(els["pool-mem-note"]["innerHTML"].split())
-        self.assertIn("PC 4 approved.<span class=\"pool-stack\"><span>Next, PC 4 needs the model. Run this in a terminal on "
-                      "the main PC: it downloads the model onto PC 4.</span>", note)
-        self.assertIn("python stage_fetch.py &lt;x&gt;</code>", note)
-        self.assertEqual((els["copied"]["textContent"], els["pool-fetch-copied"]["textContent"]),
-                         ("python stage_fetch.py <x>", "Copied."))
 
     def test_a_held_enter_in_the_rename_field_sends_nothing(self):
         """Enter held on Rename opens the dialog and its repeats reach the name field: neither a repeat nor an Enter that
@@ -2450,75 +2375,54 @@ class PoolTab(unittest.TestCase):
               sent.push(JSON.parse(opts.body)); return {{ok: true, status: 200, json: async () => ({{ok: true, message: 'PC 4 refused: nothing of it is kept here.'}})}}; }};
             poolAskedAt = 0; const poll = loadPoolState();
             press('refuse', '5e6f7a8b9c0d1e2f'); await settle(); press('refuse', '5e6f7a8b9c0d1e2f'); seen.push(sent.length, poolMemSending);
-            release(); await poll; seen.push($('pool-mem-body').innerHTML.includes('Old name'));
+            release(); await poll; seen.push(JSON.stringify(poolState).includes('Old name'));
             await settle(200); press('refuse', '5e6f7a8b9c0d1e2f'); await settle();
-            els.seen = {{innerHTML: seen, sent, gets, wait: $('pool-mem-wait').innerHTML, busy: poolMemSending, note: $('pool-mem-note').innerHTML}};""")
+            els.seen = {{innerHTML: seen, sent, gets, waiting: poolState.waiting, busy: poolMemSending, note: $('pool-map-note').innerHTML}};""")
         seen = els["seen"]
         self.assertEqual(seen["innerHTML"], [1, True, False])
         self.assertEqual((seen["sent"], seen["gets"], seen["busy"]), ([{"refuse": W4}], 2, False))
-        self.assertIn("No PC is waiting.", seen["wait"])
+        self.assertEqual(seen["waiting"], [])
         self.assertEqual(seen["note"], "PC 4 refused: nothing of it is kept here.")
 
-    def test_after_refuse_focus_goes_to_the_members_tab(self):
-        """Refuse has no dialog: once its answer is drawn and its button is gone, focus goes to the Members page's tab,
-        as after a dialog."""
+    def test_after_refuse_focus_goes_to_the_maps_tab(self):
+        """Refuse has no dialog: once its answer is drawn and its button is gone, focus goes to the Map's tab, as after
+        a dialog."""
         els = self.members(f"""globalThis.fetch = async (url) => {{ if (url === 'pool') return {{ok: true, text: async () => {json.dumps(json.dumps(members_state(waiting=[])))}}};
               return {{ok: true, status: 200, json: async () => ({{ok: true, message: 'PC 4 refused: nothing of it is kept here.'}})}}; }};
-            $('pool-btn-members').focus = () => {{ els.focused = {{innerHTML: 'tab'}}; }};
-            $('pool-page-members').onclick({{target: {{closest: () => ({{dataset: {{act: 'refuse', id: '{W4}'}}, isConnected: false}})}}}});
+            $('pool-btn-map').focus = () => {{ els.focused = {{innerHTML: 'tab'}}; }};
+            membersClick({{target: {{closest: () => ({{dataset: {{act: 'refuse', id: '{W4}'}}, isConnected: false}})}}}});
             await settle(300);""")
-        self.assertEqual((els.get("focused", {}).get("innerHTML"), els["pool-mem-note"]["innerHTML"]),
+        self.assertEqual((els.get("focused", {}).get("innerHTML"), els["pool-map-note"]["innerHTML"]),
                          ("tab", "PC 4 refused: nothing of it is kept here."))
 
     def test_the_invite_is_shown_once_and_only_in_the_page(self):
-        """The 200's invite shows in its box, also when a GET pool asked before it answers with no invite; it stays
-        through a redraw while it is open; it is gone once the page leaves Members (back there, only "open until"), once
-        GET pool says the invite closed, when the browser hides the page and when the Pools tab is left (app.js).  It is
+        """The 200's invite shows in the Map's box, also when a GET pool asked before it answers with no invite, and
+        Copy takes the focus; it is gone when the browser hides the page and when the Pools tab is left (app.js).  It is
         in no URL, storage call, log line or element attribute."""
         p = apply_state()
         p["waiting"], p["invite"] = [], None
-        opened = {**p, "invite": {"until": UNTIL}}
-        renamed = {**opened, "pcs": [*opened["pcs"][:2], {**opened["pcs"][2], "name": "PC 9"}]}
-        els = self.members(f"""const urls = [], stored = [], logged = [], seen = [], secret = {json.dumps(INVITE)};
+        els = self.map_page(f"""const urls = [], stored = [], logged = [], seen = [], secret = {json.dumps(INVITE)};
             const store = {{setItem: (...a) => stored.push(a), getItem: () => null}};
             Object.assign(globalThis, {{localStorage: store, sessionStorage: store, history: {{replaceState: (...a) => urls.push(a), pushState: (...a) => urls.push(a)}}}});
             console.error = console.warn = (...a) => logged.push(a.join(' '));
-            let body = {json.dumps(json.dumps(p))}, release;
+            let body = null, release;
             const out = new Promise((r) => {{ release = r; }});
             globalThis.fetch = async (url, opts) => {{ urls.push(url); if (url === 'pool') {{ if (body === null) {{ body = 'x'; await out; return {{ok: true, text: async () => {json.dumps(json.dumps(p))}}}; }}
                 return {{ok: true, text: async () => body}}; }}
-              const req = JSON.parse(opts.body); return {{ok: true, status: 200, json: async () => (req.cancel ? {{ok: true, message: 'The invite is cancelled.'}} : {{ok: true, invite: secret, until: {UNTIL}}})}}; }};
-            const shown = () => [$('pool-inv-text').textContent, $('pool-inv-new').hidden, $('pool-inv-form').hidden, $('pool-inv-until').textContent];
+              return {{ok: true, status: 200, json: async () => ({{ok: true, invite: secret, until: {UNTIL}}})}}; }};
             const attributes = () => Object.values(els).flatMap((e) => Object.entries(e)).filter(([k, v]) => typeof v === 'string' && v.includes(secret)).map(([k]) => k)
               .concat(Object.values(els).filter((e) => /="[^"]*strata-net:/.test(e.innerHTML)).map(() => 'attribute'));
-            let copyFocus = 0; $('pool-inv-copy').focus = () => copyFocus++;
-            body = null; poolAskedAt = 0; const poll = loadPoolState();
-            $('pool-inv-form').onsubmit({{preventDefault() {{}}}}); await settle(); release(); await poll; await settle(200);
-            seen.push(shown(), attributes(), copyFocus);
-            body = {json.dumps(json.dumps(renamed))}; poolAskedAt = 0; await loadPoolState(); seen.push(shown());
-            els.place = {{innerHTML: showPoolPage('overview')}}; seen.push(shown()); showPoolPage('members'); seen.push(shown());
-            press('cancel'); await settle(); seen.push(shown());
-            $('pool-inv-form').onsubmit({{preventDefault() {{}}}}); await settle(); seen.push(shown()[0]);
-            body = {json.dumps(json.dumps(p))}; poolAskedAt = 0; await loadPoolState(); seen.push(shown());
-            for (const leave of [() => handlers.pagehide(), () => forgetInvite()]) {{ body = {json.dumps(json.dumps(opened))}; poolAskedAt = 0; await loadPoolState();
-              press('cancel'); await settle(200); $('pool-inv-form').onsubmit({{preventDefault() {{}}}}); await settle(200);
-              const made = shown()[0]; leave(); seen.push([made, ...shown()]); }}
+            let copyFocus = 0; $('pool-map-copy').focus = () => copyFocus++;
+            poolAskedAt = 0; const poll = loadPoolState();
+            press('[data-act]', {{act: 'invite'}}); await settle(); release(); await poll; await settle(200);
+            seen.push($('pool-map-line').textContent, attributes(), copyFocus);
+            seen.push($('pool-map-invite').innerHTML.includes('data-save')); handlers.pagehide(); seen.push($('pool-map-invite').innerHTML.includes('data-save'));
             els.seen = {{innerHTML: seen, leaks: [urls, stored, logged].map((x) => JSON.stringify(x).includes(secret))}};""", p)
         seen = els["seen"]["innerHTML"]
-        until = seen[0][3].removeprefix("It runs out at ").removesuffix(".")
-        self.assertEqual(seen[0], [INVITE, False, True, f"It runs out at {until}."])
-        self.assertEqual(seen.pop(2), 1)
-        self.assertEqual(seen[1], ["textContent"])
-        self.assertEqual(seen[2], seen[0])
-        self.assertEqual(seen[3], ["", True, True, f"An invite is open until {until}. {OPEN}"])
-        self.assertEqual(seen[4], seen[3])
-        self.assertEqual(seen[5], ["", True, False, ""])
-        self.assertEqual(seen[6], INVITE)
-        self.assertEqual(seen[7], ["", True, False, ""])
-        self.assertEqual(seen[8:], [[INVITE, "", True, True, seen[3][3]]] * 2)
+        self.assertEqual(seen, [f"stratanet join {INVITE}", ["textContent"], 1, True, False])
         self.assertEqual(els["seen"]["leaks"], [False, False, False])
         self.assertIn('  if (tab !== "pool") forgetInvite();\n', (WEB / "app.js").read_text(encoding="utf-8"))
-        self.assertNotIn(INVITE, json.dumps({k: v for k, v in els.items() if k != "seen"}))
+        self.assertNotIn(INVITE, json.dumps({k: v for k, v in els.items() if k not in ("seen", "pool-map-line")}))
 
     def test_each_answer_and_the_buttons_after_it(self):
         """200 shows the message escaped; a removal's still lines are listed under it and stay through a redraw until
@@ -2539,13 +2443,13 @@ class PoolTab(unittest.TestCase):
                    [403, {"error": {"message": "members can be managed only from Strata's own page"}}],
                    [403, {"error": {"type": "forbidden", "message": "Host 'pc.example' is not allowed"}}], [403, {}]]
         els = self.members(f"""const answers = {json.dumps(answers)}, seen = [], during = [];
-            const button = {{dataset: {{act: 'refuse'}}, setAttribute(k, v) {{ this[k] = v; }}}};
-            $('pool-page-members').querySelectorAll = () => [button];
+            const button = {{dataset: {{act: 'refuse'}}, classList: {{toggle() {{}}}}, setAttribute(k, v) {{ this[k] = v; }}}};
+            $('pool-page-map').querySelectorAll = () => [button];
             let n = 0; globalThis.fetch = async (url) => {{ if (url === 'pool') return {{ok: true, text: async () => JSON.stringify({{...poolState, n: n++}})}};
-              during.push([button['aria-disabled'], $('pool-mem-go')['aria-disabled'], $('pool-mem-note').innerHTML]);
+              during.push([button['aria-disabled'], $('pool-mem-go')['aria-disabled'], $('pool-map-note').innerHTML]);
               const a = answers.shift(); if (!a) throw new TypeError('timed out'); return {{ok: a[0] < 300, status: a[0], json: async () => a[1]}}; }};
             for (let i = 0; i < 11; i++) {{ await sendMembers({{refuse: '5e6f7a8b9c0d1e2f'}}); await settle();
-              seen.push([$('pool-mem-note').innerHTML, $('pool-mem-note').className, button['aria-disabled'], $('pool-mem-go')['aria-disabled']]); }}
+              seen.push([$('pool-map-note').innerHTML, $('pool-map-note').className, button['aria-disabled'], $('pool-mem-go')['aria-disabled']]); }}
             els.seen = {{innerHTML: seen, during}};""")
         seen = els["seen"]["innerHTML"]
         lines = [esc(answers[0][1]["message"]),
@@ -2562,46 +2466,33 @@ class PoolTab(unittest.TestCase):
         self.assertIn(f'MEM_ONLY_HERE = "{ONLY_HERE}"', page)
         self.assertIn(f'MEM_ONLY_MAIN = "{members.ONLY_MAIN}"', page)
 
-    def test_an_invite_with_no_answer_says_only_that_one_is_open(self):
-        """The invite's answer never came but the server opened it: the line says the change may have been made, and the
-        next GET pool shows the invite open, without its text, with a line that is true for this case too."""
-        p = members_state(waiting=[], invite=None)
-        els = self.members(f"""globalThis.fetch = async (url) => {{ if (url === 'pool') return {{ok: true, text: async () => {json.dumps(json.dumps(members_state(waiting=[])))}}};
-              throw new TypeError('timed out'); }};
-            $('pool-inv-form').onsubmit({{preventDefault() {{}}}}); await settle(200); els.when = {{innerHTML: clock({UNTIL})}};""", p)
-        self.assertEqual(els["pool-mem-note"]["innerHTML"], NO_ANSWER)
-        self.assertEqual(els["pool-inv-until"]["textContent"], f"An invite is open until {els['when']['innerHTML']}. {OPEN}")
-        self.assertEqual((els["pool-inv-text"]["textContent"], els["pool-inv-new"]["hidden"]), ("", True))
-
     def test_the_buttons_while_the_pool_is_busy(self):
-        """A link test or an apply, as GET pool says: every action but Cancel invite is marked disabled with the reason
-        above, a press sends nothing (also the dialog's button, which says why), and Cancel invite still sends.  Once the
-        pool is idle again every button is usable."""
+        """A link test or an apply, as GET pool says: every action but Cancel invite is marked disabled, a press sends
+        nothing (also the dialog's button, which says why), and Cancel invite still sends.  Once the pool is idle again
+        every button is usable."""
         testing = members_state(check={"running": True, "round": 0, "rounds": 2, "error": None})
         applying = members_state(apply={**NO_APPLY, "running": True, "pool": "Pool B", "step": "waiting", "steps": 4})
         els = self.members(f"""const sent = [], seen = [];
-            const buttons = ['approve', 'cancel', 'invite'].map((act) => ({{dataset: {{act}}, setAttribute(k, v) {{ this[k] = v; }}}}));
-            $('pool-page-members').querySelectorAll = () => buttons;
+            const buttons = ['approve', 'cancel', 'invite'].map((act) => ({{dataset: {{act}}, classList: {{toggle() {{}}}}, setAttribute(k, v) {{ this[k] = v; }}}}));
+            $('pool-page-map').querySelectorAll = () => buttons;
             let body = {json.dumps(json.dumps(testing))};
             globalThis.fetch = async (url, opts) => {{ if (url === 'pool') return {{ok: true, text: async () => body}};
               sent.push(JSON.parse(opts.body)); return {{ok: true, status: 200, json: async () => ({{ok: true, message: 'ok'}})}}; }};
-            const state = () => [$('pool-mem-busy').textContent, ...buttons.map((b) => b['aria-disabled']), $('pool-mem-go')['aria-disabled']];
-            press('approve', '5e6f7a8b9c0d1e2f');
-            poolAskedAt = 0; await loadPoolState(); seen.push(state()); renderPoolState(poolState);
-            seen.push(/data-act="approve"[^>]*aria-disabled="true"/.test($('pool-mem-wait').innerHTML));
+            const state = () => [...buttons.map((b) => b['aria-disabled']), $('pool-mem-go')['aria-disabled']];
+            press('remove', '{PC3}');
+            poolAskedAt = 0; await loadPoolState(); seen.push(state());
             await $('pool-mem-go').onclick(); seen.push($('pool-mem-why').textContent);
-            press('refuse', '5e6f7a8b9c0d1e2f'); $('pool-inv-form').onsubmit({{preventDefault() {{}}}}); await settle();
+            press('refuse', '5e6f7a8b9c0d1e2f'); await settle();
             body = {json.dumps(json.dumps(applying))}; poolAskedAt = 0; await loadPoolState(); seen.push(state());
             press('cancel'); await settle(); seen.push(JSON.stringify(sent));
             body = {json.dumps(json.dumps(members_state()))}; poolAskedAt = 0; await loadPoolState(); seen.push(state());
             els.seen = {{innerHTML: seen}};""")
         seen = els["seen"]["innerHTML"]
-        self.assertEqual(seen[0], ["A link test is running. Try again when it ends.", "true", "false", "true", "true"])
-        self.assertTrue(seen[1])
-        self.assertEqual(seen[2], "A link test is running. Try again when it ends.")
-        self.assertEqual(seen[3], ["An apply is running. Try again when it ends.", "true", "false", "true", "true"])
-        self.assertEqual(json.loads(seen[4]), [{"cancel": True}])
-        self.assertEqual(seen[5], ["", "false", "false", "false", "false"])
+        self.assertEqual(seen[0], ["true", "false", "true", "true"])
+        self.assertEqual(seen[1], "A link test is running. Try again when it ends.")
+        self.assertEqual(seen[2], ["true", "false", "true", "true"])
+        self.assertEqual(json.loads(seen[3]), [{"cancel": True}])
+        self.assertEqual(seen[4], ["false", "false", "false", "false"])
 
     def security(self, keys) -> dict:
         """The Security page drawn from pool_state() with `keys` as its protection, and the page's own sentences."""
@@ -2700,12 +2591,11 @@ class PoolTab(unittest.TestCase):
                 self.assertIn(HOST_NAME, items)
 
     def test_the_protection_lines_link_to_the_security_page(self):
-        """The Overview's protection line under each pool and the Members page's both link here, and the page switch
-        has Security after Tests and results, and the address can name it."""
+        """The Overview's protection line under each pool links here, and the page switch has Security after Tests and
+        results, and the address can name it."""
         link = '<a href="#pool/security">What this means</a>'
         self.assertIn(f"members take orders only from this PC and themselves {link}</p>", self.render_state(pool_state())["pool-maps"]["innerHTML"])
         html = " ".join((WEB / "index.html").read_text(encoding="utf-8").split())
-        self.assertIn(f'<span id="pool-mem-protect"></span> {link}', html)
         self.assertIn('data-tab="pool/results">Tests and results</button> <button class="st-tab" role="tab" id="pool-btn-security"', html)
         self.assertEqual(self.render_state(pool_state(), "els.place = {innerHTML: showPoolPage('security')};")["place"]["innerHTML"],
                          "pool/security")
@@ -2819,7 +2709,7 @@ class PoolTab(unittest.TestCase):
         more = block(html, '<details class="st-card wk-card res-fold" id="pool-res-more"><summary>More</summary>', "</details>")
         for part in ('id="pool-cmp"', 'id="pool-cmp-run"', "Share a result", 'id="pool-share-out"', 'id="pool-share-save"'):
             self.assertIn(part, more)
-        page = block(html, 'id="pool-page-results"', 'id="pool-page-members"')
+        page = block(html, 'id="pool-page-results"', 'id="pool-page-security"')
         self.assertLess(page.index('id="pool-res-board"'), page.index('id="pool-res-hist"'))
         self.assertLess(page.index('id="pool-res-hist"'), page.index('id="pool-res-more"'))
 

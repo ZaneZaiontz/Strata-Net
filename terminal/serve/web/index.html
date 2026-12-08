@@ -234,7 +234,6 @@
         <span class="pool-older" aria-hidden="true" hidden>Older pages</span>
         <button class="st-tab" role="tab" id="pool-btn-overview" aria-controls="pool-page-overview" aria-selected="false" data-tab="pool/overview" hidden>Overview</button>
         <button class="st-tab" role="tab" id="pool-btn-pcs" aria-controls="pool-page-pcs" aria-selected="false" data-tab="pool/pcs" hidden>PCs and links</button>
-        <button class="st-tab" role="tab" id="pool-btn-members" aria-controls="pool-page-members" aria-selected="false" data-tab="pool/members" hidden>Members</button>
       </nav>
       <p class="muted small" id="pool-loading" role="status">Loading the pool…</p>
       <div class="st-card wk-card pool-stack" id="pool-none" hidden>
@@ -398,43 +397,6 @@
             <div><button class="st-btn st-btn--secondary pool-btn-sm" type="button" id="pool-share-save">Save the file</button></div>
           </div>
         </details>
-      </div>
-
-      <div class="pool-page" id="pool-page-members" role="tabpanel" aria-labelledby="pool-btn-members" hidden>
-        <p class="pool-est-note" id="pool-mem-busy" role="status"></p>
-        <p class="pool-est-note" id="pool-mem-note" role="status"></p>
-        <div class="st-card wk-card">
-          <span class="card-title">Members</span>
-          <div class="table-wrap"><table class="st-table pool-members">
-            <thead><tr><th>PC</th><th>Place</th><th>Answers</th><th></th></tr></thead><tbody id="pool-mem-body"></tbody></table></div>
-          <p class="muted small wk-note"><span id="pool-mem-protect"></span> <a href="#pool/security">What this means</a></p>
-        </div>
-        <div class="pool-cols2">
-          <div class="st-card wk-card">
-            <span class="card-title">Create an invite</span>
-            <form class="pool-stack" id="pool-inv-form">
-              <label class="st-field">Address the new PC reaches this PC at
-                <input class="st-input" id="pool-inv-addr" maxlength="255" autocomplete="off" spellcheck="false" aria-describedby="pool-inv-hint"></label>
-              <p class="muted small" id="pool-inv-hint">Left empty, the server puts in this PC's address on its default route. Add :PORT for a port other than 7839.</p>
-              <div><button class="st-btn st-btn--primary pool-btn-sm" type="submit" data-act="invite">Create invite</button></div>
-            </form>
-            <div class="pool-stack" id="pool-inv-new" hidden>
-              <p class="muted small">Give this invite to the new PC's owner. They run <code>python tools/stage_join.py join</code> with it there, then start the agent. It is shown only this once: it is gone when you leave this page or reload it.</p>
-              <code class="pool-invite" id="pool-inv-text"></code>
-              <div class="pool-lay-head"><button class="st-btn st-btn--secondary pool-btn-sm" type="button" id="pool-inv-copy">Copy</button>
-                <span class="muted small" id="pool-inv-copied" role="status"></span></div>
-            </div>
-            <div class="pool-lay-head" id="pool-inv-open" hidden><span class="small" id="pool-inv-until"></span>
-              <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-act="cancel">Cancel invite</button></div>
-            <p class="muted small">The new PC must reach this PC at the address and port in the invite, and a firewall on this PC must let it in.</p>
-          </div>
-          <div class="st-card wk-card">
-            <span class="card-title">Waiting to be approved</span>
-            <p class="muted small">Compare each id with the one the new PC printed when it joined, and approve it only when the two match.</p>
-            <div class="table-wrap"><table class="st-table pool-members">
-              <thead><tr><th>PC</th><th>Id</th><th>Joined</th><th></th></tr></thead><tbody id="pool-mem-wait"></tbody></table></div>
-          </div>
-        </div>
       </div>
 
       <div class="pool-page" id="pool-page-security" role="tabpanel" aria-labelledby="pool-btn-security" hidden>
