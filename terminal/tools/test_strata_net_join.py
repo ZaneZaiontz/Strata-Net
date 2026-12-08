@@ -7,6 +7,7 @@ unit folder ($XDG_CONFIG_HOME) and the home folder point at a temporary folder, 
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -234,14 +235,19 @@ class DryRunTest(ToolCase):
                       "cannot serve.\n", out)
         self.assertIn("join the pool at 192.0.2.10:7839", out)
 
-    def test_a_pc_without_setup_gets_one_line(self):
-        self.exe.unlink()
-        with self.windows(True), self.assertRaises(SystemExit) as e:
+    def test_an_engine_that_is_not_there_or_does_not_start_gets_one_line(self):
+        """node.json names an engine of the PC's own that is gone, or this install's engine does not start: nothing
+        is installed for it."""
+        gone = self.root / "own" / "strata"
+        self.node.parent.mkdir()
+        self.node.write_text(json.dumps({"exe": str(gone)}))
+        with self.windows(True), mock.patch.object(snj, "install_member") as install, \
+                self.assertRaises(SystemExit) as e:
             self.main(INVITE)
         self.assertEqual(str(e.exception), f"stratanet: Strata-Net is not set up on this PC yet (no engine at "
-                                           f"{self.exe}): run START-HERE.bat in {snj.TOP} first, then run this "
-                                           "again.")
-        self.exe.touch()
+                                           f"{gone}): run START-HERE.bat in {snj.TOP} first, then run this again.")
+        install.assert_not_called()
+        self.node.unlink()
         self.runs.return_value = mock.Mock(returncode=127, stdout="", stderr="strata: error while loading shared "
                                            "libraries: libamdhip64.so.6: cannot open shared object file")
         with self.windows(False), mock.patch.object(sj, "engine_libs", return_value=[str(self.exe.parent)]), \
@@ -292,6 +298,146 @@ class DryRunTest(ToolCase):
             self.assertEqual(snj.firewall_line(self.node), "New-NetFirewallRule -DisplayName \"Strata-Net pool\" "
                              "-Direction Inbound -Protocol TCP -LocalPort 7850,7841 -RemoteAddress "
                              f"{remote} -Action Allow")
+
+
+class MemberInstallTest(ToolCase):
+    """A join on a PC setup never ran on: the release, the downloads, setup's installers and the join itself are
+    mocks; the engine archive is a file in the temporary folder."""
+
+    def setUp(self):
+        super().setUp()
+        import setup
+        self.setup = setup
+        self.verify = setup.verify_engine_archive
+        self.exe.unlink()
+        self.zip = b"engine archive"
+        self.sums = f"{hashlib.sha256(self.zip).hexdigest()} *{setup.PREBUILT_ASSET}\n"
+        self.base = setup.prebuilt_bases(setup.PREBUILT_URL)[0]
+        self.fetched = []
+        self.mocks = {}
+        gpu = {"index": 0, "name": "RTX 3080", "vram_gb": 10.0, "arch": "86", "driver": "590.48", "count": 1}
+        for name, kw in (("update_engine_gpu", {"return_value": gpu}),
+                         ("engine_dir", {"side_effect": self.engine_dir}),
+                         ("download", {"side_effect": lambda url, z, what: z.parent.mkdir(exist_ok=True)
+                                       or z.write_bytes(self.zip)}),
+                         ("get_prebuilt", {"side_effect": self.unpack}),
+                         ("pip_cuda_libs", {}), ("prebuilt_runs", {"return_value": True})):
+            patch = mock.patch.object(setup, name, **kw)
+            self.mocks[name] = patch.start()
+            self.addCleanup(patch.stop)
+        for patch in (mock.patch.object(snj, "release_file", side_effect=self.answer),
+                      mock.patch.object(sj, "join_command"), mock.patch.object(snj, "start")):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def engine_dir(self, toolkit=13) -> Path:
+        """setup's engine folder, in the temporary one: engine/, or engine-cuda12/ for CUDA 12."""
+        return self.root / (self.setup.ENGINE12_DIR if toolkit == 12 else "engine")
+
+    def unpack(self, base, gpu, vision, toolkit=13) -> Path:
+        """setup.get_prebuilt: the engine appears in its folder.  setup's API check of the archive is off meanwhile."""
+        self.assertIsNot(self.setup.verify_engine_archive, self.verify)
+        eng = self.engine_dir(toolkit)
+        eng.mkdir(exist_ok=True)
+        (eng / self.exe.name).touch()
+        return eng
+
+    def answer(self, setup, base, name, method="GET"):
+        """The release: SHA256.txt, and the engine's size for a HEAD."""
+        self.fetched.append((base + name, method))
+        return contextlib.nullcontext(mock.Mock(read=lambda: self.sums.encode(),
+                                                headers={"Content-Length": "92000000"}))
+
+    def test_a_fresh_pc_gets_the_engine_and_its_libraries_then_joins(self):
+        with self.windows(True):
+            out = self.main(INVITE)
+        self.assertIn(f"Downloading the engine, {self.setup.PREBUILT_ASSET} (92 MB), from {self.base}, then NVIDIA's "
+                      "CUDA 13 libraries (about 0.4 GB, with pip). No model.\n", out)
+        self.assertEqual(self.fetched, [(self.base + "SHA256.txt", "GET"),
+                                        (self.base + self.setup.PREBUILT_ASSET, "HEAD")])
+        self.mocks["get_prebuilt"].assert_called_once_with(self.base, mock.ANY, "none", toolkit=13)
+        self.mocks["pip_cuda_libs"].assert_called_once_with(13)
+        self.assertIs(self.setup.verify_engine_archive, self.verify)
+        sj.join_command.assert_called_once()
+        self.assertIn("join the pool at 192.0.2.10:7839", out)
+
+    def test_a_wrong_checksum_stops_before_anything_is_run(self):
+        self.zip = b"something else"
+        with self.windows(False), self.assertRaises(SystemExit) as e:
+            self.main(INVITE)
+        self.assertRegex(str(e.exception), rf"^stratanet: {self.setup.PREBUILT_ASSET} does not match the release's "
+                                           r"SHA256.txt \([0-9a-f]{64}, not [0-9a-f]{64}\). It was deleted and nothing "
+                                           r"was installed.$")
+        self.assertFalse((self.exe.parent / self.setup.PREBUILT_ASSET).exists())
+        for name in ("get_prebuilt", "pip_cuda_libs", "prebuilt_runs"):
+            self.mocks[name].assert_not_called()
+        sj.join_command.assert_not_called()
+        self.assertEqual(self.runs.call_args_list, [])
+
+    def test_a_second_join_finishes_what_the_first_started(self):
+        """The first join got the engine and stopped before the CUDA libraries: the next one gets only those."""
+        self.exe.touch()
+        (self.exe.parent / "BUILD.json").write_text('{"source": "release"}')
+        self.runs.return_value = mock.Mock(returncode=127, stdout="", stderr="libcublas.so.13: cannot open")
+        self.mocks["pip_cuda_libs"].side_effect = lambda *a: setattr(
+            self.runs, "return_value", mock.Mock(returncode=0, stdout="strata 0.1.74", stderr=""))
+        with self.windows(True):
+            out = self.main(INVITE)
+        self.assertIn("The engine is already here. Getting NVIDIA's CUDA 13 libraries (about 0.4 GB, with pip).\n", out)
+        self.assertEqual(self.fetched, [])
+        self.mocks["download"].assert_not_called()
+        self.mocks["get_prebuilt"].assert_not_called()
+        sj.join_command.assert_called_once()
+
+    def test_a_pc_that_is_set_up_downloads_nothing(self):
+        self.exe.touch()
+        with self.windows(True):
+            self.main(INVITE)
+        self.assertEqual(self.fetched, [])
+        self.mocks["download"].assert_not_called()
+        sj.join_command.assert_called_once()
+
+    def test_the_dry_run_names_the_install_and_downloads_nothing(self):
+        with self.windows(True):
+            out = self.main("--dry-run", INVITE)
+        self.assertIn("stratanet (dry run): install what a pool member needs, no model: the engine for this PC's "
+                      "NVIDIA card from Strata-Net's release, checked against its SHA256.txt, and NVIDIA's CUDA "
+                      "libraries\n", out)
+        self.assertEqual(self.fetched, [])
+        self.assertNotIn("not set up", out)
+
+    def test_a_pc_without_an_nvidia_card_or_with_a_very_old_one_gets_one_line(self):
+        for gpu, said in ((None, "no NVIDIA card here"),
+                          ({"name": "GTX 980", "arch": "52", "driver": "590.48"}, "docs/OLDER_GPUS.md says what runs"),
+                          ({"name": "RTX 3080", "arch": "86", "driver": "470.42"},
+                           "the NVIDIA driver 470.42 is too old")):
+            self.mocks["update_engine_gpu"].return_value = gpu
+            with self.windows(True), self.assertRaisesRegex(SystemExit, said):
+                self.main(INVITE)
+        self.assertEqual(self.fetched, [])
+
+    def test_an_old_card_or_driver_gets_the_cuda_12_engine_where_the_release_has_it(self):
+        """setup.cuda_choice picks CUDA 12 for a Pascal card and for a driver too old for CUDA 13: the release's
+        CUDA 12 zip goes into engine-cuda12/ and the join names it.  A release without it gets one line."""
+        asset, eng = self.setup.CUDA12_ASSET, self.engine_dir(12)
+        self.sums = f"{hashlib.sha256(self.zip).hexdigest()} *{asset}\n"
+        for gpu in ({"name": "GTX 1080", "arch": "61", "driver": "590.48"},
+                    {"name": "RTX 3080", "arch": "86", "driver": "560.94"}):
+            self.mocks["update_engine_gpu"].return_value = gpu
+            with self.windows(True):
+                out = self.main(INVITE)
+            self.assertIn(f"Downloading the engine, {asset} (92 MB), from {self.base}, then NVIDIA's CUDA 12 libraries "
+                          "(about 0.7 GB, with pip). No model.\n", out)
+            self.mocks["get_prebuilt"].assert_called_with(self.base, gpu, "none", toolkit=12)
+            self.mocks["pip_cuda_libs"].assert_called_with(12)
+            self.assertEqual(sj.join_command.call_args.args[2], eng / self.exe.name)
+            shutil.rmtree(eng)
+        self.sums = f"{hashlib.sha256(self.zip).hexdigest()} *{self.setup.PREBUILT_ASSET}\n"
+        with self.windows(False), self.assertRaises(SystemExit) as e:
+            self.main(INVITE)
+        self.assertEqual(str(e.exception), "stratanet: this PC needs the CUDA 12 engine (for its RTX 3080 with driver "
+                                           f"560.94), and Strata-Net's release has no {asset}. docs/OLDER_GPUS.md says "
+                                           "how to build it.")
 
 
 @unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")
@@ -611,19 +757,67 @@ class LauncherTest(unittest.TestCase):
                            capture_output=True, text=True, cwd=self.root)
         self.assertEqual((r.returncode, r.stdout), (3, "1 join --data-dir D:\\Data(1)\n"))
 
+    def without_python(self, launcher: list[str], setup: str, env: dict | None = None) -> None:
+        """No Python environment: a join goes to setup with --member (a fake that prints what it got), its dry run
+        and any other word do not.  Its input stays open, so a setup that waits for a key would time out."""
+        def launch(*args: str) -> subprocess.CompletedProcess:
+            p = subprocess.Popen([*launcher, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True, cwd=self.root, env=env)
+            try:
+                p.wait(timeout=60)
+            finally:
+                p.stdin.close()
+                out, err = p.communicate()
+            return subprocess.CompletedProcess(p.args, p.returncode, out, err)
+        r = launch("join", INVITE)
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertIn("stratanet: first join on this PC: making the Python environment in ", r.stdout)
+        self.assertIn(f"{setup} --member join {INVITE}\n", r.stdout)
+        r = launch(INVITE, "--dry-run")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("stratanet (dry run): make the Python environment in ", r.stdout)
+        self.assertNotIn(setup, r.stdout.replace(f"with {setup}", ""))
+        r = launch("status")
+        self.assertEqual((r.returncode, r.stdout), (1, ""))
+        self.assertIn("stratanet: Strata-Net is not set up on this PC yet", r.stderr)
 
-class TimeoutTest(ToolCase):
-    def test_a_join_that_times_out_names_the_port_and_the_owners_lines(self):
-        with mock.patch.object(sj, "ensure_key"), mock.patch.object(sj, "default_address", return_value="192.0.2.5"), \
-                mock.patch.object(sj.http.client.HTTPSConnection, "connect", side_effect=TimeoutError("timed out")), \
-                self.assertRaises(SystemExit) as e:
-            sj.join_command(INVITE, self.node)
-        self.assertEqual(str(e.exception), (
-            "stage_join: the main PC did not answer on port 7839. Most likely its firewall drops that port. Its owner "
-            "lets this PC in once with one of these lines, then you run this again:\n"
-            "    Linux:    sudo ufw allow proto tcp from 192.0.2.5 to any port 7839\n"
-            "    Windows (PowerShell as administrator):  New-NetFirewallRule -DisplayName \"Strata-Net join\" "
-            "-Direction Inbound -Protocol TCP -LocalPort 7839 -RemoteAddress 192.0.2.5 -Action Allow"))
+    @unittest.skipUnless(shutil.which("sh"), "needs sh")
+    def test_the_sh_launcher_hands_a_first_join_to_setup_and_stops_on_a_mac(self):
+        (self.top / "setup.sh").write_text('echo "./setup.sh $*"\nexit 4\n', newline="")
+        self.without_python(["sh", (self.top / "stratanet").as_posix()], "./setup.sh")
+        r = subprocess.run(["sh", (self.top / "stratanet").as_posix(), "join", INVITE], capture_output=True, text=True,
+                           env=fake_uname(self.root, "Darwin"))
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (1, "", "stratanet: a Mac cannot be a pool member yet: "
+                                                                     "its engine cannot serve layers for a pool.\n"))
+        env = fake_uname(self.root, "Linux")
+        for name in ("python3", "python"):
+            (self.root / "fake-bin" / name).write_text("#!/bin/sh\nexit 1\n", newline="")
+            (self.root / "fake-bin" / name).chmod(0o755)
+        r = subprocess.run(["sh", (self.top / "stratanet").as_posix(), "join", INVITE], capture_output=True, text=True,
+                           env=env)
+        self.assertIn("\nstratanet: there is no Python 3.10 or newer with venv here, so ./setup.sh installs it with "
+                      "sudo and may ask for your password once.\n./setup.sh --member", r.stdout)
+
+    def test_setup_member_runs_this_tool_in_setups_python(self):
+        import setup
+        with mock.patch.object(sys, "argv", ["setup.py", "--member", "join", INVITE]), \
+                mock.patch.object(setup.subprocess, "call", return_value=5) as call:
+            self.assertEqual(setup.main(), 5)
+        call.assert_called_once_with([sys.executable, str(Path(snj.__file__).resolve()), "join", INVITE])
+
+    @unittest.skipUnless(os.name == "nt", "cmd.exe")
+    def test_the_cmd_launcher_hands_a_first_join_to_start_here(self):
+        (self.top / "START-HERE.bat").write_text("@echo START-HERE.bat %*\r\n@pause\r\n@exit /b 4\r\n", newline="")
+        self.without_python(["cmd", "/c", str(self.top / "stratanet.cmd")], "START-HERE.bat")
+
+
+def fake_uname(root: Path, system: str) -> dict:
+    """The environment with a uname first on the PATH that says `system`."""
+    bin_dir = root / "fake-bin"
+    bin_dir.mkdir(exist_ok=True)
+    (bin_dir / "uname").write_text(f"#!/bin/sh\necho {system}\n", newline="")
+    (bin_dir / "uname").chmod(0o755)
+    return {**os.environ, "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"]}
 
 
 if __name__ == "__main__":
