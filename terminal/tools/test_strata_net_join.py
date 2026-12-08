@@ -317,10 +317,17 @@ class WordsTest(ToolCase):
     def test_the_join_word_is_optional_and_other_words_go_to_strata(self):
         with self.windows(True):
             self.assertEqual(self.main("--dry-run", "join", INVITE), self.main("--dry-run", INVITE))
-        with mock.patch.object(snj.subprocess, "call", return_value=3) as call, self.assertRaises(SystemExit) as e:
+        command = [sys.executable, str(snj.STRATA), "serve", "--port", "8081"]
+        with self.windows(True), mock.patch.object(snj.subprocess, "call", return_value=3) as call, \
+                mock.patch.object(snj.signal, "signal") as handler, self.assertRaises(SystemExit) as e:
             self.main("serve", "--port", "8081")
-        call.assert_called_once_with([sys.executable, str(snj.STRATA), "serve", "--port", "8081"])
+        call.assert_called_once_with(command)
+        handler.assert_called_once_with(snj.signal.SIGINT, snj.signal.SIG_IGN)
         self.assertEqual(e.exception.code, 3)
+        with self.windows(False), mock.patch.object(snj.os, "execv", side_effect=SystemExit(0)) as execv, \
+                self.assertRaises(SystemExit):
+            self.main("serve", "--port", "8081")
+        execv.assert_called_once_with(sys.executable, command)
         self.assertTrue(snj.STRATA.is_file())
 
     def test_no_word_prints_the_commands_and_join_needs_its_line(self):

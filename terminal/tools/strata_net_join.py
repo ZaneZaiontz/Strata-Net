@@ -31,6 +31,7 @@ import getpass
 import ipaddress
 import ntpath
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -471,12 +472,22 @@ def update(dry: bool, node: Path) -> None:
         sys.exit(max(codes))
 
 
+def pass_on(argv: list[str]) -> None:
+    """Runs this install's strata command with `argv` and ends with its exit code.  Ctrl+C reaches strata alone, so
+    it can stop its engines itself: on Linux strata takes this process's place, on Windows this process ignores it."""
+    command = [sys.executable, str(STRATA), *argv]
+    if not WINDOWS:
+        os.execv(sys.executable, command)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    sys.exit(subprocess.call(command))
+
+
 def main(argv: list[str] | None = None) -> None:
     """Runs one stratanet command; a first word that is none of its own goes on to this install's strata command."""
     argv = sys.argv[1:] if argv is None else argv
     first = argv[0] if argv else "--help"
     if not (first.startswith("-") or first in WORDS or first.strip().startswith(stage_join.INVITE_PREFIX)):
-        sys.exit(subprocess.call([sys.executable, str(STRATA), *argv]))
+        pass_on(argv)
     parts = __doc__.split("\n\n")
     ap = argparse.ArgumentParser(prog=tool(), usage=f"{tool()} COMMAND [options]", description=parts[1],
                                  epilog=parts[2], formatter_class=argparse.RawDescriptionHelpFormatter)
