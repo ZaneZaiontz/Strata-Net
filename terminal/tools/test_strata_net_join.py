@@ -68,7 +68,7 @@ class ToolCase(unittest.TestCase):
         """ps lists an agent with this node.json, as one started by hand; the engine says its version."""
         self.runs.side_effect = lambda argv, **kw: mock.Mock(
             returncode=0, stderr="", stdout=f"41 python stage_node.py {self.node}\n" if argv[0] == "ps" else
-            "strata 0.1.74\n")
+            "ggml_cuda_init: found 1 CUDA device\nstrata 0.1.74\n")
 
     def windows(self, on: bool):
         return mock.patch.object(snj, "WINDOWS", on)
@@ -359,6 +359,9 @@ class WordsTest(ToolCase):
 class StatusTest(ToolCase):
     def test_status_says_the_pool_agent_limits_and_engine_and_no_key(self):
         self.agent_runs()
+        free = mock.patch.object(snj.shutil, "disk_usage", return_value=mock.Mock(free=500 * 2 ** 30))
+        free.start()
+        self.addCleanup(free.stop)
         with self.windows(False):
             self.assertEqual(self.main("status"), "Pool: none. To join: stratanet join LINE\nEngine: strata 0.1.74\n")
         keys = self.node.parent / "stage-tls"
@@ -385,6 +388,20 @@ class StatusTest(ToolCase):
                       "Agent: not running, does not start at login.\nLimits:", out)
         self.assertNotIn("SECRET", out)
         self.assertEqual({c.args[0][0] for c in self.runs.call_args_list}, {"ps", "powershell", str(self.exe)})
+        self.drive.assert_not_called()
+
+    def test_status_says_a_main_pc_and_a_folder_it_cannot_write_in(self):
+        self.node.parent.mkdir()
+        self.node.write_text("{}")
+        cluster = self.root / "pool" / "cluster.json"
+        cluster.parent.mkdir()
+        cluster.write_text("{}")
+        with mock.patch.object(snj, "CLUSTER", cluster), mock.patch.object(snj.os, "access", return_value=False), \
+                self.windows(True):
+            out = self.main("status")
+        self.assertIn(f"Pool: this PC is the main PC of the pool in {cluster}.\n", out)
+        self.assertIn(f"Files for the pool go in {self.node.parent / 'shipped'}, where this PC cannot write: choose "
+                      "another folder with stratanet join LINE --data-dir DIR.\n", out)
 
 
 class UpdateTest(ToolCase):

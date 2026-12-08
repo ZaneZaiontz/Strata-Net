@@ -31,6 +31,8 @@ import getpass
 import ipaddress
 import ntpath
 import os
+import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -48,6 +50,7 @@ LINGER_DIR = Path("/var/lib/systemd/linger")
 TOP = Path(__file__).resolve().parents[2]
 BUILT = TOP / "build-hip"
 STRATA = TOP / "terminal" / "strata.py"
+CLUSTER = STRATA.parent / "pool" / "cluster.json"
 MEMBER_ENGINE = ("import os, setup\n"
                  "if not setup.installed_configs():\n"
                  "    setup.update_installed_engine(os.environ.get('STRATA_PREBUILT_URL', setup.PREBUILT_URL))\n")
@@ -238,13 +241,17 @@ def node_plan(node: Path, settings: dict, exe: Path | None = None) -> list[str]:
     return [key, said, f"downloads {downloads}, models in {fields.get('data_dir') or node.parent / 'shipped'}"]
 
 
-def data_line(node: Path, settings: dict) -> str:
-    """Where a join keeps the pool's files (--data-dir, else node.json's, else beside it) and its drive's free GB.  The
-    nearest folder of that path that exists is checked, so nothing is made yet; SystemExit when this PC cannot write
-    there."""
+def data_folder(node: Path, settings: dict) -> tuple[Path, Path | None]:
+    """Where a join keeps the pool's files (--data-dir, else node.json's, else beside it), and the nearest folder of
+    that path that exists (None when none does), which is what gets checked, so nothing is made yet."""
     folder = Path(settings.get("data_dir") or (stage_join.node_paths(node)[0] or {}).get("data_dir")
                   or node.parent / "shipped")
-    base = next((p for p in (folder, *folder.parents) if p.exists()), None)
+    return folder, next((p for p in (folder, *folder.parents) if p.exists()), None)
+
+
+def data_line(node: Path, settings: dict) -> str:
+    """The data folder (data_folder) and its drive's free GB; SystemExit when this PC cannot write there."""
+    folder, base = data_folder(node, settings)
     drive = base and stage_join.stage_node.drive_info(str(base))
     if not drive or not drive["writable"]:
         sys.exit(f"stratanet: this PC cannot write in {folder}: choose another folder with --data-dir.")
@@ -370,10 +377,13 @@ def limits_text(cfg: dict) -> str:
 
 
 def status(node: Path) -> None:
-    """Says this PC's part in a pool, read from this PC alone: node.json and the main PC's certificate, the agent and
-    its start at login (and lingering on Linux), the limits, downloads, the data folder and the engine.  No key."""
+    """Says this PC's part in a pool, read from this PC alone and without writing anything: whether it is a pool's
+    main PC (CLUSTER), node.json and the main PC's certificate, the agent and its start at login (and lingering on
+    Linux), the limits, downloads, the data folder and the engine.  No key."""
     cfg, d, _ = stage_join.node_paths(node)
-    if cfg is None:
+    if CLUSTER.exists():
+        print(f"Pool: this PC is the main PC of the pool in {CLUSTER}.")
+    elif cfg is None:
         print(f"Pool: none. To join: {tool()} join LINE")
     elif not [p for p in (d / "overseers").glob("*.*") if p.suffix in (".pem", ".crt")]:
         print(f"Pool: none, this PC left its pool. To join again: {tool()} join LINE")
@@ -386,12 +396,24 @@ def status(node: Path) -> None:
             print(linger_line() or "Linux: lingering is on, so the agent keeps running after you log out.")
         print(f"Limits: {limits_text(cfg)}.")
         print(downloads_line(node, {}))
-        try:
-            print(data_line(node, {}))
-        except SystemExit as e:
-            print(e)
+        folder, base = data_folder(node, {})
+        if base and os.access(base, os.W_OK):
+            print(f"Files for the pool go in {folder}: {shutil.disk_usage(base).free / 2 ** 30:.0f} GB free on that "
+                  "drive.")
+        else:
+            print(f"Files for the pool go in {folder}, where this PC cannot write: choose another folder with "
+                  f"{tool()} join LINE --data-dir DIR.")
+    print(engine_line(node))
+
+
+def engine_line(node: Path) -> str:
+    """"Engine: " and the line of the engine's --version output that has its version (a loader can print first), or
+    what is missing."""
     started, said = engine_says(node)
-    print(f"Engine: {(said.splitlines() or ['starts'])[0] if started else said}")
+    if started:
+        lines = said.splitlines() or ["starts"]
+        said = next((line for line in lines if re.search(r"\d+\.\d+", line)), lines[0])
+    return f"Engine: {said}"
 
 
 def gb(text: str) -> float:
