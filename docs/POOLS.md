@@ -32,8 +32,12 @@ the main PC and 192.0.2.11 for the other PC. `~` is your home folder.
 
 ## What a member needs
 
-- Strata-Net from the same release, with setup run once (`START-HERE.bat` on Windows, `./setup.sh` on Linux). A Mac
-  cannot be a member yet.
+- Windows or Linux with an NVIDIA card, and Strata-Net from the same release. An RTX 20 series or newer card with
+  driver 580 or newer gets the CUDA 13 engine. An older card (Pascal, Volta) or driver gets the CUDA 12 engine, which
+  releases have for Windows only ([OLDER_GPUS.md](OLDER_GPUS.md#nvidia-the-cuda-12-engine)). An AMD card needs an
+  engine you build ([AMD_HIP.md](AMD_HIP.md)). A Mac cannot be a member yet.
+- Nothing else set up: the first join installs what a member needs and no model ([By hand](#by-hand), step 2). A PC
+  where setup already ran keeps what it has.
 - The owner's invite line and one command ([By hand](#by-hand), step 2). It writes `~/strata-node/node.json`, this
   PC's key and a file that starts the agent at login. Downloads stay off unless you add `--download`.
 - The owner's server can then start this PC's own engine with layers and flags from a fixed list, copy files into
@@ -73,21 +77,44 @@ python tools/stage_join.py invite --address 192.0.2.10 --cluster pool/cluster.js
 It prints a line starting with `strata-net:` and waits. Send that line to the other PC's owner privately: whoever
 has it can join. It is good for one PC and one hour.
 
-**2. Join** (other PC), once setup has run there. The first time, run the `stratanet` command in the Strata-Net
-folder, where `START-HERE.bat` and `setup.sh` are, not in `terminal/`:
+**2. Join** (other PC). Either way works on a PC with nothing set up.
+
+From a clone: get the repo, then run `stratanet` in its top folder, where `START-HERE.bat` and `setup.sh` are:
 
 ```
+git clone https://github.com/ZaneZaiontz/Strata-Net
+cd Strata-Net
 stratanet join strata-net:...             Windows
 ./stratanet join strata-net:...           Linux
 ```
+
+From the releases page: download `stratanet-install.ps1` (Windows) or `stratanet-install.sh` (Linux) and run it
+with the line:
+
+```
+powershell -ExecutionPolicy Bypass -File stratanet-install.ps1 strata-net:...      Windows
+sh stratanet-install.sh strata-net:...                                              Linux
+```
+
+The script downloads that release's `strata-net.tar.gz`, checks it against the release's `SHA256.txt`, unpacks it
+into `%LOCALAPPDATA%\Programs\Strata-Net` (Windows) or `~/.local/share/strata-net` (Linux) and joins from there.
+`-Dir` (`--dir`) picks another folder. Options the script does not know, such as `--data-dir`, go on to the join.
+`--dry-run` downloads nothing and prints what it would do. Without a line it only installs. Each release's script
+installs that release, so for a newer one use the newest release's script.
+
+On a PC with nothing set up, the first join makes the Python environment with setup. On Windows that installs
+Python 3.12 for your user if it is missing. On Linux without a Python that can make a venv, `setup.sh` installs one
+with sudo, so it may ask for your password once. The join says so first. Then it downloads the engine from
+Strata-Net's release, checks it against the release's `SHA256.txt`, and gets NVIDIA's CUDA libraries with pip (about
+0.4 GB, or 0.7 GB for CUDA 12). No model. If it stops part way, run the same join again: it gets only what is
+missing.
 
 The join puts `stratanet` on your PATH, so later it works from any folder: a link in `~/.local/bin` on Linux, a small
 launcher in `%LOCALAPPDATA%\Strata-Net\bin` on Windows (open a new terminal first). The newest install you joined from
 wins. The old names `strata-net-join` and `./strata-net-join.sh` still work. Any other command goes to `strata`:
 `stratanet serve` runs `strata serve`.
 
-It checks that setup ran on this PC and says in one line what is missing if not; it does not install anything
-itself. Then it joins, writes `~/strata-node/node.json` if there is none, and shows a short code such as
+Then it joins, writes `~/strata-node/node.json` if there is none, and shows a short code such as
 `otter-maple-42` with the line `Tell the pool's owner this code.` The Map can also save a join file that runs this
 line: put it in the Strata-Net folder and run it.
 
@@ -113,7 +140,8 @@ certificates it added so other PCs could link with this one. The key,
 `stratanet status` shows where this PC stands: its pool, whether the agent runs and starts at login, the limits, the
 data folder and the engine. `stratanet update` gets the newest code and engine in a git checkout and restarts the
 agent if it was running. On a PC with no model it also updates the engine, which `START-HERE.bat --update` and
-`./setup.sh --update` skip.
+`./setup.sh --update` skip. In a folder from an install script it updates only the engine, and prints the line that
+installs the newest release's code. Run that, then `stratanet update` again.
 
 The join takes a few more options. `--data-dir DIR` is where this PC keeps models (`data_dir` in `node.json`); the
 join prints it with its drive's free space and stops when this PC cannot write there. Downloads onto this PC are off:
@@ -375,7 +403,6 @@ To go back to the main PC only, set `"pool_lan": false` in the server's run conf
 ## Known limits
 
 - A pool serves one model. The model of a pool that exists cannot be changed from the page.
-- The older Pools pages are hidden, not removed: their addresses, such as `#pool/overview`, still open them.
 - A member has no status command. Its agent's window shows what it does on Windows, and
   `journalctl --user -u strata-net-agent` on Linux.
 - A member's limits cap the expert cache and its layers' experts in RAM, not the rest a worker takes

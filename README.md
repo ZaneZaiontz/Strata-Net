@@ -176,9 +176,12 @@ What works today, in this tree:
 - **fragtion's split planner**, with link speed and delay added to its costs. `strata --plan-split` runs it, and
   `stage_tune.py plan` and the Pools tab use it for their estimates, the best layout and the fit check.
 - **Pools.** The Pools tab of the main PC's page shows the pool on one Map. A PC joins with one command,
-  `stratanet join`, and the owner approves it when its short code matches. Change the layout by hand or let **Test
-  and find the fastest setup** pick it. A PC's owner can cap the VRAM and RAM it lends, or pause it. It works on a LAN
-  or through a VPN such as Tailscale. To set one up: [docs/POOLS.md](docs/POOLS.md).
+  `stratanet join`, and the owner approves it when its short code matches. A new Windows or Linux PC needs nothing set
+  up first: run `stratanet join` with the owner's line in a clone of the repo, or the install script from the
+  releases page ([docs/POOLS.md](docs/POOLS.md#by-hand)). It gets the engine and NVIDIA's CUDA libraries, no model.
+  On Linux it may ask for your password once, to install Python. Change the layout by hand or let **Test and find the
+  fastest setup** pick it. A PC's owner can cap the VRAM and RAM it lends, or pause it. It works on a LAN or through a
+  VPN such as Tailscale. To set one up: [docs/POOLS.md](docs/POOLS.md).
 
   ![The Map on the Pools tab](docs/img/pools/map.png)
   The Map, with made-up PCs: two PCs serve and a third waits on standby.

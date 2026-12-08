@@ -12,31 +12,37 @@ run it too.
     stratanet resume                          start it again, now and at login
     stratanet leave                           pause, and stop taking orders from the pool's main PC
     stratanet status                          show this PC's pool, agent, limits, data folder and engine
-    stratanet update                          get the newest code and engine (git checkouts only)
+    stratanet update                          get the newest engine, and the newest code in a git checkout
     stratanet --version                       show this install's Strata-Net and engine versions
     --dry-run                                 print each step, and what it writes, instead of doing it
 
 Any other command goes to this install's strata command: stratanet serve runs strata serve.
 
-It checks that setup ran here (the engine and its libraries), joins as tools/stage_join.py join does, and starts the
-agent (tools/stage_node.py ~/strata-node/node.json) without an administrator: from a .cmd file in the user's Startup
-folder (%APPDATA%/Microsoft/Windows/Start Menu/Programs/Startup) on Windows, from a systemd user unit
+It checks that setup ran here (the engine and its libraries), and on a PC where setup never ran it first installs
+what a member needs (install_member).  Then it joins as tools/stage_join.py join does, and starts the agent
+(tools/stage_node.py ~/strata-node/node.json) without an administrator: from a .cmd file in the user's Startup folder
+(%APPDATA%/Microsoft/Windows/Start Menu/Programs/Startup) on Windows, from a systemd user unit
 ($XDG_CONFIG_HOME/systemd/user, else ~/.config/systemd/user) on Linux.  The Windows firewall rule and Linux's
 lingering (without it the user unit stops at logout) need an administrator, so they are only printed, for the user
 to run.
 """
 from __future__ import annotations
 
+import sys
+if sys.platform == "win32":
+    sys.modules["_wmi"] = None
+
 import argparse
 import getpass
 import ipaddress
+import json
 import ntpath
 import os
 import re
 import shutil
 import signal
 import subprocess
-import sys
+import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -48,6 +54,7 @@ LAUNCHER = "Strata-Net agent.cmd"
 WORKER_PORT = 7841
 TAILNET = ipaddress.ip_network("100.64.0.0/10")
 LINGER_DIR = Path("/var/lib/systemd/linger")
+CUDA12_OLDEST_ARCH = 60
 TOP = Path(__file__).resolve().parents[2]
 BUILT = TOP / "build-hip"
 STRATA = TOP / "terminal" / "strata.py"
@@ -171,15 +178,119 @@ def engine_says(node: Path, exe: Path | None = None) -> tuple[bool, str]:
                    + (f": {said[-300:]}" if said else f", exit {r.returncode}"))
 
 
+def own_engines() -> list[Path]:
+    """This install's engines, as setup lays them out: engine/ (CUDA 13), then engine-cuda12/ (setup.ENGINE12_DIR)."""
+    import setup
+
+    own = stage_join.default_exe()
+    return [own, own.parent.parent / setup.ENGINE12_DIR / own.name]
+
+
 def engine_for(node: Path) -> Path | None:
     """The engine a join names in a new node.json: None when node.json names one already (the lender's is kept), else
-    the first of this install's engine and the checkout's own AMD build (BUILT: docs/AMD_HIP.md builds it there) that
-    starts here (missing), else this install's."""
+    the first of this install's engines (own_engines) and the checkout's own AMD build (BUILT: docs/AMD_HIP.md builds
+    it there) that starts here (missing), else this install's."""
     cfg = stage_join.node_paths(node)[0]
     if (cfg or {}).get("exe"):
         return None
-    own = stage_join.default_exe()
-    return next((e for e in (own, BUILT / own.name) if missing(node, e) is None), own)
+    own = own_engines()
+    return next((e for e in (*own, BUILT / own[0].name) if missing(node, e) is None), own[0])
+
+
+def from_release(exe: Path) -> bool:
+    """Whether setup installed `exe` from a release (source "release" in the BUILD.json beside it), so a member install
+    may finish what a first join started."""
+    try:
+        return json.loads((exe.parent / "BUILD.json").read_text(encoding="utf-8")).get("source") == "release"
+    except (OSError, ValueError):
+        return False
+
+
+def release_file(setup, base: str, name: str, method: str = "GET"):
+    """The answer for `name` in Strata-Net's release at `base`, through setup's network rule."""
+    req = urllib.request.Request(base + name, method=method, headers={"User-Agent": "strata-setup"})
+    return setup._urlopen(req, timeout=60)
+
+
+def release_sums(setup) -> tuple[str, dict]:
+    """The release the engine comes from (setup.prebuilt_bases: this checkout's own, else the latest) and its
+    SHA256.txt as {file: sha256}.  SystemExit when no release answers."""
+    for base in setup.prebuilt_bases(setup.PREBUILT_URL):
+        try:
+            with release_file(setup, base, "SHA256.txt") as r:
+                text = r.read().decode("utf-8")
+        except OSError:
+            continue
+        return base, {m[2]: m[1].lower() for m in re.finditer(r"(?m)^([0-9a-fA-F]{64}) [ *](\S+?)\s*$", text)}
+    sys.exit("stratanet: Strata-Net's release cannot be reached (no internet, or GitHub refused): run this again "
+             "later.")
+
+
+def install_member() -> None:
+    """Installs what a pool member needs on a PC where setup never ran, and no model: the ready-made engine for its
+    NVIDIA card, CUDA 13 or 12 as setup.cuda_choice picks (get_engine), and NVIDIA's CUDA libraries, with setup's own
+    functions.  An engine that is already there, from a first join that stopped part way, is not downloaded again.
+    The launchers have made the Python environment by then (setup.sh or START-HERE.bat --member)."""
+    import setup
+
+    gpu = setup.update_engine_gpu()
+    if gpu is None:
+        sys.exit("stratanet: no NVIDIA card here, and Strata-Net's ready-made engines are for NVIDIA cards. For an AMD "
+                 "card, build the engine as docs/AMD_HIP.md says, then run this again.")
+    driver = setup.driver_major(gpu)
+    if driver < setup.CUDA12_COMPAT_DRIVER:
+        sys.exit(f"stratanet: the NVIDIA driver {gpu.get('driver')} is too old for the ready-made engines, which "
+                 f"need {setup.CUDA12_COMPAT_DRIVER} or newer: update it from https://www.nvidia.com/drivers, then run "
+                 "this again.")
+    if int(gpu["arch"]) < CUDA12_OLDEST_ARCH:
+        sys.exit(f"stratanet: this PC's card ({gpu['name']}) is too old for the ready-made engines. "
+                 "docs/OLDER_GPUS.md says what runs on it.")
+    toolkit = setup.cuda_choice([gpu["arch"]], driver=driver)[0]
+    libs = f"NVIDIA's CUDA {toolkit} libraries (about {0.7 if toolkit == 12 else 0.4} GB, with pip)"
+    if (setup.engine_dir(toolkit) / stage_join.default_exe().name).exists():
+        print(f"The engine is already here. Getting {libs}.", flush=True)
+    else:
+        get_engine(setup, gpu, toolkit, libs)
+    setup.pip_cuda_libs(toolkit)
+    if not setup.prebuilt_runs(setup.engine_dir(toolkit), toolkit):
+        sys.exit("stratanet: the engine does not start on this PC (the lines above say why).")
+
+
+def get_engine(setup, gpu: dict, toolkit: int, libs: str) -> None:
+    """Downloads the ready-made CUDA `toolkit` engine for `gpu` from Strata-Net's release (release_sums) and checks it
+    against that release's SHA256.txt before setup unpacks it (setup.get_prebuilt).  setup's own check of the same
+    file against GitHub's API is skipped: it would only repeat this one, or warn when the API is rate limited.  Exits
+    with one line when the release has no such engine or the download does not match."""
+    base, sums = release_sums(setup)
+    asset = setup.CUDA12_ASSET if toolkit == 12 else setup.PREBUILT_ASSET
+    if asset not in sums and toolkit == 12:
+        sys.exit(f"stratanet: this PC needs the CUDA 12 engine (for its {gpu['name']} with driver "
+                 f"{gpu.get('driver')}), and Strata-Net's release has no {asset}. docs/OLDER_GPUS.md says how to "
+                 "build it.")
+    if asset not in sums:
+        sys.exit(f"stratanet: {base}SHA256.txt has no line for {asset}, so it cannot be checked. Nothing was "
+                 "installed.")
+    try:
+        with release_file(setup, base, asset, "HEAD") as r:
+            size = int(r.headers.get("Content-Length") or 0)
+    except OSError as e:
+        sys.exit(f"stratanet: {base}{asset} cannot be reached ({e}).")
+    print(f"Downloading the engine, {asset}{f' ({size / 1e6:.0f} MB)' if size else ''}, from {base}, then {libs}. "
+          "No model.", flush=True)
+    z = setup.engine_dir(toolkit) / asset
+    setup.download(base + asset, z, "Strata engine")
+    got = setup._hash_file(z, z.stat().st_size)
+    if got != sums[asset]:
+        setup.drop_download(z)
+        sys.exit(f"stratanet: {asset} does not match the release's SHA256.txt ({got}, not {sums[asset]}). It was "
+                 "deleted and nothing was installed.")
+    checked, setup.verify_engine_archive = setup.verify_engine_archive, lambda *args: None
+    try:
+        got = setup.get_prebuilt(base, gpu, "none", toolkit=toolkit)
+    finally:
+        setup.verify_engine_archive = checked
+    if got is None:
+        sys.exit("stratanet: setup did not install the engine (the lines above say why).")
 
 
 def firewall_line(node: Path) -> str:
@@ -436,6 +547,16 @@ def join(line: str, address: str | None, dry: bool, node: Path, settings: dict) 
         sys.exit("stratanet: a Mac cannot be a pool member yet: its engine cannot serve layers for a pool.")
     addr, exe = stage_join.parse_invite(line)["addr"], engine_for(node)
     why = missing(node, exe)
+    target = stage_join.node_paths(node, exe)[2].resolve()
+    if why and target in [e.resolve() for e in own_engines()] and (not target.exists() or from_release(target)):
+        step(dry, "install what a pool member needs, no model: the engine for this PC's NVIDIA card from "
+                  "Strata-Net's release, checked against its SHA256.txt, and NVIDIA's CUDA libraries",
+             install_member)
+        if dry:
+            why = None
+        else:
+            exe = None if exe is None else engine_for(node)
+            why = missing(node, exe)
     if why:
         said = (f"Strata-Net is not set up on this PC yet ({why}): run {'START-HERE.bat' if WINDOWS else './setup.sh'} "
                 f"in {TOP} first, then run this again.")
@@ -482,20 +603,23 @@ def leave(dry: bool, node: Path) -> None:
 
 
 def update(dry: bool, node: Path) -> None:
-    """Updates a git checkout: stops the agent when it runs (Windows keeps a running engine locked), runs setup.py
-    --update (the newest code, the Python packages and the engine), then MEMBER_ENGINE in a new Python, so it runs
-    the new code: setup.py --update skips the engine when no model is installed, and a pool member has none.  An
-    engine with no BUILD.json beside it was not installed by setup and is left as it is, with one line saying so.
-    Starts the agent again when it ran, and exits with setup's code when it fails."""
-    if not (TOP / ".git").exists():
-        sys.exit(f"stratanet: update works only in a git checkout, and {TOP} is not one.")
+    """Updates this install: stops the agent when it runs (Windows keeps a running engine locked), runs setup.py
+    --update in a git checkout (the newest code, the Python packages and the engine), then MEMBER_ENGINE in a new
+    Python, so it runs the new code: setup.py --update skips the engine when no model is installed, and a pool member
+    has none.  An install from the releases page is not a git checkout: its code is not updated (one line says how) and
+    only MEMBER_ENGINE runs.  An engine with no BUILD.json beside it was not installed by setup and is left as it is,
+    with one line saying so.  Starts the agent again when it ran, and exits with setup's code when it fails."""
     running = agent_running(node)
     if running:
         stop(dry, node)
     codes = []
     try:
-        step(dry, "get the newest code, the Python packages and the engine: setup.py --update",
-             lambda: codes.append(subprocess.call([sys.executable, "setup.py", "--update"], cwd=STRATA.parent)))
+        if (TOP / ".git").exists():
+            step(dry, "get the newest code, the Python packages and the engine: setup.py --update",
+                 lambda: codes.append(subprocess.call([sys.executable, "setup.py", "--update"], cwd=STRATA.parent)))
+        else:
+            print(f"stratanet: {TOP} is not a git checkout, so update gets the newest engine only. For the newest "
+                  f"code, run this, then {tool()} update again:\n    {reinstall_line()}")
         if not any(codes):
             step(dry, "update the engine as well when no model is installed here",
                  lambda: codes.append(subprocess.call([sys.executable, "-c", MEMBER_ENGINE], cwd=STRATA.parent)))
@@ -509,6 +633,17 @@ def update(dry: bool, node: Path) -> None:
     on_path(dry)
     if any(codes):
         sys.exit(max(codes))
+
+
+def reinstall_line() -> str:
+    """The line that installs the newest release's code over this folder with that release's install script.  It is
+    printed, not run: the script replaces stratanet.cmd, and Windows reads a running .cmd file as it goes."""
+    import setup
+
+    if WINDOWS:
+        return (f"curl.exe -fLO {setup.PREBUILT_URL}stratanet-install.ps1; powershell -ExecutionPolicy Bypass -File "
+                f'stratanet-install.ps1 -Dir "{TOP}"')
+    return f"curl -fLO {setup.PREBUILT_URL}stratanet-install.sh && sh stratanet-install.sh --dir '{TOP}'"
 
 
 def pass_on(argv: list[str]) -> None:

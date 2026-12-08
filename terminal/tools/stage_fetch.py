@@ -41,6 +41,10 @@ ok).
 """
 from __future__ import annotations
 
+import sys
+if sys.platform == "win32":
+    sys.modules["_wmi"] = None
+
 import argparse
 import fnmatch
 import http.client
@@ -49,7 +53,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import time
 import urllib.error
 import urllib.request

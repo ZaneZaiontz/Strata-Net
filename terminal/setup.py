@@ -13513,6 +13513,8 @@ def main() -> int:
         quiet_crash_env()
     except Exception:
         pass
+    if sys.argv[1:2] == ["--member"]:
+        return subprocess.call([sys.executable, str(ROOT / "tools" / "strata_net_join.py"), *sys.argv[2:]])
     try:                                               # files made by a run as administrator still belong to the user
         from strata_control import private_files as _pf
         _pf.adopt_user_defaults()
