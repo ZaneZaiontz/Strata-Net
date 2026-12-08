@@ -125,6 +125,7 @@ TOOLS_SUBSET = (
     "stage_join.py",
     "stage_fetch.py",      # serve/members.py starts an approved PC's model download through it
     "hf_pin_fetch.py",
+    "strata_net_join.py",  # setup.py --member runs it by path (a first join through stratanet)
     "bench_redaction.py",  # serve/pool_bench.py (GET /pool/share) proves the result file with it (stdlib only)
 )
 

@@ -1,4 +1,6 @@
 # Strata-Net's ready-made engines: the zips setup.py downloads (tools/make_release.py), built here instead of by hand.
+# Each release also has the source as strata-net.tar.gz, and tools/stratanet-install.sh and .ps1 pinned to its tag,
+# which download that archive and check it against SHA256.txt (docs/POOLS.md).
 #
 #   a tag v<LINK_VERSION> (v0.1.45-link.1):   build every zip, then a DRAFT release with them and SHA256.txt; the
 #                                             owner reads it over and publishes it
@@ -275,6 +277,18 @@ jobs:
           done
           ls -l dist
           (cd dist && sha256sum -c SHA256.txt)
+      - name: the source archive and the two install scripts, added to SHA256.txt
+        env:
+          LINK: ${{ needs.version.outputs.link }}
+        run: |
+          git archive --format=tar.gz --prefix=Strata-Net/ -o dist/strata-net.tar.gz HEAD
+          sed "s|^release=latest|release=v$LINK|" tools/stratanet-install.sh > dist/stratanet-install.sh
+          sed "s|^\$Release = \"latest\"|\$Release = \"v$LINK\"|" tools/stratanet-install.ps1 > dist/stratanet-install.ps1
+          grep -q "^release=v$LINK\$" dist/stratanet-install.sh
+          grep -q "^\$Release = \"v$LINK\"" dist/stratanet-install.ps1
+          (cd dist && sha256sum -b strata-net.tar.gz stratanet-install.sh stratanet-install.ps1 >> SHA256.txt)
+          ls -l dist
+          (cd dist && sha256sum -c SHA256.txt)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ needs.version.outputs.link }}
@@ -361,6 +375,6 @@ jobs:
           if [ -n "$have" ]; then
             echo "::error::$GITHUB_REF_NAME already has a release ($have): delete it to make the draft again"; exit 1
           fi
-          printf 'Strata-Net %s, built by the release workflow from %s (run %s).\n\nSHA256.txt: the SHA-256 of each zip.\n' \
+          printf 'Strata-Net %s, built by the release workflow from %s (run %s).\n\nSHA256.txt: the SHA-256 of each file. A new PC joins a pool with stratanet-install.sh (Linux) or stratanet-install.ps1 (Windows): docs/POOLS.md.\n' \
             "$LINK" "$GITHUB_SHA" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > notes.md
           gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --title "Strata-Net $LINK" --notes-file notes.md

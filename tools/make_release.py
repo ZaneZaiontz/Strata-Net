@@ -109,12 +109,15 @@ def sha256(path: Path) -> str:
 
 
 def write_sums(out: Path) -> Path:
-    """SHA256.txt for every strata-*.zip in `out`, in the format of upstream's releases (sha256sum -b)."""
+    """SHA256.txt for every strata-*.zip in `out`, in the format of upstream's releases (sha256sum -b).  Lines already
+    there for other files (the source archive and install scripts that release.yml adds) are kept after them."""
     zips = sorted(out.glob("strata-*.zip"), key=lambda p: p.name)
     if not zips:
         sys.exit(f"{out}: no strata-*.zip to list")
     sums = out / SUMS
-    sums.write_bytes("".join(f"{sha256(z)} *{z.name}\n" for z in zips).encode("ascii"))
+    kept = [line for line in sums.read_text(encoding="ascii").splitlines(keepends=True)
+            if not re.fullmatch(r"\S+ \*strata-.*\.zip\s*", line)] if sums.exists() else []
+    sums.write_bytes("".join([*(f"{sha256(z)} *{z.name}\n" for z in zips), *kept]).encode("ascii"))
     return sums
 
 
