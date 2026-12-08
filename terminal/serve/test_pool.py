@@ -478,6 +478,8 @@ class AnswerTest(unittest.TestCase):
                          (False, SAVED["gpus"], 31000, None))
         self.assertEqual((got["serving"]["workers"], got["serving"]["line"]),
                          ({self.id: "silent"}, pool.NO_ANSWER.format(pcs="Server 2")))
+        self.assertTrue(got["serving"]["line"].endswith("Check that the PC is on and someone is logged in there, or run "
+                                                        "strata-net-join resume on it."))
         text = json.dumps(got)
         for word in ("127.0.0.1", self.tmp, "refused", "Errno", "https"):
             self.assertNotIn(word, text)
@@ -2688,8 +2690,8 @@ class ReadyLineTest(unittest.TestCase):
                 p.kill()
                 p.communicate()
         port = lines[0].split("/v1")[0].rsplit(":", 1)[1]
-        self.assertEqual(lines[2].strip(), f"open http://127.0.0.1:{port}/#pool for the Pools page; its Members page "
-                                           "works only on this PC", lines)
+        self.assertEqual(lines[2].strip(), f"open http://127.0.0.1:{port}/#pool for the Pools page; adding and approving "
+                                           "PCs works only on this PC", lines)
 
 
 if __name__ == "__main__":

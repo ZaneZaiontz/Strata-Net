@@ -659,7 +659,7 @@ class CompareTest(Route):
                           self.tmp / "main.json")
         line = "A comparison did not put back the layout that served before it, so the last layout it applied may " \
                "still serve. The layout from before was Pool B on Main PC, Server 2 (cut at 32): to put it back, " \
-               "save it on the Layout page and apply it."
+               "lay it out on the Map and apply it."
         self.assertEqual(out.getvalue().count("\n"), 1)
         self.assertIn(line, out.getvalue())
         p.waited = True

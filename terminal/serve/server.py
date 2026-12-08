@@ -874,13 +874,13 @@ class StrataEngine:
     silent_note = None                   # #481: why the server ended a silent engine (death_note says it)
     gpu_busy = None                      # #1317: () -> bool, "the GPU is working" (the telemetry's reading); a GPU at work is not frozen
     last_err = None                      # #997: an ERR that was its last stdout line (death_note says it)
-    stage_err = None                     # a remote stage's last `ERR remote stage...`, when, the log's size then (Workers card)
+    stage_err = None                     # a remote stage's last `ERR remote stage...`, when, the log's size then (Pools card)
     stage_leaving = None                 # the process that said `ERR remote stage...` (it ends after it): settle_stage_exit
     stage_kept = None
     STAGE_EXIT_WAIT_S = 15.0             # how long the next request waits for that end
     stage_wait_at = None                 # when it last said a request waits for its worker (INFO remote_stage_wait=)
     ready_at = None                      # when the engine said READY (a remote stage's link is made just before)
-    first_log_start = None               # where this server's first engine start began in the log (the Workers card)
+    first_log_start = None               # where this server's first engine start began in the log (the Pools card)
     batch = 0                            # --batch: the engine's batch slots (0: one request at a time)
     _ctl_mode = _RequestOwned()          # the request that has the control lines: solo / batch (see _RequestOwned)
     _ctl_result = _RequestOwned()
@@ -967,7 +967,7 @@ class StrataEngine:
         self.unloaded = False            # `ended` stays True until READY (below): not alive while starting (#344)
         self.log = appendlog.open_append(log) if log else subprocess.DEVNULL      # #5175: the engine writes through this handle
         if log:                                         # the start line begins a line, even after an engine that
-            try:                                        # died mid-line (the Workers card counts the starts by it)
+            try:                                        # died mid-line (the Pools card counts the starts by it)
                 with open(log, "rb") as f:
                     f.seek(-1, os.SEEK_END)             # (an empty log: OSError)
                     if f.read(1) != b"\n":
@@ -1273,7 +1273,7 @@ class StrataEngine:
                     pass
             if line.startswith(("ERR remote stage", "INFO remote_stage_wait=", "INFO remote_stage_kept=")) \
                     and self.proc is proc:
-                if line[0] == "E":                      # the Workers card says it (the request reads it as well),
+                if line[0] == "E":                      # the Pools card says it (the request reads it as well),
                     try:                                # after the log's lines so far (its order among them)
                         pos = os.path.getsize(self.log_path) if self.log_path else None
                     except OSError:
@@ -4862,7 +4862,7 @@ class Service:
         # unless the request explicitly sets loop_passes.
         self.loop_direct_t1 = False
         self.conv_log = ConvCacheLog()                  # #596: the parked conversations, from the engine's log
-        self.stages = StageMonitor()                    # a remote stage's workers (the Monitor's Workers card)
+        self.stages = StageMonitor()                    # a remote stage's workers (the Monitor's Pools card)
         self.pool = None
         self.config_path = None                         # #564: the run config the web page's Settings view edits
         self.config_lock = threading.Lock()
@@ -6372,7 +6372,7 @@ class Service:
     def metrics(self, all_requests=False, workers=False) -> dict:
         """GET /metrics: what the Monitor tab shows - the engine's facts, what it is doing, the last requests, and
         the hardware (with a minute of history per series).  `workers`: the Monitor tab is open: a remote stage's
-        Workers card ("stages"), from the engine's log and its node agents (on a thread, now and then:
+        Pools card ("stages"), from the engine's log and its node agents (on a thread, now and then:
         serve/stages.py)."""
         with self.status_lock:
             s = dict(self.status)
@@ -6437,7 +6437,7 @@ class Service:
                "requests_kept": len(hist), "totals": totals, "hardware": tel["now"],
                "hardware_static":
                tel["static"], "history": tel["history"], "time": now}
-        # the Workers card (a remote stage only): with the Monitor open only - it reads the engine's log
+        # the Pools card (a remote stage only): with the Monitor open only - it reads the engine's log
         stages = self.stages.view(self.engine, ask=True) if workers else None
         if stages is not None:
             out["stages"] = stages
@@ -11376,7 +11376,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
           f"{', API key required' if svc.api_key else ''})", flush=True)
     print(f"       open http://{here}:{bound_port}/ in a browser to chat; close this window to stop the model", flush=True)
     if svc.pool is not None:
-        print(f"       open http://{here}:{bound_port}/#pool for the Pools page; its Members page works only on this PC",
+        print(f"       open http://{here}:{bound_port}/#pool for the Pools page; adding and approving PCs works only on this PC",
               flush=True)
     if a.host not in ("127.0.0.1", "localhost", "::1"):
         # issue #26: reachable from other devices - say at which address, and what can still block it

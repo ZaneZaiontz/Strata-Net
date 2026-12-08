@@ -30,7 +30,7 @@ const MAP_WHY = {
   won: (r, p) => `beat ${esc(pcOf(p.pcs, r.pc).name)} in step 6`,
   picked: () => "placed by the measured figures",
   within_2pct: (r) => `out, under 2% faster at ${fmt(r.figure, 1)} tok/s`,
-  measured_slower: (r) => `out, slower in step 6, ${fmt(r.figure, 1)} tok/s`,
+  measured_slower: (r) => `out, slower when tried, ${fmt(r.figure, 1)} tok/s`,
   estimated_slower: (r) => `out, estimated slower, ${fmt(r.figure, 1)} tok/s`,
   does_not_fit: (r) => `out, does not fit${r.figure == null ? "" : `, room ${r.figure}`}`,
   too_small: (r) => `out, too small to test alone, room ${r.figure}`,
@@ -63,7 +63,7 @@ function drawMap(p) {
   mapView ||= store.get("poolMap", "rows") === "stops" ? "stops" : "rows";
   mapCopyStopping &&= p.pcs.some((pc) => (pc.copy || {}).state === "copying");
   mapIds = rows.map((r) => r.id);
-  $("pool-map-head").innerHTML = `<h2 class="card-title" id="pool-map-title">${esc((pool && pool.name) || POOL_SERVING)}</h2>
+  $("pool-map-head").innerHTML = `<h2 class="card-title" id="pool-map-title">${esc((pool && pool.name) || servingWord(p))}</h2>
     ${model.name ? `<button class="model-btn" type="button" data-choose="model" title="${modelText(model.name, model)}">${esc(model.name)}</button>` : ""}
     <div class="seg map-view" role="radiogroup" aria-label="Chain">${[["rows", "Rows"], ["stops", "Stops"]].map(([k, text]) =>
       `<button type="button" role="radio" data-view="${k}" aria-checked="${k === mapView}">${text}</button>`).join("")}</div>
@@ -71,6 +71,8 @@ function drawMap(p) {
       title="Opens the pool for new PCs for 30 minutes. The pool keeps serving.">+ Add PCs</button>`}`;
   $("pool-map-totals").innerHTML = totalsHtml(p, model);
   $("pool-map-firsts").innerHTML = firstsHtml(p);
+  $("pool-sheet-fast").hidden = !$("pool-map-firsts").innerHTML;
+  $("pool-sheet-fast").setAttribute("aria-disabled", String(!fastReady(p)));
   drawMapInvite(p);
   el.innerHTML = mapView === "stops" ? stopsHtml(p, rows) : rowsHtml(p, rows, perRow(rows.length, el.clientWidth || 0));
   $("pool-map-delay").innerHTML = delayHtml(p, rows) + legendHtml(p, rows);
@@ -231,7 +233,7 @@ function drawShelf(p) {
 /**
  * Returns one PC on the shelf: its name, which opens its panel, and by group its code to compare with Approve and Refuse
  * (and a tick when ticks), what it does to get ready, Try again (under "Out of use" when it is), or its room (one short line when it holds no layer)
- * with "Use it anyway" and what that costs, under a copy that failed or "No model here"; such a PC can also be dragged
+ * with "Use this PC" and what that costs, under a copy that failed or "No model here"; such a PC can also be dragged
  * onto the chain.
  */
 function chipHtml(p, pc, group, ticks) {
@@ -323,10 +325,10 @@ async function approveTicked() {
   }
 }
 
-/** Returns "Use it anyway" for a PC on standby and, once its estimate is in, the one figure that pressing it costs. */
+/** Returns "Use this PC" for a PC on standby and, once its estimate is in, the one figure that pressing it costs. */
 function useHtml(p, pc) {
   const cost = mapCost(p, pc.id);
-  return `<button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-edit="use:${esc(pc.id)}" aria-label="Use ${esc(pc.name)} anyway">Use it anyway</button>
+  return `<button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-edit="use:${esc(pc.id)}" aria-label="Use ${esc(pc.name)}">Use this PC</button>
     ${cost ? `<span class="cost" data-cost="${esc(pc.id)}" title="Placed last with half the last PC's layers, prose estimate">${cost}</span>` : ""}`;
 }
 
@@ -344,19 +346,20 @@ function drawSide(p) {
   const pc = kind === "pc" && [...p.pcs, ...(p.waiting || [])].find((x) => x.id === id), link = kind === "link" && mapIds.indexOf(id) > 0;
   if (!pc && !link && kind !== "model") mapChosen = null;
   $("pool-map-side").innerHTML = pc ? pcSide(p, pc) : link ? linkSide(p, id) : mapChosen ? modelSide(p) : poolSide(p);
-  $("pool-sheet-title").textContent = pc ? pc.name : link ? "Link" : mapChosen ? model.name : (pool && pool.name) || POOL_SERVING;
+  $("pool-sheet-title").textContent = pc ? pc.name : link ? "Link" : mapChosen ? model.name : (pool && pool.name) || servingWord(p);
 }
 
 /**
  * Returns the pool's panel: prose as measured while serving (the fastest setup's figures while it serves), else as
- * estimated, the five figures and this layout's totals behind a closed "All figures", Benchmark when the pool can be
- * benchmarked, "Why this setup?", the way back to the layout from before the test, and the fastest setup's button.
+ * estimated, the five figures and this layout's totals behind a closed "All figures", Test links, Benchmark when the
+ * pool can be benchmarked, "Why this setup?", the way back to the layout from before the test, and the fastest setup's
+ * button.
  * While the test runs only the pool's name.
  */
 function poolSide(p) {
   const {pool, model} = servingOf(p), fast = fastRows(p);
   if (!pool) return "";
-  const title = `<h2>${esc(pool.name || POOL_SERVING)}</h2>`;
+  const title = `<h2>${esc(pool.name || servingWord(p))}</h2>`;
   if (fastRunning(p)) return title;
   const mine = fast && JSON.stringify(fast) === JSON.stringify(mapLive(p)), seen = {...pool, measured: pool.measured || (mine ? p.fastest.measured : null)};
   const serving = {applied: true, ...seen}, names = Object.fromEntries(p.pcs.map((pc) => [pc.id, pc.name])), stat = proseStat(seen);
@@ -364,8 +367,8 @@ function poolSide(p) {
     ${stat ? `<div class="stat"><strong>${stat[0]}</strong><span class="muted">${stat[1]}</span></div>` : ""}
     <details class="more"><summary>All figures</summary>${poolFiguresHtml(serving, noEstimateText(p, serving), names, benchOf(p, serving))}
       <p class="small muted">This layout: ${totalsHtml({...p, pcs: mapRows(p).map((r) => r.pc)}, model)}</p></details>
-    ${benchRefusal(p, pool) ? "" : `<div class="btns"><button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-bench
-      aria-disabled="${poolBenching() || poolBenchSending}">Benchmark</button></div>`}
+    <div class="btns">${checkButtonHtml("Test links", {}, "Test every link that needs a test")}${benchRefusal(p, pool) ? "" : `<button
+      class="st-btn st-btn--secondary pool-btn-sm" type="button" data-bench aria-disabled="${poolBenching() || poolBenchSending}">Benchmark</button>`}</div>
     ${whyHtml(p)}${keptHtml(p)}${autoHtml(p)}`;
 }
 
@@ -418,7 +421,7 @@ function stepperHtml(step) {
 function autoHtml(p) {
   const say = mapFast.say ? `<p class="say" role="status">${mapFast.say}</p>` : "", ready = fastReady(p);
   if (!mapFast.confirm) {
-    return `<button class="st-btn st-btn--primary auto-btn" type="button" data-fast="ask" aria-disabled="${!ready}"${ready ? "" : ` title="${MAP_FEW}"`}>Test and find the fastest setup</button>${say}`;
+    return `<button class="st-btn st-btn--primary auto-btn" type="button" data-fast="ask" aria-disabled="${!ready}"${ready ? "" : ` title="${MAP_FEW}"`}>Test and find the fastest setup</button>${fewHtml(ready)}${say}`;
   }
   return `<section class="auto" aria-labelledby="pool-fast-title"><h3 id="pool-fast-title">Test and find the fastest setup</h3>${stepperHtml(null)}
     <p>Measures the layout now, then each new PC (about 6 min each), then a few minutes more.${mapLive(p).length < 2 ? " With the main PC alone it first reads the model's facts." : ""}
@@ -426,6 +429,11 @@ function autoHtml(p) {
     <p class="promise">Same PCs, test results and starting point: same setup.</p>
     <div class="btns"><button class="st-btn st-btn--primary pool-btn-sm" type="button" data-fast="go" aria-disabled="${mapFast.sending}">${mapFast.sending ? "Starting…" : "Start"}</button>
       <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-fast="notnow">Not now</button></div></section>${say}`;
+}
+
+/** Returns the small line under "Test and find the fastest setup" that says why it is off, or "" while it is ready. */
+function fewHtml(ready) {
+  return ready ? "" : `<p class="small muted">${MAP_FEW}</p>`;
 }
 
 /**
@@ -499,7 +507,11 @@ function reloadHtml(p, words) {
 /** Handles a button of the fastest setup: open or close its confirm step, start, cancel, go back to a setup or layout, the notice, start again. */
 function mapFastClick(act) {
   const p = poolState;
-  if (act === "ask" && !fastReady(p)) return;
+  if (act === "ask") {
+    mapChosen = null;
+    openSheet(true);
+  }
+  if (act === "ask" && !fastReady(p)) return drawMap(p);
   if (act === "ask" || act === "notnow" || act === "again") {
     mapFast = {...mapFast, confirm: act !== "notnow", say: ""};
     if (act === "again") mapChosen = null;
@@ -621,7 +633,7 @@ function proseStat(pool) {
 /**
  * Returns a PC's panel: its state (new or taken out in a draft), its facts (cards, RAM, room and what limits it, its
  * layers, its link from the PC before it, or from this PC when it is not in the chain), its controls in the chain or
- * "Use it anyway" on standby, and its actions. A waiting PC shows its code to compare, a PC getting ready what it does,
+ * "Use this PC" on standby, and its actions. A waiting PC shows its code to compare, a PC getting ready what it does,
  * a PC in the chain the layers being copied to it, and a PC that holds no model that its layers come when it is used.
  * A limit its worker does not run with yet says that it counts from the next load, with Load again.
  */
@@ -636,21 +648,24 @@ function pcSide(p, pc) {
   const use = !waiting && !down && !prep && !card && i < 0 && pc.approved && pc.room !== 0 && mapEditable(p);
   const edit = i >= 0 && rows.length > 1 && mapEditable(p) ? `<div class="sizer">${editHtml(rows[i], i, rows, true)}</div>` : "";
   const prev = i > 0 ? rows[i - 1].pc : i < 0 && !here && !waiting ? pcOf(p.pcs, p.self) : null;
-  const [vram, ram] = mapLent(pc), size = cardMib(pc);
+  const [vram, ram] = mapLent(pc), size = cardMib(pc), over = pc.stale_limit && i >= 0 && Number.isInteger(pc.room) && rows[i].n - pc.room;
   const cards = vram < size ? `${(pc.gpus || []).map((g) => esc(g.name || "GPU")).join(" + ")} ${limitText(vram, size)}` : (pc.gpus || []).map(gpuText).join(" + ");
   const facts = waiting ? [["Joined", esc(clock(pc.at))]] : [
     ["Card", cards || (card ? "None usable" : "Unknown")], ["RAM", pc.ram_mib ? limitText(ram, pc.ram_mib) : "Unknown"],
     ...(card || pc.off ? [] : [["Room", roomText(pc.room, model.layers, ram < pc.ram_mib)]]), ...(i >= 0 && rows[i].n != null ? [["Layers", `${rows[i].a} to ${rows[i].b}`]] : []),
     ...(prev ? [[`Link from ${esc(prev.name)}`, linkText(p, prev, pc)]] : [])];
-  const acts = waiting ? memberButtonHtml("approve", pc, "Approve", true) + memberButtonHtml("refuse", pc, "Refuse")
-    : (use ? useHtml(p, pc) : "") + (down ? tryHtml(pc) : "") + (i > 0 && edit ? editButton("out", pc, "Take out", "st-btn st-btn--secondary pool-btn-sm", false)
-    : "") + (here ? "" : memberButtonHtml("remove", pc, "Remove"));
+  const rename = here ? "" : memberButtonHtml("rename", pc, "Rename");
+  const test = down ? tryHtml(pc) : pc.approved ? checkButtonHtml("Test", {pcs: [pc.id]}, `Test ${pc.name} and its links`) : "";
+  const acts = waiting ? memberButtonHtml("approve", pc, "Approve", true) + memberButtonHtml("refuse", pc, "Refuse") + rename
+    : (use ? useHtml(p, pc) : "") + test + (i > 0 && edit ? editButton("out", pc, "Take out", "st-btn st-btn--secondary pool-btn-sm", false)
+    : "") + rename + (here ? "" : memberButtonHtml("remove", pc, "Remove"));
   return `${MAP_BACK}<h2>${esc(pc.name)}${here ? ` <span class="muted small">this PC</span>` : ""}</h2>
     <span class="st-badge${tone && ` st-badge--${tone}`}">${state}</span>
     ${waiting ? `<div class="need">Approve if its screen shows${codeHtml(pc)}</div>` : prep ? `<div class="need">${prep[1]}</div>` : copying ? `<div class="need">${copying}</div>` : ""}
     ${card ? `<p class="need">It has no card its engine can use, so it cannot serve.</p>` : bare && i < 0 && !pc.off ? `<p class="need">${MAP_BARE}: its layers are copied to it when it is used.</p>` : pc.room === 0 && !pc.off ? `<p class="need bad">Its RAM holds no layer of ${esc(model.name)}.</p>` : ""}${edit}
     <dl class="pool-specs">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
-    ${!here && !waiting && pc.approved ? limitHtml(pc) : ""}${pc.stale_limit ? `<p class="need">Its new limit counts from the next load. ${reloadHtml(p, "Load again")}</p>` : ""}
+    ${!here && !waiting && pc.approved ? limitHtml(pc) : ""}${over > 0 ? `<p class="need bad">It holds ${over} layer${over > 1 ? "s" : ""} more than its new limit leaves room for. Move layers off it, or press Test and find the fastest setup.</p>`
+      : pc.stale_limit ? `<p class="need">Its new limit counts from the next load. ${reloadHtml(p, "Load again")}</p>` : ""}
     ${acts && `<div class="btns">${acts}</div>`}`;
 }
 
@@ -773,11 +788,27 @@ function drawMapInvite(p, ask = true) {
       ${text ? `<div class="join-line"><code id="pool-map-line" title="Run it on each new PC, in its Strata-Net folder (Linux: ./strata-net-join.sh)"></code>${button('id="pool-map-copy"', "Copy the join line", "Copy")}</div>
         <div class="join-files"><span class="small muted">${how}</span><span class="small muted" id="pool-map-copied" role="status"></span>
           ${/^strata-net:[\w-]+$/.test(text) ? ["Windows", "Linux"].map((os, k) => button(`data-save="${k ? "sh" : "cmd"}" title="Save a join file that runs this line"`,
-            `Save a join file for ${os}`, `${icon("download")}${os}`)).join("") : ""}</div>`
+            `Save a join file for ${os}`, `${icon("download")}${os}`)).join("") : ""}</div>${firewallHtml(invitePort(text))}`
         : open.many ? "" : `<p class="small muted">Shown once: close it and add again for a new line.</p>`}</section>`;
     if (text) $("pool-map-line").textContent = `${MAP_JOIN.line} ${text}`;
   }
   if (open && open.many) $("pool-map-joined").textContent = `${open.joined || 0} joined`;
+}
+
+/** The port an invite's joins come in on, read from its text (stage_join.make_invite), else the default 7839. */
+function invitePort(text) {
+  try {
+    return String(Number(JSON.parse(atob(text.slice(11).replace(/-/g, "+").replace(/_/g, "/"))).addr.split(":").pop()) || 7839);
+  } catch (e) {
+    return "7839";
+  }
+}
+
+/** The Add PCs box's line that this PC must accept the joins on `port`, folding the firewall rule for Linux and Windows. */
+function firewallHtml(port) {
+  return `<details class="long"><summary>This PC must accept TCP ${port} while the invite is open.</summary>
+    <span class="small muted">Linux:</span><code class="pool-invite">sudo ufw allow proto tcp to any port ${port}</code>
+    <span class="small muted">Windows, in PowerShell as administrator:</span><code class="pool-invite">New-NetFirewallRule -DisplayName "Strata-Net join" -Direction Inbound -Protocol TCP -LocalPort ${port} -Action Allow</code></details>`;
 }
 
 /**
@@ -1073,8 +1104,8 @@ function totalsHtml(p, model) {
   const vram = pcs.reduce((sum, pc) => sum + mapLent(pc)[0], 0), ram = pcs.reduce((sum, pc) => sum + mapLent(pc)[1], 0);
   const rooms = pcs.filter((pc) => Number.isInteger(pc.room)), room = rooms.reduce((sum, pc) => sum + pc.room, 0);
   const parts = [`${pcs.length} PC${pcs.length === 1 ? "" : "s"}`, vram ? `${gbText(vram)} VRAM` : "", ram ? `${gbText(ram)} RAM` : "",
-                 vram && ram ? `${gbText(vram + ram)} in all` : "", rooms.length ? `room ${room}` : "",
-                 Number.isInteger(model.layers) ? `needs ${model.layers}` : ""];
+                 vram && ram ? `${gbText(vram + ram)} in all` : "", rooms.length ? `space for ${room} layers` : "",
+                 Number.isInteger(model.layers) ? `the model has ${model.layers}` : ""];
   return `<span data-pcs="${pcs.length}" data-vram="${vram}" data-ram="${ram}" data-room="${rooms.length ? room : ""}"${down.length
     ? ` title="${down.join(", ")} not answering, not counted"` : ""}>${parts.filter(Boolean).join(" · ")}</span>`;
 }
@@ -1458,7 +1489,7 @@ function draftBarHtml(p, d) {
     text = `<span class="why" title="${name} holds ${rows.find(([id]) => id === over[0])[1]}, it has room for ${rooms[over[0]]}">${name}: ${over[1]} over its room</span>`;
   } else if (left > 0) {
     text = `<span class="why" data-left="${left}">${left} layer${left > 1 ? "s" : ""} left to place</span>`;
-  } else if (block && rows.length > 1) {
+  } else if (block) {
     text = `<span class="why">${block}</span>`;
   } else {
     const f = mapFigures.get(JSON.stringify(draftAsk(p, rows)[0])), stat = pool && proseStat(pool), names = Object.fromEntries(p.pcs.map((pc) => [pc.id, pc.name]));
@@ -1546,7 +1577,7 @@ async function sendLayout(p, rows) {
   return line;
 }
 
-/** Returns what "Use it anyway" would cost or gain for a PC on standby, as one short figure, or "" until both estimates are in. */
+/** Returns what "Use this PC" would cost or gain for a PC on standby, as one short figure, or "" until both estimates are in. */
 function mapCost(p, id) {
   const [basis, ...rows] = draftAsk(p, mapPairs(p)), row = rows.find((r) => r.pcs.includes(id));
   const a = mapFigures.get(JSON.stringify(basis)), b = row && mapFigures.get(JSON.stringify(row)), mid = (e) => (e.prose_tok_s[0] + e.prose_tok_s[1]) / 2;

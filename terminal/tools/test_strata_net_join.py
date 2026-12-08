@@ -47,6 +47,9 @@ class ToolCase(unittest.TestCase):
         self.run = mock.patch.object(snj.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="", stderr=""))
         self.runs = self.run.start()
         self.addCleanup(self.run.stop)
+        drive = mock.patch.object(sj.stage_node, "drive_info", return_value={"writable": True, "free_mib": 512000})
+        self.drive = drive.start()
+        self.addCleanup(drive.stop)
         for patch in (mock.patch.object(sj.stage_node, "gpu_info", return_value=[{"name": "GPU", "vram_mib": 8192}]),
                       mock.patch.object(snj, "LINGER_DIR", self.root / "linger"),
                       mock.patch.object(snj.getpass, "getuser", return_value="someone")):
@@ -106,23 +109,25 @@ class AutostartTest(ToolCase):
             text = snj.autostart_text(PurePosixPath('/home/a b/50% "x"/$HOME/node.json'))
         self.assertIn(' "/home/a b/50%% \\"x\\"/$$HOME/node.json"\n', text)
 
-    def test_leave_drops_the_main_pcs_certificate_and_says_what_stays(self):
+    def test_leave_drops_the_main_pcs_certificates_and_says_what_stays(self):
         keys = self.node.parent / "stage-tls"
-        for f in ("overseers/overseer-0123.pem", "peers/overseer-0123.pem", "peers/pc-3.pem"):
+        added = ["peers/" + "a" * 64 + ".pem", "link-test/" + "b" * 64 + ".pem"]
+        for f in ("overseers/overseer-0123.pem", "peers/overseer-0123.pem", "peers/pc-3.pem", *added):
             (keys / f).parent.mkdir(parents=True, exist_ok=True)
             (keys / f).write_text("x")
         with self.windows(False):
             out = self.main("leave")
         self.assertEqual(sorted(str(p.relative_to(keys)) for p in keys.rglob("*")),
-                         ["overseers", "peers", str(Path("peers/pc-3.pem"))])
+                         ["link-test", "overseers", "peers", str(Path("peers/pc-3.pem"))])
+        self.assertIn(f"remove {keys / added[0]}, a PC the pool's main PC let link with this one\n", out)
         self.assertIn(f"Leaving the pool keeps on this PC: its key and node.json in {self.node.parent}", out)
-        self.assertIn(f"any model it downloaded in {self.node.parent / 'shipped'}", out)
+        self.assertIn(f"the model files it got in {self.node.parent / 'shipped'}", out)
 
 
 class DryRunTest(ToolCase):
     def test_the_dry_run_lists_each_step_in_order_and_does_none(self):
         joins = ["make this PC's key in", "join the pool at 192.0.2.10:7839", f"write {self.node}:",
-                 f"downloads on, models in {self.node.parent / 'shipped'}", "start the agent each time you log in"]
+                 f"downloads off, models in {self.node.parent / 'shipped'}", "start the agent each time you log in"]
         for windows, steps in ((True, [*joins, "stop the agent if it runs", "start the agent now"]),
                                (False, [*joins, "systemctl --user daemon-reload", "systemctl --user enable",
                                         "systemctl --user restart"])):
@@ -149,6 +154,35 @@ class DryRunTest(ToolCase):
         self.assertIn(f"keep {self.node}, exe: {self.exe}, env: none, allow_fetch: False, bind:", out)
         self.assertIn("downloads off, models in x\n", out)
         self.assertEqual(json.loads(self.node.read_text()), {"bind": "192.0.2.11", "data_dir": "x"})
+
+    def test_downloads_are_off_unless_asked_and_an_old_node_json_keeps_its_own(self):
+        off, on = ("Downloads: off. The pool copies the layers this PC needs.\n",
+                   "Downloads: on. The pool's owner can download a whole model onto this PC.\n")
+        with self.windows(True):
+            out = self.main("--dry-run", INVITE)
+            self.assertIn(off, out)
+            self.assertIn("\n    allow_fetch: False\n", out)
+            out = self.main("--dry-run", "--download", INVITE)
+            self.assertIn(on, out)
+            self.assertIn("\n    allow_fetch: True\n", out)
+            self.node.parent.mkdir()
+            self.node.write_text(json.dumps({"bind": "192.0.2.11", "allow_fetch": True}))
+            out = self.main("--dry-run", INVITE)
+        self.assertIn(on, out)
+        self.assertIn(f"keep {self.node}, exe: {self.exe}, env: none, bind:", out)
+
+    def test_the_data_folder_is_checked_and_its_free_space_said(self):
+        models = (self.root / "models" / "new").resolve()
+        with self.windows(True):
+            out = self.main("--dry-run", "--data-dir", str(models), INVITE)
+        self.assertIn(f"Files for the pool go in {models}: 500 GB free on that drive.\n", out)
+        self.drive.assert_called_with(str(self.root.resolve()))
+        self.drive.return_value = {"writable": False, "free_mib": 512000}
+        with self.windows(True), self.assertRaises(SystemExit) as e:
+            self.main("--data-dir", str(models), INVITE)
+        self.assertEqual(str(e.exception), f"strata-net-join: this PC cannot write in {models}: choose another folder "
+                                           "with --data-dir.")
+        self.assertFalse(self.node.exists())
 
     def test_the_limits_go_into_node_json_and_limit_changes_them(self):
         with self.windows(True):
@@ -200,6 +234,13 @@ class DryRunTest(ToolCase):
                                                    r"error while loading .+libamdhip64\.so\.6.+\): run \./setup\.sh"):
             self.main(INVITE)
         self.assertFalse(self.node.exists())
+
+    def test_a_mac_is_refused_before_anything_is_sent(self):
+        with mock.patch.object(snj.sys, "platform", "darwin"), self.assertRaises(SystemExit) as e:
+            self.main(INVITE)
+        self.assertEqual(str(e.exception), "strata-net-join: a Mac cannot be a pool member yet: its engine cannot "
+                                           "serve layers for a pool.")
+        self.assertEqual(self.runs.call_args_list, [])
 
     def test_an_engine_that_starts_is_set_up_whatever_its_libraries(self):
         """An AMD (HIP) build has no cuBLAS: the engine itself starting, with the library folders on the loader path,

@@ -1,32 +1,37 @@
 // The Pool tab (read-only): the pool's PCs in layer order, this PC (the overseer and the head) and then each remote
-// stage's worker, from the same "stages" of GET /metrics?workers=1 as the Workers card. No "stages" is a one-PC pool.
+// stage's worker, from the same "stages" of GET /metrics?workers=1 as the Monitor's Pools card. No "stages" is a one-PC pool.
 const POOL_COLORS = ["var(--st-accent)", "var(--st-info)", "var(--st-warn)", "var(--st-danger)"];
 const HERE_STATE = {generating: ["st-badge--generating", "Generating"], reading: ["st-badge--reading", "Reading prompt"],
                     idle: ["", "Idle"], unloaded: ["", "Unloaded"]};
 const poolColor = (i) => POOL_COLORS[i] || "var(--st-ink-muted)";
 const POOL_MAX_LAYERS = 256;
 
-// Each PC of the pool as a row: name, role, GPU and its memory in bytes, layers, state badge, and its link to the next PC.
-// A worker goes by its PC's name from GET /pool, never by its host name or address.
+// Each PC of the pool as a row: name, role, GPU and its memory in bytes, layers, state badge, its link to the next PC,
+// and the Monitor's figures: own layers' ms a window, since when the link has its state, reconnects, expert cache and
+// last error. A worker goes by its PC's name from GET /pool, never by its host name or address; `label` is what the
+// Monitor names it by when no pool holds it (GPU, else host, else address).
 function poolPCs(m) {
   const s = m.stages, ws = (s && s.workers) || [], hw = m.hardware || {}, st = m.hardware_static || {};
   const [cls, text] = HERE_STATE[(m.live || {}).state] || HERE_STATE.idle;
-  const here = {name: "Main PC", sub: "", role: s ? "overseer + head" : "overseer + every layer", gpu: st.gpu_name,
-                used: hw.gpu_mem_used, total: hw.gpu_mem_total, layers: s ? s.local_layers : null, cls, text};
+  const here = {name: "Main PC", label: "This PC", sub: "", role: s ? "overseer + head" : "overseer + every layer",
+                gpu: st.gpu_name, used: hw.gpu_mem_used, total: hw.gpu_mem_total, layers: s ? s.local_layers : null,
+                own: s ? s.gap_ms : null, cls, text};
   const stages = ws.map((w, i) => {
     const g = w.gpu || {};
     const [c, t, tip] = WK_STATE[w.state] || WK_STATE.unknown;
-    return {name: stageName(i + 1, ws.length), sub: w.version ? `v${w.version}` : "",
+    return {name: stageName(i + 1, ws.length), label: g.name || w.host || w.address, sub: w.version ? `v${w.version}` : "",
             role: "stage", gpu: g.name, used: g.used_mib == null ? null : g.used_mib * 1048576,
-            total: g.vram_mib ? g.vram_mib * 1048576 : null, layers: w.layers, cls: c, text: t, tip};
+            total: g.vram_mib ? g.vram_mib * 1048576 : null, layers: w.layers, cls: c, text: t, tip,
+            own: w.state === "connected" ? w.own_ms : null, since: w.since, reconnects: w.reconnects,
+            provisional: s.provisional, slots: w.cache_slots, cache_gib: w.cache_gib, error: w.error};
   });
   return [here, ...stages].map((pc, i) => ({...pc, link: ws[i] && ws[i].state === "connected" ? ws[i].round_trip_ms : null,
                                          work: ws[i] ? ws[i].worker_ms : null, net: ws[i] ? ws[i].link_ms : null,
                                          kind: ws[i] ? ws[i].link_kind : null}));
 }
 
-// A PC's link to the next one: the engine's round trip per window holds the next PC's work, so it is split as the
-// Workers card splits it (work on the next PC, network), or said to include that work when the split is not known.
+// A PC's link to the next one: the engine's round trip per window holds the next PC's work, so it is split into the
+// work on the next PC and the network, or said to include that work when the split is not known.
 function linkToNext(pc) {
   if (pc.link == null) return "–";
   return pc.work != null && pc.net != null ? `${fmt(pc.work, 1)} ms on the next PC + ${fmt(pc.net, 1)} ms network`
@@ -83,7 +88,7 @@ function renderPool(m) {
       <td>${linkToNext(pc)}${pc.kind ? linkKind(pc.kind) : ""}</td></tr>`).join("");
   const [hint, note] = s ? stageNotes(s, "workers' GPU and VRAM figures") : ["", ""];
   const silent = ws.map((w, i) => (s.agents && w.agent && w.agent.ok === false
-    ? `No node agent answered on ${pcs[i + 1].name}. See the Monitor tab's Workers card for why.` : ""));
+    ? `No node agent answered on ${pcs[i + 1].name}. See the Monitor tab's Pools card for why.` : ""));
   $("pool-note").textContent = [hint, s && !s.agents ? note : "", ...silent].filter(Boolean).join(" ");
 }
 
@@ -96,6 +101,104 @@ function stageName(i, n) {
   const ok = pool ? poolLinks(pool, poolState.pcs, "chain").ok : [];
   const id = ok.length === n + 1 && ok[i];
   return id ? pcOf(poolState.pcs, id).name : "Worker PC";
+}
+
+const MON_WORKER = {gone: "No worker", silent: "Not answering"};
+
+/** Asks for GET pool from the Monitor tab, unless the server already answered that it has no pool (a 404 leaves poolText null). */
+function loadMonitorPool() {
+  if (poolText !== null) loadPoolState();
+}
+
+/**
+ * Fills the Monitor's Pools card from the last GET pool answer and m, GET metrics?workers=1: one block for each pool that
+ * serves with more than this PC in it, and a plain block for a remote stage that no pool's block took (its stages do
+ * not match the serving pool's PCs one to one, or there is no pool). The plain block waits until GET pool has answered
+ * (a 404 leaves poolText null), so a pool still being asked for is not called missing. With neither the card is hidden.
+ */
+function renderMonitorPools(m) {
+  const p = poolState, pools = p ? overviewPools(p).filter((x) => x.applied && x.pcs.length > 1) : [];
+  const s = m.stages, live = poolPCs(m);
+  const fits = Boolean(s) && pools.length > 0 && poolLinks(pools[0], p.pcs, "chain").ok.length === live.length;
+  const plain = s && !fits && (p || poolText === null) ? monitorStageHtml(s, live) : "";
+  $("mon-pool-card").hidden = !pools.length && !plain;
+  $("mon-pool-body").innerHTML = pools.map((pool, i) => monitorPoolHtml(p, pool, live, i === 0 && fits ? s : null)).join("") + plain;
+}
+
+/**
+ * Returns one pool's block on the Monitor: its name, state badge, model and a link to the Map, the server's line while it
+ * does not serve, its PCs, rate and hand-off rows, one row per PC in chain order, the stage's notes, and the PCs on
+ * standby or out of use. s is GET metrics' stages when they match this pool's PCs one to one, else null: then only this
+ * PC's row has live figures.
+ */
+function monitorPoolHtml(p, pool, live, s) {
+  const [tone, word] = poolApplying() ? ["reading", "Loading"] : poolBenching() || fastRunning(p) ? ["queued", "Testing"]
+    : servesNothing(p) || workerGone(p) ? ["error", "Not serving"] : ["generating", "Serving"];
+  const sv = p.serving || {}, {ok} = poolLinks(pool, p.pcs, "chain"), ranges = layerRanges(pool, p.models || [], ok);
+  const seen = (pool.measured || {}).prose_tok_s, est = pool.estimate && pool.estimate.ok && pool.estimate.prose_tok_s;
+  const rate = seen != null ? ` · ${fmt(seen, 1)} tok/s prose` : est ? ` · ${rangeText(est, 1)} tok/s prose, estimated` : "";
+  const rows = ok.map((id, i) => {
+    const pc = (i === 0 || s ? live[i] : null) || {}, gone = MON_WORKER[(sv.workers || {})[id]];
+    const badge = i === 0 ? ["", "This PC"] : gone ? ["st-badge--error", gone] : [pc.cls || "", pc.text || "Unknown", pc.tip];
+    return [pcOf(p.pcs, id).name, ranges[i] ? `${ranges[i][0]}–${ranges[i][1]}` : "–", badge, pc, (s && live[i - 1]) || {}];
+  });
+  const others = p.pcs.filter((pc) => !pool.pcs.includes(pc.id));
+  const names = (off) => andList(others.filter((pc) => Boolean(pc.off) === off).map((pc) => esc(pc.name)));
+  const foot = [names(false) && `On standby: ${names(false)}.`, names(true) && `Out of use: ${names(true)}.`].filter(Boolean).join(" ");
+  return `<div class="wk-card">
+    <div class="req-head"><div><span class="wk-name">${esc(pool.name)}</span> <span class="st-badge st-badge--${tone}">${word}</span>
+      <span class="muted small">${esc(pool.model || "")}</span></div><a class="small" href="#pool/map">Open the Map</a></div>
+    ${word === "Not serving" && sv.line ? `<p class="pool-banner down">${esc(sv.line)}</p>` : ""}
+    <p class="muted small wk-note">${ok.length} PCs${rate}${s && s.rows ? ` · hand-off rows ${esc(s.rows)}` : ""}</p>
+    ${monitorTable(rows)}${s ? monitorNotes(s) : ""}
+    ${foot ? `<p class="muted small wk-note">${foot}</p>` : ""}</div>`;
+}
+
+/**
+ * Returns the Monitor's block for a remote stage that no pool holds (a server started with --remote-stage by hand):
+ * this PC, then each worker named by its GPU, else its host, else its address, in the pool block's table.
+ */
+function monitorStageHtml(s, live) {
+  const span = (l) => (l ? `${l[0]}–${l[1]}` : "–");
+  const rows = live.map((pc, i) => [pc.label, span(pc.layers), [pc.cls, pc.text, pc.tip], pc, live[i - 1] || {}]);
+  return `<div class="wk-card">
+    <span class="wk-name">Workers set in the run config, not in a pool</span>
+    <p class="muted small wk-note">${live.length > 1 ? `${live.length} PCs` : "No worker yet"}${s.rows ? ` · hand-off rows ${esc(s.rows)}` : ""}</p>
+    ${monitorTable(rows)}${monitorNotes(s)}</div>`;
+}
+
+/**
+ * Returns the Monitor's table of PCs from rows of [name, layers, [badge class, word, title], pc, prev]: pc holds the
+ * PC's live figures from poolPCs (empty without them) and prev the PC before it, whose round trip holds the link to
+ * this PC and this PC's work. A worker's last error gets a row of its own under it.
+ */
+function monitorTable(rows) {
+  const sub = (text, title = "") => `<span class="muted small wk-sub"${title ? ` title="${esc(title)}"` : ""}>${text}</span>`;
+  const body = rows.map(([name, layers, [cls, text, tip], pc, prev]) => {
+    const pct = pc.total ? Math.min(100, (100 * pc.used) / pc.total) : 0;
+    const split = prev.work != null && prev.net != null;
+    const since = pc.since ? sub(esc(clock(pc.since)), `${pc.text} since ${new Date(pc.since * 1000).toLocaleString()}`) : "";
+    const again = pc.reconnects > 0 ? sub(`${pc.provisional ? "≥ " : ""}${fmt(pc.reconnects)} reconnect${pc.reconnects === 1 ? "" : "s"}`,
+      pc.provisional ? "Still counting: the log is read on at each look" : "Links made again since this server started (an engine restart makes one too)") : "";
+    const catching = pc.provisional ? sub("catching up", "The log is still being read: this state is as of the part read so far") : "";
+    const err = pc.error ? `<tr class="wk-err"><td colspan="7"><div class="wk-err__text">${icon("error", "st-icon st-icon--sm")}<span>${esc(clock(pc.error.at))}${pc.error.at ? " · " : ""}${esc(pc.error.text || "")}</span></div></td></tr>` : "";
+    return `<tr${err ? ' class="wk-has-err"' : ""}><td><span class="wk-name">${esc(name)}</span>${pc.sub ? sub(esc(pc.sub)) : ""}</td><td>${layers}</td>
+      <td><span class="st-badge ${cls}"${tip ? ` title="${esc(tip)}"` : ""}>${text}</span>${since}${again}${catching}</td>
+      <td class="num">${pc.own == null ? "–" : `${fmt(pc.own, 1)} ms`}</td>
+      <td class="num">${prev.link == null ? "–" : `<span title="${split ? `${fmt(prev.work, 1)} ms on this PC + ${fmt(prev.net, 1)} ms network` : `${fmt(prev.link, 1)} ms a window, this PC's work included`}">${fmt(split ? prev.net : prev.link, 1)} ms</span>`}</td>
+      <td>${pc.total ? `${gb(pc.used)} / ${gb(pc.total, 0)} GB<div class="st-progress"${pct > 95 ? ' data-tone="danger"' : ""}><div class="st-progress__bar" style="width:${pct}%"></div></div>` : "–"}</td>
+      <td class="num">${fmt(pc.slots)}${pc.cache_gib ? sub(`${fmt(pc.cache_gib, 1)} GB`) : ""}</td></tr>${err}`;
+  }).join("");
+  return `<div class="table-wrap"><table class="st-table"><thead><tr><th>PC</th><th>Layers</th><th>State</th>
+    <th class="num" title="Time per verify window of this PC's layers and the head, or of a worker's own layers from its log (mean of the last 64 windows)">Own layers</th>
+    <th class="num" title="Network time per window to this PC, or the whole round trip when the split is not known">Link</th><th>VRAM</th>
+    <th class="num" title="Expert cache slots on the worker's GPU, and their size">Expert cache</th></tr></thead><tbody>${body}</tbody></table></div>`;
+}
+
+/** Returns a remote stage's two note lines (the settings it lacks, the node agents' note) under the Monitor's table, each only when it says something. */
+function monitorNotes(s) {
+  return stageNotes(s, "Own layers, VRAM, Expert cache and engine version").filter(Boolean)
+    .map((line) => `<p class="muted small wk-note">${esc(line)}</p>`).join("");
 }
 
 const MIB = 1048576;
@@ -118,14 +221,14 @@ const ASSUMED = {"prose counts":
                  "same GPU": "A PC that has not served yet takes its GPU time from a measured PC with the same GPU.",
                  "typed link": "A typed-in link stands in for a tested one.",
                  "near cut": "The planner searched only within 3 layers of the cut the main was measured with. A wider search was not tried."};
-const POOL_NO_ESTIMATE = "No estimate yet. Press Run a real benchmark on this card, or keep this page open while the pool serves requests.";
-const POOL_TEST_FIRST = "No estimate yet. Test this pool's links first, on the PCs and links page.";
+const POOL_NO_ESTIMATE = "No estimate yet. Press Benchmark, or keep this page open while the pool serves requests.";
+const POOL_TEST_FIRST = "No estimate yet. Press Test links first.";
 const POOL_NOT_MEASURED = "No estimate yet. This build does not measure a pool of three or more PCs while it serves, so it cannot work one out.";
 const POOL_DRAFT_WAIT = "No estimate yet. A draft's estimate is worked out while no request is being served.";
 const POOL_SERVING = "Serving now";
 const POOL_NOT_SERVING = "Not serving now";
 const POOL_OFF = "Not serving now: see the line above";
-const POOL_ALONE = `This pool is only this PC. To add a PC, open <a href="#pool/members">Members</a> and create an invite.`;
+const POOL_ALONE = `This pool is only this PC. To add a PC, open the <a href="#pool/map">Map</a> and press + Add PCs.`;
 const POOL_MAP_MAX = 8;
 const BENCH_BUSY = "A benchmark is running. Try again when it ends.";
 const POOL_BUSY = {check_running: "A check is already running.", request_running: "A request is being served. Try again in a moment.",
@@ -143,7 +246,7 @@ const WHAT_NEEDS_TEST = "No estimate: something it needs has not been measured y
 const WHAT_PARTS = {gpu: "GPU work", network: "Network wait", drive: "Drive wait"};
 const poolPaths = new Map();
 let poolState = null, poolPage = "map", poolAskedAt = 0, poolAsking = false, poolText, poolRunning = false, poolWatched = false;
-let poolWhat = null, poolLayout = null, poolShown = "overview";
+let poolWhat = null, poolLayout = null, poolShown = null;
 
 /**
  * Asks for GET pool at most every 5 s while the Pools tab is open, and every second while a check, an apply or a
@@ -202,7 +305,7 @@ async function loadPoolState() {
 }
 
 /**
- * Shows one page of the Pools tab (the Map unless another is named, the Overview while there is no pool data), scrolls
+ * Shows one page of the Pools tab (the Map unless another is named, none while there is no pool data), scrolls
  * a newly shown page's tab into view, and returns the tab's place for the address. The Map is drawn each time it is shown.
  * The Estimator starts over each time it is shown after another page. The Layout keeps its draft: shown after another
  * page it is drawn again and asks for its estimate again. Tests and results asks for the history and starts Compare over
@@ -210,13 +313,13 @@ async function loadPoolState() {
  */
 function showPoolPage(page = poolPage) {
   poolPage = POOL_PAGES.includes(page) ? page : "map";
-  const shown = poolState ? poolPage : "overview";
+  const shown = poolState ? poolPage : null;
   for (const name of POOL_PAGES) {
     $(`pool-btn-${name}`).setAttribute("aria-selected", String(name === shown));
     $(`pool-page-${name}`).hidden = name !== shown;
   }
   if (shown === "map") drawMap(poolState);
-  if (shown !== poolShown) $(`pool-btn-${shown}`).scrollIntoView?.({block: "nearest", inline: "nearest"});
+  if (shown && shown !== poolShown) $(`pool-btn-${shown}`).scrollIntoView?.({block: "nearest", inline: "nearest"});
   if (shown !== poolShown) forgetInvite();
   if (shown !== "estimator") poolWhat = null;
   else if (!poolWhat) startWhatIf();
@@ -245,10 +348,11 @@ function focusedPoolButton() {
 }
 
 /**
- * Draws the pages of the Pools tab from one GET pool answer, or only the Overview and a note when there is none. All
- * the HTML is built before anything on the page changes, so an answer that cannot be drawn leaves the last draw as it was.
+ * Draws the pages of the Pools tab from one GET pool answer (the loading line goes), or only the card without a pool
+ * when there is none. All the HTML is built before anything on the page changes, so an answer that cannot be drawn
+ * leaves the last draw as it was.
  * A focused button of the PCs page hands its focus to its new copy. The Overview's counts line says how many PCs wait
- * for approval, with a link to the Members page. While the Layout is shown, an answer whose estimates changed (the
+ * for approval, with a link to the Map. While the Layout is shown, an answer whose estimates changed (the
  * server worked them out again from new measurements) makes it ask for its own estimate again, so its figures and the
  * server's come from the same measurements. The first pool data asks for the history once, so the serving card has its
  * benchmark on any page (Tests and results asks for it itself when it is shown). Opened from another PC, the card
@@ -267,6 +371,7 @@ function renderPoolState(p) {
   const matrix = p ? matrixHtml(p.pcs, p.links || []) : "";
   const away = !MEM_HERE.test(location.hostname);
   poolState = p;
+  $("pool-loading").hidden = true;
   $("pool-none").hidden = Boolean(p);
   $("pool-none-here").hidden = away;
   $("pool-none-away").hidden = !away;
@@ -274,7 +379,7 @@ function renderPoolState(p) {
   $("pool-start").onclick = startPool;
   $("pool-pages").hidden = !p;
   $("pool-maps").innerHTML = maps;
-  $("pool-wait").innerHTML = waiting.length ? ` · <a href="#pool/members">${waiting.length} waiting</a>` : "";
+  $("pool-wait").innerHTML = waiting.length ? ` · <a href="#pool/map">${waiting.length} waiting</a>` : "";
   showPoolPage();
   if (!p) return;
   if (first && poolShown !== "results") askHistory();
@@ -777,9 +882,13 @@ function pathPickHtml(path) {
  * nothing serves), then the saved pools.
  */
 function overviewPools(p) {
-  const name = servesNothing(p) || workerGone(p) ? POOL_NOT_SERVING : POOL_SERVING;
-  const shown = p.serving && !(p.pools || []).some((x) => x.applied) ? [{...p.serving, name, applied: true}] : [];
+  const shown = p.serving && !(p.pools || []).some((x) => x.applied) ? [{...p.serving, name: servingWord(p), applied: true}] : [];
   return [...shown, ...(p.pools || [])];
+}
+
+/** Returns the name of what serves when it has none of its own: "Not serving now" while nothing serves or cannot answer, else "Serving now". */
+function servingWord(p) {
+  return servesNothing(p) || workerGone(p) ? POOL_NOT_SERVING : POOL_SERVING;
 }
 
 /**
@@ -2014,7 +2123,7 @@ async function cancelBench() {
 function drawBoard(p) {
   const f = p.fastest, r = p.fastest_run || {}, ready = fastReady(p), list = f ? setupsTried(p) : [], rows = fastRows(p);
   const act = r.running ? `<p class="res-now" role="status">Finding the fastest setup${r.doing ? `: ${esc(r.doing)}` : ""}. <a href="#pool">Open the Map</a></p>`
-    : `<button class="st-btn st-btn--primary" type="button" data-again aria-disabled="${!ready}" title="${ready ? "Test and find the fastest setup" : MAP_FEW}">${f ? "Test again" : "Test and find the fastest setup"}</button>`;
+    : `<button class="st-btn st-btn--primary" type="button" data-again aria-disabled="${!ready}" title="${ready ? "Test and find the fastest setup" : MAP_FEW}">${f ? "Test again" : "Test and find the fastest setup"}</button>${fewHtml(ready)}`;
   const end = !r.running && r.result && r.result !== "ok" && r.line
     ? `<p class="res-end">The last test did not finish${r.at ? ` (${esc(clock(r.at))})` : ""}. ${esc(r.line)}</p>` : "";
   const back = !r.running && rows && rows.length > 1 && mapEditable(p) && JSON.stringify(rows) !== JSON.stringify(mapLive(p))
@@ -2874,14 +2983,14 @@ const SEC_YES = {
   tls: "Every link between the pool's PCs, the engines' links and the calls to each PC's agent, uses TLS 1.3. Each end accepts only a certificate that its own trust list names, checked by its fingerprint, and the Pools tab's calls to a member accept only that member's own. No setting turns this off: an engine or an agent without its key folder does not start.",
   control: ["Only this PC, through this server, and each member itself can start, stop or load a model on a member. Whoever may use this server's pool routes uses this PC's part: see what the server's callers can do, below.",
             "This PC's agent takes orders from this PC alone. Every member reports that only it and this PC drive its agent and that its engine accepts no other PC as its main PC. An engine a member started before its trust list last changed keeps the old list until it restarts."],
-  invite: ["A PC that joins with an invite waits until an admin approves it on the Members page, and until then no PC of the pool trusts it. The join is TLS 1.3 too: the new PC checks this PC's certificate against the invite, and this PC checks the invite's one-time code.",
+  invite: ["A PC that joins with an invite waits until an admin approves it on the Map, and until then no PC of the pool trusts it. The join is TLS 1.3 too: the new PC checks this PC's certificate against the invite, and this PC checks the invite's one-time code.",
            "A removed PC is trusted by no member, and this PC holds none of its certificates: every member answered and takes orders from this PC, none reports holding its certificate, and each was seen with no worker of its agent running since the removal. This PC's own engine, if it started before the removal, still accepts the removed PC as a stage until it restarts."],
   relay: "A link is direct or relayed: the page marks it relayed when Tailscale on one of its two PCs says so, and cannot see any other hop on the way. A relay, like any other hop, only passes the encrypted data on: it cannot read or change it, but it sees which two PCs talk, when data moves and how much, and it can delay or cut the link.",
   api_key: "Requests to this server need its API key. Open without one: the web pages and their files, /health, generated pictures by their random file name, and browsers' CORS checks. /v1/telemetry also opens with the telemetry key, when one is set."};
 const SEC_NO = {
-  control: "Not confirmed: only this PC and each member itself can start, stop or load a model on a member. It holds when this PC can read its key folder and members.json, its key folder has an overseers/ folder that names no other PC, and every member answers with an agent new enough to say whom it trusts and has overseers/ and peers/ folders that name only this PC. The Members page shows which members answer. When a layout of three or more PCs is applied or compared from this PC itself, this PC gives each member in the chain its neighbours' certificates for its peers/ folder, so this does not hold from then on, until those neighbours are removed from the pool.",
+  control: "Not confirmed: only this PC and each member itself can start, stop or load a model on a member. It holds when this PC can read its key folder and members.json, its key folder has an overseers/ folder that names no other PC, and every member answers with an agent new enough to say whom it trusts and has overseers/ and peers/ folders that name only this PC. The Map marks a member that does not answer. When a layout of three or more PCs is applied or compared from this PC itself, this PC gives each member in the chain its neighbours' certificates for its peers/ folder, so this does not hold from then on, until those neighbours are removed from the pool.",
   invite: ["Not confirmed: a removed PC is trusted by no member. It holds when this PC can read its key folder and members.json, every member answers with an agent new enough to say whom it trusts and has this PC in its overseers/ folder, no PC holds a removed PC's certificate, and, once a PC was removed, each member has been seen with no worker of its agent running since then and since this server started.",
-           "Even then, this PC's own engine, if it started before the removal, accepts the removed PC as a stage until it restarts. The Members page shows which members answer, and a removal lists who may still trust the PC."],
+           "Even then, this PC's own engine, if it started before the removal, accepts the removed PC as a stage until it restarts. The Map marks a member that does not answer, and a removal lists who may still trust the PC."],
   api_key: `Not confirmed: requests to this server need an API key. This server was started without one: set "api_key" in its run config, or start it with --api-key, then restart it.`};
 const SEC_NONE = "The server confirms none of these for this pool right now.";
 const SEC_WHO = {open: "This server has no API key, so anyone who can reach its port", key: "Whoever holds this server's API key"};
@@ -2896,8 +3005,8 @@ const SEC_NOT = [
   "Whoever can read a PC's key folder can act as that PC, and whoever can write in it chooses whom that PC trusts. Keep it readable only by the user who runs Strata (and the administrators), as --stage-keygen makes it.",
   "The engine's, the agent's and an open invite's ports take connections from anyone who reaches them. On the engine's and the agent's ports, a caller without a certificate the PC trusts gets no further than the TLS handshake, where it sees the PC's certificate; on an open invite's port anyone gets through TLS, and every wrong code gets the same refusal. Anyone can still open connections and keep them busy, so open these ports only to the pool's PCs.",
   "A PC's certificate holds the PC's host name, or the name given to --stage-keygen when its key was made, so whoever reaches one of these ports sees that name in the TLS handshake.",
-  "The Monitor tab's Workers card reads each worker's agent with any certificate this PC trusts, not only that member's own. It only reads a worker's facts and log, from the addresses in this server's run config.",
-  "An invite is a secret until it is used, cancelled or runs out after an hour: whoever holds it can join and wait for approval. It holds this PC's address, its certificate's fingerprint and a one-time code. Approve a PC only when its id matches the one it printed.",
+  "The Monitor tab's Pools card reads each worker's agent with any certificate this PC trusts, not only that member's own. It only reads a worker's facts and log, from the addresses in this server's run config.",
+  "An invite is a secret until it is used, closed or runs out: after 30 minutes for one from the Map (+30 min adds time), after an hour for one from stage_join.py invite. Whoever holds it can join and wait for approval. It holds this PC's address, its certificate's fingerprint and a one-time code. Approve a PC only when the short code on its screen matches the one the Map shows.",
   "This server's own page and API are plain HTTP, not TLS: from another PC, prompts, answers and the API key cross the network readable, unless that connection is encrypted some other way, such as an ssh tunnel."];
 
 /**

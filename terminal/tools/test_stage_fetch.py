@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import setup  # noqa: E402
 import stage_fetch as sf  # noqa: E402
 import stage_node as sn  # noqa: E402
+from test_stage_node import setUpModule  # noqa: E402,F401
 
 REPO, REV = "owner/Model-GGUF", "c0ffee" + "0" * 34
 DATA = {"Q4/Model-Q4-00001-of-00002.gguf": random.Random(1).randbytes(70000),

@@ -116,7 +116,7 @@ TOOLS_SUBSET = (
     "strata_tokenizer.py",
     "gguf_reader.py",
     "dflash2_pack.py",     # the DFlash2 drafter: strata_control/drafting_fetch.py packs the download with it (numpy only)
-    "stage_node.py",       # Link: serve/stages.py (the Monitor's Workers card) loads it by path for the agents' TLS (stdlib only)
+    "stage_node.py",       # Link: serve/stages.py (the Monitor's Pools card) loads it by path for the agents' TLS (stdlib only)
     "pool_check.py",
     "pool_estimate.py",
     "stage_tune.py",       # serve/pool_apply.py (POST /pool/apply) starts and stops the workers through it

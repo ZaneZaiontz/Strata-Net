@@ -86,7 +86,7 @@ function showTab(name) {
   if (tab !== "pool") forgetInvite();
   if (location.hash.slice(1) !== place) history.replaceState(null, "", tab === "chat" ? location.pathname : `#${place}`);
   if (tab === "chat") $("input").focus();
-  if (tab === "monitor") { loadMcp(); loadModelControl(); }
+  if (tab === "monitor") { loadMcp(); loadModelControl(); loadMonitorPool(); }
   if (tab === "about") loadConfig();
   if (lastMetrics) render(lastMetrics);
 }
@@ -249,6 +249,7 @@ async function poll() {
   }
   if (tab === "monitor" && ++mcpTick % 10 === 0) loadMcp();       // server states change rarely: every 10 s
   if (tab === "monitor" && mcpTick % 5 === 0) loadModelControl();   // the model card: every 5 s
+  if (tab === "monitor" && mcpTick % 5 === 0) loadMonitorPool();
   if (tab === "pool") loadPoolState();
   setTimeout(poll, 1000);
 }
@@ -509,7 +510,7 @@ function render(m) {
   if (!modelOp && !localLoad && live.queued > 0) setPill("queued", tr("pill.queued", "{n} queued", {n: live.queued}));
   if (tab === "monitor") renderMonitor(live, hw, st, eng, h, last, m.requests || [], m.totals, m.requests_kept);
   if (tab === "monitor") renderConvCache(m.conversation_cache);
-  if (tab === "monitor") renderWorkers(m.stages);
+  if (tab === "monitor") renderMonitorPools(m);
   if (tab === "pool") renderPool(m);
   if (tab === "about") renderAbout(eng, hw, st);
 }
@@ -527,42 +528,7 @@ function clock(t) {
   const opts = Date.now() - d > 86400000 ? {weekday: "short", hour: "2-digit", minute: "2-digit"} : {hour: "2-digit", minute: "2-digit"};
   return d.toLocaleString([], opts);
 }
-function renderWorkers(s) {
-  $("wk-card").hidden = !s;
-  if (!s) return;                                  // no remote stage (or an older server)
-  const ws = s.workers || [];
-  const ms = (v) => (v == null ? "–" : `${fmt(v, 1)} ms`);
-  const span = (l) => (l ? `${l[0]}–${l[1]}` : "–");
-  $("wk-body").innerHTML = ws.map((w) => {
-    const [cls, text, tip] = WK_STATE[w.state] || WK_STATE.unknown;
-    const live = w.state === "connected";          // a link that is not up: its last times are not shown as current
-    const g = w.gpu || {};
-    const name = g.name || w.host || w.address;
-    const where = name === w.address ? "" : [w.address, g.name && w.host ? w.host : ""].filter(Boolean).join(" · ");
-    const vram = g.vram_mib ? `${gb(g.used_mib * 1048576)} / ${gb(g.vram_mib * 1048576, 0)} GB` : "–";
-    const vpct = g.vram_mib ? Math.min(100, (100 * g.used_mib) / g.vram_mib) : 0;
-    const split = live && w.worker_ms != null && w.link_ms != null ? `<span class="muted small wk-sub" title="the worker + the link">${fmt(w.worker_ms, 1)} + ${fmt(w.link_ms, 1)}</span>` : "";
-    const row = `<tr${w.error ? ' class="wk-has-err"' : ""}>
-      <td><span class="wk-name">${esc(name)}</span>${where ? `<span class="muted small wk-sub">${esc(where)}</span>` : ""}</td>
-      <td>${span(w.layers)}${w.relay_to ? `<span class="muted small wk-sub" title="relays to the next worker">→ ${esc(w.relay_to)}</span>` : ""}</td>
-      <td><span class="st-badge ${cls}"${tip ? ` title="${esc(tip)}"` : ""}>${text}</span>${w.since ? `<span class="muted small wk-sub" title="${esc(text)} since ${esc(new Date(w.since * 1000).toLocaleString())}">${esc(clock(w.since))}</span>` : ""}${s.provisional ? `<span class="muted small wk-sub" title="The log is still being read: this state is as of the part read so far">catching up</span>` : ""}</td>
-      <td class="num">${s.provisional && w.reconnects != null ? `<span title="Still counting: the log is read on at each look">≥ ${fmt(w.reconnects)}</span>` : fmt(w.reconnects)}</td>
-      <td class="num">${ms(live ? w.round_trip_ms : null)}${split}</td>
-      <td class="num">${ms(live ? w.own_ms : null)}</td>
-      <td>${vram}${g.vram_mib ? `<div class="st-progress"${vpct > 95 ? ' data-tone="danger"' : ""}><div class="st-progress__bar" style="width:${vpct}%"></div></div>` : ""}</td>
-      <td class="num">${fmt(w.cache_slots)}${w.cache_gib ? `<span class="muted small wk-sub">${fmt(w.cache_gib, 1)} GB</span>` : ""}</td>
-      <td>${w.version ? `v${esc(w.version)}` : "–"}</td></tr>`;
-    const err = w.error ? `<tr class="wk-err"><td colspan="9"><div class="wk-err__text">${icon("error", "st-icon st-icon--sm")}<span>${esc(clock(w.error.at))}${w.error.at ? " · " : ""}${esc(w.error.text || "")}</span></div></td></tr>` : "";
-    return row + err;
-  }).join("") || `<tr><td colspan="9" class="muted">No worker yet</td></tr>`;
-  const here = s.local_layers ? `This PC runs layers ${span(s.local_layers)} and the head${s.gap_ms != null ? ` (${fmt(s.gap_ms, 1)} ms a window)` : ""}` : "";
-  $("wk-sum").textContent = [here, s.rows ? `hand-off rows ${s.rows}` : ""].filter(Boolean).join(" · ");
-  const [hint, note] = stageNotes(s, "GPU, VRAM, cache, engine and own-layer columns");
-  $("wk-note").textContent = note;
-  $("wk-hint").textContent = hint;
-}
-
-// What the Workers card and the Pool tab say once about a remote stage: [the settings it lacks, the node agents' note].
+// What the Monitor's Pools card and the Pool tab say once about a remote stage: [the settings it lacks, the node agents' note].
 // `facts` names what the view shows from the node agents.
 function stageNotes(s, facts) {
   const ws = s.workers || [];

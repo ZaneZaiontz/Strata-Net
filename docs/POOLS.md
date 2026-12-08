@@ -4,28 +4,22 @@ A pool runs one model across two or more PCs. The main PC holds the first layers
 range. This page gets you to a first pool, on a LAN or over the internet. The details are in
 [REMOTE_STAGE.md](REMOTE_STAGE.md). The pictures use made-up PCs.
 
-The Pools tab opens on the Map ([The Map](#the-map) below). The pages in the pictures are still there, after
-"Older pages", and do what they did; the Map does most of it on one page.
+The Pools tab has three pages: the Map ([The Map](#the-map) below), where it opens, Tests and results, and Security.
 
-![Pools Overview](img/pools/overview.png)
-The Overview: a pool of three PCs and the links between them.
-
-![Pools Members page](img/pools/members.png)
-Members: an open invite and a PC waiting to be approved.
-
-![Pools Layout page](img/pools/layout.png)
-Layout: which PC holds which layers, and the estimate for it.
+![The Map on the Pools tab](img/pools/map.png)
+The Map: two PCs serve and a third waits on standby.
 
 ![Pools Tests and results page](img/pools/compare.png)
-Tests and results: a LAN layout compared with one over the internet.
+Tests and results: the setups that Test and find the fastest setup tried, and the history of tests.
 
 ## What you need
 
-- Two or more PCs with an NVIDIA card and the same Strata-Net release.
+- Two or more PCs with an NVIDIA card and the same Strata-Net release. An AMD card on Linux works with an engine you
+  build for it, but this is experimental.
 - A model of the Qwen3.8-Flash-Next family that the main PC already serves alone, from a native pack read from its
   GGUF. That is the pack setup builds with `tools/iq_pack.py`: it has no `experts.bin`, so the engine reads the
-  experts straight from the GGUF shards
-  ([REMOTE_STAGE.md, What you need](REMOTE_STAGE.md#what-you-need)). The other PCs get the same files in step 5.
+  experts straight from the GGUF shards ([REMOTE_STAGE.md, What you need](REMOTE_STAGE.md#what-you-need)). The other
+  PCs get the files they need from the pool.
 - A network path where each PC can open a TCP connection to the others: the same LAN, or a VPN such as Tailscale.
 - Open ports: TCP 7840 (the agent) and 7841 (the worker) on each other PC, and TCP 7839 on the main PC while an
   invite waits.
@@ -36,14 +30,38 @@ Run the commands from the `terminal/` folder, with `python3` instead of `python`
 commands the tools print already name the Python that runs them. The examples use made-up addresses: 192.0.2.10 for
 the main PC and 192.0.2.11 for the other PC. `~` is your home folder.
 
+## What a member needs
+
+- Strata-Net from the same release, with setup run once (`START-HERE.bat` on Windows, `./setup.sh` on Linux). A Mac
+  cannot be a member yet.
+- The owner's invite line and one command ([By hand](#by-hand), step 2). It writes `~/strata-node/node.json`, this
+  PC's key and a file that starts the agent at login. Downloads stay off unless you add `--download`.
+- The owner's server can then start this PC's own engine with layers and flags from a fixed list, copy files into
+  the data folder (the agent keeps 10 GiB free), let other pool PCs link with this PC's workers, and read the PC's
+  name, OS build, CPU, cards, RAM and free disk.
+- It cannot run another program, write outside the data folder, set the expert cache past your `--max-vram`, or
+  download a model unless you joined with `--download`. `strata-net-join pause` stops it at once, and `leave` removes
+  its certificates and the ones it added.
+
 ## On a LAN
 
-The steps use the command line. The Pools page can do most of them instead. On a server with no pool it shows a
-**Start a pool** button: it makes this PC's key and `pool/cluster.json`, adds the pool to the server's run config and
-opens the Map. Press it on the main PC itself (localhost). On the Map, **+ Add PCs** makes the invite (step 1), an
-approval starts the model download and the link test, and **Test and find the fastest setup**, or **Apply** on a draft
-once the links are tested, gives the pool its first layout. The first time, the engine stops while the model's facts
-are read. When a step fails, the main PC serves alone again.
+Open the Pools page on the main PC itself (localhost), at the address the server prints, and:
+
+1. **Start a pool.** The "No pool yet" card has the button. It makes this PC's key and `pool/cluster.json`, adds the
+   pool to the server's run config and opens the Map.
+2. **+ Add PCs.** The box shows the join line, with Copy and a join file for Windows and Linux. Send it privately to
+   each new PC's owner, who runs it there ([By hand](#by-hand), steps 2 and 3). This PC must accept TCP 7839 while
+   the invite is open: the box folds out the firewall rule.
+3. **Approve.** A PC that joined waits on the shelf with a short code. Press **Approve** when its screen shows the
+   same code. Its link is then tested. Downloads are off by default, so the PC reads "No model here": the pool
+   copies the layers it needs from the main PC when a layout uses it.
+4. **Test and find the fastest setup.** It turns on once a second PC is ready, then measures the PCs and loads the
+   fastest layout it finds. **Use this PC** and **Apply** do it by hand. The first time, the engine stops while the
+   model's facts are read. When a step fails, the main PC serves alone again.
+
+### By hand
+
+The same from the command line.
 
 **1. Make an invite** (main PC):
 
@@ -70,7 +88,8 @@ line: put it in the Strata-Net folder and run it.
 **3. The agent** (other PC). The join tool starts it now and each time you log in on this PC, with no administrator
 prompt: from `Strata-Net agent.cmd` in your Startup folder on Windows (a minimized window called "Strata-Net agent"),
 from the systemd user unit `~/.config/systemd/user/strata-net-agent.service` on Linux. It is ready at
-`stage_node: listening on https://192.0.2.11:7840`. The main PC needs no agent.
+`stage_node: listening on https://192.0.2.11:7840`. The main PC needs no agent. On Linux the agent stops when you log
+out unless linger is on: the join prints the line, `sudo loginctl enable-linger USER`.
 
 On Windows the tool also prints the firewall rule the pool needs, which takes an administrator, so it does not add it.
 Run it once in PowerShell as administrator:
@@ -80,12 +99,15 @@ New-NetFirewallRule -DisplayName "Strata-Net pool" -Direction Inbound -Protocol 
 ```
 
 `strata-net-join pause` stops the agent and takes its start at login away, and `strata-net-join resume` brings both
-back. `strata-net-join leave` pauses and removes the main PC's certificate, so it no longer drives this PC. The key,
-`node.json`, the agent's logs and any model it downloaded stay in `~/strata-node` until you delete that folder.
+back. `strata-net-join leave` pauses and removes the main PC's certificate, so it no longer drives this PC, and the
+certificates it added so other PCs could link with this one. The key,
+`node.json`, the agent's logs and the model files it got stay in `~/strata-node` until you delete that folder.
 `--dry-run` prints each step instead of doing it.
 
-The join takes a few more options. `--data-dir DIR` is where this PC keeps models (`data_dir` in `node.json`), and
-`--no-download` turns downloads onto it off (`allow_fetch`); layers the pool copies from its main PC still arrive.
+The join takes a few more options. `--data-dir DIR` is where this PC keeps models (`data_dir` in `node.json`); the
+join prints it with its drive's free space and stops when this PC cannot write there. Downloads onto this PC are off:
+the pool copies the layers it needs from its main PC. `--download` turns them on (`allow_fetch`), so an approve
+downloads the whole model from Hugging Face onto this PC. A `node.json` from an earlier join keeps its setting.
 `--max-vram GB` and `--max-ram GB` cap what this PC lends the pool ([Limits](#limits) below), and
 `strata-net-join limit --max-vram GB --max-ram GB` changes them later without joining again: 0 takes one away, no
 option shows them, and the agent reads them at each start. A new `node.json` also has an empty `"env"` for values
@@ -113,7 +135,8 @@ python tools/stage_join.py approve 0123456789abcdef pool/cluster.json --config s
 `--config` is the run config the main PC serves the model with alone. It lets `approve` print step 5's command
 whole.
 
-**5. Get the model onto the other PC** (main PC). An approve from the Pools page starts this by itself: the PC
+**5. Get the model onto the other PC** (main PC). Skip this for a PC with downloads off: the first apply copies the
+layers it needs. For one that joined with `--download`, an approve from the Pools page starts this by itself: the PC
 shows "getting the model" until the download is done, then its model is in `pool/cluster.json`. If the download did
 not start or did not finish, fix what its line names and run the command below. After `stage_join.py approve`, run
 the command it printed. It is quoted for the shell of the PC that printed it, and on Linux it looks like this:
@@ -145,25 +168,26 @@ It starts PC 2's worker and ends with `start the server: python ...`. Run that c
 http://127.0.0.1:8095/#pool for the Pools page`. The Map shows "Pool A". Open it on the main PC itself: adding,
 approving and removing PCs is refused from any other address.
 
-**8. Test the links.** On PCs and links, press **Test everything that needs a test**. It takes seconds and stops
-nothing. Then the link shows its ping, its speed each way and "Direct, LAN".
+**8. Test the links.** On the Map, press **Test links** in the panel beside it. It takes seconds and stops nothing.
+Then the link shows its ping; pick it for its speed each way.
 
-**9. Read the estimate** on the pool's card: Prose and Code in tok/s, First token, 4K prompt and 30K prompt. Before
-the link test the card says "No estimate yet. Test this pool's links first, on the PCs and links page." After it, until
-the pool has answered some requests with the page open, it says "No estimate yet. Press Run a real benchmark on this
-card, or keep this page open while the pool serves requests." That button (step 11) is the quickest way.
+**9. Read the estimate** in the same panel: prose in tok/s, and under **All figures** Prose and Code in tok/s, First
+token, 4K prompt and 30K prompt. Before the link test it says "No estimate yet. Press Test links first." After it,
+until the pool has answered some requests with the page open, it says "No estimate yet. Press Benchmark, or keep this
+page open while the pool serves requests." That button (step 11) is the quickest way.
 
 A layout with a PC that has never served still gets an estimate once its link is tested: that PC takes the figures of
 a measured PC with the same GPU, and the estimate says so. With no such PC measured it reads "needs test" until it
 serves.
 
-**10. Pick and apply a layout.** The Layout page shows This layout beside Planner's best, and each PC alone. Change a
-PC's first layer or press **Use planner's best**, then **Save draft** and **Apply**. Every check runs before anything
-stops, and a refusal changes nothing. Then the engines restart: clients get "try again" for a minute or two.
+**10. Change and apply a layout.** On the Map, give a PC a layer fewer or more, or drag a border on the strip, then
+press **Apply** ([Changing the layout by hand](#the-map)). Every check runs before anything stops, and a refusal
+changes nothing. Then the engines restart: clients get "try again" for a minute or two. **Test and find the fastest
+setup** does this step for you.
 
-**11. Run the benchmark.** On the pool's card, press **Run a real benchmark**, then **Run benchmark**. It takes a few
-minutes and stops after 15 at most, and clients get "The pool is running a benchmark. Try again in a few minutes."
-The card then shows the measured figures beside the estimate.
+**11. Run the benchmark.** In the pool's panel, press **Benchmark**, then **Run benchmark**. It takes a few minutes
+and stops after 15 at most, and clients get "The pool is running a benchmark. Try again in a few minutes."
+**All figures** then shows the measured figures beside the estimate.
 
 **12. Compare layouts.** On Tests and results, under "Add another layout", tick the PCs that follow the main PC, in
 order. The planner's best first layers are filled in. Change them if you like, then press **Add**. The layouts do not
@@ -177,9 +201,8 @@ to share**, then **Save the file**. It holds no address, host name, user name, p
 anywhere.
 
 To add a PC later, press **+ Add PCs** on the Map and run steps 2 and 3 on that PC. Once the codes match, press
-**Approve** beside it; the download and the link test then start by themselves. The Members page's **Create invite**
-and step 4's command still work for one PC; they show step 5's download command, to run on the main PC before a
-layout uses the new PC.
+**Approve** beside it; the link test then starts by itself, and the download too for a PC that joined with
+`--download`. Step 4's command still works for one PC, followed by step 5.
 
 ## The Map
 
@@ -197,14 +220,18 @@ The Map shows the pool that serves now, on one page:
   needs. A PC out of use is not counted.
 - **The shelf** under it: PCs waiting for approval (with their codes), getting the model, having layers copied or
   testing their link, on standby, and not answering.
-- **The panel** beside it shows what you pick: the pool (its measured or estimated speed, Benchmark, "Why this
-  setup?"), a PC (its cards, RAM, room, layers, link, limits, Take out, Remove), a link (ping, speed each way, Test
-  again) or the model (its size, the room each PC has for it, and one line for each other model on this PC: "Every
+- **The panel** beside it shows what you pick: the pool (its measured or estimated speed, Test links, Benchmark, "Why
+  this setup?"), a PC (its cards, RAM, room, layers, link, limits, Test, Take out, Rename, Remove), a link (ping, speed
+  each way, Test again) or the model (its size, the room each PC has for it, and one line for each other model on this PC: "Every
   PC can hold it", "Mini PC cannot hold it" or "Does not fit this pool"). Choosing another model there changes
   nothing.
 
+**+ Add PCs** has an **Other address** field for an invite through a tunnel or a VPN address. When a worker stops, the
+Map says the pool does not serve and offers **Start it again**; when a PC does not answer, it asks you to switch it on
+first. Requests get a refusal with the same words meanwhile.
+
 **Changing the layout by hand.** Pick a PC to get its controls: one layer fewer or more, earlier or later in the
-chain, take it out. Drag a card, or drag a border on the strip (or move it with the arrow keys). **Use it anyway**
+chain, take it out. Drag a card, or drag a border on the strip (or move it with the arrow keys). **Use this PC**
 puts a PC on standby into the chain with half the layers of the PC before it, and shows what that costs. Every change
 is a draft with its estimate beside the speed now, **Undo** and **Discard**. **Apply** saves it as the serving pool
 and loads it, after a confirm step; clients get "try again" for a minute or two. Apply stays off while a PC holds
@@ -215,11 +242,12 @@ PCs at most.
 first, with nothing to press: Apply, Undo, **Back to the fastest setup**, the first layout and every layout **Test and
 find the fastest setup** loads. A PC with no model gets everything its layers need, so "No model here" is only a fact.
 The layers come from the main PC, the only PC that can send today, over the pool's own link: nothing is downloaded,
-and `--no-download` does not stop it. The old layout serves while they are copied; the pool stops only for the load.
+and downloads being off does not stop it. The old layout serves while they are copied; the pool stops only for the load.
 The confirm step says what is copied and about how long ("First copies layers 40 to 47 to PC 3, about 5 min."), and
 the PC's card and chip show "Copying layers 40 to 47 from Server 1" with a thin bar. Cancel on the chip stops it, and
 what arrived is kept for the next copy. The apply stops before copying when the PC's drive is too full or the layers
-need more RAM than its limit. A failed copy shows "Copy failed" on the card and its line under the chip.
+need more RAM than its limit. The PC's agent also refuses a file that would leave its drive with less than 10 GiB
+free. A failed copy shows "Copy failed" on the card and its line under the chip.
 
 **Test and find the fastest setup.** One button that runs six fixed steps, the same in the same order every time,
 shown as a stepper with the step it is on and Cancel:
@@ -256,7 +284,8 @@ can set the same on their side with the join tool, and the lower of the two coun
 memory shows ("8 of 12 GB").
 
 - **VRAM**: its workers start with `--vram-reserve-mib`, the card's size less the limit, so the engine's automatic
-  expert cache stops there. Nothing else the engine puts on the card is capped.
+  expert cache stops there. Under a lender's limit the agent refuses a start with any other cache size (cluster.json
+  `"cache"`), and a limit larger than the card adds no reserve. Nothing else the engine puts on the card is capped.
 - **RAM**: the room per PC, the planner, the drafts and the apply's fit check use it, so a layout over it stops with
   one line. The lender's agent also refuses a worker whose layers' experts need more RAM than its own limit. The
   memory a running worker takes beyond that is not capped.
@@ -272,14 +301,14 @@ The steps are the same. What changes:
 - **The path.** Strata opens no port on a home router and does not get through NAT. Each PC needs an address the
   others reach on the ports above: from a VPN such as Tailscale, or ports you forward on your router yourself.
 - **The invite** is made for the address the other PC reaches: `--address TAILNET-ADDRESS`, the main PC's tailnet
-  address (the same goes in the Members page's address field). The join then goes out over the tailnet, so the other
+  address (the same goes in **Other address** on the Map). The join then goes out over the tailnet, so the other
   PC is reached at its tailnet address too. The join writes that address as `bind` in its `node.json`, or moves a
   `bind` that names another address there, so its agent and worker listen on the tailnet with nothing set by hand. A
   `bind` of `0.0.0.0` is kept as it is: use that when the PC must also stay reachable on its LAN address.
 - **The rows.** What goes between the PCs is the model's hidden state, one row of numbers per token, handed from the
   last layer on one PC to the first layer on the next. Off the LAN `stage_tune.py start` says `a member is off the
   LAN: the rows cross as bf16 (half the bytes)`: they are sent at half precision, and answers differ only in rounding.
-- **The link kind** on PCs and links reads "Direct, internet" when Tailscale links the PCs directly, and "Relayed"
+- **The link kind** in a link's tooltip on the Map reads "Direct, internet" when Tailscale links the PCs directly, and "Relayed"
   when it passes the traffic through its relay servers. A relayed link works, but it is slow.
 - **The benchmark** sends the 30K prompt only when every link between neighbouring PCs is a LAN. Otherwise that
   figure reads "Left out".
@@ -289,11 +318,11 @@ The steps are the same. What changes:
 
 ## Three or more PCs
 
-Add each PC as in "To add a PC later", then put them in a layout on the Map or the Layout page, or let **Test and
+Add each PC as in "To add a PC later", then put them in a layout on the Map, or let **Test and
 find the fastest setup** do it. A worker hands its rows straight
 to the next one, so neighbours must trust each other, and the join only made each PC trust the main PC. So apply or
 compare a layout of three or more PCs from the Pools page **on the main PC itself** (localhost, or through an ssh
-tunnel to it): the main PC then hands each PC its neighbours' certificates. The Apply dialog says what that allows:
+tunnel to it): the main PC then hands each PC its neighbours' certificates. The Map's Apply says what that allows:
 "When this is started on the main PC itself, the main PC gives each worker in the chain its chain neighbours'
 certificates. From then on those neighbours can drive that worker's engine, until they are removed from the pool."
 The Security page then drops "members take orders only from this PC and themselves". Started from another PC, Apply
@@ -303,11 +332,20 @@ A first `stage_tune.py start` of three or more PCs hands out nothing: copy the c
 [Two neighbours cannot link](#two-neighbours-cannot-link), or start with two PCs and apply the bigger layout from the
 page.
 
+## Known limits
+
+- A pool serves one model. The model of a pool that exists cannot be changed from the page.
+- The older Pools pages are hidden, not removed: their addresses, such as `#pool/overview`, still open them.
+- A member has no status command. Its agent's window shows what it does on Windows, and
+  `journalctl --user -u strata-net-agent` on Linux.
+- A member's limits cap the expert cache and its layers' experts in RAM, not the rest a worker takes
+  ([Limits](#limits)).
+
 ## When something does not work
 
 **`stage_join: cannot reach 192.0.2.10:7839 (...). Either no invite waits there now ...`** when joining: the line
-names both causes, since they look the same from the joining PC. If the invite was used, ran out (after an hour) or
-was cancelled, ask for a new one. Otherwise the main PC's firewall blocks the invite port: open TCP 7839 on the main
+names both causes, since they look the same from the joining PC. If the invite was used, ran out or was closed, ask
+for a new one. Otherwise the main PC's firewall blocks the invite port: open TCP 7839 on the main
 PC for the join, or tunnel it with ssh. With a tunnel, make the invite for the tunnel's end and give the join the
 joining PC's own address:
 
@@ -317,10 +355,10 @@ python tools/stage_join.py invite --address 127.0.0.1 --cluster pool/cluster.jso
 python tools/stage_join.py join strata-net:... --address 192.0.2.11                   # joining PC
 ```
 
-**"No answer from PC 2: the pool may not be serving. Check that the agent runs there (stage_node.py with its
-node.json)."**, "PC 2 does not answer: start its agent, then try again." or
-"Test failed: timed out": PC 2's agent is not running, or its port 7840 cannot be reached. Start the agent (step 3)
-and check that PC's firewall. If the join changed its `node.json`, restart the agent.
+**"No answer from PC 2: the pool may not be serving. Check that the PC is on and someone is logged in there, or run
+strata-net-join resume on it."**, "PC 2 does not answer: start its agent, then try again." or
+"Test failed: timed out": PC 2's agent is not running, or its port 7840 cannot be reached. Start the agent
+([By hand](#by-hand), step 3) and check that PC's firewall. If the join changed its `node.json`, restart the agent.
 
 **`stage_join: the invite was refused (used, expired or cancelled): ask for a new one`**: the main PC is waiting on
 a different invite, or this PC already joined or was removed. Ask for a new invite. A removed PC cannot

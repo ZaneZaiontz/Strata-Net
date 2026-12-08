@@ -502,7 +502,7 @@
                         font: 700 var(--st-fs-md) var(--st-font); text-align: left; cursor: pointer; }
   .pmap .sheet-toggle .st-chev { transform: rotate(180deg); transition: transform var(--st-dur); }
   .pmap-panel.open .sheet-toggle .st-chev { transform: none; }
-  .pmap-panel:not(.open) .sheet-close { display: none; }
+  .pmap-panel:not(.open) .sheet-close, .pmap-panel.open .sheet-fast { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { .pmap-panel { transition: none; } }
 

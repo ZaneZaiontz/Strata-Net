@@ -92,8 +92,8 @@ NOT_RECORDED = "Nothing was run: bench.json could not be written beside the clus
 CUT_OFF = "A comparison was cut off when the server stopped, so the last layout it applied may still serve."
 NOT_PUT_BACK = ("A comparison did not put back the layout that served before it, so the last layout it applied may "
                 "still serve.")
-CUT_FROM = (" The layout from before was {pool} on {pcs} (cut at {cuts}): to put it back, save it on the Layout page "
-            "and apply it.")
+CUT_FROM = (" The layout from before was {pool} on {pcs} (cut at {cuts}): to put it back, lay it out on the Map and "
+            "apply it.")
 REMOVED = "a removed PC"
 
 

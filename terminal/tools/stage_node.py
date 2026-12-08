@@ -164,6 +164,7 @@ STOP_TIMEOUT_S = 180       # a worker with ~30 GB of pinned experts takes a whil
 RESTART_FIRST_S = 5.0      # a worker that ended by itself starts again after this, doubling up to RESTART_MAX_S
 RESTART_MAX_S = 300.0
 RESTART_STABLE_S = 600.0   # ... back to RESTART_FIRST_S after a run at least this long
+FREE_MARGIN = 10 << 30
 
 
 HANDSHAKE_TIMEOUT_S = 10  # a peer's TLS handshake, as a worker allows its main process
@@ -885,9 +886,9 @@ def experts_mib(native: str, begin: int, end: int | None) -> float:
 def vram_reserve(args: list, limit_mib: int | None, gpus: list) -> list[str]:
     """The --vram-reserve-mib a worker gets under the lender's VRAM limit: the card's size (the one CUDA numbers 0,
     else the first) less the limit, or the reserve `args` ask already when that is more, so the expert cache stops
-    at the limit; [] without a limit or a card size."""
+    at the limit; [] without a limit, a card size or a card no larger than the limit."""
     card = next((g for g in gpus if g.get("cuda") == 0), gpus[0]) if gpus else {}
-    if limit_mib is None or not card.get("vram_mib"):
+    if limit_mib is None or not card.get("vram_mib") or card["vram_mib"] <= limit_mib:
         return []
     asked = [int(v) for f, v in zip(args, args[1:]) if f == "--vram-reserve-mib" and str(v).isdigit()]
     return ["--vram-reserve-mib", str(max([card["vram_mib"] - limit_mib, *asked[-1:]]))]
@@ -1522,7 +1523,8 @@ class Workers:
 
     def _refusal(self, req: dict) -> dict | None:
         """A start's answer when it cannot run here (a number that is not one, flags not allowed, a relay without
-        both end and next, a model not shipped here, layers whose experts take more RAM than this PC lends, lent);
+        both end and next, a model not shipped here, an expert cache other than auto while this PC lends a set VRAM
+        or layers whose experts take more RAM than this PC lends, lent);
         None when it can."""
         try:
             int(req.get("port", 7841)), int(req["begin"]), int(req.get("prefill", 2048))
@@ -1545,7 +1547,11 @@ class Workers:
             native = self.model(req)["native"]
         except ValueError as e:
             return {"ok": False, "error": str(e)}
-        ram = lent(self.cfg)["ram_mib"]
+        limits = lent(self.cfg)
+        vram, ram = limits["vram_mib"], limits["ram_mib"]
+        if vram is not None and str(req.get("cache", "auto")) != "auto":
+            return {"ok": False, "error": f"this PC lends at most {vram / 1024:g} GB of VRAM (node.json max_vram_gb), "
+                                          f"so its expert cache must be auto, not {req['cache']}"}
         if ram is None:
             return None
         end = None if req.get("end") is None else int(req["end"])
@@ -1869,13 +1875,18 @@ class Store:
     def put(self, rel: str, offset: int, total: int, body, n: int, mode: str | None, fp: str | None,
             want: str | None = None) -> dict:
         """`want`: the body's sha256 as the shipper read it - the range is recorded only when the bytes that arrived
-        hash to it (else they stay on disk unrecorded, and the next ship sends them again)."""
+        hash to it (else they stay on disk unrecorded, and the next ship sends them again).  A piece whose n bytes
+        would leave the drive less than FREE_MARGIN free is refused before anything is written or a file is made."""
         p = self.path(rel)
         bin_dir = self.root / "bin"
         if not self.allow_bin and (mode or p == bin_dir or bin_dir in p.parents):
             return {"ok": False, "error": "this node does not take executables (node.json allow_put_bin)"}
         with self.lock:
             p.parent.mkdir(parents=True, exist_ok=True)
+            free = shutil.disk_usage(p.parent).free
+            if free - n < FREE_MARGIN:
+                return {"ok": False, "error": f"not enough space on this PC's drive for {p.name}: "
+                                              f"{free / 1e9:.1f} GB free, and {FREE_MARGIN >> 30} GiB must stay free"}
             d = self.read_side(p) if p.exists() else {"fp": None, "ranges": []}
             # (a sidecar without a fingerprint, from before they existed: kept, and it takes this one)
             if not p.exists() or p.stat().st_size != total or (fp and d["fp"] is not None and d["fp"] != fp):
