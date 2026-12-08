@@ -396,7 +396,7 @@ python tools/stage_join.py join strata-net:... --address 192.0.2.11             
 ```
 
 **"No answer from PC 2: the pool may not be serving. Check that the PC is on and someone is logged in there, or run
-strata-net-join resume on it."**, "PC 2 does not answer: start its agent, then try again." or
+stratanet resume on it."**, "PC 2 does not answer: start its agent, then try again." or
 "Test failed: timed out": PC 2's agent is not running, or its port 7840 cannot be reached. Start the agent
 ([By hand](#by-hand), step 3) and check that PC's firewall. If the join changed its `node.json`, restart the agent.
 

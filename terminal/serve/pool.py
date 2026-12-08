@@ -114,7 +114,7 @@ NO_WORKER = "No worker runs on {pcs}. Open the Pools page and press Start it aga
 NO_REACH = "{pcs} does not answer. Switch it on, then open the Pools page and press Start it again."
 LOST_S = 25.0
 NO_ANSWER = ("No answer from {pcs}: the pool may not be serving. Check that the PC is on and someone is logged in "
-             "there, or run strata-net-join resume on it.")
+             "there, or run stratanet resume on it.")
 
 
 def flag_kind(words: str) -> tuple[str, str]:

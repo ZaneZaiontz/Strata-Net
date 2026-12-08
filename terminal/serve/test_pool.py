@@ -507,7 +507,7 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual((got["serving"]["workers"], got["serving"]["line"]),
                          ({self.id: "silent"}, pool.NO_ANSWER.format(pcs="Server 2")))
         self.assertTrue(got["serving"]["line"].endswith("Check that the PC is on and someone is logged in there, or run "
-                                                        "strata-net-join resume on it."))
+                                                        "stratanet resume on it."))
         text = json.dumps(got)
         for word in ("127.0.0.1", self.tmp, "refused", "Errno", "https"):
             self.assertNotIn(word, text)

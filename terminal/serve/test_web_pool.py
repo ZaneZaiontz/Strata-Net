@@ -466,7 +466,7 @@ class PoolTab(unittest.TestCase):
         commands = re.findall(r'<code class="pool-invite">python (tools/\S+\.py) (\S+)([^<]*)</code>', card)
         self.assertEqual([c[:2] for c in commands], [("tools/stage_join.py", "invite"), ("tools/stage_join.py", "approve"),
                                                      ("tools/stage_fetch.py", "start"), ("tools/stage_tune.py", "start")])
-        self.assertIn('<code class="pool-invite">strata-net-join strata-net:...</code>', card)
+        self.assertIn('<code class="pool-invite">stratanet join strata-net:...</code>', card)
         self.assertLess(card.index('id="pool-start"'), card.index("<summary>By hand instead</summary>"))
         self.assertLess(card.index("<summary>By hand instead</summary>"), card.index('class="pool-invite"'))
         for tool, sub, rest in commands:
@@ -893,7 +893,7 @@ class PoolTab(unittest.TestCase):
             ["pool/members", {"approve": W4, "code": None}], ["pool/members", {"refuse": W4}], ["pool/members", {"remove": PC3}],
             ["pool/members", {"invite": {"minutes": 30}}], ["pool/members", {"cancel": True}], ["pool/check", {"pair": [S1, S2]}],
             ["pool/check", {"pcs": [PC3]}], ["pool/bench", {}]])
-        self.assertEqual(els["line"]["innerHTML"], f"strata-net-join {INVITE}")
+        self.assertEqual(els["line"]["innerHTML"], f"stratanet join {INVITE}")
         self.assertNotIn(INVITE, els["pool-map-invite"]["innerHTML"])
         self.assertEqual(els["approved"]["innerHTML"], "done")
 
@@ -968,7 +968,7 @@ class PoolTab(unittest.TestCase):
                      "Send privately: it lets PCs ask to join.",'data-save="cmd"', 'data-save="sh"'):
             self.assertIn(text, box)
         self.assertIn("<summary>This PC must accept TCP 7839 while the invite is open.</summary>", box)
-        self.assertEqual(els["open"]["line"], f"strata-net-join {INVITE}")
+        self.assertEqual(els["open"]["line"], f"stratanet join {INVITE}")
         self.assertEqual((els["open"]["joined"], els["two"]["joined"]), ("0 joined", "2 joined"))
         self.assertEqual(els["two"]["innerHTML"], els["open"]["innerHTML"])
         self.assertIn(f"Open until {later_text}<", els["more"]["innerHTML"])
@@ -1003,8 +1003,8 @@ class PoolTab(unittest.TestCase):
                                     members_state(invite=invite))
                 self.assertEqual(els["sent"]["innerHTML"], [] if name == "one" else [{"show": True}])
                 box = els["pool-map-invite"]["innerHTML"]
-                self.assertEqual(els["line"]["innerHTML"], {"shown": f"strata-net-join {INVITE}",
-                                                            "odd": "strata-net-join strata-net:a b"}.get(name, ""))
+                self.assertEqual(els["line"]["innerHTML"], {"shown": f"stratanet join {INVITE}",
+                                                            "odd": "stratanet join strata-net:a b"}.get(name, ""))
                 self.assertEqual("data-save" in box, name == "shown")
                 self.assertEqual("Shown once" in box, name == "one")
 
@@ -1030,8 +1030,8 @@ class PoolTab(unittest.TestCase):
         say = ("Joins this PC to the pool. Put it in the Strata-Net folder and run it. Keep it private: whoever has "
                "it can ask to join.")
         self.assertEqual(els["f"]["innerHTML"], [
-            {"name": "strata-join.cmd", "body": f'@echo off\r\nrem {say}\r\ncd /d "%~dp0"\r\ncall strata-net-join.cmd {INVITE}\r\npause\r\n'},
-            {"name": "strata-join.sh", "body": f"#!/bin/sh\n# {say}\ncd \"$(dirname \"$0\")\" || exit 1\nexec sh ./strata-net-join.sh '{INVITE}'\n"}])
+            {"name": "strata-join.cmd", "body": f'@echo off\r\nrem {say}\r\ncd /d "%~dp0"\r\ncall stratanet.cmd join {INVITE}\r\npause\r\n'},
+            {"name": "strata-join.sh", "body": f"#!/bin/sh\n# {say}\ncd \"$(dirname \"$0\")\" || exit 1\nexec sh ./stratanet join '{INVITE}'\n"}])
 
     def test_a_waiting_pc_shows_its_code_and_approve_ticked_sends_each(self):
         """A waiting PC with a code shows it large with its long id behind "Show the long id", one without its long id;
