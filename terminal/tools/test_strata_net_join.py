@@ -462,18 +462,35 @@ class UpdateTest(ToolCase):
         for configs, calls in (([], 1), (["strata-model.json"], 0)):
             fake = mock.Mock(PREBUILT_URL="https://example.invalid/")
             fake.installed_configs.return_value = configs
-            with mock.patch.dict(sys.modules, {"setup": fake}), mock.patch.dict("os.environ"):
+            with mock.patch.dict(sys.modules, {"setup": fake}), mock.patch.dict("os.environ"), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
                 os.environ.pop("STRATA_PREBUILT_URL", None)
                 exec(snj.MEMBER_ENGINE, {})
             self.assertEqual(fake.update_installed_engine.call_args_list,
                              [mock.call("https://example.invalid/")] * calls)
+            self.assertEqual(out.getvalue(), "  Updating the engine anyway: a pool member needs no model of its own.\n"
+                             * calls)
+
+    def test_an_engine_setup_did_not_install_is_named_once(self):
+        built = (self.root / "build-hip" / "strata").resolve()
+        built.parent.mkdir()
+        built.touch()
+        (self.exe.parent / "BUILD.json").write_text("{}")
+        for exe, said in ((built, 1), (self.exe, 0)):
+            self.node.write_text(json.dumps({"exe": str(exe)}))
+            with self.windows(True), mock.patch.object(snj.subprocess, "call") as call:
+                out = self.main("update", "--dry-run")
+            call.assert_not_called()
+            self.assertEqual(out.count(f"stratanet: this PC's engine, {built}, was not installed by setup, so update "
+                                       "leaves it as it is. To rebuild it by hand, see Build in docs/AMD_HIP.md.\n"),
+                             said)
 
     def test_outside_a_git_checkout_it_says_so_in_one_line(self):
         (self.root / ".git").rmdir()
         with mock.patch.object(snj.subprocess, "call") as call, self.assertRaises(SystemExit) as e:
             self.main("update")
         self.assertEqual(str(e.exception),
-                         f"stratanet: updating needs a git checkout for now, and {self.root} is not one.")
+                         f"stratanet: update works only in a git checkout, and {self.root} is not one.")
         call.assert_not_called()
 
 
@@ -513,8 +530,8 @@ class PathTest(unittest.TestCase):
         with mock.patch.object(snj, "WINDOWS", False), contextlib.redirect_stdout(io.StringIO()) as out:
             snj.on_path(False)
         self.assertEqual(link.read_text(), "my own script")
-        self.assertEqual(out.getvalue(), f"stratanet: {link} is a file of your own, so it is left alone. This one runs "
-                                         f"by its full path: {self.top / 'stratanet'}\n")
+        self.assertEqual(out.getvalue(), f"stratanet: {link} is a file of your own, so it is left alone. This install "
+                                         f"runs by its full path: {self.top / 'stratanet'}\n")
         link.unlink()
         with mock.patch.object(snj, "WINDOWS", False), contextlib.redirect_stdout(io.StringIO()) as out, \
                 mock.patch.object(Path, "symlink_to", side_effect=PermissionError("Permission denied")):

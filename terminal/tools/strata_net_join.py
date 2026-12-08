@@ -11,10 +11,10 @@ run it too.
     stratanet pause                           stop the agent, and its start at login
     stratanet resume                          start it again, now and at login
     stratanet leave                           pause, and stop taking orders from the pool's main PC
-    stratanet status                          this PC's pool, agent, limits, data folder and engine
-    stratanet update                          the newest code and engine (a git checkout), the agent restarted
+    stratanet status                          show this PC's pool, agent, limits, data folder and engine
+    stratanet update                          get the newest code and engine (git checkouts only)
+    stratanet --version                       show this install's Strata-Net and engine versions
     --dry-run                                 print each step, and what it writes, instead of doing it
-    stratanet --version                       this install's Strata-Net version and its engine's
 
 Any other command goes to this install's strata command: stratanet serve runs strata serve.
 
@@ -54,6 +54,7 @@ STRATA = TOP / "terminal" / "strata.py"
 CLUSTER = STRATA.parent / "pool" / "cluster.json"
 MEMBER_ENGINE = ("import os, setup\n"
                  "if not setup.installed_configs():\n"
+                 "    print('  Updating the engine anyway: a pool member needs no model of its own.')\n"
                  "    setup.update_installed_engine(os.environ.get('STRATA_PREBUILT_URL', setup.PREBUILT_URL))\n")
 WORDS = ("join", "limit", "pause", "resume", "leave", "status", "update")
 
@@ -320,7 +321,8 @@ def link_command(dry: bool) -> None:
     if link.resolve() == target.resolve():
         return
     if link.exists() and not link.is_symlink():
-        print(f"stratanet: {link} is a file of your own, so it is left alone. This one runs by its full path: {target}")
+        print(f"stratanet: {link} is a file of your own, so it is left alone. This install runs by its full path: "
+              f"{target}")
         return
 
     def make() -> None:
@@ -481,11 +483,12 @@ def leave(dry: bool, node: Path) -> None:
 
 def update(dry: bool, node: Path) -> None:
     """Updates a git checkout: stops the agent when it runs (Windows keeps a running engine locked), runs setup.py
-    --update (the newest code, the Python packages and the engine), then the engine update on its own when no model
-    is installed (setup.py --update stops before it there, and a pool member has none: MEMBER_ENGINE, in a new
-    Python so it runs the new code), and starts the agent again when it ran.  Exits with setup's code when it fails."""
+    --update (the newest code, the Python packages and the engine), then MEMBER_ENGINE in a new Python, so it runs
+    the new code: setup.py --update skips the engine when no model is installed, and a pool member has none.  An
+    engine with no BUILD.json beside it was not installed by setup and is left as it is, with one line saying so.
+    Starts the agent again when it ran, and exits with setup's code when it fails."""
     if not (TOP / ".git").exists():
-        sys.exit(f"stratanet: updating needs a git checkout for now, and {TOP} is not one.")
+        sys.exit(f"stratanet: update works only in a git checkout, and {TOP} is not one.")
     running = agent_running(node)
     if running:
         stop(dry, node)
@@ -496,6 +499,10 @@ def update(dry: bool, node: Path) -> None:
         if not any(codes):
             step(dry, "update the engine as well when no model is installed here",
                  lambda: codes.append(subprocess.call([sys.executable, "-c", MEMBER_ENGINE], cwd=STRATA.parent)))
+        exe = stage_join.node_paths(node)[2].resolve()
+        if exe.exists() and not (exe.parent / "BUILD.json").exists():
+            print(f"stratanet: this PC's engine, {exe}, was not installed by setup, so update leaves it as it is. "
+                  "To rebuild it by hand, see Build in docs/AMD_HIP.md.")
     finally:
         if running:
             start(dry, node)
@@ -515,8 +522,8 @@ def pass_on(argv: list[str]) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Runs one stratanet command.  Run through the stratanet launchers (STRATANET_COMMAND=1), a first word that is
-    none of its own goes on to this install's strata command; strata-net-join keeps its own words only."""
+    """Runs one stratanet command.  When run through the stratanet launchers (STRATANET_COMMAND=1), a first word that
+    is not one of its own goes on to this install's strata command; strata-net-join keeps its own words only."""
     argv = sys.argv[1:] if argv is None else argv
     first = argv[0] if argv else "--help"
     if os.environ.get("STRATANET_COMMAND") == "1" and not (
