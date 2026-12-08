@@ -412,6 +412,11 @@ class UpdateTest(ToolCase):
             self.main("update")
         self.assertEqual((call.call_count, e.exception.code), (1, 1))
         self.assertEqual(self.runs.call_args_list[-1].args[0][2:], ["restart", snj.UNIT])
+        self.runs.reset_mock()
+        with self.windows(False), mock.patch.object(snj.subprocess, "call", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.main("update")
+        self.assertEqual(self.runs.call_args_list[-1].args[0][2:], ["restart", snj.UNIT])
 
     def test_the_engine_step_runs_only_without_a_model(self):
         for configs, calls in (([], 1), (["strata-model.json"], 0)):

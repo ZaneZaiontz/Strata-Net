@@ -460,13 +460,15 @@ def update(dry: bool, node: Path) -> None:
     if running:
         stop(dry, node)
     codes = []
-    step(dry, "get the newest code, the Python packages and the engine: setup.py --update",
-         lambda: codes.append(subprocess.call([sys.executable, "setup.py", "--update"], cwd=STRATA.parent)))
-    if not any(codes):
-        step(dry, "update the engine as well when no model is installed here",
-             lambda: codes.append(subprocess.call([sys.executable, "-c", MEMBER_ENGINE], cwd=STRATA.parent)))
-    if running:
-        start(dry, node)
+    try:
+        step(dry, "get the newest code, the Python packages and the engine: setup.py --update",
+             lambda: codes.append(subprocess.call([sys.executable, "setup.py", "--update"], cwd=STRATA.parent)))
+        if not any(codes):
+            step(dry, "update the engine as well when no model is installed here",
+                 lambda: codes.append(subprocess.call([sys.executable, "-c", MEMBER_ENGINE], cwd=STRATA.parent)))
+    finally:
+        if running:
+            start(dry, node)
     on_path(dry)
     if any(codes):
         sys.exit(max(codes))
