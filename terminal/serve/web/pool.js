@@ -1,95 +1,26 @@
-// The Pool tab (read-only): the pool's PCs in layer order, this PC (the overseer and the head) and then each remote
-// stage's worker, from the same "stages" of GET /metrics?workers=1 as the Monitor's Pools card. No "stages" is a one-PC pool.
-const POOL_COLORS = ["var(--st-accent)", "var(--st-info)", "var(--st-warn)", "var(--st-danger)"];
 const HERE_STATE = {generating: ["st-badge--generating", "Generating"], reading: ["st-badge--reading", "Reading prompt"],
                     idle: ["", "Idle"], unloaded: ["", "Unloaded"]};
-const poolColor = (i) => POOL_COLORS[i] || "var(--st-ink-muted)";
-const POOL_MAX_LAYERS = 256;
 
-// Each PC of the pool as a row: name, role, GPU and its memory in bytes, layers, state badge, its link to the next PC,
-// and the Monitor's figures: own layers' ms a window, since when the link has its state, reconnects, expert cache and
+// Each PC of the pool as a row: name, GPU memory in bytes, layers, state badge, its link to the next PC, and the
+// Monitor's figures: own layers' ms a window, since when the link has its state, reconnects, expert cache and
 // last error. A worker goes by its PC's name from GET /pool, never by its host name or address; `label` is what the
 // Monitor names it by when no pool holds it (GPU, else host, else address).
 function poolPCs(m) {
-  const s = m.stages, ws = (s && s.workers) || [], hw = m.hardware || {}, st = m.hardware_static || {};
+  const s = m.stages, ws = (s && s.workers) || [], hw = m.hardware || {};
   const [cls, text] = HERE_STATE[(m.live || {}).state] || HERE_STATE.idle;
-  const here = {name: "Main PC", label: "This PC", sub: "", role: s ? "overseer + head" : "overseer + every layer",
-                gpu: st.gpu_name, used: hw.gpu_mem_used, total: hw.gpu_mem_total, layers: s ? s.local_layers : null,
-                own: s ? s.gap_ms : null, cls, text};
+  const here = {name: "Main PC", label: "This PC", sub: "", used: hw.gpu_mem_used, total: hw.gpu_mem_total,
+                layers: s ? s.local_layers : null, own: s ? s.gap_ms : null, cls, text};
   const stages = ws.map((w, i) => {
     const g = w.gpu || {};
     const [c, t, tip] = WK_STATE[w.state] || WK_STATE.unknown;
     return {name: stageName(i + 1, ws.length), label: g.name || w.host || w.address, sub: w.version ? `v${w.version}` : "",
-            role: "stage", gpu: g.name, used: g.used_mib == null ? null : g.used_mib * 1048576,
-            total: g.vram_mib ? g.vram_mib * 1048576 : null, layers: w.layers, cls: c, text: t, tip,
+            used: g.used_mib == null ? null : g.used_mib * 1048576, total: g.vram_mib ? g.vram_mib * 1048576 : null,
+            layers: w.layers, cls: c, text: t, tip,
             own: w.state === "connected" ? w.own_ms : null, since: w.since, reconnects: w.reconnects,
             provisional: s.provisional, slots: w.cache_slots, cache_gib: w.cache_gib, error: w.error};
   });
   return [here, ...stages].map((pc, i) => ({...pc, link: ws[i] && ws[i].state === "connected" ? ws[i].round_trip_ms : null,
-                                         work: ws[i] ? ws[i].worker_ms : null, net: ws[i] ? ws[i].link_ms : null,
-                                         kind: ws[i] ? ws[i].link_kind : null}));
-}
-
-// A PC's link to the next one: the engine's round trip per window holds the next PC's work, so it is split into the
-// work on the next PC and the network, or said to include that work when the split is not known.
-function linkToNext(pc) {
-  if (pc.link == null) return "–";
-  return pc.work != null && pc.net != null ? `${fmt(pc.work, 1)} ms on the next PC + ${fmt(pc.net, 1)} ms network`
-    : `${fmt(pc.link, 1)} ms a window, the next PC's work included`;
-}
-
-// A tailnet link's kind from this PC's Tailscale: direct, or relayed through a DERP server (slow).
-function linkKind(k) {
-  if (k.kind === "direct") return `<span class="muted small wk-sub">Tailscale: direct</span>`;
-  return `<span class="small wk-sub" title="Tailscale relays this link through its DERP servers, which are slow">Tailscale: relayed${k.region ? ` via ${esc(k.region)}` : ""}</span>`;
-}
-
-// Fills the Pool tab: the summary and speeds, the layer map, the average decode window's split, and the PCs table.
-// The layer total is the last worker's last layer + 1, read from another PC's log, so it is used only up to
-// POOL_MAX_LAYERS: the remote stage runs a 48-layer model (docs/REMOTE_STAGE.md, layers 26-47 on the worker), and
-// 256 leaves room for a larger one while keeping the map a few hundred cells. Past it the map and shares stay empty.
-function renderPool(m) {
-  const s = m.stages, ws = (s && s.workers) || [], pcs = poolPCs(m), t = m.totals || {};
-  const tail = ws.length ? ws[ws.length - 1].layers : null;
-  const total = tail && Number.isInteger(tail[1]) && tail[1] >= 0 && tail[1] < POOL_MAX_LAYERS ? tail[1] + 1 : null;
-  const span = (l) => (l ? `${l[0]}–${l[1]}` : "–");
-  const share = (pc) => (!s ? 100 : total && pc.layers ? (100 * (pc.layers[1] - pc.layers[0] + 1)) / total : null);
-  const tenth = (v) => Math.round(v * 10) / 10;
-  const pct = (v) => (v == null ? "–" : `${fmt(tenth(v), Number.isInteger(tenth(v)) ? 0 : 1)}%`);
-  $("pool-sum").textContent = s ? `${pcs.length} PCs${total ? ` · ${total} layers` : ""}` : "The main PC runs every layer";
-  const read = (t.prompt_tokens || 0) - (t.reused || 0);
-  const speeds = [t.decode_ms > 0 && t.output_tokens > 0 ? `decode ${fmt(t.output_tokens / (t.decode_ms / 1000), 1)} tok/s` : "",
-                  t.prompt_ms > 0 && read > 0 ? `prompt ${fmt(read / (t.prompt_ms / 1000))} tok/s` : ""].filter(Boolean);
-  $("pool-speed").textContent = speeds.length ? `Average since ${clock(t.since)}: ${speeds.join(" · ")}` : "No requests yet: the speeds show after the first answer.";
-  $("pool-map").hidden = !total;
-  $("pool-map").innerHTML = total ? Array.from({length: total}, (_, l) => {
-    const i = pcs.findIndex((pc) => pc.layers && l >= pc.layers[0] && l <= pc.layers[1]);
-    return `<span data-node="${i < 0 ? "" : i}" title="layer ${l}${i < 0 ? "" : ` · ${esc(pcs[i].name)}`}"></span>`;
-  }).join("") : "";
-  $("pool-legend").innerHTML = pcs.map((pc, i) =>
-    `<span><i style="background:${poolColor(i)}"></i>${esc(pc.name)} · ${s ? `layers ${span(pc.layers)}` : "every layer"} · ${pct(share(pc))}</span>`).join("");
-  const w0 = ws[0];
-  const split = w0 && w0.state === "connected" && s.gap_ms != null && w0.worker_ms != null && w0.link_ms != null
-    ? [["Main PC", s.gap_ms, poolColor(0)], [ws.length > 1 ? "The other PCs" : "The other PC", w0.worker_ms, poolColor(1)],
-       ["Network", w0.link_ms, "var(--st-ink-muted)"]] : null;
-  $("pool-split-card").hidden = !split;
-  if (split) {
-    $("pool-split-sum").textContent = `${fmt(split.reduce((a, p) => a + p[1], 0), 1)} ms a window`;
-    $("pool-split").innerHTML = split.map(([, v, c]) => `<span style="flex-grow:${v};background:${c}"></span>`).join("");
-    $("pool-split-legend").innerHTML = split.map(([n, v, c]) => `<span><i style="background:${c}"></i>${n} ${fmt(v, 1)} ms</span>`).join("");
-  }
-  $("pool-body").innerHTML = pcs.map((pc) => `<tr>
-      <td><span class="wk-name">${esc(pc.name)}</span>${pc.sub ? `<span class="muted small wk-sub">${esc(pc.sub)}</span>` : ""}</td>
-      <td>${pc.role}</td>
-      <td>${esc(pc.gpu || "–")}${pc.total ? `<span class="muted small wk-sub">${gb(pc.used)} / ${gb(pc.total, 0)} GB</span>` : ""}</td>
-      <td>${s ? span(pc.layers) : "all"}</td>
-      <td class="num">${pct(share(pc))}</td>
-      <td><span class="st-badge ${pc.cls}"${pc.tip ? ` title="${esc(pc.tip)}"` : ""}>${pc.text}</span></td>
-      <td>${linkToNext(pc)}${pc.kind ? linkKind(pc.kind) : ""}</td></tr>`).join("");
-  const [hint, note] = s ? stageNotes(s, "workers' GPU and VRAM figures") : ["", ""];
-  const silent = ws.map((w, i) => (s.agents && w.agent && w.agent.ok === false
-    ? `No node agent answered on ${pcs[i + 1].name}. See the Monitor tab's Pools card for why.` : ""));
-  $("pool-note").textContent = [hint, s && !s.agents ? note : "", ...silent].filter(Boolean).join(" ");
+                                         work: ws[i] ? ws[i].worker_ms : null, net: ws[i] ? ws[i].link_ms : null}));
 }
 
 /**
@@ -202,12 +133,9 @@ function monitorNotes(s) {
 }
 
 const MIB = 1048576;
-const POOL_PAGES = ["map", "overview", "pcs", "results", "security"];
+const POOL_PAGES = ["map", "results", "security"];
 const BADGES = {m: "Measured", e: "Estimated", n: "Needs test"};
-const DRIVE_KINDS = {nvme: "NVMe", sata: "SATA SSD", usb: "USB drive", hdd: "Hard disk"};
 const LINK_KINDS = {lan: "Direct, LAN", direct: "Direct, internet", relayed: "Relayed"};
-const KIND_WORDS = {lan: "LAN", direct: "direct", relayed: "relayed"};
-const PC_WHY = {never: "Never tested", age: "Older than 7 days", hardware: "Hardware, driver or engine changed since the test"};
 const POOL_FIGURES = [["prose_tok_s", "Prose", "tok/s", 1], ["code_tok_s", "Code", "tok/s", 1],
                       ["first_token_s", "First token", "s", 2], ["prompt_4k_s", "4K prompt", "s", 1],
                       ["prompt_30k_s", "30K prompt", "s", 1]];
@@ -227,22 +155,16 @@ const POOL_NOT_MEASURED = "No estimate yet. This build does not measure a pool o
 const POOL_DRAFT_WAIT = "No estimate yet. A draft's estimate is worked out while no request is being served.";
 const POOL_SERVING = "Serving now";
 const POOL_NOT_SERVING = "Not serving now";
-const POOL_OFF = "Not serving now: see the line above";
-const POOL_ALONE = `This pool is only this PC. To add a PC, open the <a href="#pool/map">Map</a> and press + Add PCs.`;
-const POOL_MAP_MAX = 8;
 const BENCH_BUSY = "A benchmark is running. Try again when it ends.";
 const POOL_BUSY = {check_running: "A check is already running.", request_running: "A request is being served. Try again in a moment.",
                    bench_running: BENCH_BUSY, fastest_running: "The fastest setup is being found. Try again when that ends."};
 const POOL_CANT = "Could not start the test.";
-const POOL_BOX = [116, 44];
-const POOL_OVERSEER = [96, 32];
 const WHAT_MAX_PCS = 8;
 const WHAT_BUSY = {request_running: "The pool is serving a request. Try again when it is idle.",
                    estimate_running: "Another estimate is running. Try again in a moment."};
 const WHAT_NO_POOL = "No pool data: the server has no pool to estimate for.";
 const WHAT_NO_ANSWER = "No answer from the server.";
 const WHAT_NEEDS_TEST = "No estimate: something it needs has not been measured yet.";
-const poolPaths = new Map();
 let poolState = null, poolPage = "map", poolAskedAt = 0, poolAsking = false, poolText, poolRunning = false, poolWatched = false;
 let poolShown = null;
 
@@ -325,34 +247,17 @@ function showPoolPage(page = poolPage) {
   return poolPage === "map" ? "pool" : `pool/${poolPage}`;
 }
 
-/** Returns a selector for the focused button of the PCs page (a Test link or a Details button), or null. */
-function focusedPoolButton() {
-  const a = document.activeElement;
-  if (!a || !$("pool-page-pcs").contains(a)) return null;
-  if (a.dataset.check) return `[data-check="${CSS.escape(a.dataset.check)}"]`;
-  return a.dataset.pc ? `[data-pc="${CSS.escape(a.dataset.pc)}"]` : null;
-}
-
 /**
  * Draws the pages of the Pools tab from one GET pool answer (the loading line goes), or only the card without a pool
- * when there is none. All the HTML is built before anything on the page changes, so an answer that cannot be drawn
- * leaves the last draw as it was.
- * A focused button of the PCs page hands its focus to its new copy. The Overview's counts line says how many PCs wait
- * for approval, with a link to the Map. An invite the page holds is forgotten once GET pool no longer has it open.
- * The first pool data asks for the history once, so the serving card has its
- * benchmark on any page (Tests and results asks for it itself when it is shown). Opened by a name or by an address
- * outside the LAN, the card without a pool gives the tunnel to the main PC (tunnelHtml) in place of Start.
+ * when there is none. An answer without a PC list throws before anything on the page changes, so the last draw stays.
+ * An invite the page holds is forgotten once GET pool no longer has it open. The first pool data asks for the history
+ * once, so the serving card has its benchmark on any page (Tests and results asks for it itself when it is shown).
+ * Opened by a name or by an address outside the LAN, the card without a pool gives the tunnel to the main PC
+ * (tunnelHtml) in place of Start.
  */
 function renderPoolState(p) {
-  const focused = focusedPoolButton(), first = Boolean(p) && !poolState;
-  const models = (p && p.models) || [];
-  const cards = p ? overviewPools(p) : [];
-  const maps = p ? cards.map((pool, i) => poolCardHtml(p, pool, i)).join("") + standbyHtml(p) : "";
-  const waiting = (p && p.waiting) || [];
-  const table = p ? `<thead><tr><th>PC</th><th>GPU · VRAM</th><th>RAM</th><th>CPU</th><th>Drive · read rate</th>
-    ${models.map((m) => `<th>${esc(m.name)}: in memory / from drive</th>`).join("")}<th>Speed alone, prose</th><th>Last tested</th><th></th></tr></thead>
-    <tbody>${p.pcs.map((pc) => pcRowHtml(pc, models)).join("")}</tbody>` : "";
-  const matrix = p ? matrixHtml(p.pcs, p.links || []) : "";
+  if (p && !Array.isArray(p.pcs)) throw new TypeError("GET pool gave no PC list");
+  const first = Boolean(p) && !poolState;
   const away = !MEM_HERE.test(location.hostname);
   poolState = p;
   $("pool-loading").hidden = true;
@@ -362,30 +267,9 @@ function renderPoolState(p) {
   $("pool-none-away").innerHTML = away ? tunnelHtml("A pool is started on the main PC, or from its LAN by its IP address.") : "";
   $("pool-start").onclick = startPool;
   $("pool-pages").hidden = !p;
-  $("pool-maps").innerHTML = maps;
-  $("pool-wait").innerHTML = waiting.length ? ` · <a href="#pool/map">${waiting.length} waiting</a>` : "";
   showPoolPage();
   if (!p) return;
   if (first && poolShown !== "results") askHistory();
-  $("pool-maps").onclick = (e) => {
-    if (e.target.closest("[data-bench]")) return openOneBench();
-    const button = e.target.closest("[data-path]");
-    if (!button) return;
-    const card = button.closest("[data-pool]");
-    const pool = cards[Number(card.dataset.pool)];
-    poolPaths.set(pool.pcs.join(), button.dataset.path);
-    for (const b of button.parentNode.children) b.setAttribute("aria-checked", String(b === button));
-    card.querySelector("[data-draw]").innerHTML = poolDrawHtml(p, pool, button.dataset.path);
-  };
-  $("pool-pcs").innerHTML = table;
-  $("pool-links").innerHTML = matrix;
-  if (focused) $("pool-page-pcs").querySelector(focused)?.focus();
-  $("pool-page-pcs").onclick = (e) => {
-    const button = e.target.closest("[data-pc]");
-    if (button) showPc(button.dataset.pc);
-    const test = e.target.closest("[data-check]");
-    if (test) startPoolCheck(JSON.parse(test.dataset.check), test);
-  };
   if (poolInvite && (!p.invite || p.invite.until !== poolInvite.until)) poolInvite = null;
   drawMapInvite(p);
   drawSecurity(p);
@@ -432,7 +316,7 @@ function showPoolCheck(c) {
   if (running && !poolRunning) clearPoolNotes();
   poolRunning = running;
   poolWatched ||= running;
-  $("pool-check").textContent = $("pool-map-check").textContent = poolCheckText(c);
+  $("pool-map-check").textContent = poolCheckText(c);
   for (const b of document.querySelectorAll("[data-check]")) b.setAttribute("aria-disabled", String(poolRunning));
   if (changed && poolState && poolShown === "map") drawShelf(poolState);
 }
@@ -483,59 +367,6 @@ function gpuText(g) {
   return `${esc(g.name || "GPU")}${g.vram_mib ? ` ${gbText(g.vram_mib)}` : ""}`;
 }
 
-/** Returns the CPU's model and its cores, or "Unknown" when an older agent did not say. */
-function cpuText(c) {
-  return c && c.model ? `${esc(c.model)}${c.cores ? ` · ${esc(c.cores)} cores` : ""}` : "Unknown";
-}
-
-/** Returns the drive's kind in words, such as "NVMe PCIe 4.0", or "Unknown". */
-function driveText(d) {
-  if (!d || !d.kind) return "Unknown";
-  const kind = lookup(DRIVE_KINDS, d.kind) || esc(d.kind);
-  return d.kind === "nvme" && d.pcie_gen ? `${kind} PCIe ${esc(d.pcie_gen)}.0` : kind;
-}
-
-/** Returns the drive's read rate with its badge. Only a measured or estimated rate is shown, never buffered reads. */
-function readRateText(d) {
-  return (d.read === "m" || d.read === "e") && d.read_mb_s != null ? `${fmt(d.read_mb_s / 1000, 1)} GB/s ${badgeHtml(d.read)}`
-    : `Read rate ${badgeHtml("n")}`;
-}
-
-/** Returns a PC's GPU, VRAM, RAM and CPU as the rows of a list of specs. */
-function specsHtml(pc) {
-  const gpus = pc.gpus || [];
-  const vram = gpus.reduce((sum, g) => sum + (g.vram_mib || 0), 0);
-  const split = gpus.length > 1 ? ` (${gpus.map((g) => gb((g.vram_mib || 0) * MIB, 0)).join(" + ")})` : "";
-  return [["GPU", gpus.map((g) => esc(g.name || "GPU")).join("<br>") || "Unknown"],
-          ["VRAM", vram ? `${gbText(vram)}${split}` : "Unknown"],
-          ["RAM", pc.ram_mib ? gbText(pc.ram_mib) : "Unknown"],
-          ["CPU", cpuText(pc.cpu)]].map(([name, value]) => `<dt>${name}</dt><dd>${value}</dd>`).join("");
-}
-
-/** Returns how a PC would run one model alone: [in memory / from drive, prose speed], each with its badge, the speed "Not served yet" without one since only serving measures it. */
-function soloHtml(pc, model) {
-  const s = (pc.solo || []).find((x) => x.model === model.name);
-  const none = badgeHtml("n"), unserved = `<span class="muted">Not served yet</span>`;
-  if (!s) return [none, unserved];
-  const sizes = s.drive_mib == null ? `${gbText(s.memory_mib, 1)} / Unknown` : `${gb(s.memory_mib * MIB)} / ${gbText(s.drive_mib, 1)}`;
-  return [s.memory_mib != null ? `${sizes} ${badgeHtml(s.state)}` : none,
-          s.prose_tok_s != null ? `${fmt(s.prose_tok_s, 1)} tok/s ${badgeHtml(s.state)}` : unserved];
-}
-
-/** Returns one row of the PCs table. */
-function pcRowHtml(pc, models) {
-  const [first, ...more] = pc.gpus || [];
-  const gpus = first ? gpuText(first) + more.map((g) => `<span class="wk-sub muted">+ ${gpuText(g)}</span>`).join("") : "Unknown";
-  const solo = models.map((m) => soloHtml(pc, m));
-  const speed = models.map((m, i) => `<span class="wk-sub">${esc(m.name)}: ${solo[i][1]}</span>`).join("") || badgeHtml("n");
-  const tested = pc.state === "n" ? `${badgeHtml("n")}<span class="wk-sub muted small">${lookup(PC_WHY, pc.why) || ""}</span>`
-                                  : esc(clock(pc.tested_at)) || "–";
-  return `<tr><td><span class="wk-name">${esc(pc.name)}</span></td><td>${gpus}</td><td>${pc.ram_mib ? gbText(pc.ram_mib) : "Unknown"}</td>
-    <td>${cpuText(pc.cpu)}</td><td>${pc.drive ? `${driveText(pc.drive)}<span class="wk-sub">${readRateText(pc.drive)}</span>` : "Unknown"}</td>
-    ${solo.map(([memory]) => `<td>${memory}</td>`).join("")}<td>${speed}</td><td>${tested}</td>
-    <td><button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-pc="${esc(pc.id)}" aria-label="Details of ${esc(pc.name)}">Details</button></td></tr>`;
-}
-
 /** Returns the link between two PCs with its speeds turned to read from the first PC to the second, or nothing. */
 function linkBetween(links, a, b) {
   const link = links.find((l) => (l.a === a && l.b === b) || (l.a === b && l.b === a));
@@ -564,57 +395,6 @@ function linkKindText(l) {
           l.loss != null ? `${+(l.loss * 100).toFixed(1)}% loss` : ""].filter(Boolean).join(" · ");
 }
 
-/** Returns the lines shown for a link: its speeds, its kind or how the kind changed, and when it was tested. */
-function linkLines(l) {
-  if (!l || l.why === "never") return [badgeHtml("n"), l && l.error ? `Test failed: ${esc(l.error)}` : "Never tested"];
-  const speed = linkSpeedText(l);
-  const [was, now] = [lookup(KIND_WORDS, l.kind), lookup(KIND_WORDS, l.kind_now)];
-  const kind = l.why === "kind" && was && now ? `Was ${was}, now ${now}` : linkKindText(l);
-  return [speed ? `<span class="pool-cell-main${l.state === "n" ? " muted" : ""}">${speed}</span>` : "", kind,
-          `${esc(clock(l.tested_at))} ${badgeHtml(l.state)}`.trim()].filter(Boolean);
-}
-
-/**
- * Returns one cell of the links matrix: the result from PC a to PC b, or that it needs a test, and a button that
- * tests the pair when both PCs are approved.
- */
-function linkCellHtml(l, a, b) {
-  const cls = !l || l.why === "never" ? "pool-todo" : l.state === "n" ? "pool-stale" : "";
-  const test = a.approved && b.approved ? checkButtonHtml("Test link", {pair: [a.id, b.id]}, `Test the link from ${a.name} to ${b.name}`) : "";
-  return `<td${cls ? ` class="${cls}"` : ""}>${[...linkLines(l), test].filter(Boolean).join("<br>")}</td>`;
-}
-
-/** Returns the matrix of links between every two PCs: the upper half holds the results, the lower half points to them. */
-function matrixHtml(pcs, links) {
-  const head = `<thead><tr><th></th>${pcs.map((pc) => `<th>${esc(pc.name)}</th>`).join("")}</tr></thead>`;
-  const rows = pcs.map((pc, i) => `<tr><th>${esc(pc.name)}</th>${pcs.map((other, j) =>
-    i === j ? `<td class="pool-self"></td>`
-      : i > j ? `<td class="pool-mirror">Same as ${esc(other.name)} to ${esc(pc.name)}</td>`
-        : linkCellHtml(linkBetween(links, pc.id, other.id), pc, other)).join("")}</tr>`).join("");
-  return `${head}<tbody>${rows}</tbody>`;
-}
-
-/**
- * Returns where a PC sits now (head or stage of what serves with its layers, not approved yet, or on standby with no
- * layers), then the draft that holds it, if one does, marked as a draft. While nothing serves, the layout the files
- * still hold is marked as not serving.
- */
-function placeText(p, id) {
-  const serving = servingOf(p).pool, draft = (p.pools || []).find((x) => !x.applied && x.pcs.includes(id)), off = servesNothing(p);
-  const role = serving && serving.pcs.includes(id) && roleText(p, {name: off ? POOL_NOT_SERVING : POOL_SERVING, ...serving}, id);
-  const now = !role ? "On standby, holds no layers" : off && serving.name ? `${role} (not serving now)` : role;
-  return draft ? `${now}. ${roleText(p, draft, id)} (draft, not applied)` : now;
-}
-
-/** Returns a PC's place in one pool: head or stage with its layers, or not approved yet. */
-function roleText(p, pool, id) {
-  const {ok} = poolLinks(pool, p.pcs, "chain");
-  const i = ok.indexOf(id);
-  if (i < 0) return `Not approved yet · ${esc(pool.name)}`;
-  const range = layerRanges(pool, p.models || [], ok)[i];
-  return `${i ? "Stage" : "Head"} of ${esc(pool.name)}${range ? ` · layers ${range[0]}–${range[1]}` : ""}`;
-}
-
 /**
  * Returns the first and last layer of each PC in ids, from the pool's cuts and its model's layer count. A PC whose
  * ends are not whole numbers gets null, and there are no ranges at all when the cuts do not match the PCs.
@@ -638,137 +418,11 @@ function poolLinks(pool, pcs, path) {
   return {ok, pairs: path === "ring" && ok.length > 2 ? [...pairs, [ok.at(-1), ok[0]]] : pairs};
 }
 
-/** Returns the point where a line from the centre p of a box towards q leaves that box. */
-function poolEdge(p, q, halfW, halfH) {
-  const dx = q[0] - p[0];
-  const dy = q[1] - p[1];
-  const t = Math.min(halfW / Math.abs(dx || 1e-9), halfH / Math.abs(dy || 1e-9));
-  return [Math.round(p[0] + dx * t), Math.round(p[1] + dy * t)];
-}
-
-/**
- * Returns the SVG map of one pool: its approved PCs round an ellipse with the head on the left, the
- * overseer in the middle with a control line to each, data links between neighbours only with their ping in the colour
- * of the link's test state (and a lock when the build lists tls in protection), and a PC that is not approved outside
- * the outline with no link. Past POOL_MAP_MAX PCs it returns "" and the pool's links list stands alone.
- */
-function poolMapSvg(pool, pcs, links, path, models = [], protection = []) {
-  const {ok, pairs} = poolLinks(pool, pcs, path);
-  const n = ok.length;
-  if (!n || pool.pcs.length > POOL_MAP_MAX) return "";
-  const ring = path === "ring" && n > 2;
-  const ranges = layerRanges(pool, models, ok);
-  const waiting = pool.pcs.filter((id) => !ok.includes(id));
-  const [w, h] = POOL_BOX;
-  const [ow, oh] = POOL_OVERSEER;
-  const [rx, ry] = n === 1 ? [0, 0] : n === 2 ? [150, 0] : n === 4 ? [190, 120] : n > 5 ? [290, 155] : [200, 120];
-  const at = Object.fromEntries(ok.map((id, i) => {
-    const angle = Math.PI + (2 * Math.PI * i) / n;
-    return [id, [Math.round(rx * Math.cos(angle)), Math.round(ry * Math.sin(angle))]];
-  }));
-  const ov = n > 2 ? [0, 0] : [0, 78];
-  const points = Object.values(at);
-  const left = Math.min(...points.map((q) => q[0])) - w / 2 - 18;
-  const right = Math.max(...points.map((q) => q[0])) + w / 2 + 18;
-  const top = Math.min(...points.map((q) => q[1])) - h / 2 - 22;
-  const bottom = Math.max(...points.map((q) => q[1] + h / 2), ov[1] + oh / 2) + 18;
-  const side = waiting.map((_, k) => [right - w / 2 - k * (w + 12), bottom + 14 + h / 2]);
-  const named = (id) => String(pcOf(pcs, id).name);
-  const lock = protection.includes("tls");
-  const short = (s) => esc(s.length > 15 ? `${s.slice(0, 14)}…` : s);
-  const range = (i, sep, to) => (ranges[i] ? `${sep}${ranges[i][0]}${to}${ranges[i][1]}` : "");
-
-  const box = ([x, y], id, sub, color, wait) => {
-    const l = x - w / 2;
-    const t = y - h / 2;
-    return `<g${wait ? ' class="pool-map-wait"' : ""}><title>${esc(named(id))}</title><rect class="pool-map-box" x="${l}" y="${t}" width="${w}" height="${h}" rx="8"/><rect x="${l + 4}" y="${t + 7}" width="4" height="${h - 14}" rx="2" style="fill:${color}"/><text class="pool-map-name" x="${l + 14}" y="${t + 18}">${short(named(id))}</text><text class="pool-map-sub" x="${l + 14}" y="${t + 34}">${sub}</text><use href="#pool-shield" x="${l + w - 18}" y="${t + 5}" width="13" height="13" class="${wait ? "pool-map-amber" : "pool-map-ok"}"/></g>`;
-  };
-  const control = points.map((q) => {
-    const [x1, y1] = poolEdge(ov, q, ow / 2, oh / 2);
-    const [x2, y2] = poolEdge(q, ov, w / 2, h / 2);
-    return `<line class="pool-map-ctl" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"/>`;
-  });
-  const data = pairs.map(([a, b]) => {
-    const l = linkBetween(links, a, b);
-    const relay = l && l.kind === "relayed" ? " pool-map-relay" : "";
-    const arrow = `url(#pool-arrow${relay ? "-relay" : ""})`;
-    const text = l && l.ping_ms != null ? `${fmt(l.ping_ms, 1)} ms` : "Needs test";
-    const state = l && l.ping_ms != null && l.state === "m" ? "m" : "n";
-    const pad = lock ? 20 : 9;
-    const [x1, y1] = poolEdge(at[a], at[b], w / 2 + 5, h / 2 + 5);
-    const [x2, y2] = poolEdge(at[b], at[a], w / 2 + 5, h / 2 + 5);
-    const pw = Math.round(text.length * 5.6 + pad + 8);
-    const px = (x1 + x2) / 2 - pw / 2;
-    const py = (y1 + y2) / 2;
-    return `<line class="pool-map-data${relay}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" marker-end="${arrow}"${ring ? "" : ` marker-start="${arrow}"`}/><g class="pool-map-pill ${state}"><rect class="pool-map-bg" x="${px}" y="${py - 9}" width="${pw}" height="18" rx="9"/><rect class="pool-map-tint" x="${px}" y="${py - 9}" width="${pw}" height="18" rx="9"/>${lock ? `<use href="#pool-lock" x="${px + 7}" y="${py - 5}" width="10" height="10"/>` : ""}<text x="${px + pad}" y="${py + 3.5}">${esc(text)}</text></g>`;
-  });
-  const boxes = ok.map((id, i) => box(at[id], id, `${i ? "Stage" : "Head"}${range(i, " · ", "–")}`, poolColor(i)));
-  const outside = waiting.map((id, k) => box(side[k], id, pcOf(pcs, id).missing ? "Not in the PC list" : "Not approved yet", "var(--st-ink-muted)", true));
-  const roles = ok.map((id, i) => `${named(id)}, ${i ? "stage" : "head"}${range(i, ", layers ", " to ")}`).join("; ");
-  const aria = `${pool.name}: ${n} PC${n === 1 ? "" : "s"} in a ${ring ? "ring, a preview" : "chain"}. ${roles}. ${pairs.length} data link${pairs.length === 1 ? "" : "s"}, between neighbours only. The overseer has a control connection to every PC.${waiting.map((id) => ` ${named(id)} ${pcOf(pcs, id).missing ? "is not in the PC list" : "waits for approval"} and has no link.`).join("")}`;
-  const label = String(pool.name);
-  const x0 = Math.min(left, ...side.map((q) => q[0] - w / 2)) - 2;
-  const y0 = top - 10;
-  const width = right + 2 - x0;
-  const height = (side.length ? side[0][1] + h / 2 : bottom) + 2 - y0;
-  return `<svg viewBox="${x0} ${y0} ${width} ${height}" style="max-width:${Math.round(width * 1.25)}px" role="img" aria-label="${esc(aria)}">
-    <rect class="pool-map-out" x="${left}" y="${top}" width="${right - left}" height="${bottom - top}" rx="18"/>
-    ${control.join("")}${data.join("")}
-    <rect class="pool-map-box" x="${ov[0] - ow / 2}" y="${ov[1] - oh / 2}" width="${ow}" height="${oh}" rx="8"/><use href="#pool-key" class="pool-map-key" x="${ov[0] - ow / 2 + 10}" y="${ov[1] - 7}" width="14" height="14"/><text class="pool-map-name" x="${ov[0] - ow / 2 + 30}" y="${ov[1] + 4.5}">Overseer</text>
-    ${boxes.join("")}${outside.join("")}
-    <rect class="pool-map-bg" x="${left + 12}" y="${top - 8}" width="${Math.round(label.length * 5.7 + 12)}" height="16"/><text class="pool-map-label" x="${left + 18}" y="${top + 4}">${esc(label)}</text>
-  </svg>`;
-}
-
-/** Returns the one-line protection summary under a pool map, made only from the keys this build lists in protection. */
-function protectText(keys, pcs, links, relayed) {
-  const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
-  const words = {invite: `${count(pcs, "PC")} approved`, tls: links ? count(links, "encrypted link") : "",
-                 relay: relayed ? "the relay only passes encrypted data on" : "",
-                 neighbours: "each PC takes model data only from its neighbours", control: "members take orders only from this PC and themselves",
-                 pools_apart: "no links to other pools", api_key: "requests need an API key"};
-  const text = Object.keys(words).filter((k) => keys.includes(k) && words[k]).map((k) => words[k]).join(" · ");
-  return text.charAt(0).toUpperCase() + text.slice(1);
-}
-
-/** Returns a pool's protection line for its approved PCs (or `approved` PCs when given) and the data links between them on path. */
-function poolProtect(p, pool, path, approved) {
-  const links = p.links || [], {ok, pairs} = poolLinks(pool, p.pcs, path);
-  const relayed = pairs.some(([a, b]) => (linkBetween(links, a, b) || {}).kind === "relayed");
-  return protectText(p.protection || [], approved ?? ok.length, pairs.length, relayed);
-}
-
-/** Returns what sits under a pool's switch: the map with the ring's preview note, the protection line and, for an applied pool, Run a real benchmark or why not, then the figures beside the pool's links in full. */
-function poolDrawHtml(p, pool, path) {
-  const [map, links] = poolMapParts(p, pool, path);
-  const names = Object.fromEntries(p.pcs.map((pc) => [pc.id, pc.name]));
-  const why = pool.applied && benchRefusal(p, pool);
-  const bench = !pool.applied ? "" : why ? `<p class="muted small wk-note">${why}</p>`
-    : `<div><button class="st-btn st-btn--primary pool-btn-sm" type="button" data-bench aria-disabled="${poolBenching() || poolBenchSending}">Run a real benchmark</button></div>`;
-  return `<div class="pool-stack">${map}${bench}</div>
-    <div class="pool-stack">${poolFiguresHtml(pool, noEstimateText(p, pool), names, benchOf(p, pool))}
-      ${links}</div>`;
-}
-
 /** Returns the newest real benchmark of a pool's layout (its approved PCs and cuts) in the history the page last read that is not old and has a figure, or null. */
 function benchOf(p, pool) {
   const shape = JSON.stringify([poolLinks(pool, p.pcs, "chain").ok, pool.cuts || []]);
   return ((poolHistory && poolHistory.rows) || []).find((r) => r.type === "bench" && !r.old && r.layout
     && JSON.stringify([r.layout.pcs, r.layout.cuts]) === shape && POOL_FIGURES.some(([k]) => (r.measured || {})[k] != null)) || null;
-}
-
-/** Returns a pool's map, the ring's preview note and the protection line (every approved PC counted) as one block, and the table of its links in full. */
-function poolMapParts(p, pool, path) {
-  const links = p.links || [];
-  const {ok, pairs} = poolLinks(pool, p.pcs, path);
-  const svg = poolMapSvg(pool, p.pcs, links, path, p.models || [], p.protection || []);
-  const protect = poolProtect(p, pool, path, p.pcs.filter((pc) => pc.approved).length);
-  const name = (id) => esc(pcOf(p.pcs, id).name);
-  const rows = pairs.map(([a, b]) => `<tr><td>${name(a)} to ${name(b)}</td><td>${linkLines(linkBetween(links, a, b)).join(" · ")}</td></tr>`);
-  return [`<div class="pool-stack${ok.length > 5 ? " pool-wide" : ""}">${svg ?`<div class="pool-drawing">${svg}</div>` : ""}
-      ${path === "ring" && ok.length > 2 ? `<p class="muted small wk-note">Ring preview: the engine has only the chain, so the pool still runs as a chain.</p>` : ""}
-      <p class="muted small wk-note">${protect} <a href="#pool/security">What this means</a></p></div>`,
-          `<div class="table-wrap"><table class="st-table"><tbody>${rows.join("")}</tbody></table></div>`];
 }
 
 /**
@@ -855,14 +509,8 @@ function modelText(name, model) {
           model && Number.isInteger(model.layers) ? `${model.layers} layers` : ""].filter(Boolean).join(" · ");
 }
 
-/** Returns the chain / ring switch with path picked. */
-function pathPickHtml(path) {
-  return `<div class="seg pool-path" role="radiogroup" aria-label="Path">${[["chain", "Chain"], ["ring", "Ring (preview)"]].map(([k, text]) =>
-    `<button type="button" role="radio" data-path="${k}" aria-checked="${k === path}">${text}</button>`).join("")}</div>`;
-}
-
 /**
- * Returns the pools the Overview draws: what serves first when no saved pool is applied (named as not serving while
+ * Returns the pools of GET pool to draw: what serves first when no saved pool is applied (named as not serving while
  * nothing serves), then the saved pools.
  */
 function overviewPools(p) {
@@ -891,90 +539,6 @@ function servesNothing(p) {
 function workerGone(p) {
   const s = p.serving || {};
   return !servesNothing(p) && (s.not_serving === true || Object.values(s.workers || {}).includes("gone"));
-}
-
-/**
- * Returns the Overview's card of one pool: its name (the layout's name in the comparison while a comparison benchmarks
- * it; marked when it is a draft, or when it is the applied saved pool while nothing serves or a worker of it is gone) and model, the chain / ring switch for three or more PCs, the
- * server's line about the workers of what serves (unless an apply's line says it already), that the main PC alone reads
- * from its drive (driveLine), why a draft can never be
- * applied in the Layout page's words, its map, and where to add a PC when it is only this PC.
- */
-function poolCardHtml(p, pool, i) {
-  const model = (p.models || []).find((m) => m.name === pool.model);
-  const path = poolPaths.get(pool.pcs.join()) || (pool.path === "ring" ? "ring" : "chain");
-  const about = modelText(pool.model, model);
-  const pick = poolLinks(pool, p.pcs, path).ok.length > 2 ? pathPickHtml(path) : "";
-  const never = pool.applied ? [] : neverLines(p, pool);
-  const saved = (p.pools || []).includes(pool);
-  const mark = !pool.applied ? "Draft, not applied" : servesNothing(p) && saved ? POOL_OFF : workerGone(p) && saved ? POOL_NOT_SERVING : "";
-  const line = pool.applied && !servesNothing(p) && p.serving && p.serving.line;
-  const drive = pool.applied && !servesNothing(p) ? driveLine(p, poolLinks(pool, p.pcs, "chain").ok) : "";
-  const b = p.bench || {}, title = pool.applied && b.running && b.kind === "compare" && b.step === "bench" ? b.pool : pool.name;
-  return `<div class="st-card wk-card" data-pool="${i}">
-    <div class="req-head"><div><span class="card-title">${esc(title)}</span>${mark ? ` <span class="pool-ex">${mark}</span>` : ""} <span class="muted small">${about}</span></div>${pick}</div>
-    ${line ? `<p class="pool-est-note">${esc(line)}</p>` : ""}${drive ? `<p class="muted small wk-note">${drive}</p>` : ""}
-    ${never.map((x) => `<p class="muted small wk-note">${x}</p>`).join("")}
-    <div class="pool-cols2" data-draw>${poolDrawHtml(p, pool, path)}</div>${pool.applied && p.pcs.length < 2 ? `<p class="muted small wk-note">${POOL_ALONE}</p>` : ""}</div>`;
-}
-
-/**
- * Returns the card of the PCs on standby (they hold no layers): every PC that is neither in what serves nor in a saved
- * pool, each with its GPUs and RAM, or nothing when there is none.
- */
-function standbyHtml(p) {
-  const placed = new Set([...((p.serving || {}).pcs || []), ...(p.pools || []).flatMap((x) => x.pcs)]);
-  const rows = p.pcs.filter((pc) => !placed.has(pc.id)).map((pc) => {
-    const specs = pcSpecsText(pc);
-    return `<div class="pool-standby"><div><span class="wk-name">${esc(pc.name)}</span>${specs ? `<span class="wk-sub muted small">${specs}</span>` : ""}</div>
-      <span>${pc.state === "n" ? badgeHtml("n") : ""}${pc.approved ? "" : ` <span class="muted small">Waiting for approval</span>`}</span></div>`;
-  });
-  return rows.length ? `<div class="st-card wk-card"><div class="req-head"><span class="card-title">Standby</span>
-    <span class="muted small">Joined, not in a pool, holds no layers</span></div>${rows.join("")}</div>` : "";
-}
-
-/** Returns a PC's GPUs and RAM on one line, such as "RTX 3080 10 GB + RTX 3070 8 GB · 62 GB RAM". */
-function pcSpecsText(pc) {
-  return [(pc.gpus || []).map(gpuText).join(" + "), pc.ram_mib ? `${gbText(pc.ram_mib)} RAM` : ""].filter(Boolean).join(" · ");
-}
-
-/**
- * Opens the details panel of one PC: its hardware, its drive, how it would run each model alone, and its links. On
- * closing, focus goes back to the button that opened it, or to that PC's Details button on the page now if a redraw
- * replaced the opener.
- */
-function showPc(id) {
-  const p = poolState, from = document.activeElement;
-  const pc = p && p.pcs.find((x) => x.id === id);
-  if (!pc) return;
-  const d = pc.drive;
-  const storage = d ? `<dt>Drive</dt><dd>${driveText(d)}</dd><dt>Writable</dt><dd>${d.writable ? "Yes" : "No"}</dd>
-    <dt>Read rate</dt><dd>${readRateText(d)}</dd>` : `<dt>Drive</dt><dd>Unknown</dd>`;
-  const solo = (p.models || []).map((m) => `<tr><td>${esc(m.name)}</td>${soloHtml(pc, m).map((v) => `<td>${v}</td>`).join("")}</tr>`).join("");
-  const links = p.pcs.filter((o) => o.id !== id)
-    .map((o) => `<tr><td>${esc(o.name)}</td><td>${linkLines(linkBetween(p.links || [], id, o.id)).join(" · ")}</td></tr>`).join("");
-  const panel = $("pc-panel");
-  panel.innerHTML = `<div class="pool-panel__body"><div class="req-head"><span class="card-title" id="pc-panel-name">${esc(pc.name)}</span>
-      <form method="dialog"><button class="st-btn st-btn--secondary pool-btn-sm">Close</button></form></div>
-    <p class="muted">${placeText(p, id)}</p>
-    ${pc.approved ? `<div>${checkButtonHtml("Test system", {pcs: [id]}, `Test ${pc.name} and its links`)}</div>` : ""}
-    <div class="pool-panel__part"><b>Hardware</b><dl class="pool-specs">${specsHtml(pc)}</dl></div>
-    <div class="pool-panel__part"><b>Storage</b><dl class="pool-specs">${storage}</dl>
-      <p class="muted small">The drive is used only when the main PC serves alone and the model does not fit in its memory, which is slower.</p></div>
-    <div class="pool-panel__part"><b>This PC alone</b>
-      <table class="st-table pool-solo"><thead><tr><th>Model</th><th>In memory / from drive</th><th>Prose</th></tr></thead><tbody>${solo}</tbody></table></div>
-    <div class="pool-panel__part"><b>Links to the other PCs</b><table class="st-table"><tbody>${links}</tbody></table></div></div>`;
-  panel.onclick = (e) => {
-    if (e.target === panel) panel.close();
-    const test = e.target.closest("[data-check]");
-    if (test) startPoolCheck(JSON.parse(test.dataset.check), test);
-  };
-  panel.onclose = () => {
-    const opener = from && from.isConnected ? from : document.querySelector(`[data-pc="${CSS.escape(id)}"]`);
-    if (opener) opener.focus();
-  };
-  panel.showModal();
-  showPoolCheck(p.check);
 }
 
 /** Returns the pool that serves (the applied one, else GET pool's serving when there is one) and its model, the first model when there is no such pool. */
@@ -1164,8 +728,7 @@ function applyText(a, p) {
 }
 
 /**
- * Shows an apply's progress or result as the Overview's and the Map's banner, coloured by its result, and marks the
- * buttons. The line is a live region written only when it changes, so a screen reader reads each step once; the
+ * Shows an apply's progress or result as the Map's banner, coloured by its result, and marks the buttons. The line is a live region written only when it changes, so a screen reader reads each step once; the
  * seconds tick beside it, outside the region. The apply of a comparison's or the fastest setup's turn shows nothing
  * (applyOfCompare), nor an ended one while what serves cannot answer (workerGone), so no old "serves now" stays beside
  * that.
@@ -1174,12 +737,10 @@ function showPoolApply(a) {
   const shown = applyOfCompare(poolState) || (a && !a.running && workerGone(poolState)) ? null : a;
   const [line, seconds] = applyText(shown, poolState), tone = shown && !shown.running && shown.result ? ` ${shown.result}` : "", fresh = line !== poolApplyLine;
   poolApplyLine = line;
-  for (const id of ["pool-apply-over", "pool-apply-map"]) {
-    if (fresh) $(`${id}-line`).innerHTML = line;
-    $(`${id}-time`).textContent = seconds;
-    $(id).hidden = !line;
-    $(id).className = `pool-banner${tone}`;
-  }
+  if (fresh) $("pool-apply-map-line").innerHTML = line;
+  $("pool-apply-map-time").textContent = seconds;
+  $("pool-apply-map").hidden = !line;
+  $("pool-apply-map").className = `pool-banner${tone}`;
   memberButtons();
 }
 
@@ -1199,7 +760,7 @@ const BENCH_STEPS = {apply: "applying it", restore: "putting it back"};
 const BENCH_TONES = {failed: "back", capped: "back", "not restored": "down", down: "down", "cut off": "down"};
 const BENCH_CANCELLING = {apply: "a layout that is being applied is finished first", bench: "the request that runs stops now",
                           restore: "the layout that served is already being put back"};
-const BENCH_BANNERS = ["pool-bench-over", "pool-bench-res", "pool-bench-map"];
+const BENCH_BANNERS = ["pool-bench-res", "pool-bench-map"];
 let poolBenchLine = "", poolBenchWas = false, poolBenchSeen = false, poolBenchStopping = false;
 
 /** Returns a number of seconds as "45 s" or "6 min 40 s". */
@@ -1225,8 +786,8 @@ function benchText(b) {
 }
 
 /**
- * Shows a benchmark's progress or result on the Map, the Overview and Tests and results, coloured by its result, with Cancel
- * while it runs. The line is a live region written only when it changes; the time ticks beside it. A run that ends
+ * Shows a benchmark's progress or result on the Map and Tests and results, coloured by its result, with Cancel while it
+ * runs. The line is a live region written only when it changes; the time ticks beside it. A run that ends
  * while this page watches asks for the history again; Compare is drawn again when one starts or ends. A running
  * benchmark closes the benchmark dialog unless its own request is still out.
  */
@@ -1506,7 +1067,7 @@ function poolBenching() {
   return Boolean(poolState && poolState.bench && poolState.bench.running);
 }
 
-/** Returns why the page offers no benchmark of the serving pool: the Overview does not read it as serving, or it is one PC alone; else "". */
+/** Returns why the page offers no benchmark of the serving pool: it does not read as serving, or it is one PC alone; else "". */
 function benchRefusal(p, pool) {
   if (!pool || servesNothing(p) || workerGone(p)) return BENCH_NOT_SERVING;
   return poolLinks(pool, p.pcs, "chain").ok.length < 2 ? BENCH_ONE_PC : "";

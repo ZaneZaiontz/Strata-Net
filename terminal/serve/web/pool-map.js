@@ -107,7 +107,7 @@ function drawMap(p) {
 
 /**
  * Handles a click on the Map page: a network's name (opens its field; a click anywhere else leaves an open one), the draft's
- * buttons, the fastest setup's, Rows or Stops, the actions (the older pages' own: tests, the benchmark and members; Approve at
+ * buttons, the fastest setup's, Rows or Stops, the actions (tests, the benchmark and members; Approve at
  * once, since the code shows beside it), the invite (open for 30 minutes on the server's own address, or on the one typed
  * under Other address, +30 min, Copy, a join file), a tick, Approve ticked, Refuse all, a PC's limits, the main PC's drive switch, the sheet's buttons, and choosing a PC, a link or the model.
  */
@@ -337,7 +337,7 @@ function useHtml(p, pc) {
     ${cost ? `<span class="cost" data-cost="${esc(pc.id)}" title="Placed last with half the last PC's layers, prose estimate">${cost}</span>` : ""}`;
 }
 
-/** Returns Try again for a PC that does not answer: the PCs page's test of it and its links, which reads it again. */
+/** Returns Try again for a PC that does not answer: the test of it and its links, which reads it again. */
 function tryHtml(pc) {
   return checkButtonHtml("Try again", {pcs: [pc.id]}, `Try ${pc.name} again`);
 }
@@ -748,7 +748,7 @@ function linkText(p, a, b) {
   return k.down ? "Broken" : !k.tested ? "Not tested" : `${k.kind}, ${fmt(k.l.ping_ms, 1)} ms`;
 }
 
-/** Returns a link's panel: its state and kind, its test result, and Test again (the PCs page's test of that pair). */
+/** Returns a link's panel: its state and kind, its test result, and Test again. */
 function linkSide(p, id) {
   const rows = mapRows(p), i = mapIds.indexOf(id), a = rows[i - 1], b = rows[i], k = mapLink(p, a, b), l = k.l;
   const [tone, word] = k.down ? ["error", "Broken"] : !k.tested ? ["", "Not tested"] : [l.kind === "lan" ? "generating" : "queued", k.kind];
