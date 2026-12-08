@@ -796,7 +796,8 @@ class PoolTab(unittest.TestCase):
         self.assertIn("data-drive checked", els["main"]["innerHTML"])
         self.assertIn("Read from the drive when memory is short</label>", els["main"]["innerHTML"])
         self.assertNotIn("data-drive", els["member"]["innerHTML"])
-        self.assertIn("Reading from the drive is not available on this PC yet.", els["member"]["innerHTML"])
+        self.assertIn("Only the main PC reads from its drive, and only when it serves alone.",
+                      els["member"]["innerHTML"])
         self.assertEqual(els["sent"]["innerHTML"], [{"drive": False}])
 
     def map_page(self, after: str, p: dict | None = None) -> dict:
@@ -1728,22 +1729,38 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(apply, ["pool/apply", {"name": mine["name"], "pcs": [S1], "cuts": []}])
 
     def test_the_main_pc_alone_short_of_memory_reads_from_its_drive(self):
-        """Room for 40 of 48 layers: the draft and the Overview say what is read from the drive, with no figure; with the
-        switch off the draft is stopped with the switch's name."""
+        """47.5 of 54 GiB in memory: the draft, the Overview and the Estimator say about how much and that the rest is
+        read from the drive, with no figure; with the switch off the draft is stopped with the switch's name. A memory not
+        known is said too, and a member ticked alone in the Estimator gets why it cannot serve alone."""
         p = fastest_state()
-        p["pcs"][0]["room"] = 40
-        line = "Server 1's memory holds 40 of the 48 layers. The rest is read from its drive, which is slower."
+        p["pcs"][0]["memory"] = [int(47.5 * 2**30), 54 * 2**30]
+        line = "Server 1's RAM holds about 47 of the 54 GiB the model needs there. The rest is read from its drive, which is slower."
         els = self.fast_page(f"press('[data-edit]', {{edit: 'out:{S2}'}}); seen('out');", p)
         self.assertIn(f"<span>{line}</span>", els["out"]["innerHTML"])
         self.assertNotIn("estimated", els["out"]["innerHTML"])
         p["pcs"][0]["drive_read"] = False
         els = self.fast_page(f"press('[data-edit]', {{edit: 'out:{S2}'}}); seen('out');", p)
-        self.assertIn('aria-disabled="true" title="Server 1\'s memory holds 40 of the 48 layers. Turn on &quot;Read from the drive '
-                      'when memory is short&quot; in its panel to apply it alone.">Apply', els["out"]["innerHTML"])
+        self.assertIn('aria-disabled="true" title="Server 1\'s RAM holds about 47 of the 54 GiB the model needs there. Turn on '
+                      '&quot;Read from the drive when memory is short&quot; in its panel to apply this layout.">Apply', els["out"]["innerHTML"])
         p["pcs"][0]["drive_read"] = True
+        what = f"""startWhatIf(); poolWhat.pcs.forEach((pc) => pc.on = pc.id === '{S1}'); drawWhatIf(); els.one = {{innerHTML: $('pool-est-form').innerHTML}};
+            poolWhat.pcs.forEach((pc) => pc.on = pc.id === '{S2}'); drawWhatIf(); els.member = {{innerHTML: $('pool-est-form').innerHTML}};"""
+        els = self.render_state(p, what)
+        self.assertIn(line, els["one"]["innerHTML"])
+        self.assertIn("Server 2 cannot serve alone: the main PC runs the first and last part of the model.", els["member"]["innerHTML"])
         p["serving"] = {**p["serving"], "pcs": [S1], "cuts": []}
         p["pools"] = [{**p["pools"][0], "pcs": [S1], "cuts": [], "applied": True}]
         self.assertIn(line, self.render_state(p)["pool-maps"]["innerHTML"])
+        p["pcs"][0]["memory"] = None
+        self.assertIn("Server 1's RAM is not known yet. If the model does not fit, the rest is read from its drive, which is slower.",
+                      self.render_state(p)["pool-maps"]["innerHTML"])
+
+    def test_the_layout_page_refuses_the_main_pc_alone_with_the_switch_off(self):
+        p = apply_state()
+        p["pcs"][0].update(drive_read=False, memory=None)
+        p["pools"][0].update(pcs=[S1], cuts=[])
+        self.assertEqual(self.apply_page("openApply();", p)["pool-lay-note"]["innerHTML"],
+                         "Server 1's RAM is not known yet, so the fit cannot be checked: run a link test first.")
 
     def test_the_test_buttons_sit_where_they_test(self):
         p = pool_state()

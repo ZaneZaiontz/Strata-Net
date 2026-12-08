@@ -15,7 +15,7 @@ const MAP_BARE = "No model here";
 const MAP_NO_CARD = "No usable card";
 const MAP_OFF = "Out of use";
 const MAP_DRIVE = "Read from the drive when memory is short";
-const MAP_DRIVE_LATER = "Reading from the drive is not available on this PC yet.";
+const MAP_DRIVE_LATER = "Only the main PC reads from its drive, and only when it serves alone.";
 let mapView = null, mapWidth = 0, mapIds = [], mapHover = null, mapSize = null, mapChosen = null, mapFold = {}, mapInvite = "";
 let mapDraft = null, mapFigures = new Map(), mapEstOf = "", mapAsking = false, mapAskTimer = null, mapDragging = null, mapBorderDrag = null;
 let mapSending = false, mapAskAfter = 0, mapTicked = new Map(), mapLong = new Set(), mapShowing = false, mapShowFail = 0, mapCopyStopping = false, mapLimit = null;
@@ -710,7 +710,7 @@ function limitHtml(pc) {
 /** Returns the main PC's switch for reading from its drive when its memory is short, with its note. */
 function driveHtml(pc) {
   return `<div class="limit"><label><input type="checkbox" data-drive${pc.drive_read ? " checked" : ""} aria-disabled="${memberBlocked("drive")}"> ${MAP_DRIVE}</label>
-    <span class="small muted">Only while this PC serves alone. Not in a pool of more PCs yet.</span></div>`;
+    <span class="small muted">Lets this PC alone be applied when the model looks too big for its memory. The engine decides what it reads from the drive.</span></div>`;
 }
 
 /** Returns what a limits box (limitHtml) holds now: the PC's id, the two fields' text and whether "In use" is ticked. */
@@ -1476,21 +1476,21 @@ function mapUse(id, at) {
 }
 
 /**
- * Returns why the draft cannot be applied as it is, in a few words: the main PC alone short of memory with its drive
- * switch off, a PC out of use, a PC over its room (its RAM limit included), or layers left to place; else "".
+ * Returns why the draft cannot be applied as it is, in a few words: the main PC alone that its drive switch stops
+ * (driveRefusal), a PC out of use, a PC over its room (its RAM limit included), or layers left to place; else "".
  */
 function mapBlock(p) {
   const rows = mapPairs(p), [over] = draftOvers(rows, mapRooms(p)), left = draftLeft(rows, servingOf(p).model.layers);
   const out = rows.map(([id]) => pcOf(p.pcs, id)).find((pc) => pc.off);
-  if (rows.length < 2) return pcOf(p.pcs, p.self).drive_read === false ? driveLine(p, [rows[0][0]], servingOf(p).model, true) : "";
+  if (rows.length < 2) return driveRefusal(p, [rows[0][0]]);
   if (out) return `${esc(out.name)} is out of use.`;
   return over ? `${esc(pcOf(p.pcs, over[0]).name)} is ${over[1]} over its room.` : left > 0 ? "Place every layer first." : "";
 }
 
 /**
  * Draws the draft bar while there is a draft: the PC over its room and by how much, else the layers left to place with
- * "Share out the rest", else a PC out of use, else for the main PC alone short of memory what it reads from its drive
- * (driveLine, no figure), else the draft's estimate beside the figure of the layout that serves; a line when that layout
+ * "Share out the rest", else a PC out of use, else for the main PC alone short of memory or not known what it reads
+ * from its drive (driveLine, no figure), else the draft's estimate beside the figure of the layout that serves; a line when that layout
  * changed since the draft started; Undo, Discard and Apply (off with its reason in a title). Apply's confirm step says
  * what loading costs, with "Apply now" and "Not now", until the draft is stopped (mapBlock). Under it the lines on the fastest setup (fastLinesHtml).
  */
@@ -1501,7 +1501,7 @@ function drawDraft(p) {
 /** Returns the draft bar for the draft d (drawDraft). */
 function draftBarHtml(p, d) {
   const {pool} = servingOf(p), rows = d.rows, rooms = mapRooms(p), [over] = draftOvers(rows, rooms), left = draftLeft(rows, servingOf(p).model.layers);
-  const drive = driveLine(p, rows.map(([id]) => id), servingOf(p).model);
+  const drive = driveLine(p, rows.map(([id]) => id));
   const block = mapBlock(p), button = (act, text, primary, off = false, title = "") => `<button class="st-btn st-btn--${primary ? "primary" : "secondary"} pool-btn-sm"
     type="button" data-edit="${act}:" aria-disabled="${off}"${title ? ` title="${title}"` : ""}>${text}</button>`;
   if (d.confirm && !block) {

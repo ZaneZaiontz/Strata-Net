@@ -75,7 +75,7 @@ ALONE_STUCK = NOT_ALONE + RESTART_ALONE
 ALONE_POOL = f"{pool_check.MAIN} alone"
 UNDONE = f"{pool_check.MAIN} did not come back serving alone: {{why}}. Nothing serves now"
 NOT_WRITTEN = "Nothing was changed: the run config could not be written."
-NODES_UNREAD = "Nothing was changed: nodes.json could not be read, so the pool serves as before."
+NODES_UNREAD = "Nothing was changed: nodes.json could not be read."
 FACT_KEYS = ("pool_facts", "pool_node_facts", "pool_args")
 POOL_KEYS = ("pool_cuts", "pool_members")
 FACTS_LOST = "The model's facts could not be read or saved: the server's log says why." + ALONE_SERVES
@@ -122,8 +122,8 @@ OUTSIDE = ("The pool was changed from outside since it was started: start it aga
            "then apply.")
 NO_RAM = "{pc}'s RAM is not known yet, so the fit cannot be checked: run a link test first."
 NO_FIT = "This layout does not fit: {why}."
-NO_DRIVE = (f"{pool_check.MAIN}'s memory holds about {{held}} of the {{needed}} GiB the model needs in RAM. Turn on "
-            "\"Read from the drive when memory is short\" in its panel to apply it alone.")
+NO_DRIVE = (f"{pool_check.MAIN}'s RAM holds about {{held}} of the {{needed}} GiB the model needs there. Turn on "
+            "\"Read from the drive when memory is short\" in its panel to apply this layout.")
 FREE_NOW = " Other programs on {pc} leave {gb:.1f} GiB of its RAM free."
 FIT_UNKNOWN = "The fit could not be checked: the server's log says why."
 DRAINING = "The server is shutting down."
