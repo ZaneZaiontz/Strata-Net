@@ -77,7 +77,7 @@ class AutostartTest(ToolCase):
             snj.start(False, self.node)
         stage_node = Path(snj.__file__).with_name("stage_node.py")
         self.assertEqual(launcher.read_bytes().decode(), (
-            "@echo off\r\nrem Starts this PC's Strata-Net pool agent when you log in. \"strata-net-join pause\" "
+            "@echo off\r\nrem Starts this PC's Strata-Net pool agent when you log in. \"stratanet pause\" "
             "removes this file.\r\nchcp 65001 >nul\r\n"
             f'start "Strata-Net agent" /min "{sys.executable}" "{stage_node}" "{self.node}"\r\n'))
         started.assert_called_once_with(launcher)
@@ -86,7 +86,7 @@ class AutostartTest(ToolCase):
         with self.windows(True):
             out = self.main("pause")
         self.assertFalse(launcher.exists())
-        self.assertIn("To come back: strata-net-join resume", out)
+        self.assertIn("To come back: stratanet resume", out)
 
     def test_linux_writes_an_enabled_user_unit_and_pause_removes_it(self):
         unit = self.root / "config/systemd/user/strata-net-agent.service"
@@ -95,7 +95,7 @@ class AutostartTest(ToolCase):
         stage_node = Path(snj.__file__).with_name("stage_node.py")
         quoted = " ".join('"' + str(a).replace("\\", "\\\\") + '"' for a in (sys.executable, stage_node, self.node))
         self.assertEqual(unit.read_bytes().decode(), (
-            "[Unit]\nDescription=Strata-Net pool agent (\"./strata-net-join.sh pause\" removes it)\n\n[Service]\n"
+            "[Unit]\nDescription=Strata-Net pool agent (\"stratanet pause\" removes it)\n\n[Service]\n"
             f"ExecStart={quoted}\nRestart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n"))
         with self.windows(False):
             self.main("pause")
@@ -133,7 +133,7 @@ class DryRunTest(ToolCase):
                                         "systemctl --user restart"])):
             with self.subTest(windows=windows), self.windows(windows):
                 out = self.main("--dry-run", INVITE)
-                said = [line.split(": ", 1)[1] for line in out.splitlines() if line.startswith("strata-net-join (dry")]
+                said = [line.split(": ", 1)[1] for line in out.splitlines() if line.startswith("stratanet (dry")]
                 self.assertEqual(len(said), len(steps), out)
                 self.assertTrue(all(s.startswith(w) for s, w in zip(said, steps)), said)
                 self.assertEqual(("New-NetFirewallRule" in out), windows)
@@ -180,7 +180,7 @@ class DryRunTest(ToolCase):
         self.drive.return_value = {"writable": False, "free_mib": 512000}
         with self.windows(True), self.assertRaises(SystemExit) as e:
             self.main("--data-dir", str(models), INVITE)
-        self.assertEqual(str(e.exception), f"strata-net-join: this PC cannot write in {models}: choose another folder "
+        self.assertEqual(str(e.exception), f"stratanet: this PC cannot write in {models}: choose another folder "
                                            "with --data-dir.")
         self.assertFalse(self.node.exists())
 
@@ -215,7 +215,7 @@ class DryRunTest(ToolCase):
     def test_a_pc_without_a_usable_card_is_told_and_still_joins(self):
         with mock.patch.object(sj.stage_node, "gpu_info", return_value=[]), self.windows(True):
             out = self.main("--dry-run", INVITE)
-        self.assertIn("strata-net-join: no graphics card here that the engine can use: this PC can join, but it "
+        self.assertIn("stratanet: no graphics card here that the engine can use: this PC can join, but it "
                       "cannot serve.\n", out)
         self.assertIn("join the pool at 192.0.2.10:7839", out)
 
@@ -223,8 +223,8 @@ class DryRunTest(ToolCase):
         self.exe.unlink()
         with self.windows(True), self.assertRaises(SystemExit) as e:
             self.main(INVITE)
-        self.assertEqual(str(e.exception), f"strata-net-join: Strata-Net is not set up on this PC yet (no engine at "
-                                           f"{self.exe}): run START-HERE.bat in this folder first, then run this "
+        self.assertEqual(str(e.exception), f"stratanet: Strata-Net is not set up on this PC yet (no engine at "
+                                           f"{self.exe}): run START-HERE.bat in {snj.TOP} first, then run this "
                                            "again.")
         self.exe.touch()
         self.runs.return_value = mock.Mock(returncode=127, stdout="", stderr="strata: error while loading shared "
@@ -238,7 +238,7 @@ class DryRunTest(ToolCase):
     def test_a_mac_is_refused_before_anything_is_sent(self):
         with mock.patch.object(snj.sys, "platform", "darwin"), self.assertRaises(SystemExit) as e:
             self.main(INVITE)
-        self.assertEqual(str(e.exception), "strata-net-join: a Mac cannot be a pool member yet: its engine cannot "
+        self.assertEqual(str(e.exception), "stratanet: a Mac cannot be a pool member yet: its engine cannot "
                                            "serve layers for a pool.")
         self.assertEqual(self.runs.call_args_list, [])
 
@@ -298,7 +298,7 @@ class JoinTest(ListenerCase, ToolCase):
         self.assertTrue(started.call_args.args[0].exists())
         self.assertIn(str(self.exe.parent), json.loads(self.node.read_text())["lib_dirs"])
         self.assertTrue(out.endswith("\nThis PC joins the pool whenever it is on and you are logged in.\n"
-                                     "To pause:  strata-net-join pause\nTo leave:  strata-net-join leave\n"))
+                                     "To pause:  stratanet pause\nTo leave:  stratanet leave\n"))
 
     def test_the_options_go_into_node_json(self):
         with self.windows(True), mock.patch.object(snj.os, "startfile", create=True):
@@ -306,6 +306,27 @@ class JoinTest(ListenerCase, ToolCase):
                       "--data-dir", str(self.root / "models"))
         node = json.loads(self.node.read_text())
         self.assertEqual((node["data_dir"], node["allow_fetch"]), (str(self.root / "models"), False))
+
+
+class WordsTest(ToolCase):
+    def test_the_join_word_is_optional_and_other_words_go_to_strata(self):
+        with self.windows(True):
+            self.assertEqual(self.main("--dry-run", "join", INVITE), self.main("--dry-run", INVITE))
+        with mock.patch.object(snj.subprocess, "call", return_value=3) as call, self.assertRaises(SystemExit) as e:
+            self.main("serve", "--port", "8081")
+        call.assert_called_once_with([sys.executable, str(snj.STRATA), "serve", "--port", "8081"])
+        self.assertEqual(e.exception.code, 3)
+        self.assertTrue(snj.STRATA.is_file())
+
+    def test_no_word_prints_the_commands_and_join_needs_its_line(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit) as e:
+            snj.main([])
+        self.assertEqual(e.exception.code, 0)
+        self.assertIn("stratanet join LINE", out.getvalue())
+        self.assertIn("Any other command goes to this install's strata command", out.getvalue())
+        with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+            snj.main(["join"])
+        self.assertIn("join needs the line from the pool's owner", err.getvalue())
 
 
 class TimeoutTest(ToolCase):

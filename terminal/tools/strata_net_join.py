@@ -1,15 +1,18 @@
-"""The join tool: lends this PC to someone's pool in one command (docs/POOLS.md, steps 2 and 3).  Run through
-strata-net-join.cmd (Windows) or strata-net-join.sh (Linux) in the Strata-Net folder, where START-HERE.bat is:
+"""The stratanet command: lends this PC to someone's pool in one command (docs/POOLS.md, steps 2 and 3), from any
+folder.  Run through stratanet (Linux) or stratanet.cmd (Windows) in the Strata-Net folder, where START-HERE.bat is,
+or by name once a join has put it on the PATH.  strata-net-join.sh and strata-net-join.cmd run it too.
 
-    strata-net-join INVITE [--address HOST]   join the pool, start the agent now and each time you log in
+    stratanet join LINE [--address HOST]      join the pool, start the agent now and each time you log in
         [--data-dir DIR] [--download]         where this PC keeps models, and downloads onto it (node.json)
         [--max-vram GB] [--max-ram GB]        the most VRAM and RAM this PC lends the pool (node.json)
-    strata-net-join limit [--max-vram GB] [--max-ram GB]
+    stratanet limit [--max-vram GB] [--max-ram GB]
                                               change those later (0 takes a limit away), or show them
-    strata-net-join pause                     stop the agent, and its start at login
-    strata-net-join resume                    start it again, now and at login
-    strata-net-join leave                     pause, and stop taking orders from the pool's main PC
+    stratanet pause                           stop the agent, and its start at login
+    stratanet resume                          start it again, now and at login
+    stratanet leave                           pause, and stop taking orders from the pool's main PC
     --dry-run                                 print each step, and what it writes, instead of doing it
+
+Any other command goes to this install's strata command: stratanet serve runs strata serve.
 
 It checks that setup ran here (the engine and its libraries), joins as tools/stage_join.py join does, and starts the
 agent (tools/stage_node.py ~/strata-node/node.json) without an administrator: from a .cmd file in the user's Startup
@@ -37,12 +40,15 @@ LAUNCHER = "Strata-Net agent.cmd"
 WORKER_PORT = 7841
 TAILNET = ipaddress.ip_network("100.64.0.0/10")
 LINGER_DIR = Path("/var/lib/systemd/linger")
-BUILT = Path(__file__).resolve().parents[2] / "build-hip"
+TOP = Path(__file__).resolve().parents[2]
+BUILT = TOP / "build-hip"
+STRATA = TOP / "terminal" / "strata.py"
+WORDS = ("join", "limit", "pause", "resume", "leave")
 
 
 def tool() -> str:
-    """How the user runs this tool from the Strata-Net folder."""
-    return "strata-net-join" if WINDOWS else "./strata-net-join.sh"
+    """How the user runs this tool."""
+    return "stratanet"
 
 
 def node_json() -> Path:
@@ -72,7 +78,7 @@ def autostart_text(node: Path) -> str:
 
 def step(dry: bool, what: str, do=None) -> None:
     """Says what this tool does next and does it (`do`), unless this is a dry run."""
-    print(f"strata-net-join{' (dry run)' if dry else ''}: {what}", flush=True)
+    print(f"stratanet{' (dry run)' if dry else ''}: {what}", flush=True)
     if not dry and do is not None:
         do()
 
@@ -81,7 +87,7 @@ def run(argv: list[str]) -> None:
     """Runs a command; one plain line and the end of this tool when it fails."""
     r = subprocess.run(argv, capture_output=True, text=True)
     if r.returncode != 0:
-        sys.exit(f"strata-net-join: {' '.join(argv)} failed: {(r.stderr or r.stdout).strip()}")
+        sys.exit(f"stratanet: {' '.join(argv)} failed: {(r.stderr or r.stdout).strip()}")
 
 
 def systemctl(dry: bool, *args: str) -> None:
@@ -199,7 +205,7 @@ def data_line(node: Path, settings: dict) -> str:
     base = next((p for p in (folder, *folder.parents) if p.exists()), None)
     drive = base and stage_join.stage_node.drive_info(str(base))
     if not drive or not drive["writable"]:
-        sys.exit(f"strata-net-join: this PC cannot write in {folder}: choose another folder with --data-dir.")
+        sys.exit(f"stratanet: this PC cannot write in {folder}: choose another folder with --data-dir.")
     return f"Files for the pool go in {folder}: {drive['free_mib'] / 1024:.0f} GB free on that drive."
 
 
@@ -229,7 +235,7 @@ def limit(dry: bool, node: Path, max_vram: float | None, max_ram: float | None) 
     no restart; a worker running now keeps its size until it starts again."""
     cfg = stage_join.node_paths(node)[0]
     if cfg is None:
-        sys.exit(f"strata-net-join: this PC is in no pool yet: run {tool()} with the pool owner's line")
+        sys.exit(f"stratanet: this PC is in no pool yet: run {tool()} join with the pool owner's line")
     new = dict(cfg)
     for key, gb in (("max_vram_gb", max_vram), ("max_ram_gb", max_ram)):
         if gb == 0:
@@ -258,17 +264,17 @@ def join(line: str, address: str | None, dry: bool, node: Path, settings: dict) 
     agent's /info would list none) still joins: it is said once, plainly.  A Mac stops first, before anything is
     sent: its engine runs no remote stage."""
     if sys.platform == "darwin":
-        sys.exit("strata-net-join: a Mac cannot be a pool member yet: its engine cannot serve layers for a pool.")
+        sys.exit("stratanet: a Mac cannot be a pool member yet: its engine cannot serve layers for a pool.")
     addr, exe = stage_join.parse_invite(line)["addr"], engine_for(node)
     why = missing(node, exe)
     if why:
         said = (f"Strata-Net is not set up on this PC yet ({why}): run {'START-HERE.bat' if WINDOWS else './setup.sh'} "
-                "in this folder first, then run this again.")
+                f"in {TOP} first, then run this again.")
         if not dry:
-            sys.exit(f"strata-net-join: {said}")
+            sys.exit(f"stratanet: {said}")
         step(dry, f"stop here: {said}")
     if not stage_join.stage_node.gpu_info():
-        print("strata-net-join: no graphics card here that the engine can use: this PC can join, but it cannot serve.")
+        print("stratanet: no graphics card here that the engine can use: this PC can join, but it cannot serve.")
     print(data_line(node, settings))
     print(downloads_line(node, settings))
     plan = node_plan(node, settings, exe) if dry else []
@@ -305,9 +311,17 @@ def leave(dry: bool, node: Path) -> None:
           "to remove them. The pool's owner removes this PC on their side.")
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(prog=tool(), description=__doc__.split("\n\n")[0])
-    ap.add_argument("what", help="the line from the pool's owner (strata-net:...), or limit, pause, resume or leave")
+def main(argv: list[str] | None = None) -> None:
+    """Runs one stratanet command; a first word that is none of its own goes on to this install's strata command."""
+    argv = sys.argv[1:] if argv is None else argv
+    first = argv[0] if argv else "--help"
+    if not (first.startswith("-") or first in WORDS or first.strip().startswith(stage_join.INVITE_PREFIX)):
+        sys.exit(subprocess.call([sys.executable, str(STRATA), *argv]))
+    parts = __doc__.split("\n\n")
+    ap = argparse.ArgumentParser(prog=tool(), usage=f"{tool()} COMMAND [options]", description=parts[1],
+                                 epilog=parts[2], formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("what", help=argparse.SUPPRESS)
+    ap.add_argument("line", nargs="?", help=argparse.SUPPRESS)
     ap.add_argument("--address", help="HOST the other PCs reach this one at (stage_join.py join --address)")
     ap.add_argument("--data-dir", type=Path, help="DIR this PC keeps its models in (node.json data_dir)")
     fetch = ap.add_mutually_exclusive_group()
@@ -318,7 +332,11 @@ def main() -> None:
     ap.add_argument("--max-vram", type=gb, metavar="GB", help="the most VRAM this PC lends (node.json max_vram_gb)")
     ap.add_argument("--max-ram", type=gb, metavar="GB", help="the most RAM this PC lends (node.json max_ram_gb)")
     ap.add_argument("--dry-run", action="store_true", help="print each step instead of doing it")
-    a = ap.parse_args()
+    a = ap.parse_args(argv or ["--help"])
+    if a.what == "join" and not a.line:
+        ap.error("join needs the line from the pool's owner (strata-net:...)")
+    if a.line and a.what != "join":
+        ap.error(f"unrecognized arguments: {a.line}")
     node = node_json()
     try:
         if a.what == "limit":
@@ -328,16 +346,16 @@ def main() -> None:
             print(f"\nPaused: the agent is stopped and does not start at login. To come back: {tool()} resume")
         elif a.what == "resume":
             if not node.exists():
-                sys.exit(f"strata-net-join: this PC is in no pool yet: run {tool()} with the pool owner's line")
+                sys.exit(f"stratanet: this PC is in no pool yet: run {tool()} join with the pool owner's line")
             start(a.dry_run, node)
         elif a.what == "leave":
             leave(a.dry_run, node)
         else:
-            join(a.what, a.address, a.dry_run, node,
+            join(a.line or a.what, a.address, a.dry_run, node,
                  stage_join.node_settings(a.data_dir, True if a.download else False if a.no_download else None,
                                           a.max_vram, a.max_ram))
     except (OSError, ValueError) as e:
-        sys.exit(f"strata-net-join: {e}")
+        sys.exit(f"stratanet: {e}")
 
 
 if __name__ == "__main__":
