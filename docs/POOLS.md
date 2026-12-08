@@ -45,7 +45,8 @@ the main PC and 192.0.2.11 for the other PC. `~` is your home folder.
 
 ## On a LAN
 
-Open the Pools page on the main PC itself (localhost), at the address the server prints, and:
+Open the Pools page on the main PC (localhost), or from another PC on its LAN by the main PC's IP address
+(`http://10.0.0.10:8095/`, not a name), and:
 
 1. **Start a pool.** The "No pool yet" card has the button. It makes this PC's key and `pool/cluster.json`, adds the
    pool to the server's run config and opens the Map.
@@ -165,8 +166,8 @@ python tools/stage_tune.py start pool/cluster.json pool --layer-split 30 --confi
 It starts PC 2's worker and ends with `start the server: python ...`. Run that command.
 
 **7. Open the Pools page** on the main PC at the address the server prints once it is up, as `open
-http://127.0.0.1:8095/#pool for the Pools page`. The Map shows "Pool A". Open it on the main PC itself: adding,
-approving and removing PCs is refused from any other address.
+http://127.0.0.1:8095/#pool for the Pools page`. The Map shows "Pool A". Open it on the main PC, or by the main PC's IP
+address from a PC on its LAN: adding, approving and removing PCs is refused from anywhere else.
 
 **8. Test the links.** On the Map, press **Test links** in the panel beside it. It takes seconds and stops nothing.
 Then the link shows its ping; pick it for its speed each way.
@@ -221,7 +222,7 @@ The Map shows the pool that serves now, on one page:
 - **The shelf** under it: PCs waiting for approval (with their codes), getting the model, having layers copied or
   testing their link, on standby, and not answering.
 - **The panel** beside it shows what you pick: the pool (its measured or estimated speed, Test links, Benchmark, "Why
-  this setup?"), a PC (its cards, RAM, room, layers, link, limits, Test, Take out, Rename, Remove), a link (ping, speed
+  this setup?"), a PC (its cards, RAM, free memory, room, layers, link, limits, Test, Take out, Rename, Remove), a link (ping, speed
   each way, Test again) or the model (its size, the room each PC has for it, and one line for each other model on this PC: "Every
   PC can hold it", "Mini PC cannot hold it" or "Does not fit this pool"). Choosing another model there changes
   nothing.
@@ -277,15 +278,28 @@ back. If the server stops in the middle, the next start says so on the Map and n
 of two PCs or more, **Put it back** makes it a draft to apply. A run that could not put the layout from before back
 says so in red.
 
+### Free memory
+
+A member's agent reads its free VRAM and RAM while none of its workers runs, and the PC's panel shows it as **Free
+now** ("4.8 of 16 GB VRAM, 19 of 62 GB RAM", with the time it was read while a worker runs there). A PC lends no
+more than is free: its room is at most that free RAM less 4.5 GiB for the worker itself, and the Room row then says
+"set by its free RAM". An idle PC keeps the room its total RAM gives. The apply's fit check uses the newest reading,
+and the PC's agent refuses a worker whose layers need more than its free RAM less those 4.5 GiB when it starts. The
+main PC's own free memory is not counted.
+
 ### Limits
 
 A PC's panel has **Use at most** VRAM and RAM in GB (empty for all of it), **In use** and **Save**. The PC's lender
 can set the same on their side with the join tool, and the lower of the two counts. A limited PC shows it where its
 memory shows ("8 of 12 GB").
 
-- **VRAM**: its workers start with `--vram-reserve-mib`, the card's size less the limit, so the engine's automatic
-  expert cache stops there. Under a lender's limit the agent refuses a start with any other cache size (cluster.json
-  `"cache"`), and a limit larger than the card adds no reserve. Nothing else the engine puts on the card is capped.
+- **VRAM**: its workers start with `--vram-reserve-mib`, so the engine's automatic expert cache stops at the limit.
+  Under the lender's limit that is the card's free VRAM at the worker's start less the limit, so the worker takes at
+  most the limit even while other programs hold part of the card; under yours alone it is the card's size less it.
+  On Windows the engine does not see most of what other programs hold, so there the reserve is the card's size less
+  the lower of the limit and the free VRAM, with or without a limit: a worker can get less than the limit while a
+  game holds the card, never more. Under a lender's limit the agent refuses a start with any other cache size
+  (cluster.json `"cache"`), and a limit larger than the card adds no reserve. Nothing else the engine puts on the card is capped.
 - **RAM**: the room per PC, the planner, the drafts and the apply's fit check use it, so a layout over it stops with
   one line. The lender's agent also refuses a worker whose layers' experts need more RAM than its own limit. The
   memory a running worker takes beyond that is not capped.
@@ -318,19 +332,33 @@ The steps are the same. What changes:
 
 ## Three or more PCs
 
-Add each PC as in "To add a PC later", then put them in a layout on the Map, or let **Test and
-find the fastest setup** do it. A worker hands its rows straight
-to the next one, so neighbours must trust each other, and the join only made each PC trust the main PC. So apply or
-compare a layout of three or more PCs from the Pools page **on the main PC itself** (localhost, or through an ssh
-tunnel to it): the main PC then hands each PC its neighbours' certificates. The Map's Apply says what that allows:
-"When this is started on the main PC itself, the main PC gives each worker in the chain its chain neighbours'
-certificates. From then on those neighbours can drive that worker's engine, until they are removed from the pool."
-The Security page then drops "members take orders only from this PC and themselves". Started from another PC, Apply
-is refused with a line that says to start it on the main PC once.
+Add each PC as in "To add a PC later", then put them in a layout on the Map, or let **Test and find the fastest setup**
+do it. A worker hands its rows straight to the next one, so neighbours must trust each other, and the join only made
+each PC trust the main PC. So apply or compare a layout of three or more PCs from the Pools page **on the main PC or its
+LAN** ([Who manages the pool](#who-manages-the-pool)): the main PC then hands each PC its neighbours' certificates. The
+Map's Apply says what that allows: "When this is started on the main PC or from its LAN, the main PC gives each worker
+in the chain its chain neighbours' certificates. From then on those neighbours can drive that worker's engine, until
+they are removed from the pool." The Security page then drops "members take orders only from this PC and themselves".
+Started from anywhere else, Apply is refused with a line that says to start it from there once.
 
 A first `stage_tune.py start` of three or more PCs hands out nothing: copy the certificates by hand first, as in
 [Two neighbours cannot link](#two-neighbours-cannot-link), or start with two PCs and apply the bigger layout from the
 page.
+
+## Who manages the pool
+
+Starting a pool, inviting, approving, refusing, renaming and removing PCs, and setting a PC's limits and "In use" work
+on the main PC and from any PC on its LAN: a private address (`10.x`, `172.16-31.x`, `192.168.x`, link-local, IPv6
+`fc00::/7` and `fe80::/10`). A tailnet address (`100.64.0.0/10`), a public address and a request through a reverse
+proxy are refused. On a server with an API key, the page needs the key too. Without one, anyone on the LAN
+who can open the page can do all of this, so set a key on a network you share.
+
+Open the page by the main PC's IP address, such as `http://10.0.0.10:8095/`, not by a name. A web page under another
+name can point that name at the main PC's address, and the browser then lets it send requests as if it were the
+page; an address cannot be borrowed that way. Opened by a name, the page says "Open this page by the main PC's IP
+address (numbers such as 10.0.0.10), not by a name, to manage members."
+
+To go back to the main PC only, set `"pool_lan": false` in the server's run config and restart the server.
 
 ## Known limits
 
@@ -367,9 +395,10 @@ join again with the same certificate: delete the key folder the message names, a
 **`stage_join: the pool has too many PCs waiting for approval`**: 32 PCs already wait on the main PC. Its owner
 approves or refuses some, then this PC joins again with the same line while the invite is open.
 
-**"Members are managed on the main PC itself: open this page there (localhost) or through an ssh tunnel."**: open
-`http://localhost:8095/` on the main PC, or tunnel it from another PC with `ssh -N -L 8095:127.0.0.1:8095
-USER@192.0.2.10`.
+**"Members are managed on the main PC or from its LAN: open this page on the main PC, from its LAN by its IP address,
+or through an ssh tunnel."**: open `http://localhost:8095/` on the main PC, `http://10.0.0.10:8095/` from a PC on its
+LAN, or tunnel it from anywhere else with `ssh -N -L 8095:127.0.0.1:8095 USER@192.0.2.10`. With `"pool_lan": false`
+the line is "Members are managed on the main PC itself: ...", and only the main PC or a tunnel works.
 
 ### Two neighbours cannot link
 

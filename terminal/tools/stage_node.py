@@ -165,6 +165,7 @@ RESTART_FIRST_S = 5.0      # a worker that ended by itself starts again after th
 RESTART_MAX_S = 300.0
 RESTART_STABLE_S = 600.0   # ... back to RESTART_FIRST_S after a run at least this long
 FREE_MARGIN = 10 << 30
+FREE_KEEP_MIB = 4608
 
 
 HANDSHAKE_TIMEOUT_S = 10  # a peer's TLS handshake, as a worker allows its main process
@@ -883,15 +884,35 @@ def experts_mib(native: str, begin: int, end: int | None) -> float:
     return sum(t.expected_bytes() or 0 for m, t in hits if m and begin <= int(m[1]) < top) / 2**20
 
 
-def vram_reserve(args: list, limit_mib: int | None, gpus: list) -> list[str]:
-    """The --vram-reserve-mib a worker gets under the lender's VRAM limit: the card's size (the one CUDA numbers 0,
-    else the first) less the limit, or the reserve `args` ask already when that is more, so the expert cache stops
-    at the limit; [] without a limit, a card size or a card no larger than the limit."""
+def vram_reserve(args: list, limit_mib: int | None, gpus: list, free: bool = False,
+                 windows: bool = os.name == "nt") -> list[str]:
+    """The --vram-reserve-mib a worker gets under a VRAM limit: the card's size (the one CUDA numbers 0, else the
+    first) less the limit, or the reserve `args` ask already when that is more, so the expert cache stops at the
+    limit; [] without a limit, a card size or a card no larger than the limit.  With `free` (the agent at a worker's
+    start) the card's free VRAM counts instead of its size when gpu_info read it: the engine sizes its cache from the
+    VRAM free after its weights, so the worker then takes at most the limit whatever else holds the card.  On
+    `windows` it is instead the card's size less the lower of the limit and its free VRAM, with or without a limit,
+    and only when that is above what `args` ask and the engine's own default (engine_reserve_mib).
+    Why Windows differs: there the engine's own free reading misses most of what other programs hold, so what they
+    hold has to be in the reserve.  A card that shares the system's memory keeps the rule by its size."""
     card = next((g for g in gpus if g.get("cuda") == 0), gpus[0]) if gpus else {}
-    if limit_mib is None or not card.get("vram_mib") or card["vram_mib"] <= limit_mib:
-        return []
     asked = [int(v) for f, v in zip(args, args[1:]) if f == "--vram-reserve-mib" and str(v).isdigit()]
-    return ["--vram-reserve-mib", str(max([card["vram_mib"] - limit_mib, *asked[-1:]]))]
+    seen = free and isinstance(card.get("free_mib"), int) and not card.get("shared")
+    if seen and windows and card.get("vram_mib"):
+        reserve = card["vram_mib"] - min(card["free_mib"], limit_mib or card["free_mib"])
+        top = max([engine_reserve_mib(card["vram_mib"]), *asked[-1:]])
+        return ["--vram-reserve-mib", str(reserve)] if reserve > top else []
+    size = card["free_mib"] if seen else card.get("vram_mib")
+    if limit_mib is None or not size or size <= limit_mib:
+        return []
+    return ["--vram-reserve-mib", str(max([size - limit_mib, *asked[-1:]]))]
+
+
+def engine_reserve_mib(card_mib: int) -> int:
+    """The VRAM reserve the CUDA engine takes by itself on a Windows card of `card_mib` (engine low_vram_rules.hpp
+    wddm_effective_reserve_mib): its 700 MiB default, raised to the WDDM floor of 1280 MiB from 15 GiB and 960 MiB
+    from 9.5 GiB."""
+    return 1280 if card_mib >= 15360 else 960 if card_mib >= 9728 else 700
 
 
 def bus_key(bus_id: str) -> str:
@@ -1524,8 +1545,11 @@ class Workers:
     def _refusal(self, req: dict) -> dict | None:
         """A start's answer when it cannot run here (a number that is not one, flags not allowed, a relay without
         both end and next, a model not shipped here, an expert cache other than auto while this PC lends a set VRAM
-        or layers whose experts take more RAM than this PC lends, lent);
-        None when it can."""
+        or layers whose experts take more RAM than this PC lends, lent, or than its available RAM less FREE_KEEP_MIB,
+        what it keeps for the worker itself, as the pool's server counts it);
+        None when it can.  The available RAM is read now, or while a worker of this agent runs (its RAM comes back
+        when it stops) it is the reading from before it started (note_idle).  Without a RAM limit, layers whose size
+        cannot be read are not refused."""
         try:
             int(req.get("port", 7841)), int(req["begin"]), int(req.get("prefill", 2048))
             if req.get("end") is not None:
@@ -1552,17 +1576,22 @@ class Workers:
         if vram is not None and str(req.get("cache", "auto")) != "auto":
             return {"ok": False, "error": f"this PC lends at most {vram / 1024:g} GB of VRAM (node.json max_vram_gb), "
                                           f"so its expert cache must be auto, not {req['cache']}"}
-        if ram is None:
-            return None
+        free = (self.idle if self.running() else ram_info()).get("available_mib")
         end = None if req.get("end") is None else int(req["end"])
         try:
             need = experts_mib(native, int(req["begin"]), end)
         except (OSError, ValueError) as e:
+            if ram is None:
+                return None
             return {"ok": False, "error": f"this PC lends at most {ram / 1024:g} GB of RAM (node.json max_ram_gb), and "
                                           f"the size of these layers cannot be read: {e}"}
-        if need > ram:
+        if ram is not None and need > ram:
             return {"ok": False, "error": f"these layers need {need / 1024:.1f} GB of RAM, and this PC lends at most "
                                           f"{ram / 1024:g} GB (node.json max_ram_gb)"}
+        if isinstance(free, int) and need > free - FREE_KEEP_MIB:
+            return {"ok": False, "error": f"these layers need {need / 1024:.1f} GB of RAM, and this PC has "
+                                          f"{free / 1024:.1f} GB free, of which it keeps {FREE_KEEP_MIB / 1024:g} GB "
+                                          f"for the worker itself"}
         return None
 
     def _start(self, req: dict, gen: int) -> dict:
@@ -1600,8 +1629,8 @@ class Workers:
             args += session_args(c) or []   # before extra: an extra ending in a flag cannot take its value)
         args += extra
         limit = lent(c)["vram_mib"]
-        if limit is not None:
-            args += vram_reserve(args, limit, gpu_info())
+        if limit is not None or os.name == "nt":
+            args += vram_reserve(args, limit, gpu_info(), free=True)
         env = dict(os.environ)
         env.pop("STRATA_STAGE_TOKEN", None)
         env["STRATA_STAGE_TLS"] = str(c["_tls"])

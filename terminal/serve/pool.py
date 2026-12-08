@@ -606,6 +606,16 @@ def limits(info: dict, spec) -> dict:
             for k in ("vram_mib", "ram_mib")}
 
 
+def free_now(info: dict) -> dict | None:
+    """What is free on a PC by its agent's reading (its facts' "idle"): {"vram_mib": the first card's free VRAM,
+    "ram_mib": the available RAM, "at": when it was read}, None where the reading gives none, and None for a PC whose
+    agent gave no reading (an older agent, or this PC)."""
+    idle = info.get("idle")
+    if not isinstance(idle, dict):
+        return None
+    return {"vram_mib": (idle.get("free_mib") or [None])[0], "ram_mib": idle.get("available_mib"), "at": idle.get("at")}
+
+
 def reserve(info: dict, spec, node_facts: dict, main: bool = False) -> dict:
     """A PC's room in a what-if row: its RAM (check.json's "info") less a keep, the cluster file entry's ram_keep_mib
     (`spec`) or else RAM_KEEP_MIB, MAIN_KEEP_MIB for the `main` PC, and at most its RAM limit (limits), as ram_room (at
@@ -613,14 +623,21 @@ def reserve(info: dict, spec, node_facts: dict, main: bool = False) -> dict:
     is less), and `node_facts` (the model's kv_host_layer, so its pinned K/V copies count against that room).  No
     ram_room without a RAM figure.  The main PC keeps more: besides the layers it runs the server, the drafter, the
     picture reader and the saved prompts, measured at 5.9 GiB with 30 layers where a worker used 3.7 GiB, so both keep
-    the same 2.4 GiB to spare."""
+    the same 2.4 GiB to spare.  With its agent's reading (free_now) ram_room is also at most the available RAM less
+    stage_node.FREE_KEEP_MIB, the worker's 3.7 GiB beside its layers and 0.8 GiB to spare: the PC's own system, which
+    the keep of the total also covers, is not in the available RAM, so an idle PC keeps the room it had.  vram_room is
+    also at most the reading's free VRAM of its card, except on a card that shares the system's memory ("shared").  The
+    planner sizes only the expert cache from it, and the estimates price no cache misses, so it moves no estimate."""
     keep = spec.get("ram_keep_mib") if isinstance(spec, dict) else None
     keep = keep if number(keep) else MAIN_KEEP_MIB if main else RAM_KEEP_MIB
-    ram, most = info.get("ram_mib"), limits(info, spec)
-    card = ((info.get("gpus") or [{}])[0] or {}).get("vram_mib")
-    vram = min(most["vram_mib"], card if number(card, 1) else math.inf) if most["vram_mib"] else None
-    return {**node_facts, **({"vram_room": int(vram * 2**20)} if vram else {}),
-            **({"ram_room": max(1, int((min(ram - keep, most["ram_mib"] or math.inf)) * 2**20))}
+    ram, most, free = info.get("ram_mib"), limits(info, spec), free_now(info) or {}
+    avail = free["ram_mib"] - stage_node.FREE_KEEP_MIB if number(free.get("ram_mib")) else math.inf
+    gpu = (info.get("gpus") or [{}])[0] or {}
+    card = gpu["vram_mib"] if most["vram_mib"] and number(gpu.get("vram_mib"), 1) else None
+    spare = free.get("vram_mib") if number(free.get("vram_mib")) and not gpu.get("shared") else None
+    vram = min([v for v in (most["vram_mib"], card, spare) if v is not None], default=None)
+    return {**node_facts, **({"vram_room": int(vram * 2**20)} if vram is not None else {}),
+            **({"ram_room": max(1, int((min(ram - keep, most["ram_mib"] or math.inf, avail)) * 2**20))}
                if number(ram, 1) else {})}
 
 
@@ -654,6 +671,14 @@ def room(info: dict, spec, facts: dict, node_facts: dict, member: bool) -> int |
     flags = per_layer(facts.get("layer_kv"), n) or [0] * n
     sums = list(itertools.accumulate((a + kv * f for a, f in zip(arena, flags)), initial=0))
     return sum(max(sums[i + k] - sums[i] for i in range(n - k + 1)) <= limit for k in range(1, n + 1))
+
+
+def free_view(info: dict, spec, facts: dict, node_facts: dict, member: bool) -> dict | None:
+    """GET /pool's "free" of a PC: free_now, with "sets_room" true when that reading lowers its room (room's
+    arguments), so free memory, not its total or its limit, is what sets it."""
+    free = free_now(info)
+    return free and {**free, "sets_room": room(info, spec, facts, node_facts, member)
+                     != room({**info, "idle": None}, spec, facts, node_facts, member)}
 
 
 def network(spec) -> str | None:
@@ -1147,19 +1172,20 @@ class Pool:
         workers (workers).  Each PC's "room" is room's, from its facts now (its agent's last answer, else its
         check.json facts, as pc_view shows them), so a check's verdict does not outlive the facts it was made from,
         its "limit" the most VRAM and RAM the pool may use there (limits: the lower of its lender's and the owner's),
-        its "cap" the owner's alone, "off" whether the owner took it out of use (off), its "network" the name of its
-        network (network), "has_model" whether it holds the model (this PC, or a member whose cluster entry names it;
-        an apply copies any other the layers it gives it), its "fetch" its model download (members.fetch_view) and
-        its "copy" the layers an apply copies to it (serve/pool_copy.py's copy):
+        its "free" what its agent last read free there (free_view), its "cap" the owner's alone, "off" whether the owner
+        took it out of use (off), its "network" the name of its network (network), "has_model" whether it holds the
+        model (this PC, or a member whose cluster entry names it; an apply copies any other the layers it gives it), its
+        "fetch" its model download (members.fetch_view) and its "copy" the layers an apply copies to it
+        (serve/pool_copy.py's copy):
         {"state": "copying", "layers": [FIRST, LAST], "from": the sending PC's name, "done_bytes", "total_bytes"},
-        {"state": "failed", "layers", "from", "line"}, or null.  The serving model's "layers" are its facts', else counted from
-        its file (refresh), so a pool of one PC can be laid out by hand.  Before the facts give the experts' sizes,
-        "room" is counted from the model file's headers (room_facts).  "holds" is what holds_of read at the last look,
-        absent when not known.  "other_models" are the other models this PC holds (held), with
-        each PC's room for one by the same rule from its experts' sizes alone (no pinned K/V copies), or "rooms" null
-        when its file does not give those.  A PC's "stale_limit" is true when its worker of the serving layout runs
-        with an older limit (stale_limits).  "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's
-        shown) and "fastest" is the setup it last found, or None (its saved)."""
+        {"state": "failed", "layers", "from", "line"}, or null.  The serving model's "layers" are its facts', else
+        counted from its file (refresh), so a pool of one PC can be laid out by hand.  Before the facts give the
+        experts' sizes, "room" is counted from the model file's headers (room_facts).  "holds" is what holds_of read at
+        the last look, absent when not known.  "other_models" are the other models this PC holds (held), with each PC's
+        room for one by the same rule from its experts' sizes alone (no pinned K/V copies), or "rooms" null when its
+        file does not give those.  A PC's "stale_limit" is true when its worker of the serving layout runs with an older
+        limit (stale_limits).  "fastest_run" follows the job of "Test and find the fastest setup"
+        (serve/pool_fastest.py's shown) and "fastest" is the setup it last found, or None (its saved)."""
         from serve import pool_apply, pool_bench, pool_fastest
         g = self.gather()
         if g is None:
@@ -1183,6 +1209,7 @@ class Pool:
                          "room": room(*facts[pid], *self.room_facts(), pid != here),
                          **({"holds": self.holds[pid]} if self.holds.get(pid) is not None else {}),
                          "limit": limits(*facts[pid]),
+                         "free": free_view(*facts[pid], *self.room_facts(), pid != here),
                          "cap": limits({}, spec), "off": off(spec),
                          "network": network(facts[pid][1]), "has_model": spec is None or bool(spec.get("model")),
                          "fetch": members.fetch_view(self, pid), "copy": self.copies.get(pid),
@@ -1256,7 +1283,8 @@ class Pool:
         return 409, {"error": {"type": kind, "message": line}}
 
     def start_apply(self, req, local: bool = False) -> tuple[int, dict]:
-        """POST /pool/apply (serve/pool_apply.py's start); `local`: sent from this PC itself (members.on_this_pc)."""
+        """POST /pool/apply (serve/pool_apply.py's start); `local`: sent by a PC that may manage the pool
+        (members.refusal)."""
         from serve import pool_apply
         return pool_apply.start(self, req, local)
 

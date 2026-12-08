@@ -306,6 +306,17 @@ class RefusalTest(Setup):
         room = probed.call_args.args[5][S3]
         self.assertEqual((room["ram_room"], room["vram_room"]), (8192 * 2**20, 4096 * 2**20))
 
+    def test_the_fit_check_counts_with_the_newest_reading(self):
+        """PC 3's agent reads 12 GB free now: the fit check gets that less a worker's keep, and the line of a layout
+        that does not fit says what is free there."""
+        self.p.live[S3] = {"ram_mib": 65536, "idle": {"free_mib": [], "available_mib": 12288, "at": 1}}
+        self.why = f"{S3}'s RAM cannot hold the experts of layers 30-47 (21.0 GiB, 7.5 GiB free)"
+        with mock.patch.object(pool, "probed", side_effect=lambda *a: {"why": self.why}) as probed:
+            line, _ = pool_apply.refusal(self.p, self.p.gather(), self.named("Pool C"))
+        self.assertEqual(probed.call_args.args[5][S3]["ram_room"], (12288 - 4608) * 2**20)
+        self.assertEqual(line, "This layout does not fit: PC 3's RAM cannot hold the experts of layers 30-47 (21.0 GiB, "
+                               "7.5 GiB free). Other programs on PC 3 leave 12.0 GiB of its RAM free.")
+
     def test_the_layout_to_put_back_is_checked_while_it_serves(self):
         line, plan = pool_apply.refusal(self.p, self.p.gather(), self.named("Pool A"), serves_ok=True)
         self.assertEqual((line, plan["cfg"]["pool_cuts"], [r["begin"] for r in plan["reqs"]]), (None, [30], [30]))
@@ -696,6 +707,28 @@ class ApplyTest(Setup):
                          ("Pool C", self.old, "PC 3"))
         self.assertNotIn((pool_check.MAIN, "restart", "192.0.2.12:7841"), self.after_checks())
         self.assertEqual((self.svc.applying, self.p.view()["apply"]["result"]), (None, "down"))
+
+    def test_an_old_worker_whose_pc_is_off_is_left_behind(self):
+        """Server 2 is off: a layout without it is applied, its worker is not asked to stop and the line says so; a
+        layout that uses it is still refused."""
+        self.agents.say[("Server 2", "/info")] = {"ok": False, "error": "timed out", "unanswered": True}
+        self.assertEqual(self.applied("Pool B"), ("unchanged", pool_apply.SILENT.format(pc="Server 2")))
+        self.assertEqual(self.applied("Pool C"), ("applied", "Pool C serves now. Server 2 did not answer, so "
+                                                             "nothing was stopped there."))
+        self.assertEqual(self.after_checks(), [(pool_check.MAIN, "unload", None), start("PC 3"),
+                                               (pool_check.MAIN, "restart", "192.0.2.13:7841")])
+
+    def test_a_way_back_to_a_pc_that_is_off_ends_down_and_the_next_apply_goes_on(self):
+        """Server 2 is off and PC 3's worker does not start: the old layout cannot come back, so nothing is started on
+        Server 2 or Main PC and the line says why; the next apply is not blocked."""
+        self.agents.say[("Server 2", "/info")] = {"ok": False, "error": "timed out", "unanswered": True}
+        self.agents.say[("PC 3", "/start")] = {"ok": False, "error": "no model"}
+        self.assertEqual(self.applied("Pool C"), ("down", "Pool C could not start: PC 3's worker did not start. The "
+                                                          "old layout cannot come back either, as Server 2 did not "
+                                                          "answer. Nothing serves now: apply another layout."))
+        self.assertEqual([c for c in self.after_checks() if c[0] == "Server 2" or c[1] == "restart"], [])
+        del self.agents.say[("PC 3", "/start")]
+        self.assertEqual(self.applied("Pool C")[0], "applied")
 
     def test_after_down_the_old_pool_is_not_called_serving(self):
         """The files still name the old layout after "down", so it was refused as serving; now it can be applied again,
@@ -1250,13 +1283,31 @@ class RefusedTest(unittest.TestCase):
     def test_a_refused_link_names_the_worker_that_refused(self):
         """PC 2's relay ends because PC 4's worker refused its link: the line names PC 4, the one that refused."""
         reqs = [{"name": "PC 2", "port": 7841}, {"name": "PC 4", "port": 7841}]
-        plan = {"old": [], "strays": [], "reqs": reqs, "node": lambda s: s["name"], "ctx": None}
+        plan = {"old": [], "gone": [], "strays": [], "reqs": reqs, "node": lambda s: s["name"], "ctx": None}
         p = types.SimpleNamespace(apply_state={"step": None, "done": 0, "steps": 4})
         said = "'the worker exited'\nrelay: remote stage: the worker refused: the main process's window (12) is larger"
         with mock.patch.object(pool_apply.stage_tune, "stop_workers", return_value=[]), \
                 mock.patch.object(pool_apply.stage_tune, "start_workers", side_effect=[None, ("PC 2", said, False)]), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(pool_apply.forward(p, plan, []), "PC 4's worker refused PC 2's link")
+
+
+class UnlinkedTest(unittest.TestCase):
+    def test_a_removal_refused_once_is_tried_again(self):
+        """Windows refuses the removal while another thread reads the file; the second try removes it."""
+        path = Path(tempfile.mkdtemp()) / "nodes.json"
+        self.addCleanup(shutil.rmtree, path.parent, True)
+        path.write_text("[]")
+        real, tries = Path.unlink, []
+
+        def unlink(p):
+            tries.append(p)
+            if len(tries) == 1:
+                raise PermissionError()
+            real(p)
+        with mock.patch.object(Path, "unlink", unlink):
+            pool_apply.unlinked(path)
+        self.assertEqual((len(tries), path.exists()), (2, False))
 
 
 if __name__ == "__main__":

@@ -22,7 +22,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from serve import pool as pools, pool_apply, pool_bench, pool_fastest  # noqa: E402
+from serve import members, pool as pools, pool_apply, pool_bench, pool_fastest  # noqa: E402
 
 WEB = Path(__file__).resolve().parent / "web"
 NODE = shutil.which("node")
@@ -117,7 +117,7 @@ def apply_state() -> dict:
 
 W4, UNTIL = "5e6f7a8b9c0d1e2f", 1764205200
 INVITE = "strata-net:bWFkZS11cCBpbnZpdGUgZm9yIHRlc3Rz"
-ONLY_HERE = "Members are managed on the main PC itself: open this page there (localhost) or through an ssh tunnel."
+ONLY_HERE = members.ONLY_HERE
 NO_ANSWER = "No answer from the server. The change may still have been made: the lists below show what is true now."
 OPEN = "It cannot be shown again: if you do not have it, cancel it and make a new one."
 HOST_NAME = ("A PC's certificate holds the PC's host name, or the name given to --stage-keygen when its key was made, so "
@@ -502,8 +502,9 @@ class PoolTab(unittest.TestCase):
         self.assertFalse(els["pool-start"]["disabled"])
 
     def test_the_no_pool_card_from_another_pc_gives_the_tunnel(self):
-        """Opened by a LAN address, the card says the pool is set up on the main PC and gives the tunnel built from that
-        address, with USER to fill, and the local address; Copy copies the command. On localhost it is today's card."""
+        """Opened by an address outside the LAN, the card says where a pool is started and gives the tunnel built from
+        that address, with USER to fill, and the local address; Copy copies the command. On localhost or a LAN address
+        it is today's card."""
         els = self.run_page("""location.hostname = '192.0.2.5'; renderPoolState(null); let copied = '';
             Object.defineProperty(globalThis, 'navigator', {value: {clipboard: {writeText: async (t) => { copied = t; }}}});
             const code = {textContent: 'ssh x'}, status = {textContent: ''}, button = {nextElementSibling: status,
@@ -512,13 +513,14 @@ class PoolTab(unittest.TestCase):
         away = els["pool-none-away"]["innerHTML"]
         self.assertTrue(els["pool-none-here"]["hidden"])
         self.assertFalse(els["pool-none-away"]["hidden"])
-        self.assertIn("<span>A pool is set up on the main PC itself.</span>", away)
+        self.assertIn("<span>A pool is started on the main PC, or from its LAN by its IP address.</span>", away)
         self.assertIn('<code class="pool-invite">ssh -N -L 8081:127.0.0.1:8081 USER@192.0.2.5</code>', away)
         self.assertIn('Then open <a href="http://localhost:8081/#pool">http://localhost:8081/#pool</a>', away)
         self.assertEqual(els["copied"]["innerHTML"], ["ssh x", "Copied."])
-        els = self.run_page("renderPoolState(null);")
-        self.assertFalse(els["pool-none-here"]["hidden"])
-        self.assertTrue(els["pool-none-away"]["hidden"])
+        for host in ("", "10.0.0.2", "[fd00::2]"):
+            els = self.run_page(f"location.hostname = '{host}' || location.hostname; renderPoolState(null);")
+            self.assertFalse(els["pool-none-here"]["hidden"], host)
+            self.assertTrue(els["pool-none-away"]["hidden"], host)
 
     def test_text_from_other_pcs_on_the_pcs_page_is_escaped(self):
         p = pool_state()
@@ -831,6 +833,23 @@ class PoolTab(unittest.TestCase):
         self.assertIn("Its RAM holds no layer of Model A.", silent)
         self.assertIn(">Not answering<", silent)
         self.assertIn(f'Approve if its screen shows<code class="code">{W4}</code>', waiting)
+
+    def test_a_pcs_panel_shows_what_is_free_now(self):
+        """The agent's reading as a Free now row, with its time while a worker runs there, free RAM in the Room row
+        and in the line of a PC with no room; a PC without a reading has no such row."""
+        p = members_state()
+        p["pcs"][1].update(room=11, free={"vram_mib": 4915, "ram_mib": 19456, "at": 1764201600, "sets_room": True})
+        p["pcs"][2].update(online=True, room=0,
+                           free={"vram_mib": 16000, "ram_mib": 4000, "at": 1764201600, "sets_room": True})
+        els = self.map_page(f"""const seen = [], side = () => seen.push($('pool-map-side').innerHTML);
+            mapChoose('pc:{S2}'); side(); mapChoose('pc:{PC3}'); side(); mapChoose('pc:{S1}'); side();
+            els.seen = {{innerHTML: seen, when: clock(1764201600)}};""", p)
+        s2, pc3, s1 = [" ".join(x.split()) for x in els["seen"]["innerHTML"]]
+        self.assertIn(f"<dt>Free now</dt><dd>4.8 of 12 GB VRAM, 19 of 32 GB RAM, read at {els['seen']['when']}</dd>", s2)
+        self.assertIn("<dt>Room</dt><dd>11 layers, set by its free RAM</dd>", s2)
+        self.assertIn("<dt>Free now</dt><dd>15.6 of 16 GB VRAM, 4 of 32 GB RAM</dd>", pc3)
+        self.assertIn("Its free RAM holds no layer of Model A.", pc3)
+        self.assertNotIn("Free now", s1)
 
     def test_the_map_buttons_send_what_the_older_pages_send(self):
         """Approve at once, Remove through the Members dialog, Refuse, Close, Test again, Try again and Benchmark send
@@ -2541,9 +2560,9 @@ class PoolTab(unittest.TestCase):
         self.assertNotIn("neighbours' certificates", text)
         chain = apply_state()
         chain["pools"][0].update(pcs=[S1, S2, PC3], cuts=[16, 32])
-        self.assertIn("<p>When this is started on the main PC itself, the main PC gives each worker in the chain its chain "
-                      "neighbours' certificates. From then on those neighbours can drive that worker's engine, until they are "
-                      "removed from the pool.</p>",
+        self.assertIn("<p>When this is started on the main PC or from its LAN, the main PC gives each worker in the "
+                      "chain its chain neighbours' certificates. From then on those neighbours can drive that worker's "
+                      "engine, until they are removed from the pool.</p>",
                       self.apply_page("openApply();", chain)["pool-apply-text"]["innerHTML"])
         self.assertEqual(els["closed"]["innerHTML"], [False, False])
         self.assertEqual(els["focused"]["innerHTML"], "apply")
@@ -2801,7 +2820,7 @@ class PoolTab(unittest.TestCase):
             press('approve', '5e6f7a8b9c0d1e2f'); await $('pool-mem-go').onclick(); await $('pool-fetch-copy').onclick();""")
         note = " ".join(els["pool-mem-note"]["innerHTML"].split())
         self.assertIn("PC 4 approved.<span class=\"pool-stack\"><span>Next, PC 4 needs the model. Run this in a terminal on "
-                      "this PC: it downloads the model onto PC 4.</span>", note)
+                      "the main PC: it downloads the model onto PC 4.</span>", note)
         self.assertIn("python stage_fetch.py &lt;x&gt;</code>", note)
         self.assertEqual((els["copied"]["textContent"], els["pool-fetch-copied"]["textContent"]),
                          ("python stage_fetch.py <x>", "Copied."))
@@ -2911,6 +2930,8 @@ class PoolTab(unittest.TestCase):
                    [200, {"ok": True, "message": "PC 3 removed. Engines started before now still accept it until they restart.",
                           "still": still}],
                    [403, {"error": {"type": "forbidden", "message": ONLY_HERE}}],
+                   [403, {"error": {"type": "forbidden", "message": members.ONLY_MAIN}}],
+                   [403, {"error": {"type": "forbidden", "message": members.BY_ADDRESS}}],
                    [409, {"error": {"type": "members_refused", "message": "That name is taken."}}],
                    [400, {"error": {"message": bad}}], None,
                    [403, {"error": {"message": "members can be managed only from Strata's own page"}}],
@@ -2921,21 +2942,23 @@ class PoolTab(unittest.TestCase):
             let n = 0; globalThis.fetch = async (url) => {{ if (url === 'pool') return {{ok: true, text: async () => JSON.stringify({{...poolState, n: n++}})}};
               during.push([button['aria-disabled'], $('pool-mem-go')['aria-disabled'], $('pool-mem-note').innerHTML]);
               const a = answers.shift(); if (!a) throw new TypeError('timed out'); return {{ok: a[0] < 300, status: a[0], json: async () => a[1]}}; }};
-            for (let i = 0; i < 9; i++) {{ await sendMembers({{refuse: '5e6f7a8b9c0d1e2f'}}); await settle();
+            for (let i = 0; i < 11; i++) {{ await sendMembers({{refuse: '5e6f7a8b9c0d1e2f'}}); await settle();
               seen.push([$('pool-mem-note').innerHTML, $('pool-mem-note').className, button['aria-disabled'], $('pool-mem-go')['aria-disabled']]); }}
             els.seen = {{innerHTML: seen, during}};""")
         seen = els["seen"]["innerHTML"]
         lines = [esc(answers[0][1]["message"]),
                  f'{answers[1][1]["message"]}<ul class="pool-list">{"".join(f"<li>{x}</li>" for x in still)}</ul>',
-                 ONLY_HERE, "That name is taken.", esc(bad), NO_ANSWER,
+                 esc(ONLY_HERE), esc(members.ONLY_MAIN), esc(members.BY_ADDRESS), "That name is taken.", esc(bad), NO_ANSWER,
                  "members can be managed only from Strata&#39;s own page", "Host &#39;pc.example&#39; is not allowed",
                  "The server could not do it (status 403)."]
         self.assertEqual([s[0].split('<span class="pool-stack">')[0] for s in seen], lines)
-        self.assertEqual(["ssh -N -L" in s[0] for s in seen], [False, False, True] + [False] * 6)
-        self.assertEqual([s[1] for s in seen], ["muted small"] + ["pool-est-note"] * 8)
+        self.assertEqual(["ssh -N -L" in s[0] for s in seen], [False, False, True, True] + [False] * 7)
+        self.assertEqual([s[1] for s in seen], ["muted small"] + ["pool-est-note"] * 10)
         self.assertEqual({(s[2], s[3]) for s in seen}, {("false", "false")})
-        self.assertEqual(els["seen"]["during"], [["true", "true", ""]] * 9)
-        self.assertIn(f'ONLY_HERE = "{ONLY_HERE}"', (WEB.parent / "members.py").read_text(encoding="utf-8"))
+        self.assertEqual(els["seen"]["during"], [["true", "true", ""]] * 11)
+        page = (WEB / "pool.js").read_text(encoding="utf-8")
+        self.assertIn(f'MEM_ONLY_HERE = "{ONLY_HERE}"', page)
+        self.assertIn(f'MEM_ONLY_MAIN = "{members.ONLY_MAIN}"', page)
 
     def test_an_invite_with_no_answer_says_only_that_one_is_open(self):
         """The invite's answer never came but the server opened it: the line says the change may have been made, and the
@@ -3588,9 +3611,9 @@ class PoolTab(unittest.TestCase):
         for words in ("Usually an apply takes a minute or two and a benchmark a few minutes.",
                       "A PC that is slow to start, one that loads the model from a USB drive say, can stretch that:",
                       "longer still if a PC is slow to stop or a start fails and the layout before it is started again.",
-                      "When this is started on the main PC itself, the main PC gives each worker in the chain its chain neighbours' "
-                      "certificates. From then on those neighbours can drive that worker's engine, until they are removed from "
-                      "the pool."):
+                      "When this is started on the main PC or from its LAN, the main PC gives each worker in the "
+                      "chain its chain neighbours' certificates. From then on those neighbours can drive that worker's "
+                      "engine, until they are removed from the pool."):
             self.assertIn(words, text)
 
     def test_compare_takes_two_to_four_layouts_with_cuts_that_fit(self):

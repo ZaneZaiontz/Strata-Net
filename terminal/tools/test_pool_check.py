@@ -281,6 +281,14 @@ class ResultsTest(unittest.TestCase):
         self.assertIsNone(e["info"]["drive"])
         self.assertNotIn("x", str(e))
 
+    def test_the_idle_reading_is_kept_by_shape(self):
+        idle = {"free_mib": [4915, None], "available_mib": 19456, "at": 1764201600.5}
+        self.assertEqual(pc.pc_entry({"idle": idle}, 1)["info"]["idle"], idle)
+        bad = pc.pc_entry({"idle": {"free_mib": ["8", True], "available_mib": -1, "at": "now"}}, 1)["info"]["idle"]
+        self.assertEqual(bad, {"free_mib": [None, None], "available_mib": None, "at": None})
+        self.assertEqual([pc.pc_entry({"idle": x}, 1)["info"]["idle"] for x in ({}, [1], None)], [None] * 3)
+        self.assertEqual(pc.pc_entry({"idle": {"free_mib": 5}}, 1)["info"]["idle"]["free_mib"], [])
+
     def test_results_survive_a_write_and_a_bad_file_reads_as_empty(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d, "check.json")

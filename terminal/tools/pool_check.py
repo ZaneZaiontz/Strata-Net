@@ -341,10 +341,12 @@ def known(d, keys) -> dict | None:
 def pc_entry(info: dict, now: int) -> dict:
     """A `pcs` entry (its "name" aside) from an agent's /info: what a result rests on, never the PC's host name.  A
     member sent it, so only the shapes /info really has are kept (checked by number and text), anything else is None.
-    "limit" is the most VRAM and RAM the PC's lender lends (stage_node.lent), None from an agent too old to say.  A
-    card that shares the system's memory (/info's "shared") keeps "shared": true; no other card gets the key."""
+    "limit" is the most VRAM and RAM the PC's lender lends (stage_node.lent), None from an agent too old to say.
+    "idle" is the free VRAM per card and the available RAM its agent last read while none of its workers ran, with
+    when (stage_node.idle_reading), None until it read them or from an agent too old to say.  A card that shares the
+    system's memory (/info's "shared") keeps "shared": true; no other card gets the key."""
     gpus, ram, cpu, drive = info.get("gpus"), info.get("ram"), info.get("cpu"), info.get("drive")
-    lent = info.get("limit")
+    lent, idle = info.get("limit"), info.get("idle")
     return {"at": now, "info": {"system": text(info.get("system")), "engine": text(info.get("engine")),
                                 "cpu": {"model": text(cpu.get("model")), "cores": number(cpu.get("cores"))}
                                 if isinstance(cpu, dict) else None,
@@ -355,7 +357,11 @@ def pc_entry(info: dict, now: int) -> dict:
                                 "drive": {**known(drive, DRIVE), "read": known(drive.get("read"), DRIVE_READ)}
                                 if isinstance(drive, dict) else None,
                                 "limit": {k: number(lent.get(k)) for k in ("vram_mib", "ram_mib")}
-                                if isinstance(lent, dict) else None}}
+                                if isinstance(lent, dict) else None,
+                                "idle": {"free_mib": [number(v) for v in idle["free_mib"]]
+                                         if isinstance(idle.get("free_mib"), list) else [],
+                                         "available_mib": number(idle.get("available_mib")),
+                                         "at": number(idle.get("at"))} if isinstance(idle, dict) and idle else None}}
 
 
 def entry_ok(e) -> bool:

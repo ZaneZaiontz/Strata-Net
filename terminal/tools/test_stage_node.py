@@ -303,6 +303,10 @@ class SessionDirTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.argv = []
+        for name, value in (("gpu_info", []), ("ram_info", {"total_mib": 65536, "available_mib": 49152})):
+            fact = mock.patch.object(sn, name, return_value=value)
+            fact.start()
+            self.addCleanup(fact.stop)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -408,6 +412,17 @@ class LentTest(unittest.TestCase):
         with need:
             self.assertEqual(self.argv_of(w, {"begin": 2})[:6], self.BASE[:4] + ["--stage-begin", "2"])
 
+    def test_a_start_over_the_free_ram_is_refused(self):
+        """No limit set, 8 GB available: layers of 4000 MiB do not fit beside a worker's own 4.5 GB, 3000 MiB do."""
+        w = self.workers(**self.node())
+        free = mock.patch.object(sn, "ram_info", return_value={"total_mib": 65536, "available_mib": 8192})
+        with free, mock.patch.object(sn, "experts_mib", return_value=4000), \
+                mock.patch.object(sn.subprocess, "Popen", side_effect=AssertionError("started")):
+            self.assertEqual(w.start({"begin": 2})["error"], "these layers need 3.9 GB of RAM, and this PC has 8.0 GB "
+                                                             "free, of which it keeps 4.5 GB for the worker itself")
+        with free, mock.patch.object(sn, "experts_mib", return_value=3000):
+            self.assertEqual(self.argv_of(w, {"begin": 2})[:6], self.BASE[:4] + ["--stage-begin", "2"])
+
     def test_the_vram_limit_is_a_reserve(self):
         cfg = self.node(max_vram_gb=6)
         with mock.patch.object(sn, "gpu_info", return_value=[{"vram_mib": 4096}, {"vram_mib": 10240, "cuda": 0}]):
@@ -416,6 +431,27 @@ class LentTest(unittest.TestCase):
             argv = self.argv_of(self.workers(**cfg), {"begin": 40, "extra": ["--vram-reserve-mib", "5000"]})
             self.assertEqual(argv[-2:], ["--vram-reserve-mib", "5000"])
         self.assertEqual(sn.vram_reserve([], 6144, []), [])
+
+    def test_the_vram_limit_counts_from_the_free_vram_at_the_start(self):
+        """Other programs hold 11 GB of a 16 GB card: a 4 GB limit leaves 1 GB of the 5 free, and with less free than
+        the limit there is no reserve; the server's own figure still counts from the card's size."""
+        card = {"vram_mib": 16384, "free_mib": 5120, "cuda": 0}
+        self.assertEqual(sn.vram_reserve([], 4096, [card], free=True, windows=False), ["--vram-reserve-mib", "1024"])
+        self.assertEqual(sn.vram_reserve([], 4096, [{**card, "free_mib": 3000}], free=True, windows=False), [])
+        self.assertEqual(sn.vram_reserve([], None, [card], free=True, windows=False), [])
+        self.assertEqual(sn.vram_reserve([], 4096, [card], windows=False), ["--vram-reserve-mib", "12288"])
+
+    def test_on_windows_what_others_hold_is_reserved(self):
+        """The engine on Windows misses what other programs hold: a game on the card is reserved with no limit, a
+        limit below the free VRAM sets it, and an idle card or one whose figure is not above the engine's own default
+        or the asked reserve gets no flag."""
+        game = [{"vram_mib": 16303, "free_mib": 5836, "cuda": 0}]
+        self.assertEqual(sn.vram_reserve([], None, game, free=True, windows=True), ["--vram-reserve-mib", "10467"])
+        self.assertEqual(sn.vram_reserve([], 3000, game, free=True, windows=True), ["--vram-reserve-mib", "13303"])
+        idle = [{"vram_mib": 16303, "free_mib": 15200, "cuda": 0}]
+        self.assertEqual(sn.vram_reserve([], None, idle, free=True, windows=True), [])
+        self.assertEqual(sn.vram_reserve(["--vram-reserve-mib", "11000"], None, game, free=True, windows=True), [])
+        self.assertEqual(sn.vram_reserve([], None, [{**game[0], "shared": True}], free=True, windows=True), [])
 
     def test_the_vram_limit_holds_against_the_caller(self):
         self.assertEqual(sn.vram_reserve([], 12288, [{"vram_mib": 10240}]), [])
@@ -521,7 +557,8 @@ class ClocksTest(unittest.TestCase):
         run = lambda args, **kw: (self.calls.append(args[1:]),   # noqa: E731
                                   subprocess.CompletedProcess(args, self.rc, "", "Insufficient Permissions"))[1]
         self.patches = [mock.patch.object(sn.shutil, "which", return_value="nvidia-smi"),
-                        mock.patch.object(sn.subprocess, "run", side_effect=run)]
+                        mock.patch.object(sn.subprocess, "run", side_effect=run),
+                        mock.patch.object(sn, "gpu_info", return_value=[])]
         for p in self.patches:
             p.start()
         self.w = sn.Workers({"exe": "x", "bind": "x",
@@ -610,6 +647,7 @@ class SupervisionTest(unittest.TestCase):
                         mock.patch.object(sn, "LISTEN_POLL_S", 0.05),
                         mock.patch.object(sn, "RESTART_FIRST_S", 0.2),
                         mock.patch.object(sn, "RESTART_MAX_S", 0.8),
+                        mock.patch.object(sn, "gpu_info", return_value=[]),
                         mock.patch.dict(os.environ, {"FAKE_WORKER": "exit", "FAKE_LIFE": "0.1"})]
         for p in self.patches:
             p.start()

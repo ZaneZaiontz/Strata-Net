@@ -245,7 +245,7 @@
         <div class="pool-stack" id="pool-none-here">
         <p class="wk-note">A pool runs one model across this PC and other PCs: each holds part of the model's layers, and this PC, the main PC, answers the requests. A PC joins with an invite and becomes a member only once you approve it on this PC.</p>
         <div><button class="st-btn st-btn--primary pool-btn-sm" type="button" id="pool-start">Start a pool</button></div>
-        <p class="muted small wk-note">Start a pool makes this PC's key and <code>pool/cluster.json</code> if they are missing, adds the pool to this server's run config, then opens the Map, where you add PCs. It works only on this PC itself (localhost). A server started without a run config keeps the pool in memory only, so it is gone after a restart.</p>
+        <p class="muted small wk-note">Start a pool makes this PC's key and <code>pool/cluster.json</code> if they are missing, adds the pool to this server's run config, then opens the Map, where you add PCs. It works on this PC, or from its LAN by this PC's IP address. A server started without a run config keeps the pool in memory only, so it is gone after a restart.</p>
         <p class="small wk-note" id="pool-start-line" role="status"></p>
         <details class="pool-stack res-fold"><summary>By hand instead</summary>
         <p class="muted small wk-note">Run these from this install's <code>terminal</code> folder:</p>

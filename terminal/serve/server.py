@@ -4864,6 +4864,7 @@ class Service:
         self.conv_log = ConvCacheLog()                  # #596: the parked conversations, from the engine's log
         self.stages = StageMonitor()                    # a remote stage's workers (the Monitor's Pools card)
         self.pool = None
+        self.pool_lan = True
         self.config_path = None                         # #564: the run config the web page's Settings view edits
         self.config_lock = threading.Lock()
         # #321: browser pages of these origins may call /v1/* (CORS; "*" = any page - only with an api_key that
@@ -9109,11 +9110,12 @@ def make_handler(svc: Service):
             if path == "/pool/start":
                 from serve import members, pool_start
                 if self._own_page("a pool can be started"):
-                    if members.on_this_pc(self.client_address[0], self.headers):
+                    refused = members.refusal(self.client_address[0], self.headers, svc.api_key, svc.pool_lan)
+                    if refused is None:
                         self._body()
                         self._json(*pool_start.start(svc), {"Cache-Control": "no-store"})
                     else:
-                        self._json(403, {"error": {"type": "forbidden", "message": members.ONLY_HERE}})
+                        self._json(403, {"error": {"type": "forbidden", "message": refused}})
                 return
             if path in ("/pool/check", "/pool/estimate", "/pool/layout", "/pool/apply", "/pool/members", "/pool/bench",
                         "/pool/bench/cancel", "/pool/fastest", "/pool/fastest/cancel", "/pool/copy/cancel"):
@@ -9124,9 +9126,10 @@ def make_handler(svc: Service):
                                       "a pool check, estimate or layout can be asked for"):
                     return
                 from serve import members
-                local = members.on_this_pc(self.client_address[0], self.headers)
+                refused = members.refusal(self.client_address[0], self.headers, svc.api_key, svc.pool_lan)
+                local = refused is None
                 if path == "/pool/members" and not local:
-                    self._json(403, {"error": {"type": "forbidden", "message": members.ONLY_HERE}})
+                    self._json(403, {"error": {"type": "forbidden", "message": refused}})
                     return
                 try:
                     req = json.loads(self._body() or b"{}")
@@ -11196,6 +11199,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
               else f"[strata] also answers to the host names {', '.join(svc.allowed_hosts)} (allowed_hosts)", flush=True)
     svc.api_monitor = a.api_monitor or cfg.get("api_monitor") is True
     svc.stages.agents_cfg = cfg.get("stage_agents")     # opt-in: a remote stage's node agents (serve/stages.py)
+    svc.pool_lan = cfg.get("pool_lan") is not False
     if cfg.get("pool") and isinstance(cfg["pool"], str):
         svc.pool = pool_of(svc, cfg, parse_config_text(config_bytes.decode("utf-8-sig"), a.config), a.config)
     if svc.api_monitor:
@@ -11376,8 +11380,8 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
           f"{', API key required' if svc.api_key else ''})", flush=True)
     print(f"       open http://{here}:{bound_port}/ in a browser to chat; close this window to stop the model", flush=True)
     if svc.pool is not None:
-        print(f"       open http://{here}:{bound_port}/#pool for the Pools page; adding and approving PCs works only on this PC",
-              flush=True)
+        print(f"       open http://{here}:{bound_port}/#pool for the Pools page; adding and approving PCs works on "
+              f"this PC{' and from its LAN, by its IP address' if svc.pool_lan else ' only'}", flush=True)
     if a.host not in ("127.0.0.1", "localhost", "::1"):
         # issue #26: reachable from other devices - say at which address, and what can still block it
         ips = [f"[{a.host}]"] if ":" in a.host and a.host != "::" else [] if a.host == "::" else lan_addresses()

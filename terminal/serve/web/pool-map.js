@@ -631,10 +631,11 @@ function proseStat(pool) {
 }
 
 /**
- * Returns a PC's panel: its state (new or taken out in a draft), its facts (cards, RAM, room and what limits it, its
- * layers, its link from the PC before it, or from this PC when it is not in the chain), its controls in the chain or
- * "Use this PC" on standby, and its actions. A waiting PC shows its code to compare, a PC getting ready what it does,
- * a PC in the chain the layers being copied to it, and a PC that holds no model that its layers come when it is used.
+ * Returns a PC's panel: its state (new or taken out in a draft), its facts (cards, RAM, what its agent last read free,
+ * room and what limits it, its layers, its link from the PC before it, or from this PC when it is not in the chain),
+ * its controls in the chain or "Use this PC" on standby, and its actions. A waiting PC shows its code to compare, a PC
+ * getting ready what it does, a PC in the chain the layers being copied to it, and a PC that holds no model that its
+ * layers come when it is used.
  * A limit its worker does not run with yet says that it counts from the next load, with Load again.
  */
 function pcSide(p, pc) {
@@ -652,7 +653,9 @@ function pcSide(p, pc) {
   const cards = vram < size ? `${(pc.gpus || []).map((g) => esc(g.name || "GPU")).join(" + ")} ${limitText(vram, size)}` : (pc.gpus || []).map(gpuText).join(" + ");
   const facts = waiting ? [["Joined", esc(clock(pc.at))]] : [
     ["Card", cards || (card ? "None usable" : "Unknown")], ["RAM", pc.ram_mib ? limitText(ram, pc.ram_mib) : "Unknown"],
-    ...(card || pc.off ? [] : [["Room", roomText(pc.room, model.layers, ram < pc.ram_mib)]]), ...(i >= 0 && rows[i].n != null ? [["Layers", `${rows[i].a} to ${rows[i].b}`]] : []),
+    ...(pc.free ? [["Free now", freeText(pc, live)]] : []),
+    ...(card || pc.off ? [] : [["Room", roomText(pc.room, model.layers, pc.free?.sets_room ? "its free RAM" : ram < pc.ram_mib ? "its limit" : "its RAM")]]),
+    ...(i >= 0 && rows[i].n != null ? [["Layers", `${rows[i].a} to ${rows[i].b}`]] : []),
     ...(prev ? [[`Link from ${esc(prev.name)}`, linkText(p, prev, pc)]] : [])];
   const rename = here ? "" : memberButtonHtml("rename", pc, "Rename");
   const test = down ? tryHtml(pc) : pc.approved ? checkButtonHtml("Test", {pcs: [pc.id]}, `Test ${pc.name} and its links`) : "";
@@ -662,7 +665,7 @@ function pcSide(p, pc) {
   return `${MAP_BACK}<h2>${esc(pc.name)}${here ? ` <span class="muted small">this PC</span>` : ""}</h2>
     <span class="st-badge${tone && ` st-badge--${tone}`}">${state}</span>
     ${waiting ? `<div class="need">Approve if its screen shows${codeHtml(pc)}</div>` : prep ? `<div class="need">${prep[1]}</div>` : copying ? `<div class="need">${copying}</div>` : ""}
-    ${card ? `<p class="need">It has no card its engine can use, so it cannot serve.</p>` : bare && i < 0 && !pc.off ? `<p class="need">${MAP_BARE}: its layers are copied to it when it is used.</p>` : pc.room === 0 && !pc.off ? `<p class="need bad">Its RAM holds no layer of ${esc(model.name)}.</p>` : ""}${edit}
+    ${card ? `<p class="need">It has no card its engine can use, so it cannot serve.</p>` : bare && i < 0 && !pc.off ? `<p class="need">${MAP_BARE}: its layers are copied to it when it is used.</p>` : pc.room === 0 && !pc.off ? `<p class="need bad">Its ${pc.free?.sets_room ? "free RAM" : "RAM"} holds no layer of ${esc(model.name)}.</p>` : ""}${edit}
     <dl class="pool-specs">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
     ${!here && !waiting && pc.approved ? limitHtml(pc) : ""}${over > 0 ? `<p class="need bad">It holds ${over} layer${over > 1 ? "s" : ""} more than its new limit leaves room for. Move layers off it, or press Test and find the fastest setup.</p>`
       : pc.stale_limit ? `<p class="need">Its new limit counts from the next load. ${reloadHtml(p, "Load again")}</p>` : ""}
@@ -712,10 +715,21 @@ function saveLimits(v) {
   sendMembers({limit: v.id, vram_mib: mib(v.vram), ram_mib: mib(v.ram), off: !v.on});
 }
 
-/** Returns a PC's room in layers and what sets it: the whole model, else its RAM, or its RAM limit when `limited`. */
-function roomText(room, layers, limited = false) {
+/** Returns a PC's room in layers and what sets it: the whole model, else `by` (its RAM, its limit or its free RAM). */
+function roomText(room, layers, by) {
   if (room == null) return "Unknown";
-  return room ? `${room} layers, ${room >= layers ? "the whole model" : limited ? "set by its limit" : "set by its RAM"}` : "None";
+  return room ? `${room} layers, ${room >= layers ? "the whole model" : `set by ${by}`}` : "None";
+}
+
+/**
+ * Returns what a PC's agent last read free, such as "4.8 of 16 GB VRAM, 19 of 62 GB RAM" (its first card's VRAM), with
+ * the time it was read when a worker runs there (`running`), as the reading is from before it started.
+ */
+function freeText(pc, running) {
+  const f = pc.free, card = (pc.gpus || [])[0] || {}, size = card.shared ? 0 : card.vram_mib;
+  const parts = [size && f.vram_mib != null ? `${gb(f.vram_mib * MIB, 1)} of ${gbText(size)} VRAM` : "",
+    pc.ram_mib && f.ram_mib != null ? `${gb(f.ram_mib * MIB, 0)} of ${gbText(pc.ram_mib)} RAM` : ""].filter(Boolean);
+  return (parts.join(", ") || "Unknown") + (running && f.at ? `, read at ${clock(f.at)}` : "");
 }
 
 /** Returns the link between two PCs in a few words: broken, not tested, or its kind and ping. */

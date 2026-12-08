@@ -355,8 +355,8 @@ function focusedPoolButton() {
  * for approval, with a link to the Map. While the Layout is shown, an answer whose estimates changed (the
  * server worked them out again from new measurements) makes it ask for its own estimate again, so its figures and the
  * server's come from the same measurements. The first pool data asks for the history once, so the serving card has its
- * benchmark on any page (Tests and results asks for it itself when it is shown). Opened from another PC, the card
- * without a pool gives the tunnel to the main PC (tunnelHtml) in place of what only works there.
+ * benchmark on any page (Tests and results asks for it itself when it is shown). Opened by a name or by an address
+ * outside the LAN, the card without a pool gives the tunnel to the main PC (tunnelHtml) in place of Start.
  */
 function renderPoolState(p) {
   const focused = focusedPoolButton(), first = Boolean(p) && !poolState;
@@ -375,7 +375,7 @@ function renderPoolState(p) {
   $("pool-none").hidden = Boolean(p);
   $("pool-none-here").hidden = away;
   $("pool-none-away").hidden = !away;
-  $("pool-none-away").innerHTML = away ? tunnelHtml("A pool is set up on the main PC itself.") : "";
+  $("pool-none-away").innerHTML = away ? tunnelHtml("A pool is started on the main PC, or from its LAN by its IP address.") : "";
   $("pool-start").onclick = startPool;
   $("pool-pages").hidden = !p;
   $("pool-maps").innerHTML = maps;
@@ -2675,9 +2675,10 @@ function compareRunHtml(p) {
 }
 
 const MEM_TESTING = "A link test is running. Try again when it ends.";
-const MEM_ONLY_HERE = "Members are managed on the main PC itself: open this page there (localhost) or through an ssh tunnel.";
+const MEM_ONLY_HERE = "Members are managed on the main PC or from its LAN: open this page on the main PC, from its LAN by its IP address, or through an ssh tunnel.";
+const MEM_ONLY_MAIN = "Members are managed on the main PC itself: open this page there (localhost) or through an ssh tunnel.";
 const MEM_NO_ANSWER = "No answer from the server. The change may still have been made: the lists below show what is true now.";
-const MEM_HERE = /^(localhost|127\.0\.0\.1|\[::1\])$/;
+const MEM_HERE = /^(localhost|127\.0\.0\.1|\[::1\]|10(\.\d{1,3}){3}|192\.168(\.\d{1,3}){2}|172\.(1[6-9]|2\d|3[01])(\.\d{1,3}){2}|169\.254(\.\d{1,3}){2}|\[(f[cd]|fe[89ab])[0-9a-f]*:[0-9a-f:.]*\])$/i;
 let poolInvite = null, poolMemSending = false, poolMemAt = 0;
 addEventListener("pagehide", forgetInvite);
 addEventListener("click", (e) => {
@@ -2917,11 +2918,12 @@ async function pollAgain() {
 /**
  * Returns the line for a POST pool/members that failed: the server's line, else one with the status. The members
  * guard's 403 is followed by the tunnel that opens the page on the main PC (tunnelHtml); it is told by its type and
- * its fixed line, since the Host check's 403 has the same type.
+ * its fixed lines, since the Host check's 403 has the same type. The line that asks for the main PC's IP address has no
+ * tunnel.
  */
 function membersError(status, answer) {
   const e = (answer && answer.error) || {}, line = esc(e.message || `The server could not do it (status ${status}).`);
-  return status === 403 && e.type === "forbidden" && e.message === MEM_ONLY_HERE ? `${line}${tunnelHtml()}` : line;
+  return status === 403 && e.type === "forbidden" && [MEM_ONLY_HERE, MEM_ONLY_MAIN].includes(e.message) ? `${line}${tunnelHtml()}` : line;
 }
 
 /**
@@ -2972,13 +2974,13 @@ async function copyPoolText(text, status) {
 
 /** Returns what an approve's answer adds under its line: where to run the command that downloads the model onto the new PC, the command, and Copy. */
 function fetchHtml(name, command) {
-  return `<span class="pool-stack"><span>Next, ${esc(name)} needs the model. Run this in a terminal on this PC: it downloads the model onto ${esc(name)}.</span>
+  return `<span class="pool-stack"><span>Next, ${esc(name)} needs the model. Run this in a terminal on the main PC: it downloads the model onto ${esc(name)}.</span>
     <code class="pool-invite" id="pool-fetch-text">${esc(command)}</code>
     <span class="pool-lay-head"><button class="st-btn st-btn--secondary pool-btn-sm" type="button" id="pool-fetch-copy">Copy</button>
     <span class="muted small" id="pool-fetch-copied" role="status"></span></span></span>`;
 }
 
-const CHAIN_CERTS = "When this is started on the main PC itself, the main PC gives each worker in the chain its chain neighbours' certificates. From then on those neighbours can drive that worker's engine, until they are removed from the pool.";
+const CHAIN_CERTS = "When this is started on the main PC or from its LAN, the main PC gives each worker in the chain its chain neighbours' certificates. From then on those neighbours can drive that worker's engine, until they are removed from the pool.";
 const SEC_YES = {
   tls: "Every link between the pool's PCs, the engines' links and the calls to each PC's agent, uses TLS 1.3. Each end accepts only a certificate that its own trust list names, checked by its fingerprint, and the Pools tab's calls to a member accept only that member's own. No setting turns this off: an engine or an agent without its key folder does not start.",
   control: ["Only this PC, through this server, and each member itself can start, stop or load a model on a member. Whoever may use this server's pool routes uses this PC's part: see what the server's callers can do, below.",
@@ -2988,15 +2990,15 @@ const SEC_YES = {
   relay: "A link is direct or relayed: the page marks it relayed when Tailscale on one of its two PCs says so, and cannot see any other hop on the way. A relay, like any other hop, only passes the encrypted data on: it cannot read or change it, but it sees which two PCs talk, when data moves and how much, and it can delay or cut the link.",
   api_key: "Requests to this server need its API key. Open without one: the web pages and their files, /health, generated pictures by their random file name, and browsers' CORS checks. /v1/telemetry also opens with the telemetry key, when one is set."};
 const SEC_NO = {
-  control: "Not confirmed: only this PC and each member itself can start, stop or load a model on a member. It holds when this PC can read its key folder and members.json, its key folder has an overseers/ folder that names no other PC, and every member answers with an agent new enough to say whom it trusts and has overseers/ and peers/ folders that name only this PC. The Map marks a member that does not answer. When a layout of three or more PCs is applied or compared from this PC itself, this PC gives each member in the chain its neighbours' certificates for its peers/ folder, so this does not hold from then on, until those neighbours are removed from the pool.",
+  control: "Not confirmed: only this PC and each member itself can start, stop or load a model on a member. It holds when this PC can read its key folder and members.json, its key folder has an overseers/ folder that names no other PC, and every member answers with an agent new enough to say whom it trusts and has overseers/ and peers/ folders that name only this PC. The Map marks a member that does not answer. When a layout of three or more PCs is applied or compared from this PC or its LAN, this PC gives each member in the chain its neighbours' certificates for its peers/ folder, so this does not hold from then on, until those neighbours are removed from the pool.",
   invite: ["Not confirmed: a removed PC is trusted by no member. It holds when this PC can read its key folder and members.json, every member answers with an agent new enough to say whom it trusts and has this PC in its overseers/ folder, no PC holds a removed PC's certificate, and, once a PC was removed, each member has been seen with no worker of its agent running since then and since this server started.",
            "Even then, this PC's own engine, if it started before the removal, accepts the removed PC as a stage until it restarts. The Map marks a member that does not answer, and a removal lists who may still trust the PC."],
   api_key: `Not confirmed: requests to this server need an API key. This server was started without one: set "api_key" in its run config, or start it with --api-key, then restart it.`};
 const SEC_NONE = "The server confirms none of these for this pool right now.";
 const SEC_WHO = {open: "This server has no API key, so anyone who can reach its port", key: "Whoever holds this server's API key"};
 const SEC_CAN = [
-  " can do everything this page does but manage members. They can read the pool's data (the PCs' names, ids, hardware and links), the Monitor, the answer being written and, while the API monitor is on, the last 100 prompts and answers. They can load or unload the model, switch it while model switching is on, change the VRAM reserve, the settings and the saved conversations the server keeps, run link tests, save layouts and apply one, which stops and starts the pool's engines.",
-  "They can use the model and any MCP tools this server runs, which act with the rights of the user that runs Strata and so may read and change files on this PC, and have the model read any picture file on this PC or fetch any web address from it. Members are managed only from this PC itself (a tunnel or port forwarder on this PC counts as this PC), but a tool that writes files on this PC can change whom it trusts."];
+  " can do everything this page does, but manage members only from this PC or its LAN. They can read the pool's data (the PCs' names, ids, hardware and links), the Monitor, the answer being written and, while the API monitor is on, the last 100 prompts and answers. They can load or unload the model, switch it while model switching is on, change the VRAM reserve, the settings and the saved conversations the server keeps, run link tests, save layouts and apply one, which stops and starts the pool's engines.",
+  "They can use the model and any MCP tools this server runs, which act with the rights of the user that runs Strata and so may read and change files on this PC, and have the model read any picture file on this PC or fetch any web address from it. For managing members, a tunnel or port forwarder on this PC counts as this PC, and \"pool_lan\": false in the run config keeps it to this PC alone. But a tool that writes files on this PC can change whom it trusts."];
 const SEC_NOT = [
   "Members are trusted. This PC reads every prompt and answer, and every stage gets the tokens of each prompt and answer, which the model's tokenizer turns back into the text, and the numbers passed between layers.",
   "A stage set up to keep session files writes its part of a conversation to its own disk. Encryption keeps outsiders off the links between PCs; it does not hide a chat from the pool's own PCs.",
