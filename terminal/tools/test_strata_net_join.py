@@ -404,6 +404,13 @@ class StatusTest(ToolCase):
                       "another folder with stratanet join LINE --data-dir DIR.\n", out)
 
 
+class VersionTest(ToolCase):
+    def test_version_says_strata_net_and_the_engine(self):
+        self.agent_runs()
+        version = (snj.TOP / "LINK_VERSION").read_text(encoding="utf-8").strip()
+        self.assertEqual(self.main("--version"), f"Strata-Net {version}\nEngine: strata 0.1.74\n")
+
+
 class UpdateTest(ToolCase):
     def setUp(self):
         super().setUp()

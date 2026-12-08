@@ -14,6 +14,7 @@ run it too.
     stratanet status                          this PC's pool, agent, limits, data folder and engine
     stratanet update                          the newest code and engine (a git checkout), the agent restarted
     --dry-run                                 print each step, and what it writes, instead of doing it
+    stratanet --version                       this install's Strata-Net version and its engine's
 
 Any other command goes to this install's strata command: stratanet serve runs strata serve.
 
@@ -521,6 +522,9 @@ def main(argv: list[str] | None = None) -> None:
     if os.environ.get("STRATANET_COMMAND") == "1" and not (
             first.startswith("-") or first in WORDS or first.strip().startswith(stage_join.INVITE_PREFIX)):
         pass_on(argv)
+    if first == "--version":
+        print(f"Strata-Net {(TOP / 'LINK_VERSION').read_text(encoding='utf-8').strip()}\n{engine_line(node_json())}")
+        return
     parts = __doc__.split("\n\n")
     ap = argparse.ArgumentParser(prog=tool(), usage=f"{tool()} COMMAND [options]", description=parts[1],
                                  epilog=parts[2], formatter_class=argparse.RawDescriptionHelpFormatter)
