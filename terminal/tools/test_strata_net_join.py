@@ -702,7 +702,7 @@ class PathTest(unittest.TestCase):
             self.skipTest("this PC cannot make symbolic links")
         with mock.patch.object(snj, "WINDOWS", False), contextlib.redirect_stdout(io.StringIO()):
             snj.on_path(False)
-        self.assertEqual(Path(os.readlink(link)), self.top / "stratanet")
+        self.assertEqual(Path(os.readlink(link).removeprefix("\\\\?\\")), self.top / "stratanet")
 
     def test_windows_writes_the_two_launchers_and_adds_their_folder_once(self):
         bin_dir = self.root / "local" / "Strata-Net" / "bin"
