@@ -121,90 +121,106 @@ Not sure what fits? [Choose a model for your computer](docs/MODELS.md#pick-by-me
 
 ## One model on two or more PCs
 
-Strata-Net can split one model across PCs. The split is lask3802's remote stage from Strata-Link, and today it runs
-between PCs on the same network, over TLS 1.3 with each end checking the other's certificate. This helps when the
-model does not fit one PC well, but you have a second PC with a graphics card.
+Strata-Net can run one model across your PCs as a pool. The main PC holds the first layers and answers the requests,
+and each other PC holds a later range of layers. Each PC loads only its own layers' experts into RAM, and every card
+adds room for the expert cache, so a model that does not fit one PC well can fit two. The split is lask3802's remote
+stage from Strata-Link: TLS 1.3, with each end checking the other's certificate. The split runs only when you start
+a pool. The full guide is [docs/POOLS.md](docs/POOLS.md).
 
-- **Each PC loads only its own layers' experts into RAM**, so no PC needs RAM for the whole model. Every PC still needs
-  its layers' files. A pool copies them from the main PC, and `terminal/tools/stage_ship.py` does it by hand.
-- **Every card adds memory for the expert cache.** More of the experts are on a GPU, so fewer come from RAM.
-- **Decoding can get faster, or slower.** In lask3802's measurements below, two PCs decode 16.8% faster than the
-  2080 Ti alone. A slow worker or link can make it slower: a 3080 with a 3070 under WSL2 over 1 GbE decoded short
-  prompts at 36.2 tok/s, against 39.9 for the 3080 alone ([measurements](docs/REMOTE_STAGE.md#when-it-helps-measured)).
-- **The split is opt-in.** It runs only if you start it with `--remote-stage` on the main PC and `--stage-worker` on
-  the others, or from the Pools tab. One Link change applies on one PC too: on NVIDIA, a layer's CPU experts join one layer later (+15.2%
-  decode on an RTX 3080, the answers differ slightly; `STRATA_VERIFY_DEFER_CPU=0` turns it off,
-  [details](docs/DETAILS.md)).
+### Start a pool
 
-Measured by lask3802 on 2026-10-23 with Link's build of engine 0.1.48 (upstream 0.2.3; it was not released on its own): an RTX 2080 Ti 11 GB, plus an RTX 3080 10 GB in a second PC over
-10 GbE (about 400 MB/s, limited by its slot). These are PCs A and B of
-[docs/REMOTE_STAGE.md](docs/REMOTE_STAGE.md#when-it-helps-measured) with their cards swapped. The model is SC117's
-GSQ-RCO abliterated IQ3_S of Qwen3.8-Flash-Next; on two PCs, layers 0-19 run on the 2080 Ti. Settings as served:
-262,144 context, `--kv int8`, `--spec 4` with the draft layer, `--prefill auto` alone and 5,888 on two PCs. Each number is the median of three
-rounds in one session (12 short prompts a round; three prompts of 29,000-29,800 tokens). A second two-PC session gave
-70.28 and 1,382 / 63.0. On Link's build of engine 0.1.49.1 (upstream 0.2.4.1, 2026-10-24), the same two PCs, split,
-model and context gave 70.22 and 1,269 / 63.6 (one-PC rows not run again).
+1. **Serve a model on the main PC.** Install Strata-Net from a clone ([Install](#install)) and serve a model of the
+   Qwen3.8-Flash-Next family as you would on one PC.
+2. **Open the Pools tab** on the main PC's page and press **Start a pool**.
+3. **Add a PC.** Press **+ Add PCs** and send the join line privately to the other PC's owner. That PC needs nothing
+   set up first. Either clone the repo and join from its top folder:
 
-| | 2080 Ti alone | 2080 Ti + 3080 (two PCs) |
-| --- | ---: | ---: |
-| short prompts, decode tok/s | 60.31 | 70.42 (+16.8%) |
-| ~30K prompt, prefill / decode tok/s | 833 / 49.4 | 1,291 / 63.7 |
+   ```sh
+   git clone https://github.com/ZaneZaiontz/Strata-Net
+   cd Strata-Net
+   .\stratanet.cmd join strata-net:...    # Windows
+   ./stratanet join strata-net:...        # Linux
+   ```
+
+   Or download `stratanet-install.ps1` (Windows) or `stratanet-install.sh` (Linux) from the
+   [releases page](https://github.com/ZaneZaiontz/Strata-Net/releases) and run it with the `strata-net:...` part of
+   the line:
+
+   ```sh
+   powershell -ExecutionPolicy Bypass -File stratanet-install.ps1 strata-net:...    # Windows
+   sh stratanet-install.sh strata-net:...                                            # Linux
+   ```
+
+   The join installs what a member needs (Python if it is missing, the engine and NVIDIA's CUDA libraries, no model)
+   and starts the PC's agent now and at each login. On Linux it may ask for your password once, to install Python. On
+   Windows it prints one firewall rule to run as administrator. A Mac cannot join yet.
+4. **Approve it.** The new PC shows a short code such as `otter-maple-42`, and the Map shows the same code beside it.
+   Press **Approve** when they match.
+5. **Pick the layout.** **Test and find the fastest setup** measures the PCs and loads the fastest layout it finds.
+   Or set it by hand on the Map: give a PC more or fewer layers, or drag a border on the strip, then press **Apply**.
+   Layers a PC lacks are copied to it from the main PC, with nothing to press.
+
+![The Map on the Pools tab](docs/img/pools/map.png)
+The Map, with made-up PCs: the **+ Add PCs** box is open, two PCs serve and two wait on standby.
+
+**A pool of one PC** is the main PC alone. When the model is larger than its RAM, it reads the rest from its drive,
+which is slower.
+
+Measured on two Linux PCs on a wired LAN, with a 10 GB card and a 12 GB card and a Qwen3.8-Flash-Next model split at
+layer 30 of 48: **63 to 71 tok/s** on the two PCs, and **34 tok/s** on the main PC alone with part of the model read
+from its drive. A slow worker or link can make a pool slower than one PC: in lask3802's runs a 3080 with a 3070 under
+WSL2 decoded short prompts at 36.2 tok/s, against 39.9 for the 3080 alone
+([measurements](docs/remote-stage/ENGINEERING.md#three-pcs-rvn-iq3_s-2026-10-09)).
+
+### Commands on a member PC
+
+| Command | What it does |
+| --- | --- |
+| `stratanet join strata-net:...` | Join a pool and start the agent now and at each login |
+| `stratanet status` | Show this PC's pool, agent, limits, data folder and engine |
+| `stratanet limit --max-vram GB --max-ram GB` | Cap what this PC lends the pool (0 takes a cap away) |
+| `stratanet pause` | Stop the agent, and its start at login |
+| `stratanet resume` | Start it again, now and at login |
+| `stratanet leave` | Pause, and stop taking orders from the pool's main PC |
+| `stratanet update` | Get the newest engine, and the newest code in a git checkout |
+
+In a clone, use `./stratanet` (Linux) or `.\stratanet.cmd` (Windows) until the first join puts `stratanet` on your
+PATH. On Windows, open a new terminal after that join.
+
+### On a LAN or through a VPN
+
+On a LAN the steps above are all there is. The pool is managed on the main PC, or from a PC on its LAN once the main
+PC's server listens there ([how](docs/POOLS.md#who-manages-the-pool)).
+
+Over the internet each PC needs an address the others can reach: a VPN such as Tailscale, or ports you forward
+yourself. Strata-Net opens no port on a router. Put the main PC's VPN address in **Other address** before you press
+**+ Add PCs**. Off the LAN the PCs pass data at half precision, which halves the bytes. A link that Tailscale relays works, but it is
+slow. A run between two homes has not happened yet.
 
 What has been run, and what has not:
 
 | | |
 | --- | --- |
-| **Measured by Strata-Link** (lask3802) | NVIDIA cards only (RTX 2080 Ti, 3080, 3070), on two and three PCs; a Linux main PC; Linux, Windows 11 and WSL2 workers; 1 GbE and 10 GbE links; the Qwen3.8-Flash-Next family only |
-| **Measured by Strata-Net** | Two Linux PCs, an RTX 3080 main and an RTX 5070 worker, over 1 GbE; a third Linux PC with an AMD chip on its own HIP build; a Windows PC that joined a pool but served no layers; Qwen4-35B-A3B on the two NVIDIA PCs |
-| **Reported by a user** | An RTX 5070 main PC with a Radeon 8060S worker (AMD, HIP), both on Windows, over USB4; SC117's IQ3_XXS; on 0.1.45.3-link.1 ([report](https://github.com/Niko1221/Strata/pull/1748#issuecomment-6332714185)) |
-| **Not run by either** | An AMD main PC, a Windows main PC (one user report above), models other than Qwen3.8-Flash-Next and Qwen4-35B-A3B |
-| **Not supported** | Intel cards (the SYCL engine has no remote stage) and a Mac (the Metal engine refuses it at start) |
+| **Run by Strata-Link** (lask3802) | NVIDIA cards only (RTX 2080 Ti, 3080, 3070) on two and three PCs; a Linux main PC; Linux, Windows 11 and WSL2 workers; 1 GbE and 10 GbE links |
+| **Run by Strata-Net** | Two Linux PCs with NVIDIA cards on a wired LAN; a Linux PC with an AMD card and an engine built for it; a Windows PC as a member; a link slowed to 15 ms and 20 Mbit/s each way; a link relayed by Tailscale; Qwen4-35B-A3B on the two NVIDIA PCs |
+| **Reported by a user** | An RTX 5070 main PC with a Radeon 8060S worker, both on Windows, over USB4, on 0.1.45.3-link.1 ([report](https://github.com/Niko1221/Strata/pull/1748#issuecomment-6332714185)). A Windows AMD engine has no TLS now, so it cannot take part |
+| **Not run** | A pool between two homes, an AMD main PC, a Windows main PC, models other than Qwen3.8-Flash-Next and Qwen4-35B-A3B |
+| **Not supported** | Intel cards (the SYCL engine has no remote stage) and a Mac (the Metal engine refuses it) |
 
-What works today, in this tree:
+A pool serves one model, one request at a time, and its model cannot be changed from the page. A PC that drops in the
+middle of an answer is waited for, and the answer carries on once it is back
+([details](docs/REMOTE_STAGE.md#a-pc-drops-in-the-middle-of-an-answer)). One Link change applies on one PC too: on
+NVIDIA, a layer's CPU experts join one layer later (+15.2% decode on an RTX 3080, the answers differ slightly;
+`STRATA_VERIFY_DEFER_CPU=0` turns it off, [details](docs/DETAILS.md)).
 
-- **The split on a LAN**, as described above.
-- **A slow link.** The main engine's watchdog does not count the time a send or receive on the link is under way, up
-  to the link's own timeout, so a long prompt can finish over a slow link and a dead link still ends the request. Each
-  row stream on the link has its own format, and the rows only the drafter reads come back in bf16, half the bytes
-  ([details](docs/REMOTE_STAGE.md#options)).
-- **A PC or the link dropping mid-answer.** The request waits, the web chat shows "system dropped - recovering...",
-  and the answer carries on once the link is back. The main engine stays loaded through a lost link, and after a
-  reconnect to the same worker process it resumes from the last checkpoint both sides hold
-  ([details](docs/REMOTE_STAGE.md#a-pc-drops-in-the-middle-of-an-answer)).
-- **Real events while a long prompt is read**, every 5 s, so a client that only counts events does not take a slow
-  read for a dead server ([details](docs/DETAILS.md#streaming-and-tool-calls)).
-- **fragtion's split planner**, with link speed and delay added to its costs. `strata --plan-split` runs it, and
-  `stage_tune.py plan` and the Pools tab use it for their estimates, the best layout and the fit check.
-- **Pools.** The Pools tab of the main PC's page shows the pool on one Map. A PC joins with one command,
-  `stratanet join`, and the owner approves it when its short code matches. A new Windows or Linux PC needs nothing set
-  up first: run `stratanet join` with the owner's line in a clone of the repo, or the install script from the
-  releases page ([docs/POOLS.md](docs/POOLS.md#by-hand)). It gets the engine and NVIDIA's CUDA libraries, no model.
-  On Linux it may ask for your password once, to install Python. Change the layout by hand or let **Test and find the
-  fastest setup** pick it. A PC's owner can cap the VRAM and RAM it lends, or pause it. It works on a LAN or through a
-  VPN such as Tailscale. To set one up: [docs/POOLS.md](docs/POOLS.md).
-
-  ![The Map on the Pools tab](docs/img/pools/map.png)
-  The Map, with made-up PCs: the **+ Add PCs** box is open, two PCs serve and two wait on standby.
-
-Slow links have only been tested on a LAN with two PCs (an RTX 3080 and an RTX 5070), through a proxy that slows the
-link to 15 ms and 20 Mbit/s each way. No run between two homes has happened yet.
-
-Planned, not built:
-
-- Picking the model on the Pools tab. Today it uses the model that is already serving. Several admins per pool, with
-  roles.
-- Windows and Linux with NVIDIA cards first, and one request at a time. An AMD PC on Linux has served in a pool, with
-  its own HIP build.
-- A security review of everything new. The join flow has had one.
-
-Setup, the earlier measurements and the limits: [docs/REMOTE_STAGE.md](docs/REMOTE_STAGE.md). This fork's releases:
-[ZaneZaiontz/Strata-Net](https://github.com/ZaneZaiontz/Strata-Net/releases).
+Setting up a split by hand, the measurements and the limits: [docs/REMOTE_STAGE.md](docs/REMOTE_STAGE.md). This
+fork's releases: [ZaneZaiontz/Strata-Net](https://github.com/ZaneZaiontz/Strata-Net/releases).
 
 ## Install
 
 The app and the commands below install upstream Strata, which has no pools. For Strata-Net, clone this repository and
 run `START-HERE.bat` on Windows or `./setup.sh` on Linux ([steps](docs/SOURCE_INSTALL.md)). Setup downloads the engine
-from this fork's releases.
+from this fork's releases. To lend a PC to someone's pool, the join is all you need ([step 3](#start-a-pool)).
 
 <a id="option-a-the-strata-app"></a>
 
