@@ -75,7 +75,9 @@ ALONE_STUCK = NOT_ALONE + RESTART_ALONE
 ALONE_POOL = f"{pool_check.MAIN} alone"
 UNDONE = f"{pool_check.MAIN} did not come back serving alone: {{why}}. Nothing serves now"
 NOT_WRITTEN = "Nothing was changed: the run config could not be written."
+NODES_UNREAD = "Nothing was changed: nodes.json could not be read, so the pool serves as before."
 FACT_KEYS = ("pool_facts", "pool_node_facts", "pool_args")
+POOL_KEYS = ("pool_cuts", "pool_members")
 FACTS_LOST = "The model's facts could not be read or saved: the server's log says why." + ALONE_SERVES
 WHY_UNLOAD = f"{pool_check.MAIN}'s engine did not stop"
 WHY_STOP = "{pc}'s worker did not stop"
@@ -120,8 +122,8 @@ OUTSIDE = ("The pool was changed from outside since it was started: start it aga
            "then apply.")
 NO_RAM = "{pc}'s RAM is not known yet, so the fit cannot be checked: run a link test first."
 NO_FIT = "This layout does not fit: {why}."
-NO_DRIVE = (f"{pool_check.MAIN}'s memory holds {{held}} of the {{layers}} layers. Turn on \"Read from the drive when "
-            "memory is short\" in its panel to apply it alone.")
+NO_DRIVE = (f"{pool_check.MAIN}'s memory holds about {{held}} of the {{needed}} GiB the model needs in RAM. Turn on "
+            "\"Read from the drive when memory is short\" in its panel to apply it alone.")
 FREE_NOW = " Other programs on {pc} leave {gb:.1f} GiB of its RAM free."
 FIT_UNKNOWN = "The fit could not be checked: the server's log says why."
 DRAINING = "The server is shutting down."
@@ -232,7 +234,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     what the apply needs, the engine's new arguments and the copies the apply makes first ("copies") included).  The
     agents are only asked, each call for at most
     ASK_S seconds; nothing is started or stopped, and nothing is written but what neighbours hands out once every other
-    check passed.  After "already serving", a pool of this PC alone is SERVES while it serves alone, else one_pc's."""
+    check passed.  After "already serving", a pool of this PC alone is one_pc's to check."""
     names = {pid: name for pid, name, _, _ in g["pcs"]}
     specs = {pid: spec for pid, _, spec, _ in g["pcs"]}
     members, alone = pool["pcs"][1:], not g["serving"]["pcs"][1:]
@@ -244,7 +246,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
             and "gone" not in p.workers(g)["workers"].values() and not p.stale_limits(g):
         return SERVES, None
     if not members:
-        return (SERVES, None) if alone else one_pc(p, g, pool)
+        return one_pc(p, g, pool, alone)
     for pid in members:
         if pid not in g["approved"]:
             return NOT_APPROVED.format(pc=names.get(pid, pid)), None
@@ -314,10 +316,6 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
             if line:
                 return line, None
             copies += [job] if job else []
-
-    def runs(info: dict, port: int) -> bool:
-        state = (info.get("ports") or {}).get(str(port)) or {}
-        return any(state.get(k) for k in ("running", "supervised", "next_restart_at"))
 
     left = pools.first_left(outdir) if alone else []
     try:
@@ -407,27 +405,45 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
                   "gone": gone}
 
 
-def one_pc(p, g: dict, pool: dict) -> tuple[str | None, dict | None]:
-    """refusal for a pool of this PC alone while a pool of more PCs serves: OLD_CONFIG without the run config of a
-    pool or its nodes.json, NO_DRIVE when its room (pool.room, as GET /pool counts it) is short of the model's layers
-    and the cluster file's "main" block turned reading from the drive off (pool.drive_read), HOOKS and CHANGED as for
-    any pool; else the plan of undone, the run config as it is less
-    "pool_cuts", "pool_members" and the layout flags (pool.LAYOUT), and the engine's spawn without them."""
-    if p.run_config is None or "pool_members" not in p.written or not (p.run_config.parent / "nodes.json").exists():
+def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None]:
+    """refusal for a pool of this PC alone: OLD_CONFIG while a pool of more PCs serves without its run config's
+    "pool_members" or its nodes.json; with the cluster file's "main" block turning reading from the drive off
+    (pool.drive_read), NO_RAM when this PC's memory for the model is not known (pool.memory) and NO_DRIVE when it is
+    short; HOOKS and CHANGED as for any pool.  Else run's plan: the old workers (none while this PC serves alone, as
+    after an apply that ended "down"), those whose agent does not answer as "gone", the workers an unfinished first
+    layout may have left that still run as "strays", no new worker, the run config less POOL_KEYS and the layout flags
+    (pool.LAYOUT), and the engine's spawn without them."""
+    outdir = p.run_config.parent if p.run_config else None
+    if outdir is None or not alone and ("pool_members" not in p.written or not (outdir / "nodes.json").exists()):
         return OLD_CONFIG, None
-    facts, node_facts = p.room_facts()
     info = p.live.get(g["here"]) or (g["results"]["pcs"].get(g["here"]) or {}).get("info") or {}
-    held = pools.room(info, g.get("main"), facts, node_facts, False)
-    if held is not None and held < (facts.get("layers") or 0) and not pools.drive_read(g.get("main")):
-        return NO_DRIVE.format(held=held, layers=facts["layers"]), None
+    held = pools.memory(info, g.get("main"), *p.room_facts())
+    if not pools.drive_read(g.get("main")) and (held is None or held[0] < held[1]):
+        return (NO_RAM.format(pc=pool_check.MAIN) if held is None else
+                NO_DRIVE.format(held=held[0] // 2**30, needed=round(held[1] / 2**30))), None
     if getattr(p.svc, "before_load", None) or getattr(p.svc, "model_control", None):
         return HOOKS, None
     if changed(p):
         return CHANGED, None
-    cfg = {k: v for k, v in p.written.items() if k not in ("pool_cuts", "pool_members")}
+    try:
+        ctx = stage_node.tls_context(Path(g["keys"]), False)
+        old = [] if alone else json.loads((outdir / "nodes.json").read_text(encoding="utf-8"))
+    except (OSError, ssl.SSLError, ValueError) as e:
+        log(f"the old layout cannot be read: {e}")
+        return NOT_MADE, None
+    gone = [s for s in old if not member_node(g, s).call("/info", timeout=ASK_S).get("ok")]
+    strays = [s for s in pools.first_left(outdir) if runs(member_node(g, s).call("/info", timeout=ASK_S), s["port"])]
+    cfg = {k: v for k, v in p.written.items() if k not in POOL_KEYS}
     cfg["args"] = without(cfg["args"], pools.LAYOUT)
-    return None, {"pool": pool, "one": True, "cfg": cfg, "spawn": respawned(p.svc.engine.spawn, cfg), "reqs": [],
-                  "old": [], "outdir": p.run_config.parent, "probe": False, "copies": []}
+    return None, {"pool": pool, "cfg": cfg, "reqs": [], "old": old, "strays": strays, "ctx": ctx, "outdir": outdir,
+                  "node": lambda s: member_node(g, s), "spawn": respawned(p.svc.engine.spawn, cfg), "probe": False,
+                  "copies": [], "gone": gone}
+
+
+def runs(info: dict, port: int) -> bool:
+    """Whether an agent's /info answer has a worker on `port`: running, supervised or waiting to restart."""
+    state = (info.get("ports") or {}).get(str(port)) or {}
+    return any(state.get(k) for k in ("running", "supervised", "next_restart_at"))
 
 
 def changed(p) -> bool:
@@ -703,8 +719,8 @@ def run(p, plan: dict) -> tuple[str, str]:
     nodes.json, the run config (under the Settings' lock) and apply.json deleted, and the pool's cuts, members and run
     config follow, and so do the agents the Pools card asks (svc.stages.agents_cfg).  Any failure takes the way back
     (back); an exception nothing else catches ends it as "down".  svc.applying is cleared and the pool freed at the end,
-    unless it ran inside a caller's hold (see claim).  A pool of this PC alone (one_pc's plan) is applied by undone
-    instead.  Returns (result, line), as ended."""
+    unless it ran inside a caller's hold (see claim).  A pool of this PC alone starts no worker, removes nodes.json and
+    takes "pool_cuts" and "pool_members" out of the pool's run config.  Returns (result, line), as ended."""
     svc, engine, name, cfg, reqs = p.svc, p.svc.engine, plan["pool"]["name"], plan["cfg"], plan["reqs"]
     outdir, old_spawn = plan["outdir"], engine.spawn
     if p.worker_gone():
@@ -713,8 +729,6 @@ def run(p, plan: dict) -> tuple[str, str]:
                                 "steps": 3 + len(reqs) + plan["probe"] + len(plan["copies"])}, time.time()
     started, why = [], None
     try:
-        if plan.get("one"):
-            return undone(p, cfg, plan["spawn"], name)
         got = copied(p, plan)
         if got:
             return got
@@ -760,7 +774,10 @@ def run(p, plan: dict) -> tuple[str, str]:
             why = main_started(svc, plan["spawn"], stop, reqs[0]["name"] if reqs else None)
         if why is None:
             try:
-                pool_check.write_results(outdir / "nodes.json", reqs)
+                if reqs:
+                    pool_check.write_results(outdir / "nodes.json", reqs)
+                else:
+                    (outdir / "nodes.json").unlink(missing_ok=True)
                 with svc.config_lock:
                     pool_check.write_results(p.run_config, cfg)
             except Exception as e:
@@ -773,9 +790,10 @@ def run(p, plan: dict) -> tuple[str, str]:
                 why = WHY_FILES
         if why is not None:
             return back(p, plan, started, old_spawn, why, restart=why != WHY_UNLOAD)
-        p.cuts, p.written, p.asked_at = cfg["pool_cuts"], cfg, 0.0
-        p.config = {**p.config, "pool_cuts": cfg["pool_cuts"], "pool_members": cfg["pool_members"]}
-        svc.stages.agents_cfg = cfg["stage_agents"]
+        p.cuts, p.written, p.asked_at = cfg.get("pool_cuts"), cfg, 0.0
+        p.config = {**{k: v for k, v in p.config.items() if k not in POOL_KEYS},
+                    **{k: cfg[k] for k in POOL_KEYS if k in cfg}}
+        svc.stages.agents_cfg = cfg.get("stage_agents")
         unrecord(outdir)
         gone = ", ".join(dict.fromkeys(s["name"] for s in plan["gone"]))
         return ended(p, "applied", APPLIED.format(pool=name) + (GONE.format(pcs=gone) if gone else ""))
@@ -882,12 +900,11 @@ def back(p, plan: dict, started: list, old_spawn: tuple, why: str, workers: bool
     server's log names the command that starts the old workers; the line is STUCK when a start of the engine could not
     be ended, which only a restart of the server frees).  After a first layout (no old workers) the old layout is this
     PC alone, and the lines say so (ALONE_BACK, ALONE_DOWN, ALONE_STUCK); after undone (plan["undo"]) they say only
-    whether it serves alone again (ALONE_SERVES, UNDONE), and an undone for a saved pool of this PC alone
-    (plan["undo"] "named") shows the step "main" and ends "applied" with APPLIED.  When an old worker's agent did not answer (refusal's "gone"),
+    whether it serves alone again (ALONE_SERVES, UNDONE).  When an old worker's agent did not answer (refusal's "gone"),
     the old layout cannot come back: no old worker and no engine is started, and the line is OLD_GONE ("down")."""
     name, alone, undo, got = plan["pool"]["name"], not plan["old"], plan.get("undo"), None
     gone = ", ".join(dict.fromkeys(s["name"] for s in plan.get("gone", [])))
-    step(p, "main" if undo == "named" else "back", steps=p.apply_state["done"] + 2)
+    step(p, "back", steps=p.apply_state["done"] + 2)
     p.svc.engine.spawn = old_spawn
     left = []
     try:
@@ -912,8 +929,6 @@ def back(p, plan: dict, started: list, old_spawn: tuple, why: str, workers: bool
         if got is None:
             if not (alone and left):
                 unrecord(plan["outdir"])
-            if undo == "named":
-                return ended(p, "applied", APPLIED.format(pool=name) + still)
             line = ALONE_SERVES.lstrip() if undo else (ALONE_BACK if alone else BACK).format(pool=name, why=why)
             return ended(p, "back", line + still)
         stuck = got == WHY_UNLOAD
@@ -927,20 +942,23 @@ def back(p, plan: dict, started: list, old_spawn: tuple, why: str, workers: bool
     return ended(p, "down", (STUCK if stuck else DOWN).format(pool=name, why=why) + still)
 
 
-def undone(p, cfg: dict, spawn: tuple, name: str | None = None) -> tuple[str, str]:
+def undone(p, cfg: dict, spawn: tuple) -> tuple[str, str]:
     """The layout that serves taken back to this PC alone by a caller that holds the pool and svc.applying (the
-    fastest setup's job, which gave the pool its first layout from there, or run for the saved pool `name` of this PC
-    alone, which then ends "applied" with APPLIED when it serves): requests drained (drain; past WAIT_S nothing
+    fastest setup's job, which gave the pool its first layout from there): requests drained (drain; past WAIT_S nothing
     is changed), apply.json written as a first layout of what serves now writes it, so a server stop from here on is
     cleared up as one (pool.cut_off, pool.first_left), the one-PC run config `cfg` written back with the facts saved
     since (FACT_KEYS) and nodes.json removed, the engine unloaded; then the way back of a first layout (back) stops
     every worker of nodes.json and starts the engine on `spawn`, its arguments from before.  Returns (result, line) as
-    back does, or "unchanged" with DRAINED, NOT_RECORDED or NOT_WRITTEN when nothing was changed."""
+    back does, or "unchanged" with NODES_UNREAD, DRAINED, NOT_RECORDED or NOT_WRITTEN when nothing was changed."""
     svc, outdir, g = p.svc, p.run_config.parent, p.gather()
-    nodes = json.loads((outdir / "nodes.json").read_text(encoding="utf-8"))
     new = {**cfg, **{k: p.written[k] for k in FACT_KEYS if k in p.written}}
-    p.apply_state, p.step_at = {**pools.NO_APPLY, "running": True, "pool": name or ALONE_POOL, "step": "waiting",
+    p.apply_state, p.step_at = {**pools.NO_APPLY, "running": True, "pool": ALONE_POOL, "step": "waiting",
                                 "steps": 3}, time.time()
+    try:
+        nodes = json.loads((outdir / "nodes.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        log(f"nodes.json cannot be read: {e}")
+        return ended(p, "unchanged", NODES_UNREAD)
     if not drain(svc, WAIT_S):
         return ended(p, "unchanged", DRAINED)
     try:
@@ -972,6 +990,6 @@ def undone(p, cfg: dict, spawn: tuple, name: str | None = None) -> tuple[str, st
             log(f"the engine did not stop: {e}")
     finally:
         svc.fifo.release()
-    plan = {"pool": {"name": name or ALONE_POOL}, "old": [], "ctx": None, "node": lambda s: member_node(g, s),
-            "outdir": outdir, "undo": "named" if name else True}
+    plan = {"pool": {"name": ALONE_POOL}, "old": [], "ctx": None, "node": lambda s: member_node(g, s),
+            "outdir": outdir, "undo": True}
     return back(p, plan, [(plan["node"](s), s["port"]) for s in nodes], spawn, None)

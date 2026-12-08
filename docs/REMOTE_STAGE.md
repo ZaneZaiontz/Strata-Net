@@ -1638,14 +1638,15 @@ way back ended `down`) leaves `apply.json`: the next start says "A first layout 
 alone, as its run config says. A worker of that layout may still run on PC 3: the next apply stops it.", and the next
 apply counts those workers as the pool's own and stops each one that still runs where no new worker takes its port.
 
-**Main PC alone.** A saved pool of Main PC alone (`"pcs": [MAIN], "cuts": []`) is applied while a pool of more PCs
-serves: the requests are waited for, the workers stop, `nodes.json` is removed, and the engine starts on the run config
-without `"pool_cuts"`, `"pool_members"` and the layout flags. When the model does not fit Main PC's memory the engine
-reads the rest from its drive by itself, which is slower. The cluster file's `"main"` block may turn that off with
-`"drive_read": false` (the switch "Read from the drive when memory is short" in Main PC's panel); the apply is then
-refused with "Main PC's memory holds 27 of the 48 layers. Turn on "Read from the drive when memory is short" in its
-panel to apply it alone.". Members and pools of more PCs do not read from their drives yet. If the engine does not
-start, nothing serves, as after a failed first layout. A later apply of a pool of more PCs is a first layout.
+**Main PC alone.** A saved pool of Main PC alone (`"pcs": [MAIN], "cuts": []`) is applied as any other: the
+workers stop, `nodes.json` is removed, and the engine starts on the run config without `"pool_cuts"`,
+`"pool_members"` and the layout flags. If it does not start, the pool from before is put back. After an apply that
+ended `down` it starts the engine again. When the model needs more RAM than Main PC has, the engine reads the rest
+from its drive by its own rule, which is slower. `"drive_read": false` in the cluster file's `"main"` block (the
+switch "Read from the drive when memory is short" in Main PC's panel) refuses such a layout instead: "Main PC's
+memory holds about 47 of the 54 GiB the model needs in RAM. Turn on "Read from the drive when memory is short" in
+its panel to apply it alone.", or, with its RAM not known, the line for that above. Members and pools of more PCs
+do not read from their drives yet. The run config keeps the pool's `--prefill`, `--max-context` and model name.
 
 Then the apply, in this order:
 

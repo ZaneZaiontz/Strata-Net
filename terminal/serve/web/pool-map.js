@@ -641,7 +641,7 @@ function proseStat(pool) {
  * getting ready what it does, a PC in the chain the layers being copied to it, and a PC that holds no model that its
  * layers come when it is used.
  * A limit its worker does not run with yet says that it counts from the next load, with Load again. The main PC has its
- * drive switch (driveHtml), an approved member one line that it cannot read from its drive yet.
+ * drive switch (driveHtml), an approved member a line that only the main PC reads from its drive.
  */
 function pcSide(p, pc) {
   const {model} = servingOf(p), rows = mapRows(p), i = mapIds.indexOf(pc.id), here = pc.id === p.self;
@@ -707,7 +707,7 @@ function limitHtml(pc) {
     <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-limits aria-disabled="${memberBlocked("limit")}">Save</button></div>`;
 }
 
-/** Returns the main PC's switch for reading from its drive when its memory is short, with where it counts. */
+/** Returns the main PC's switch for reading from its drive when its memory is short, with its note. */
 function driveHtml(pc) {
   return `<div class="limit"><label><input type="checkbox" data-drive${pc.drive_read ? " checked" : ""} aria-disabled="${memberBlocked("drive")}"> ${MAP_DRIVE}</label>
     <span class="small muted">Only while this PC serves alone. Not in a pool of more PCs yet.</span></div>`;
