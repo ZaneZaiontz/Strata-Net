@@ -3,7 +3,6 @@ sized from the real layer total, the average decode window's split, and a one-PC
 Above those, one card per pool from GET /pool with its map, protection line, five figures (estimated beside measured)
 and links, then the standby PCs.
 PCs and links: every PC's hardware and every link's test result from GET /pool, and a PC's details panel.
-Estimator: the POST /pool/estimate body built from the form, the answer drawn, and a line for each failed call.
 Layout: the draft's lanes, estimate and save, and Apply: the page's own refusals, the dialog, the POST /pool/apply
 answers, the progress and the result's banner.
 Security: a sentence for each protection key GET /pool lists, the missing ones under "Not confirmed", and what it does
@@ -617,7 +616,7 @@ class PoolTab(unittest.TestCase):
         html = " ".join((WEB / "index.html").read_text(encoding="utf-8").split())
         self.assertIn('id="pool-btn-map" aria-controls="pool-page-map" aria-selected="true"', html)
         self.assertIn('<span class="pool-older" aria-hidden="true" hidden>Older pages</span>', html)
-        for name in ("overview", "pcs", "layout", "estimator", "members"):
+        for name in ("overview", "pcs", "layout", "members"):
             self.assertRegex(html, rf'id="pool-btn-{name}" [^>]* hidden>')
         self.assertIn('id="pool-page-overview" role="tabpanel" aria-labelledby="pool-btn-overview" hidden>', html)
         self.assertIn('<script src="web/pool.js"></script> <script src="web/pool-map.js"></script>', html)
@@ -1729,9 +1728,9 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(apply, ["pool/apply", {"name": mine["name"], "pcs": [S1], "cuts": []}])
 
     def test_the_main_pc_alone_short_of_memory_reads_from_its_drive(self):
-        """47.5 of 54 GiB in memory: the draft, the Overview and the Estimator say about how much and that the rest is
-        read from the drive, with no figure; with the switch off the draft is stopped with the switch's name. A memory not
-        known is said too, and a member ticked alone in the Estimator gets why it cannot serve alone."""
+        """47.5 of 54 GiB in memory: the draft and the Overview say about how much and that the rest is read from the
+        drive, with no figure; with the switch off the draft is stopped with the switch's name. A memory not known is said
+        too."""
         p = fastest_state()
         p["pcs"][0]["memory"] = [int(47.5 * 2**30), 54 * 2**30]
         line = "Server 1's RAM holds about 47 of the 54 GiB the model needs there. The rest is read from its drive, which is slower."
@@ -1743,11 +1742,6 @@ class PoolTab(unittest.TestCase):
         self.assertIn('aria-disabled="true" title="Server 1\'s RAM holds about 47 of the 54 GiB the model needs there. Turn on '
                       '&quot;Read from the drive when memory is short&quot; in its panel to apply this layout.">Apply', els["out"]["innerHTML"])
         p["pcs"][0]["drive_read"] = True
-        what = f"""startWhatIf(); poolWhat.pcs.forEach((pc) => pc.on = pc.id === '{S1}'); drawWhatIf(); els.one = {{innerHTML: $('pool-est-form').innerHTML}};
-            poolWhat.pcs.forEach((pc) => pc.on = pc.id === '{S2}'); drawWhatIf(); els.member = {{innerHTML: $('pool-est-form').innerHTML}};"""
-        els = self.render_state(p, what)
-        self.assertIn(line, els["one"]["innerHTML"])
-        self.assertIn("Server 2 cannot serve alone: the main PC runs the first and last part of the model.", els["member"]["innerHTML"])
         p["serving"] = {**p["serving"], "pcs": [S1], "cuts": []}
         p["pools"] = [{**p["pools"][0], "pcs": [S1], "cuts": [], "applied": True}]
         self.assertIn(line, self.render_state(p)["pool-maps"]["innerHTML"])
@@ -1872,14 +1866,14 @@ class PoolTab(unittest.TestCase):
 
     def test_drafts_are_marked_and_what_serves_comes_first(self):
         """No saved pool is applied: a "Serving now" card for GET pool's serving comes first, and each saved pool reads
-        as a draft, with its own line while it has no estimate.  The Estimator still starts from what serves."""
+        as a draft, with its own line while it has no estimate."""
         p = pool_state()
         p["pools"] = [{**p["pools"][0], "name": "Pool B", "cuts": [24], "applied": False},
                       {**p["pools"][0], "name": "Pool C", "pcs": [S1], "cuts": [], "applied": False,
                        "estimate": estimate(ok=False, why="needs test", **{k: None for k in SEEN})}]
         p["serving"] = {"model": "Model A", "pcs": [S1, S2], "cuts": [30], "path": "chain", "estimate": estimate(),
                         "measured": None}
-        els = self.render_state(p, "showPoolPage('estimator');")
+        els = self.render_state(p)
         cards = els["pool-maps"]["innerHTML"].split('<div class="st-card wk-card" data-pool=')[1:]
         self.assertEqual([re.search(r'card-title">([^<]+)<', c).group(1) for c in cards], ["Serving now", "Pool B", "Pool C"])
         self.assertNotIn("Draft, not applied", cards[0])
@@ -1887,7 +1881,6 @@ class PoolTab(unittest.TestCase):
         self.assertIn("Draft, not applied", cards[1])
         self.assertIn("No estimate yet. A draft's estimate is worked out while no request is being served.", cards[1])
         self.assertIn("No estimate: something it needs has not been measured yet.", cards[2])
-        self.assertIn('data-cut="0" value="30"', els["pool-est-form"]["innerHTML"])
         p["pools"][0]["applied"] = True
         cards = self.render_state(p)["pool-maps"]["innerHTML"]
         self.assertNotIn("Serving now", cards)
@@ -1989,16 +1982,6 @@ class PoolTab(unittest.TestCase):
         self.assertIn('<p class="muted">Head of Serving now · layers 0–29. Head of Pool A · layers 0–47 (draft, not applied)</p>',
                       panel(S1))
         self.assertIn('<p class="muted">On standby, holds no layers</p>', panel(PC3))
-
-    def test_the_estimator_opens_on_the_serving_pool(self):
-        """The serving pool's PCs ticked with the serving cut, a standby member's row there and not ticked."""
-        els = self.what_if("")
-        form = els["pool-est-form"]["innerHTML"]
-        picks = {re.search(r"<b>([^<]+)</b>", x).group(1): " checked" in x.split("<span")[0]
-                 for x in form.split('<label class="pool-pick"')[1:]}
-        self.assertEqual(picks, {"Server 1": True, "Server 2": True, "PC 3": False})
-        self.assertIn('data-cut="0" value="30"', form)
-        self.assertEqual(form.count("data-cut="), 1)
 
     def test_a_relayed_link_is_dashed_and_carries_its_ping(self):
         p = pool_state()
@@ -2191,51 +2174,6 @@ class PoolTab(unittest.TestCase):
         card = self.figures(estimate(ok=False, why=f"{S2}'s RAM cannot hold the experts", **{k: None for k in SEEN}), None)
         self.assertIn("No estimate: Server 2&#39;s RAM cannot hold the experts", card)
 
-    def what_if(self, after: str) -> dict:
-        return self.render_state(pool_state(), "showPoolPage('estimator'); $('pool-est-form').querySelector = () => ({focus() {}});\n"
-                                 "const add = {target: {closest: (q) => (q === '[data-add]' ? {} : null)}};\n" + after)
-
-    def test_the_estimator_sends_the_form_as_one_request(self):
-        els = self.what_if(f"""els.first = {{innerHTML: whatIfBody(poolWhat, poolState)}};
-            whatIfClick(add); els.form = {{innerHTML: $('pool-est-form').innerHTML}};
-            poolWhat.pcs.at(-1).on = false; drawWhatIf(); els.off = {{innerHTML: $('pool-est-form').innerHTML}};
-            poolWhat.pcs.at(-1).on = true; drawWhatIf();
-            Object.assign(poolWhat.pcs.at(-1), {{gpu: ' RTX 5070 ', vram: '12', ram: '31.5'}});
-            poolWhat.cuts = ['20', '36'];
-            poolWhat.links['{S1} new-1'] = {{ping: '20', ab: '300', ba: '280', kind: 'relayed'}};
-            poolWhat.links['{S2} new-1'] = {{ping: '0.5', ab: '900', ba: '900', kind: 'lan'}};
-            els.made = {{innerHTML: whatIfBody(poolWhat, poolState)}};
-            poolWhat.links['{S1} {S2}'] = {{ping: '30', ab: '50', ba: '60', kind: 'direct'}};
-            els.typed = {{innerHTML: whatIfBody(poolWhat, poolState).links.map((l) => l.a + ' ' + l.b)}};""")
-        self.assertEqual(els["first"]["innerHTML"], {"new": [], "links": [], "rows": [{"pcs": [S1, S2], "cuts": [30]},
-                                                                                     {"pcs": [S1]}, {"pcs": [S2]}]})
-        form = els["form"]["innerHTML"]
-        self.assertIn("PC A", form)
-        self.assertEqual(form.count("Last test"), 1)
-        self.assertEqual(form.count("Typed in"), 2)
-        self.assertIn("16", form.split("data-cut=\"0\"")[1][:20])
-        self.assertEqual(els["off"]["innerHTML"].count('data-made="new-1" value="" disabled'), 3)
-        made = els["made"]["innerHTML"]
-        self.assertEqual(made["new"], [{"id": "new-1", "gpu": "RTX 5070", "vram_mib": 12288, "ram_mib": 32256}])
-        self.assertEqual(made["links"], [{"a": S1, "b": "new-1", "ping_ms": 20, "mbit": [300, 280], "kind": "relayed"},
-                                         {"a": S2, "b": "new-1", "ping_ms": 0.5, "mbit": [900, 900], "kind": "lan"}])
-        self.assertEqual(made["rows"], [{"pcs": [S1, S2, "new-1"], "cuts": [20, 36]}, {"pcs": [S1]}, {"pcs": [S2]}, {"pcs": ["new-1"]}])
-        self.assertEqual(els["typed"]["innerHTML"], [f"{S1} {S2}", f"{S1} new-1", f"{S2} new-1"])
-        self.assertNotIn(PC3, json.dumps(made))
-
-    def test_a_link_reads_each_way_in_the_forms_order(self):
-        els = self.what_if(f"""const [s2, pc3] = ['{S2}', '{PC3}'].map((id) => poolWhat.pcs.find((pc) => pc.id === id));
-            els.links = {{innerHTML: [whatIfLink(poolWhat, poolState, s2, pc3), whatIfLink(poolWhat, poolState, pc3, s2)]}};""")
-        self.assertEqual(els["links"]["innerHTML"], [{"ping": 19.2, "ab": 290, "ba": 85, "kind": "relayed", "typed": False},
-                                                     {"ping": 19.2, "ab": 85, "ba": 290, "kind": "relayed", "typed": False}])
-
-    def test_a_second_press_during_a_call_sends_nothing(self):
-        els = self.what_if("let sent = 0, answer; globalThis.fetch = (url, opts) => { sent++; return new Promise((r) => { answer = r; }); };\n"
-                           "const first = askWhatIf(); await askWhatIf(); const during = sent;\n"
-                           "answer({ok: false, status: 409, json: async () => ({})}); await first;\n"
-                           "els.sent = {innerHTML: [during, sent]};")
-        self.assertEqual(els["sent"]["innerHTML"], [1, 1])
-
     def test_the_default_cuts(self):
         p = pool_state()
         els = self.run_page(f"const p = {json.dumps(p)}; els.cuts = {{innerHTML: [0, 1, 2, 3, 4].map((n) => whatIfCuts(p, n))}};")
@@ -2244,79 +2182,23 @@ class PoolTab(unittest.TestCase):
         els = self.run_page(f"const p = {json.dumps(p)}; els.cuts = {{innerHTML: whatIfCuts(p, 2)}};")
         self.assertEqual(els["cuts"]["innerHTML"], [24])
 
-    def what_if_html(self, estimates: list, rows: list) -> str:
-        names = {S1: "Server 1", S2: "Server 2", "new-1": "PC A"}
-        model = {"name": "Model A", "layers": 48}
-        call = f"els.out = {{innerHTML: whatIfHtml({json.dumps(estimates)}, {json.dumps({'rows': rows})}, {json.dumps(names)}, {json.dumps(model)})}};"
-        return self.run_page(call)["out"]["innerHTML"]
-
-    def test_an_estimate_shows_its_figures_working_and_what_it_rests_on(self):
-        none = {k: None for k in SEEN}
-        made = estimate(working=[{"part": "gpu", "pc": S1, "ms": 9.31, "source": "measured"},
-                                 {"part": "gpu", "pc": "new-1", "ms": 4.12, "source": "assumed", "like": S2},
-                                 {"part": "network", "pc": None, "ms": 13.09, "source": "assumed"},
-                                 {"part": "drive", "pc": None, "ms": 0.0, "source": "assumed"}],
-                        assumed=["same GPU", "typed link", "<b>odd"],
-                        untested=["new-1", f"{S1}-new-1", "three or more PCs"])
-        full = estimate(ok=False, why=f"{S1}'s RAM cannot hold the experts (56.7 GiB free)", **none)
-        needs = estimate(ok=False, why="needs test", **none)
-        html = self.what_if_html([made, full, needs], [{"pcs": [S1, "new-1"], "cuts": [30]}, {"pcs": [S1]}, {"pcs": ["new-1"]}])
-        for text in ("Server 1 layers 0–29, PC A layers 30–47", ">38.8 to 53.5 tok/s<", ">0.49 s<", ">61.0 to 84.0 s<",
-                     "<td>GPU work</td><td>PC A</td>", "Assumed, same GPU as Server 2", "<b>26.5</b>",
-                     "<li>PC A has no measured GPU time yet, so it takes it from Server 2 (same GPU).</li>",
-                     "A typed-in link stands in for a tested one.", "<li>&lt;b&gt;odd</li>",
-                     "Not tested yet: PC A · Server 1 and PC A · three or more PCs.",
-                     "<td>Server 1 alone</td><td colspan=\"2\">No estimate: Server 1&#39;s RAM cannot hold the experts (56.7 GiB free)</td>",
-                     "<td>PC A alone</td><td colspan=\"2\">No estimate: something it needs has not been measured yet.</td>"):
-            self.assertIn(text, html)
-        self.assertIn("38.8 to 53.5 tok/s", row(html, "Pooled"))
-        self.assertEqual(html.split("pool-outs")[1].split("</div></div>")[0].count("Estimated"), 5)
-        self.assertNotIn(S1, html)
-        self.assertNotIn("<b>odd", html)
-        gaps = estimate(code_tok_s=None, working=[{"part": "network", "pc": None, "ms": None, "source": "assumed"}])
-        html = self.what_if_html([gaps], [{"pcs": [S1]}])
-        self.assertEqual(html.split("pool-outs")[1].split("</div></div>")[0].count("Estimated"), 4)
-        self.assertIn('<td class="num">–</td>', html)
-
-    def test_a_row_that_does_not_fit_shows_its_reason(self):
-        why = f"{S2}'s RAM cannot hold the experts"
-        html = self.what_if_html([estimate(ok=False, why=why, **{k: None for k in SEEN})], [{"pcs": [S2]}])
-        self.assertIn('<p class="pool-cell-main">No estimate: Server 2&#39;s RAM cannot hold the experts</p>', html)
-        self.assertIn("Server 2 layers 0–47", html)
-        for gone in ("pool-outs", "The working", "Alone and pooled", "tok/s", S2):
-            self.assertNotIn(gone, html)
-
     def test_a_reason_names_each_pc_as_typed(self):
         names = {"new-1": "Ca$'sh", "new-10": "PC J", S1: "Server 1"}
         els = self.run_page(f"els.why = {{innerHTML: whyText('new-10 and new-1 are short of RAM', {json.dumps(names)})}};")
         self.assertEqual(els["why"]["innerHTML"], "No estimate: PC J and Ca$&#39;sh are short of RAM")
 
-    def test_each_failed_estimate_says_why_and_keeps_the_form(self):
+    def test_each_failed_estimate_says_why(self):
         answers = [[409, {"error": {"type": "request_running", "message": "x"}}],
                    [409, {"error": {"type": "estimate_running", "message": "x"}}],
                    [400, {"error": {"message": "send <rows>"}}], [404, {"error": {"message": "no pool data"}}],
-                   [404, {"error": {"message": "a made-up <reason>"}}], [500, {}], "down",
-                   [200, {"v": 1, "estimates": [estimate(), estimate(), estimate()]}]]
-        els = self.what_if(
-            f"const answers = {json.dumps(answers)}; const sent = []; const lines = [];\n"
-            "globalThis.fetch = async (url, opts) => { sent.push([url, opts.method, opts.body]); const a = answers.shift();\n"
-            "  if (a === 'down') throw new TypeError('network');\n"
-            "  return {ok: a[0] === 200, status: a[0], json: async () => a[1]}; };\n"
-            "const form = $('pool-est-form').innerHTML, w = poolWhat;\n"
-            "for (let i = 0; i < 7; i++) { await askWhatIf(); lines.push($('pool-est-note').innerHTML); }\n"
-            "els.kept = {innerHTML: [form === $('pool-est-form').innerHTML, w === poolWhat, $('pool-est-go').disabled, $('pool-est-go').textContent]};\n"
-            "await askWhatIf(); els.lines = {innerHTML: lines}; els.sent = {innerHTML: sent[0]};")
+                   [404, {"error": {"message": "a made-up <reason>"}}], [500, {}]]
+        els = self.run_page(f"els.lines = {{innerHTML: {json.dumps(answers)}.map(([s, a]) => whatIfError(s, a))}};")
         self.assertEqual(els["lines"]["innerHTML"], ["The pool is serving a request. Try again when it is idle.",
                                                      "Another estimate is running. Try again in a moment.",
                                                      "The server refused the form: send &lt;rows&gt;",
                                                      "No pool data: the server has no pool to estimate for.",
                                                      "No pool data: a made-up &lt;reason&gt;",
-                                                     "The server could not work out an estimate (status 500).",
-                                                     "No answer from the server."])
-        self.assertEqual(els["kept"]["innerHTML"], [True, True, False, "Estimate"])
-        self.assertEqual(els["sent"]["innerHTML"][:2], ["pool/estimate", "POST"])
-        self.assertEqual(els["pool-est-note"]["innerHTML"], "")
-        self.assertIn("Server 1 layers 0–29, Server 2 layers 30–47", els["pool-est-out"]["innerHTML"])
+                                                     "The server could not work out an estimate (status 500)."])
 
     def layout(self, after: str, p: dict | None = None) -> dict:
         """The Layout page opened on `p` (pool_state() by default) with timers held and the handles focusable, then

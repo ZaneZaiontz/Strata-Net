@@ -202,7 +202,7 @@ function monitorNotes(s) {
 }
 
 const MIB = 1048576;
-const POOL_PAGES = ["map", "overview", "pcs", "layout", "estimator", "results", "members", "security"];
+const POOL_PAGES = ["map", "overview", "pcs", "layout", "results", "members", "security"];
 const BADGES = {m: "Measured", e: "Estimated", n: "Needs test"};
 const DRIVE_KINDS = {nvme: "NVMe", sata: "SATA SSD", usb: "USB drive", hdd: "Hard disk"};
 const LINK_KINDS = {lan: "Direct, LAN", direct: "Direct, internet", relayed: "Relayed"};
@@ -237,16 +237,14 @@ const POOL_CANT = "Could not start the test.";
 const POOL_BOX = [116, 44];
 const POOL_OVERSEER = [96, 32];
 const WHAT_MAX_PCS = 8;
-const WHAT_MAX_NEW = 7;
 const WHAT_BUSY = {request_running: "The pool is serving a request. Try again when it is idle.",
                    estimate_running: "Another estimate is running. Try again in a moment."};
 const WHAT_NO_POOL = "No pool data: the server has no pool to estimate for.";
 const WHAT_NO_ANSWER = "No answer from the server.";
 const WHAT_NEEDS_TEST = "No estimate: something it needs has not been measured yet.";
-const WHAT_PARTS = {gpu: "GPU work", network: "Network wait", drive: "Drive wait"};
 const poolPaths = new Map();
 let poolState = null, poolPage = "map", poolAskedAt = 0, poolAsking = false, poolText, poolRunning = false, poolWatched = false;
-let poolWhat = null, poolLayout = null, poolShown = null;
+let poolLayout = null, poolShown = null;
 
 /**
  * Asks for GET pool at most every 5 s while the Pools tab is open, and every second while a check, an apply or a
@@ -307,9 +305,8 @@ async function loadPoolState() {
 /**
  * Shows one page of the Pools tab (the Map unless another is named, none while there is no pool data), scrolls
  * a newly shown page's tab into view, and returns the tab's place for the address. The Map is drawn each time it is shown.
- * The Estimator starts over each time it is shown after another page. The Layout keeps its draft: shown after another
- * page it is drawn again and asks for its estimate again. Tests and results asks for the history and starts Compare over
- * each time it is shown after another page. Leaving a page forgets the invite it showed (the Map and Members show one).
+ * The Layout keeps its draft: shown after another page it is drawn again and asks for its estimate again. Tests and
+ * results asks for the history and starts Compare over each time it is shown after another page. Leaving a page forgets the invite it showed (the Map and Members show one).
  */
 function showPoolPage(page = poolPage) {
   poolPage = POOL_PAGES.includes(page) ? page : "map";
@@ -321,8 +318,6 @@ function showPoolPage(page = poolPage) {
   if (shown === "map") drawMap(poolState);
   if (shown && shown !== poolShown) $(`pool-btn-${shown}`).scrollIntoView?.({block: "nearest", inline: "nearest"});
   if (shown !== poolShown) forgetInvite();
-  if (shown !== "estimator") poolWhat = null;
-  else if (!poolWhat) startWhatIf();
   if (shown === "layout" && poolShown !== "layout") {
     if (poolLayout) {
       drawLayout();
@@ -1026,188 +1021,6 @@ function whatIfCuts(p, n) {
   return Array.from({length: Math.max(0, n - 1)}, (_, i) => Math.round(((model.layers || 0) * (i + 1)) / n));
 }
 
-/**
- * Starts the Estimator over from GET pool: the serving pool's approved PCs ticked in their order, then the other
- * approved PCs, nothing typed and no result.
- */
-function startWhatIf() {
-  const {pool} = servingOf(poolState);
-  const on = pool ? poolLinks(pool, poolState.pcs, "chain").ok : [];
-  const ids = [...on, ...poolState.pcs.filter((pc) => pc.approved && !on.includes(pc.id)).map((pc) => pc.id)];
-  poolWhat = {pcs: ids.map((id) => ({id, name: pcOf(poolState.pcs, id).name, on: on.includes(id)})), cuts: [], links: {}, made: 0, busy: false};
-  $("pool-est-note").innerHTML = "";
-  $("pool-est-out").innerHTML = `<div class="st-card wk-card"><span class="card-title">Estimate</span>
-    <p class="muted small wk-note">Tick the PCs, check the layers and links, then press Estimate.</p></div>`;
-  const form = $("pool-est-form");
-  form.onsubmit = (e) => {
-    e.preventDefault();
-    askWhatIf();
-  };
-  form.oninput = whatIfInput;
-  form.onclick = whatIfClick;
-  drawWhatIf();
-}
-
-/** Draws the Estimator's form from poolWhat and focuses the element matching the selector focus, if given. The cuts start over when the number of ticked PCs changed. */
-function drawWhatIf(focus) {
-  const w = poolWhat, n = w.pcs.filter((pc) => pc.on).length;
-  if (w.cuts.length !== Math.max(0, n - 1)) w.cuts = whatIfCuts(poolState, n);
-  $("pool-est-form").innerHTML = whatIfFormHtml(w, poolState);
-  if (focus) $("pool-est-form").querySelector(focus).focus();
-}
-
-/** Returns the Estimator's form: the serving model, the PCs to tick and the made-up ones, a field per cut, a row per pair of ticked PCs, and the button. */
-function whatIfFormHtml(w, p) {
-  const {pool, model} = servingOf(p);
-  const on = w.pcs.filter((pc) => pc.on);
-  const full = on.length >= WHAT_MAX_PCS;
-  const pcs = w.pcs.map((pc) => {
-    const i = on.indexOf(pc);
-    const box = (label) => `<input type="checkbox" data-on="${esc(pc.id)}"${pc.on ? " checked" : ""}${full && !pc.on ? " disabled" : ""}${label}>`;
-    const style = ` style="--c:${i < 0 ? "var(--st-line)" : poolColor(i)}"`;
-    const head = i === 0 ? ` <span class="muted small">(head)</span>` : "";
-    if (!pc.made) return `<label class="pool-pick"${style}>${box("")}<span><b>${esc(pc.name)}</b>${head} <span class="muted">${pcSpecsText(pcOf(p.pcs, pc.id))}</span></span></label>`;
-    const field = (key, label, more) => `<label class="st-field">${label}<input class="st-input" name="${key}" data-made="${esc(pc.id)}" value="${esc(pc[key])}"${pc.on ? " required" : " disabled"} ${more}></label>`;
-    const size = 'type="number" min="0.1" step="any"';
-    return `<div class="pool-pick pool-made"${style}>${box(` aria-label="Use ${esc(pc.name)}"`)}<div class="pool-stack pool-grow">
-      <span><b>${esc(pc.name)}</b>${head} <span class="pool-ex">Made up</span></span>
-      <div class="pool-grid">${field("gpu", "GPU", 'maxlength="64" pattern=".*\\S.*"')}${field("vram", "VRAM (GB)", size)}${field("ram", "RAM (GB)", size)}</div></div>
-      <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-remove="${esc(pc.id)}" aria-label="Remove ${esc(pc.name)}">Remove</button></div>`;
-  });
-  const top = model.layers ? ` max="${model.layers - 1}"` : "";
-  const alone = on.length && (on[0].id !== p.self ? `${esc(on[0].name)} cannot serve alone: the main PC runs the first and last part of the model.`
-    : driveLine(p, [on[0].id]) || `${esc(on[0].name)} holds every layer.`);
-  const cuts = on.length < 2 ? `<p class="muted small wk-note">${alone || "Tick at least one PC."}</p>`
-    : `<div class="pool-grid">${on.slice(1).map((pc, i) => `<label class="st-field">${esc(pc.name)} starts at layer
-        <input class="st-input" type="number" min="1"${top} step="1" required data-cut="${i}" value="${esc(w.cuts[i])}"></label>`).join("")}</div>
-      <p class="muted small wk-note">Filled in from the serving layout when it has as many PCs, else split evenly. Each start must be higher than the one before.</p>`;
-  const pairs = on.flatMap((a, i) => on.slice(i + 1).map((b) => [a, b]));
-  const links = pairs.map(([a, b]) => {
-    const key = esc(`${a.id} ${b.id}`), l = whatIfLink(w, p, a, b);
-    const num = (k, min, label) => `<input class="st-input pool-num" type="number" min="${min}" step="any" required name="${k}" data-pair="${key}" value="${esc(l[k])}" aria-label="${esc(label)}">`;
-    const kinds = Object.entries(LINK_KINDS).map(([k, text]) => `<option value="${k}"${k === l.kind ? " selected" : ""}>${text}</option>`).join("");
-    return `<tr><td>${esc(a.name)} and ${esc(b.name)}</td><td class="num">${num("ping", 0, `Ping between ${a.name} and ${b.name} in ms`)}</td>
-      <td class="num pool-speeds">${num("ab", 0.01, `Speed from ${a.name} to ${b.name} in Mbit/s`)} / ${num("ba", 0.01, `Speed from ${b.name} to ${a.name} in Mbit/s`)}</td>
-      <td><select class="st-input" name="kind" data-pair="${key}" aria-label="${esc(`Kind of link between ${a.name} and ${b.name}`)}">${kinds}</select></td>
-      <td data-source>${l.typed ? "Typed in" : "Last test"}</td></tr>`;
-  });
-  return `<div class="st-card wk-card"><span class="card-title">1. Model</span><span class="pool-cell-main">${modelText(pool ? pool.model : model.name, model) || "Unknown"}</span>
-      <p class="muted small wk-note">Estimates are for the model the pool serves.</p></div>
-    <div class="st-card wk-card"><div class="req-head"><span class="card-title">2. PCs</span>
-      <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-add${w.pcs.filter((pc) => pc.made).length >= WHAT_MAX_NEW ? " disabled" : ""}>Add a made-up PC</button></div>
-      ${pcs.join("")}
-      <p class="muted small wk-note">Ticked PCs run in this order, the first as the head. Up to ${WHAT_MAX_PCS} PCs, at most ${WHAT_MAX_NEW} of them made up.</p></div>
-    <div class="st-card wk-card"><span class="card-title">3. Layers</span>${cuts}</div>
-    ${pairs.length ? `<div class="st-card wk-card"><span class="card-title">4. Links</span>
-      <div class="table-wrap"><table class="st-table pool-est-links"><thead><tr><th>Between</th><th class="num">Ping (ms)</th>
-        <th class="num">Speed each way (Mbit/s)</th><th>Kind</th><th>Source</th></tr></thead><tbody>${links.join("")}</tbody></table></div>
-      <p class="muted small wk-note">Links between tested PCs are filled in from their last test. The two speeds are first PC to second, then second to first.</p></div>` : ""}
-    <div><button class="st-btn st-btn--primary" type="submit" id="pool-est-go"${w.busy ? " disabled" : ""}>${w.busy ? "Estimating…" : "Estimate"}</button></div>`;
-}
-
-/**
- * Returns the link the form shows between PCs a and b of poolWhat: what was typed, else the last test of two real PCs
- * with a ping and both speeds, else empty for typing. "typed" says whether the request sends it.
- */
-function whatIfLink(w, p, a, b) {
-  const typed = w.links[`${a.id} ${b.id}`];
-  if (typed) return {...typed, typed: true};
-  const l = !a.made && !b.made && linkBetween(p.links || [], a.id, b.id);
-  const ok = l && l.ping_ms != null && Array.isArray(l.mbit) && l.mbit.length === 2 && l.mbit.every((v) => v != null);
-  return ok ? {ping: l.ping_ms, ab: l.mbit[0], ba: l.mbit[1], kind: lookup(LINK_KINDS, l.kind) ? l.kind : "direct", typed: false}
-    : {ping: "", ab: "", ba: "", kind: "direct", typed: true};
-}
-
-/** Returns the POST pool/estimate body of the form poolWhat: the ticked made-up PCs in MiB, the links to send, then the layout as ticked and each ticked PC alone. */
-function whatIfBody(w, p) {
-  const on = w.pcs.filter((pc) => pc.on);
-  const ids = on.map((pc) => pc.id);
-  const mib = (v) => Math.round(Number(v) * 1024);
-  const pairs = on.flatMap((a, i) => on.slice(i + 1).map((b) => [a, b, whatIfLink(w, p, a, b)]));
-  return {new: on.filter((pc) => pc.made).map((pc) => ({id: pc.id, gpu: pc.gpu.trim(), vram_mib: mib(pc.vram), ram_mib: mib(pc.ram)})),
-          links: pairs.filter(([, , l]) => l.typed).map(([a, b, l]) => ({a: a.id, b: b.id, ping_ms: Number(l.ping),
-                                                                         mbit: [Number(l.ab), Number(l.ba)], kind: l.kind})),
-          rows: ids.length > 1 ? [{pcs: ids, cuts: w.cuts.map(Number)}, ...ids.map((id) => ({pcs: [id]}))] : [{pcs: ids}]};
-}
-
-/** Keeps what is ticked or typed in the Estimator's form in poolWhat. Ticking a PC draws the form again, typing does not. */
-function whatIfInput(e) {
-  const t = e.target, w = poolWhat;
-  if (t.dataset.on) {
-    w.pcs.find((pc) => pc.id === t.dataset.on).on = t.checked;
-    drawWhatIf(`[data-on="${CSS.escape(t.dataset.on)}"]`);
-  } else if (t.dataset.made) {
-    w.pcs.find((pc) => pc.id === t.dataset.made)[t.name] = t.value;
-  } else if (t.dataset.cut) {
-    w.cuts[Number(t.dataset.cut)] = t.value;
-  } else if (t.dataset.pair) {
-    const row = t.closest("tr");
-    w.links[t.dataset.pair] = Object.fromEntries(["ping", "ab", "ba", "kind"].map((k) => [k, row.querySelector(`[name="${k}"]`).value]));
-    row.querySelector("[data-source]").textContent = "Typed in";
-  }
-}
-
-/** Adds a made-up PC named "PC A", "PC B", ... (ticked while the layout has room), or removes one, and draws the form again. */
-function whatIfClick(e) {
-  const w = poolWhat;
-  if (e.target.closest("[data-add]")) {
-    const taken = [...poolState.pcs, ...w.pcs].map((pc) => pc.name);
-    const letter = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].find((c) => !taken.includes(`PC ${c}`));
-    const on = w.pcs.filter((pc) => pc.on).length < WHAT_MAX_PCS;
-    w.pcs.push({id: `new-${++w.made}`, name: `PC ${letter}`, made: true, gpu: "", vram: "", ram: "", on});
-    drawWhatIf(`[data-made="new-${w.made}"]`);
-  }
-  const gone = e.target.closest("[data-remove]");
-  if (gone) {
-    w.pcs = w.pcs.filter((pc) => pc.id !== gone.dataset.remove);
-    drawWhatIf("[data-add]");
-  }
-}
-
-/**
- * Marks the Estimate button as waiting or not. Disabling the button drops its focus, so when it had focus as the wait
- * began and focus has not gone anywhere else since, it gets focus back when the wait ends.
- */
-function showWhatIfBusy(busy) {
-  const button = $("pool-est-go");
-  if (busy) poolWhat.refocus = document.activeElement === button;
-  poolWhat.busy = busy;
-  button.disabled = busy;
-  button.textContent = busy ? "Estimating…" : "Estimate";
-  if (!busy && poolWhat.refocus && [button, document.body].includes(document.activeElement)) button.focus();
-}
-
-/**
- * Sends the form as one POST pool/estimate and shows the answer, or one line that says why there is none. The line is
- * cleared first so the same line twice is read out again. The button waits disabled, a failed call leaves the form as
- * it was, and an answer for a form that started over since is dropped.
- */
-async function askWhatIf() {
-  const w = poolWhat, p = poolState;
-  if (w.busy) return;
-  const body = whatIfBody(w, p);
-  if (!body.rows[0].pcs.length) {
-    $("pool-est-note").innerHTML = "Tick at least one PC.";
-    return;
-  }
-  const names = Object.fromEntries([...p.pcs, ...w.pcs].map((pc) => [pc.id, pc.name]));
-  $("pool-est-note").innerHTML = "";
-  showWhatIfBusy(true);
-  let estimates = null, line = WHAT_NO_ANSWER;
-  try {
-    const r = await fetch("pool/estimate", {method: "POST", headers: headers(true), body: JSON.stringify(body), signal: AbortSignal.timeout(60000)});
-    const answer = await r.json().catch(() => ({}));
-    if (r.ok && Array.isArray(answer.estimates) && answer.estimates.length === body.rows.length) estimates = answer.estimates;
-    else line = whatIfError(r.status, answer);
-  } catch (e) {
-    console.error(e);
-  }
-  if (poolWhat !== w) return;
-  showWhatIfBusy(false);
-  $("pool-est-note").innerHTML = estimates ? "" : line;
-  $("pool-est-out").innerHTML = estimates ? whatIfHtml(estimates, body, names, servingOf(p).model) : "";
-}
-
 /** Returns the line for a POST pool/estimate that gave no estimates: the pool busy, the form refused (with the server's message), no pool data (with the server's reason when it gives one other than "no pool data"), or any other status. */
 function whatIfError(status, answer) {
   const e = (answer && answer.error) || {};
@@ -1230,30 +1043,6 @@ function untestedText(x, names) {
   if (Object.hasOwn(names, x)) return esc(names[x]);
   const a = Object.keys(names).find((id) => x.startsWith(`${id}-`) && Object.hasOwn(names, x.slice(id.length + 1)));
   return a ? `${esc(names[a])} and ${esc(names[x.slice(a.length + 1)])}` : esc(x);
-}
-
-/**
- * Returns the Estimator's result for the estimates of body's rows (the layout, then each PC alone when there is more
- * than one): the layout's five figures or why there are none, what it assumed and what was not tested, the working of
- * one prose token, and each PC alone beside the layout when there is more than one PC.
- */
-function whatIfHtml(estimates, body, names, model) {
-  const [layout] = estimates, ids = body.rows[0].pcs;
-  const name = (id) => esc(Object.hasOwn(names, id) ? names[id] : "Unknown PC");
-  const head = layersText(ids, body.rows[0].cuts || [], model, names);
-  const figures = layout.ok ? `<div class="pool-outs">${POOL_FIGURES.map(([key, label, unit, d]) => `<div class="pool-out">
-      <span class="muted small">${label}</span><span class="pool-big">${figureText(layout, key, unit, d)}</span>${figureBadge(layout, key)}</div>`).join("")}</div>`
-    : `<p class="pool-cell-main">${whyText(layout.why, names)}</p>`;
-  const work = layout.working || [];
-  const total = work.reduce((sum, x) => sum + (Number(x.ms) || 0), 0);
-  const steps = work.map((x) => `<tr><td>${lookup(WHAT_PARTS, x.part) || esc(x.part)}</td><td>${x.pc == null ? "–" : name(x.pc)}</td>
-    <td class="num">${x.ms == null ? "–" : `${fmt(x.ms, 1)} ${badgeHtml("e")}`}</td><td>${x.like ? `Assumed, same GPU as ${name(x.like)}` : x.source === "measured" ? "Measured" : "Assumed"}</td></tr>`);
-  return `<div class="st-card wk-card"><div class="req-head"><span class="card-title">Estimate</span><span class="muted small">${head}</span></div>
-      ${figures}${assumedHtml(layout, names)}${untestedHtml(layout, names)}</div>
-    ${steps.length ? `<div class="st-card wk-card"><span class="card-title">The working: one prose token</span>
-      <div class="table-wrap"><table class="st-table pool-work"><thead><tr><th>Part</th><th>PC</th><th class="num">ms</th><th>From</th></tr></thead>
-        <tbody>${steps.join("")}<tr><td><b>Total</b></td><td></td><td class="num"><b>${fmt(total, 1)}</b> ${badgeHtml("e")}</td><td></td></tr></tbody></table></div></div>` : ""}
-    ${aloneHtml(ids, estimates.slice(1), layout, names)}`;
 }
 
 /** Returns one figure of an estimate as its value and unit (a range when it has one), or "–" when it has none. */
