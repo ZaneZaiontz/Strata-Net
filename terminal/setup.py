@@ -13508,13 +13508,13 @@ def fetch_gguf_shards(a, family: str, fam: dict, model: str, shards: list, model
 
 
 def main() -> int:
-    if sys.argv[1:2] == ["--member"]:
-        return subprocess.call([sys.executable, str(ROOT / "tools" / "strata_net_join.py"), *sys.argv[2:]])
     try:                                               # the engine programs setup runs start no debugger on a user's machine (strata_control/childenv.py)
         from strata_control.childenv import quiet_crash_env
         quiet_crash_env()
     except Exception:
         pass
+    if sys.argv[1:2] == ["--member"]:
+        return subprocess.call([sys.executable, str(ROOT / "tools" / "strata_net_join.py"), *sys.argv[2:]])
     try:                                               # files made by a run as administrator still belong to the user
         from strata_control import private_files as _pf
         _pf.adopt_user_defaults()

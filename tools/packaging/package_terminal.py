@@ -123,6 +123,7 @@ TOOLS_SUBSET = (
     "pool_members.py",
     "stage_ship.py",
     "stage_join.py",
+    "strata_net_join.py",  # setup.py --member runs it by path (a first join through stratanet)
     "bench_redaction.py",  # serve/pool_bench.py (GET /pool/share) proves the result file with it (stdlib only)
 )
 

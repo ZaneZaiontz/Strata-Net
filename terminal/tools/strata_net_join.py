@@ -28,6 +28,10 @@ to run.
 """
 from __future__ import annotations
 
+import sys
+if sys.platform == "win32":
+    sys.modules["_wmi"] = None
+
 import argparse
 import getpass
 import ipaddress
@@ -38,7 +42,6 @@ import re
 import shutil
 import signal
 import subprocess
-import sys
 import urllib.request
 from pathlib import Path
 
