@@ -22,100 +22,26 @@ window goes through the stages one after the other.
 
 ## When it helps (measured)
 
-Three PCs, 2026-10-09 and 2026-10-10. Every PC ran a build of this feature (CUDA 13.0) on engine 0.1.41, and the
-tables were not run again on later engines. 0.1.42 turned `STRATA_ROUTE_TAIL_SKIP` on by default for CUDA serve
-(upstream measured 1.13-1.16x decode on single cards that miss experts); 0.1.43 let the adaptive tier's copies land
-while the next window runs (`STRATA_ADAPT_OVERLAP`, then on for Linux CUDA), and 0.1.43.1 made that opt-in on every
-backend: neither PC of a remote stage runs it unless `STRATA_ADAPT_OVERLAP=1` is set there. The checks after each
-rebase are in ENGINEERING.md: [0.1.42](remote-stage/ENGINEERING.md#after-the-rebase-onto-0142-2026-10-11),
+lask3802 measured three PCs on engine 0.1.41, 2026-10-09 and 2026-10-10: PC A with an RTX 3080 10 GB (the main PC),
+PC B with an RTX 2080 Ti 11 GB and PC C with an RTX 3070 8 GB, on 1 GbE and 10 GbE. The rig, the settings and every
+table are in [ENGINEERING.md, Measurements](remote-stage/ENGINEERING.md#measurements). In short:
+
+- **Two PCs decoded 18-44% faster than the 3080 alone** with RVN IQ3_S: the two caches hold more of the experts.
+- **Long prompts need a large chunk.** At 2048 every split read prompts slower than the 3080 alone; at 5888-8192 the
+  split was faster from 32K on.
+- **A Windows worker needs its clocks locked.** With the 3070's clocks left to the driver, a third PC made things
+  slower. Locked, three PCs read 100K prompts the fastest of all (1,640 tok/s) and decoded about as fast as two
+  ([below](#windows-lock-the-worker-gpus-clocks)).
+- **A model too large for one 10 GB card** (Huihui UD-Q4_K_XL, 71.7 GiB of experts): two PCs decoded 42% faster and
+  read prompts 2.2-3.6x faster, a 100K prompt in 88 s instead of 293. A third PC paid off for long prompts only.
+- **Moving layers between three PCs did not help:** the time to fill the pipeline, not its slowest stage, set the
+  speed.
+
+The tables were not run again on later engines. The checks after each rebase are in ENGINEERING.md:
+[0.1.42](remote-stage/ENGINEERING.md#after-the-rebase-onto-0142-2026-10-11),
 [0.1.43](remote-stage/ENGINEERING.md#after-the-rebase-onto-0143-2026-10-12),
 [0.1.43.1](remote-stage/ENGINEERING.md#after-the-rebase-onto-01431-2026-10-13),
 [0.1.44.1](remote-stage/ENGINEERING.md#after-the-rebase-onto-01441-2026-10-14).
-
-| | PC A (main) | PC B | PC C |
-|---|---|---|---|
-| GPU | RTX 3080 10 GB, PCIe 4.0 slot at **x8** (13.0 GB/s probe) | RTX 2080 Ti 11 GB, PCIe 3.0 x16 (13.2 GB/s) | RTX 3070 8 GB, PCIe 4.0 x16 (26.3 GB/s); it also drives the desktop, so its worker was kept to ~6.5 GB of VRAM |
-| CPU, RAM | Ryzen 9 5900XT 16 cores, 128 GB DDR4-3200 (96 GB for the container) | Ryzen 9 5900X 12 cores, 64 GB DDR4-2400 | Ryzen 7 5700X3D 8 cores, 64 GB DDR4-3600 |
-| OS | Linux (Ubuntu 24.04, LXC container) | Linux host, kernel 6.14 | Windows 11 (native build: MSVC 2022, driver 591.86); also WSL2 |
-
-Links: A-B 1 GbE (117 MB/s measured) or 10 GbE (390-400 MB/s measured: PC B's 10 GbE card sits in a slot that
-negotiates PCIe 2.5 GT/s x2); B-C and A-C 1 GbE (114 MB/s). PC A's host also ran CI jobs during some runs.
-
-Settings: `--kv int8 --kv-resident 32768 --max-context 131072 --spec 4` with the draft layer, no conversation cache,
-greedy, one run per row. Prompts of 7,521 / 30,167 / 57,383 / 90,921 tokens with a 320-token answer (columns 8K, 32K,
-64K, 100K: prefill / decode tok/s); "short" is the mean decode of nine 200-256-token answers to short prompts.
-
-### RVN IQ3_S, two PCs (A + B over 1 GbE)
-
-K is the number of layers on the 3080; the chunk is `--prefill` on both PCs.
-
-| configuration | short | 8K | 32K | 64K | 100K |
-|---|---:|---:|---:|---:|---:|
-| 3080 alone, `--prefill auto` (5888) | 39.9 | 791 / 38.1 | 1,118 / 37.2 | 1,146 / 39.0 | 1,120 / 38.0 |
-| K=20, chunk 2048 | 51.7 | 491 / 53.2 | 604 / 50.0 | 609 / 52.1 | 600 / 52.0 |
-| K=24, chunk 2048 | 51.3 | 593 / 54.9 | 771 / 50.7 | 764 / 48.1 | 750 / 47.7 |
-| K=26, chunk 2048 | 50.7 | 629 / 51.8 | 816 / 48.7 | 865 / 47.9 | 846 / 47.7 |
-| K=28, chunk 2048 | 50.2 | 607 / 48.0 | 761 / 46.0 | 798 / 46.1 | 812 / 45.3 |
-| K=26, chunk 4096 | 52.3 | 740 / 50.1 | 1,211 / 47.8 | 1,330 / 49.2 | 1,328 / 45.6 |
-| K=24, chunk 5888 | 54.0 | 652 / 51.1 | 1,226 / 50.2 | 1,381 / 50.6 | 1,374 / 47.8 |
-| **K=26, chunk 5888** | 53.5 | 655 / 48.1 | 1,231 / 49.7 | 1,474 / 47.7 | 1,521 / 45.6 |
-| K=28, chunk 5888 | 49.4 | 690 / 47.7 | 1,217 / 45.9 | 1,503 / 45.9 | 1,591 / 45.7 |
-| K=26, chunk 8192, `--vram-reserve-mib 1200` | 52.5 | 589 / 46.0 | 1,225 / 47.5 | 1,485 / 47.2 | 1,633 / 45.4 |
-| K=26, chunk 8192, no reserve | - | out of VRAM at the first long prompt | | | |
-
-- **Decode is 18-44% faster than the 3080 alone** in every row (100K: 45.3-52.0 vs 38.0; short prompts 49.4-54.0 vs
-  39.9): the two caches hold more of the experts (the 3080's decode hit rate, from the engines' logs at chunk 2048 during the sweep: 77-87% with the split, 59-60% alone; those logs are not kept with the results).
-- **Long prompts need a large chunk.** At 2048 every split read prompts slower than the 3080 alone (100K: 600-846 vs
-  1,120); at 5888-8192 the split is faster from 32K on (1,374-1,633).
-- **Short prompts lose a little** (8K: 589-740 vs 791); the faster decode about makes up for it over a request.
-
-### RVN IQ3_S, three PCs
-
-| configuration | short | 8K | 32K | 64K | 100K |
-|---|---:|---:|---:|---:|---:|
-| A + C (C under WSL2, clocks not locked), 1 GbE, K=40 | 36.2 | 685 / 33.7 | 1,018 / 31.8 | 1,138 / 32.4 | 1,189 / 33.0 |
-| A + B + C, layers 24 / 16 / 8, all 1 GbE, C under WSL2 | 40.9 | 497 / 41.3 | 706 / 37.3 | 974 / 36.8 | 1,248 / 36.0 |
-| the same, A-B on 10 GbE | 42.1 | 635 / 39.9 | 1,035 / 35.3 | 1,418 / 34.8 | 1,576 / 34.1 |
-| the same, C native Windows with its clocks locked | 51.3 | 658 / 47.8 | 1,110 / 46.5 | 1,451 / 44.1 | **1,640** / 44.7 |
-
-- With the 3070's clocks left to the Windows driver, adding it made things **slower** (decode 34-41 against 45-54 for
-  A + B). The cause was its clocks, not WSL2 or the network: see [Windows: lock the worker GPU's clocks](#windows-lock-the-worker-gpus-clocks).
-- With them locked, three PCs read 100K prompts the fastest of all (1,640 tok/s) and decode about as fast as two PCs
-  (44.7 vs 45.6 at 100K, 51.3 vs 53.5 short). A third stage adds a hop to every window; on IQ3_S the 3080 and the
-  2080 Ti already cache most of what the 3070 would add.
-- On 1 GbE everywhere the middle PC carried every prompt chunk twice (in and out, each way): its link ran at line rate
-  for one long prompt: 2.6 GB each way in the ~38 s it crossed, at up to 123 MB/s (sampled every second: [data/nic-pc-b-1gbe-3pc.txt](https://github.com/lask3802/Strata/blob/remote-stage-data/bench/results/2026-10-10-remote-stage/data/nic-pc-b-1gbe-3pc.txt)). 10 GbE between A and B removed most of that.
-
-### Huihui UD-Q4_K_XL (a larger model: 71.7 GiB of experts, 1.47-1.90 GiB a layer)
-
-| configuration | short | 8K | 32K | 64K | 100K | 100K request |
-|---|---:|---:|---:|---:|---:|---:|
-| 3080 alone, `--resident-budget-gib 70` (auto chunk 2048, 620 cache slots) | 23.9 | 302 / 22.2 | 324 / 21.8 | 328 / 20.9 | 326 / 21.8 | 293 s |
-| 3080 alone, all experts pinned (auto chunk 1280, 571 slots) | 27.3 | 206 / 25.4 | 212 / 24.5 | 209 / 25.3 | 209 / 23.7 | 449 s |
-| A + B (10 GbE), K=26, chunk 5888 | **38.8** | **659** / 34.4 | **1,147** / 36.9 | 1,192 / 37.5 | 1,164 / 33.6 | 88 s |
-| A + B + C, layers 24 / 16 / 8, chunk 5888, C locked | 38.4 | 549 / 35.3 | 945 / 36.6 | **1,210** / 33.2 | **1,334** / 35.2 | **77 s** |
-| the tuner's pick: 24 / 16 / 8 again, C with `--expert-cache 1000` (1,248 slots) | 36.8 | 552 / 33.1 | 975 / 35.2 | - | 1,383 / 33.6 | - |
-
-"100K request" is the measured wall time of the 90,921-token prompt with its 320-token answer. The tuner's row is
-from its own prompts (built from the same corpus; its 8K / 32K / 100K are nominal lengths), one run each.
-
-Over a workload of 30% 8K, 50% 32K and 20% 100K prompts with 500-token answers (prompt / prefill + 500 / decode from
-the rows above; computed, not timed): the 3080 alone ~133 s a request (with the budget; ~190 s all pinned), A + B 46.3 s, A + B + C 47.6 s (the 24 / 16 / 8
-row) and 49.1 s (the tuner's own profile run).
-
-- **One 10 GB card is too small for this model**: the dense weights leave room for 571-620 cache slots, and the auto
-  prompt chunk falls to 1280-2048 tokens, so every prompt streams all 71.7 GiB of experts over PCIe many times.
-- **Two PCs make it usable**: decode +42% (short 38.8 vs 27.3), prompts 2.2-3.6x faster than the better single-card
-  run, a 100K prompt in 88 s instead of 293.
-- **The third PC pays for long prompts only** (100K: 1,334 vs 1,164 tok/s, 77 vs 88 s); at 8K and 32K it is 17-18%
-  slower, decode is the same. With 24 / 16 / 8 layers the 3080 was the slow stage of a prompt: the tuner's timing
-  lines at a ~30K prompt gave 3,333 ms a chunk for the 3080's 24 layers, 2,611 for the 2080 Ti's 16 and 1,246 for
-  the 3070's 8.
-- **Moving layers did not help.** The tuner tried eight splits, from 18 / 16 / 14 (stages of 2.4 / 2.4 / 2.1 s a
-  chunk) to 26 / 14 / 8: every one took 45.7-48.0 s for a 32K request, within the run-to-run spread, and it kept
-  24 / 16 / 8. A ~30K prompt is about five chunks, and each chunk crosses three stages and two links (241 MB each way
-  per chunk on the 1 GbE hop to C) before its reply, so the pipeline's fill time, not its slowest stage, sets the
-  speed; decode is the sum of the stages, ~40 ms of it the 3080's.
 
 ## Windows: lock the worker GPU's clocks
 
@@ -246,49 +172,15 @@ so in one line when its own differed). The other routing variables that change a
 
 ## Join with an invite
 
-For a first pool step by step, on a LAN or over the internet, see [POOLS.md](POOLS.md).
+The steps of a join, from the invite to the approve, are in [POOLS.md, By hand](POOLS.md#by-hand). This part is
+what `stage_join.py` does underneath.
 
 `terminal/tools/stage_join.py` does step 1 above and a worker's `node.json` without copying anything by hand. **This
 changes the join for anyone who used it before:** a PC that joins is no longer trusted at once but waits until the main
 PC's admin runs `stage_join.py approve`, and `invite` needs `--cluster`. Both PCs need this version for a join: a main
 PC from before it refuses a new PC with the "used, expired or cancelled" line.
 
-On the main PC:
-
-```
-python tools/stage_join.py invite --address HOST --cluster pool/cluster.json
-```
-
-It prints one line starting with `strata-net:` and waits until one PC joins, the invite expires (1 hour) or you
-press Ctrl+C. Send that line to the other PC's owner, who runs:
-
-```
-python tools/stage_join.py join strata-net:...
-python tools/stage_node.py ~/strata-node/node.json
-```
-
-`join` ends with a short code, and the new PC's id (the first 16 hex characters of its certificate's fingerprint)
-below it:
-
-```
-stage_join: joined. The pool's owner must approve this PC before it is trusted there.
-
-    amber-kite-42
-
-Tell the pool's owner this code.
-stage_join: this PC's long id, if the owner asks for it: 0123456789abcdef
-```
-
-The main PC prints the same code when the PC joins, with the id and the name it gave it:
-
-```
-stage_join: PC 2 joined and waits for approval (id 0123456789abcdef, code amber-kite-42, agent https://ADDRESS:7840). Check the code with its owner, then: python .../stage_join.py approve 0123456789abcdef pool/cluster.json
-```
-
-Ask the new PC's owner for the code their screen shows. When the two match, approve it on the main PC; when they do
-not, someone else used the invite: refuse it and make a new invite. The code comes from a random value the main PC
-picks only after it has the new PC's certificate, so nobody can make a key that gives a code they want; joining again
-gives a new code. When either PC is older and does not know codes, both print the id instead: compare that.
+Its commands on the main PC, once a PC has joined:
 
 ```
 python tools/stage_join.py list pool/cluster.json                       # the members and the waiting PCs
@@ -374,9 +266,7 @@ pin gets a note to add the commit this PC's files came from, or the PCs report a
 read approves nothing; a `main` block's config that cannot be read only leaves the placeholders. The tuner and the planner
 still need the file's `main` block and each PC's `ram_keep_mib`.
 
-**Over Tailscale.** Give the main PC's tailnet address to `invite --address`. The member's join then goes out over
-the tailnet, so its `bind`, and the address in `cluster.json`, is its own tailnet address; its stage worker listens
-there. A link that Tailscale relays instead of connecting directly works, but it is slow.
+**Over Tailscale:** [POOLS.md, Over the internet](POOLS.md#over-the-internet).
 
 The invite is a secret until it is used: whoever has it can join first, and then waits for approval like anyone. The
 worker checks the main PC's certificate against the fingerprint in the invite, so nobody in between can stand in for
@@ -434,20 +324,8 @@ Until it ends, a new `/fetch` into the same folder fails with "still running".
 
 ## From a join to a serving pool
 
-Five commands, run from `terminal/` (the member also starts its agent after the join, as above):
-
-```
-python tools/stage_join.py invite --address main.example --cluster pool/cluster.json     # main; then on the member:
-python tools/stage_join.py join strata-net:...                                            # member
-python tools/stage_join.py approve ID pool/cluster.json --config strata-MODEL.json        # main, ID as join printed it
-python tools/stage_fetch.py start --agent https://worker.example:7840 --cluster pool/cluster.json \
-    REPO 'UD-IQ4_XS/*.gguf' --pack PACK --profile expert-profile.bin                    # main
-python tools/stage_tune.py start pool/cluster.json pool --layer-split 26 --config strata-MODEL.json   # main
-```
-
-The Pools page does the same without a command once the server runs with a run config: **Start a pool**, then the
-Map's **+ Add PCs**, Approve (which starts the download) and **Test and find the fastest setup**, which gives the pool
-its first layout ([POOLS.md](POOLS.md#on-a-lan)).
+The steps are in [POOLS.md, By hand](POOLS.md#by-hand), steps 1 to 6, or the Pools page does them
+([POOLS.md, On a LAN](POOLS.md#on-a-lan)). This part is what `stage_tune.py start` does.
 
 `stage_tune.py start` takes the split you give it instead of tuning one. It checks the split first (whole numbers,
 each above the one before, inside the model's layers, one for each member that serves) and that the run config names
@@ -551,7 +429,7 @@ strata --serve --stage-worker 7841 --stage-begin 24 --stage-end 40 --stage-next 
 # PC A (main), layers 0-23: --layer-split 24 --split-device 0 --remote-stage 192.0.2.11:7841
 ```
 
-Measured with three PCs (the tables above). A relay carries every prompt chunk and every window twice, so give it the
+Measured with three PCs ([ENGINEERING.md](remote-stage/ENGINEERING.md#three-pcs-rvn-iq3_s-2026-10-09)). A relay carries every prompt chunk and every window twice, so give it the
 fastest link: on 1 GbE the relay's link was the limit.
 
 Each PC needs the certificates of the PCs it links with: here B holds A's and C's, A and C hold B's (the node agents'

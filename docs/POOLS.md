@@ -1,21 +1,22 @@
 # Pools: one model on several PCs
 
 A pool runs one model across two or more PCs. The main PC holds the first layers and each other PC holds a later
-range. This page gets you to a first pool, on a LAN or over the internet. The details are in
-[REMOTE_STAGE.md](REMOTE_STAGE.md). The pictures use made-up PCs.
+range. The main PC alone is a pool too: what does not fit its RAM is read from its drive, which is slower. This
+page gets you to a first pool, on a LAN or over the internet. The details are in [REMOTE_STAGE.md](REMOTE_STAGE.md).
+The pictures use made-up PCs.
 
 The Pools tab has three pages: the Map ([The Map](#the-map) below), where it opens, Tests and results, and Security.
 
 ![The Map on the Pools tab](img/pools/map.png)
-The Map: two PCs serve and a third waits on standby.
+The Map with the **+ Add PCs** box open: two PCs serve and two wait on standby.
 
 ![Pools Tests and results page](img/pools/compare.png)
 Tests and results: the setups that Test and find the fastest setup tried, and the history of tests.
 
 ## What you need
 
-- Two or more PCs with an NVIDIA card and the same Strata-Net release. An AMD card on Linux works with an engine you
-  build for it, but this is experimental.
+- PCs with an NVIDIA card and the same Strata-Net release. An AMD card on Linux works with an engine you build for
+  it, but this is experimental.
 - A model of the Qwen3.8-Flash-Next family that the main PC already serves alone, from a native pack read from its
   GGUF. That is the pack setup builds with `tools/iq_pack.py`: it has no `experts.bin`, so the engine reads the
   experts straight from the GGUF shards ([REMOTE_STAGE.md, What you need](REMOTE_STAGE.md#what-you-need)). The other
@@ -26,9 +27,9 @@ Tests and results: the setups that Test and find the fastest setup tried, and th
 - To start the pool from the Pools page: the main PC's server running with its run config (`--config`), which is
   where the page saves the pool. Without one the pool is gone after a restart.
 
-Run the commands from the `terminal/` folder, with `python3` instead of `python` where a PC only has that. The
-commands the tools print already name the Python that runs them. The examples use made-up addresses: 192.0.2.10 for
-the main PC and 192.0.2.11 for the other PC. `~` is your home folder.
+Run the `python tools/...` commands from the `terminal/` folder, with `python3` instead of `python` where a PC only has
+that. The commands the tools print already name the Python that runs them. The examples use made-up addresses:
+192.0.2.10 for the main PC and 192.0.2.11 for the other PC. `~` is your home folder.
 
 ## What a member needs
 
@@ -50,7 +51,8 @@ the main PC and 192.0.2.11 for the other PC. `~` is your home folder.
 ## On a LAN
 
 Open the Pools page on the main PC (localhost), or from another PC on its LAN by the main PC's IP address
-(`http://10.0.0.10:8095/`, not a name), and:
+(`http://10.0.0.10:8095/`, not a name, with the server set to listen there: [Who manages the
+pool](#who-manages-the-pool)), and:
 
 1. **Start a pool.** The "No pool yet" card has the button. It makes this PC's key and `pool/cluster.json`, adds the
    pool to the server's run config and opens the Map.
@@ -84,12 +86,12 @@ From a clone: get the repo, then run `stratanet` in its top folder, where `START
 ```
 git clone https://github.com/ZaneZaiontz/Strata-Net
 cd Strata-Net
-stratanet join strata-net:...             Windows
+.\stratanet.cmd join strata-net:...       Windows
 ./stratanet join strata-net:...           Linux
 ```
 
 From the releases page: download `stratanet-install.ps1` (Windows) or `stratanet-install.sh` (Linux) and run it
-with the line:
+with the `strata-net:...` part of the line:
 
 ```
 powershell -ExecutionPolicy Bypass -File stratanet-install.ps1 strata-net:...      Windows
@@ -138,10 +140,11 @@ certificates it added so other PCs could link with this one. The key,
 `--dry-run` prints each step instead of doing it.
 
 `stratanet status` shows where this PC stands: its pool, whether the agent runs and starts at login, the limits, the
-data folder and the engine. `stratanet update` gets the newest code and engine in a git checkout and restarts the
-agent if it was running. On a PC with no model it also updates the engine, which `START-HERE.bat --update` and
-`./setup.sh --update` skip. In a folder from an install script it updates only the engine, and prints the line that
-installs the newest release's code. Run that, then `stratanet update` again.
+data folder and the engine. The agent's own output is in its window on Windows and in
+`journalctl --user -u strata-net-agent` on Linux. `stratanet update` gets the newest code and engine in a git checkout
+and restarts the agent if it was running. On a PC with no model it also updates the engine, which
+`START-HERE.bat --update` and `./setup.sh --update` skip. In a folder from an install script it updates only the
+engine, and prints the line that installs the newest release's code. Run that, then `stratanet update` again.
 
 The join takes a few more options. `--data-dir DIR` is where this PC keeps models (`data_dir` in `node.json`); the
 join prints it with its drive's free space and stops when this PC cannot write there. Downloads onto this PC are off:
@@ -228,15 +231,15 @@ setup** does this step for you.
 and stops after 15 at most, and clients get "The pool is running a benchmark. Try again in a few minutes."
 **All figures** then shows the measured figures beside the estimate.
 
-**12. Compare layouts.** On Tests and results, under "Add another layout", tick the PCs that follow the main PC, in
-order. The planner's best first layers are filled in. Change them if you like, then press **Add**. The layouts do not
-need saving. To compare your LAN layout with one that uses a PC over the internet, tick that PC instead. Then press
-**Compare in turn** and **Compare**. Each layout is applied and benchmarked in turn, and the one serving now goes
-last, so it serves again at the end. Count on a few minutes per layout, and no requests are answered meanwhile.
-The result shows the layouts side by side.
+**12. Compare layouts.** On Tests and results, open **More**, and under "Add another layout" tick the PCs that follow
+the main PC, in order. The planner's best first layers are filled in. Change them if you like, then press **Add**. The
+layouts do not need saving. To compare your LAN layout with one that uses a PC over the internet, tick that PC instead.
+Then press **Compare in turn** and **Compare**. Each layout is applied and benchmarked in turn, and the one serving now
+goes last, so it serves again at the end. Count on a few minutes per layout, and no requests are answered meanwhile. The
+result shows the layouts side by side.
 
-**13. Share the result.** In the history on Tests and results, open a benchmark's **Figures**, press **Show the file
-to share**, then **Save the file**. It holds no address, host name, user name, prompt or answer, and nothing is sent
+**13. Share the result.** In **History** on Tests and results, press a benchmark's line, then **Show the file to
+share**, then **Save the file**. It holds no address, host name, user name, prompt or answer, and nothing is sent
 anywhere.
 
 To add a PC later, press **+ Add PCs** on the Map and run steps 2 and 3 on that PC. Once the codes match, press
@@ -285,7 +288,7 @@ find the fastest setup** loads. A PC with no model gets everything its layers ne
 The layers come from the main PC, the only PC that can send today, over the pool's own link: nothing is downloaded,
 and downloads being off does not stop it. The old layout serves while they are copied; the pool stops only for the load.
 The confirm step says what is copied and about how long ("First copies layers 40 to 47 to PC 3, about 5 min."), and
-the PC's card and chip show "Copying layers 40 to 47 from Server 1" with a thin bar. Cancel on the chip stops it, and
+the PC's card and chip show "Copying layers 40 to 47 from Main PC" with a thin bar. Cancel on the chip stops it, and
 what arrived is kept for the next copy. The apply stops before copying when the PC's drive is too full or the layers
 need more RAM than its limit. The PC's agent also refuses a file that would leave its drive with less than 10 GiB
 free. A failed copy shows "Copy failed" on the card and its line under the chip.
@@ -393,18 +396,18 @@ on the main PC and from any PC on its LAN: a private address (`10.x`, `172.16-31
 proxy are refused. On a server with an API key, the page needs the key too. Without one, anyone on the LAN
 who can open the page can do all of this, so set a key on a network you share.
 
-Open the page by the main PC's IP address, such as `http://10.0.0.10:8095/`, not by a name. A web page under another
-name can point that name at the main PC's address, and the browser then lets it send requests as if it were the
-page; an address cannot be borrowed that way. Opened by a name, the page says "Open this page by the main PC's IP
-address (numbers such as 10.0.0.10), not by a name, to manage members."
+By default the server listens on 127.0.0.1, so only the main PC itself reaches the page. For the LAN, add
+`"host": "0.0.0.0"` to its run config ([Network access](DETAILS.md#network-access)). Open the page by the main PC's IP
+address, such as `http://10.0.0.10:8095/`, not by a name. A web page under another name can point that name at the main
+PC's address, and the browser then lets it send requests as if it were the page; an address cannot be borrowed that way.
+Opened by a name, the page says "Open this page by the main PC's IP address (numbers such as 10.0.0.10), not by a name,
+to manage members."
 
 To go back to the main PC only, set `"pool_lan": false` in the server's run config and restart the server.
 
 ## Known limits
 
 - A pool serves one model. The model of a pool that exists cannot be changed from the page.
-- A member has no status command. Its agent's window shows what it does on Windows, and
-  `journalctl --user -u strata-net-agent` on Linux.
 - A member's limits cap the expert cache and its layers' experts in RAM, not the rest a worker takes
   ([Limits](#limits)).
 

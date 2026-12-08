@@ -788,6 +788,8 @@ class PoolTab(unittest.TestCase):
             self.assertIn(text, box)
         self.assertIn("<summary>This PC must accept TCP 7839 while the invite is open.</summary>", box)
         self.assertEqual(els["open"]["line"], f"stratanet join {INVITE}")
+        self.assertIn("Fresh clone: <code>.\\stratanet.cmd join</code> or <code>./stratanet join</code> "
+                      "(Linux). Install script: the <code>strata-net:...</code> part.", box)
         self.assertEqual((els["open"]["joined"], els["two"]["joined"]), ("0 joined", "2 joined"))
         self.assertEqual(els["two"]["innerHTML"], els["open"]["innerHTML"])
         self.assertIn(f"Open until {later_text}<", els["more"]["innerHTML"])
