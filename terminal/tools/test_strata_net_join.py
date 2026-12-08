@@ -788,7 +788,7 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout), (1, ""))
         self.assertIn("stratanet: Strata-Net is not set up on this PC yet", r.stderr)
 
-    @unittest.skipUnless(shutil.which("sh"), "needs sh")
+    @unittest.skipIf(os.name == "nt" or not shutil.which("sh"), "needs a POSIX sh")
     def test_the_sh_launcher_hands_a_first_join_to_setup_and_stops_on_a_mac(self):
         (self.top / "setup.sh").write_text('echo "./setup.sh $*"\nexit 4\n', newline="")
         self.without_python(["sh", (self.top / "stratanet").as_posix()], "./setup.sh")
@@ -873,7 +873,8 @@ class InstallScriptTest(unittest.TestCase):
                       r.stderr)
         self.assertFalse(self.dir.exists())
 
-    @unittest.skipUnless(shutil.which("sh") and shutil.which("sha256sum") and shutil.which("tar"), "needs sh")
+    @unittest.skipIf(os.name == "nt" or not (shutil.which("sh") and shutil.which("sha256sum") and shutil.which("tar")),
+                     "needs a POSIX sh")
     def test_the_sh_script(self):
         script = (self.SCRIPTS / "stratanet-install.sh").as_posix()
         env = fake_uname(self.root, "Linux")
