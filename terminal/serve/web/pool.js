@@ -202,7 +202,7 @@ function monitorNotes(s) {
 }
 
 const MIB = 1048576;
-const POOL_PAGES = ["map", "overview", "pcs", "layout", "results", "members", "security"];
+const POOL_PAGES = ["map", "overview", "pcs", "results", "members", "security"];
 const BADGES = {m: "Measured", e: "Estimated", n: "Needs test"};
 const DRIVE_KINDS = {nvme: "NVMe", sata: "SATA SSD", usb: "USB drive", hdd: "Hard disk"};
 const LINK_KINDS = {lan: "Direct, LAN", direct: "Direct, internet", relayed: "Relayed"};
@@ -244,7 +244,7 @@ const WHAT_NO_ANSWER = "No answer from the server.";
 const WHAT_NEEDS_TEST = "No estimate: something it needs has not been measured yet.";
 const poolPaths = new Map();
 let poolState = null, poolPage = "map", poolAskedAt = 0, poolAsking = false, poolText, poolRunning = false, poolWatched = false;
-let poolLayout = null, poolShown = null;
+let poolShown = null;
 
 /**
  * Asks for GET pool at most every 5 s while the Pools tab is open, and every second while a check, an apply or a
@@ -305,8 +305,7 @@ async function loadPoolState() {
 /**
  * Shows one page of the Pools tab (the Map unless another is named, none while there is no pool data), scrolls
  * a newly shown page's tab into view, and returns the tab's place for the address. The Map is drawn each time it is shown.
- * The Layout keeps its draft: shown after another page it is drawn again and asks for its estimate again. Tests and
- * results asks for the history and starts Compare over each time it is shown after another page. Leaving a page forgets the invite it showed (the Map and Members show one).
+ * Tests and results asks for the history and starts Compare over each time it is shown after another page. Leaving a page forgets the invite it showed (the Map and Members show one).
  */
 function showPoolPage(page = poolPage) {
   poolPage = POOL_PAGES.includes(page) ? page : "map";
@@ -318,14 +317,6 @@ function showPoolPage(page = poolPage) {
   if (shown === "map") drawMap(poolState);
   if (shown && shown !== poolShown) $(`pool-btn-${shown}`).scrollIntoView?.({block: "nearest", inline: "nearest"});
   if (shown !== poolShown) forgetInvite();
-  if (shown === "layout" && poolShown !== "layout") {
-    if (poolLayout) {
-      drawLayout();
-      askLayoutSoon();
-    } else {
-      startLayout();
-    }
-  }
   if (shown === "results" && poolShown !== "results") {
     startCompare();
     askHistory();
@@ -347,15 +338,12 @@ function focusedPoolButton() {
  * when there is none. All the HTML is built before anything on the page changes, so an answer that cannot be drawn
  * leaves the last draw as it was.
  * A focused button of the PCs page hands its focus to its new copy. The Overview's counts line says how many PCs wait
- * for approval, with a link to the Map. While the Layout is shown, an answer whose estimates changed (the
- * server worked them out again from new measurements) makes it ask for its own estimate again, so its figures and the
- * server's come from the same measurements. The first pool data asks for the history once, so the serving card has its
+ * for approval, with a link to the Map. The first pool data asks for the history once, so the serving card has its
  * benchmark on any page (Tests and results asks for it itself when it is shown). Opened by a name or by an address
  * outside the LAN, the card without a pool gives the tunnel to the main PC (tunnelHtml) in place of Start.
  */
 function renderPoolState(p) {
   const focused = focusedPoolButton(), first = Boolean(p) && !poolState;
-  const fresh = Boolean(p && poolLayout && poolShown === "layout") && estimatesOf(p) !== estimatesOf(poolState);
   const models = (p && p.models) || [];
   const cards = p ? overviewPools(p) : [];
   const maps = p ? cards.map((pool, i) => poolCardHtml(p, pool, i)).join("") + standbyHtml(p) : "";
@@ -402,7 +390,6 @@ function renderPoolState(p) {
   drawBoard(p);
   drawHistory();
   drawCompare();
-  if (fresh) askLayoutSoon();
 }
 
 /** Returns GET pool's estimates as one text, to tell when the server worked one out again from new measurements. */
@@ -1038,114 +1025,28 @@ function whyText(why, names) {
   return `No estimate: ${esc(named)}`;
 }
 
-/** Returns one entry of an estimate's untested: a PC by its name, a pair as "A and B", else the entry as it is. */
-function untestedText(x, names) {
-  if (Object.hasOwn(names, x)) return esc(names[x]);
-  const a = Object.keys(names).find((id) => x.startsWith(`${id}-`) && Object.hasOwn(names, x.slice(id.length + 1)));
-  return a ? `${esc(names[a])} and ${esc(names[x.slice(a.length + 1)])}` : esc(x);
-}
-
-/** Returns one figure of an estimate as its value and unit (a range when it has one), or "–" when it has none. */
-function figureText(est, key, unit, d) {
-  return Array.isArray(est[key]) ? `${rangeText(est[key], d)} ${unit}` : "–";
-}
-
-/** Returns the Estimated badge of one figure of an estimate, or nothing when it has none. */
-function figureBadge(est, key) {
-  return Array.isArray(est[key]) ? badgeHtml("e") : "";
-}
-
 /** Returns a layout's PCs with their layers, such as "Server 1 layers 0–29, Server 2 layers 30–47". */
 function layersText(ids, cuts, model, names) {
   const ranges = layerRanges({model: model.name, cuts}, [model], ids);
   return ids.map((id, i) => `${esc(Object.hasOwn(names, id) ? names[id] : "Unknown PC")}${ranges[i] ? ` layers ${ranges[i][0]}–${ranges[i][1]}` : ""}`).join(", ");
 }
 
-/** Returns the line of what an estimate rests on that was not tested yet, or nothing. */
-function untestedHtml(est, names) {
-  const untested = (est.untested || []).map((x) => untestedText(x, names));
-  return untested.length ? `<p class="muted small wk-note">Not tested yet: ${untested.join(" · ")}.</p>` : "";
-}
-
-/** Returns the card of each PC of ids alone (the estimates alone, in that order) beside the pooled estimate, or nothing for one PC. */
-function aloneHtml(ids, alone, pooled, names) {
-  if (ids.length < 2) return "";
-  const name = (id) => esc(Object.hasOwn(names, id) ? names[id] : "Unknown PC");
-  const speeds = (est) => (est.ok ? ["prose_tok_s", "code_tok_s"].map((k) => `<td class="num">${figureText(est, k, "tok/s", 1)} ${figureBadge(est, k)}</td>`).join("")
-    : `<td colspan="2">${whyText(est.why, names)}</td>`);
-  const lines = [...ids.map((id, i) => [`${name(id)} alone`, alone[i]]), ["Pooled", pooled]];
-  return `<div class="st-card wk-card"><span class="card-title">Alone and pooled</span>
-      <div class="table-wrap"><table class="st-table pool-alone"><thead><tr><th></th><th class="num">Prose</th><th class="num">Code</th></tr></thead>
-        <tbody>${lines.map(([label, est]) => `<tr><td>${label}</td>${speeds(est)}</tr>`).join("")}</tbody></table></div></div>`;
-}
-
 const LAY_DELAY = 600;
 const LAY_RETRY = 5000;
-const LAY_MAX_POOLS = 8;
-const LAY_COLUMNS = ["This layout", "Planner's best"];
-const LAY_EMPTY = "Drag a PC onto this pool.";
-const LAY_NONE_APPROVED = "No PC of this pool is approved yet, so it has no estimate.";
-const LAY_NO_POOL = "Add a pool with New pool.";
-const LAY_NO_NAME = "Every pool needs a name.";
-const LAY_BAD_NAME = "A pool's name can be up to 32 characters long, with no control characters or direction marks.";
-const LAY_WORKING = "Working out the estimate…";
 const LAY_RING = "Ring preview: the estimate is for a ring, which the engine does not have yet. A ring can never be applied.";
 const LAY_FULL = `A pool holds at most ${WHAT_MAX_PCS} PCs.`;
-const LAY_GONE = "A PC of the saved layout is no longer in the PC list and was left out.";
-const LAY_SAVED = "Saved as a draft.";
-const LAY_SAVED_SERVES = "Saved. This is the pool that serves now: nothing changes until Apply.";
 const LAY_NOT_SAVED = "The draft could not be saved.";
 const LAY_STALE = "The pool changed since this page read it. Reload the page and try again.";
-const LAY_UNSAVED = "Save the draft first: Apply uses the saved layout.";
-const LAY_SERVES = "This layout is already serving.";
 const LAY_APPLYING = "An apply is running. Try again when it ends.";
 const LAY_TESTING = "A link test is running. Apply when it ends.";
 const LAY_SAVING = "The draft is being saved. Apply when it is saved.";
-const LAY_REFILLED = "Nothing was saved: check the cuts and save again.";
 const APPLY_STATUS = {400: "The server could not read the request. Reload the page and try again.",
                       404: "The server has no saved pool of that name. Reload the page and try again."};
 const APPLY_NO_ANSWER = "No answer from the server. It may still start the apply: its progress shows here if it does.";
 const APPLY_STEPS = {waiting: "waiting for a running request", stopping: "stopping the engines", back: "putting the old layout back"};
 let poolSaving = false, poolSending = false, poolPolls = 0, poolPollsAtStart = 0, poolApplyLine = "";
 
-/**
- * Starts the Layout over from GET pool: the saved pools (or the one that mirrors what serves), each without the PCs
- * that are no longer in the PC list (that pool's cuts filled in again, and a line says so), the first pool selected,
- * and the page's handlers.
- */
-function startLayout() {
-  const known = new Set(poolState.pcs.map((pc) => pc.id));
-  let gone = false;
-  const pools = (poolState.pools || []).map((x) => {
-    const pool = {name: x.name == null ? "" : String(x.name), pcs: x.pcs.filter((id) => known.has(id)), cuts: [...(x.cuts || [])],
-                  path: x.path === "ring" ? "ring" : "chain"};
-    if (pool.pcs.length === x.pcs.length) return pool;
-    gone = true;
-    return {...pool, cuts: layoutCuts(pool)};
-  });
-  if (poolLayout) clearTimeout(poolLayout.timer);
-  poolLayout = {pools, selected: 0, n: 0, est: {}, busy: false, pending: false, timer: null, dragged: null};
-  layoutNote(gone ? LAY_GONE : "");
-  $("pool-lay-moved").textContent = "";
-  const lanes = $("pool-lanes");
-  lanes.onclick = layoutClick;
-  lanes.oninput = layoutInput;
-  lanes.onkeydown = layoutKey;
-  lanes.ondragstart = layoutDragStart;
-  lanes.ondragover = layoutDragOver;
-  lanes.ondrop = layoutDrop;
-  lanes.ondragend = layoutDragEnd;
-  $("pool-lay-map").onclick = layoutPath;
-  $("pool-lay-new").onclick = newLayoutPool;
-  $("pool-lay-best").onclick = useLayoutBest;
-  $("pool-lay-reset").onclick = startLayout;
-  $("pool-lay-save").onclick = saveLayout;
-  $("pool-lay-apply").onclick = openApply;
-  drawLayout();
-  askLayoutSoon();
-}
-
-/** Returns the model the Layout's pools are for: the one that serves. */
+/** Returns the model that serves. */
 function layoutModel() {
   return servingOf(poolState).model;
 }
@@ -1153,111 +1054,6 @@ function layoutModel() {
 /** Returns a pool's cuts as whatIfCuts gives them for its approved PCs. */
 function layoutCuts(pool) {
   return whatIfCuts(poolState, poolLinks(pool, poolState.pcs, "chain").ok.length);
-}
-
-/** Returns whether a pool's number of cuts no longer fits its approved PCs, as after a PC's approval changed while the page was open. */
-function cutsUnfit(pool) {
-  return pool.cuts.length !== Math.max(0, poolLinks(pool, poolState.pcs, "chain").ok.length - 1);
-}
-
-/** Returns the path a pool is estimated and saved with: its ring only with more than two approved PCs (the only case the page shows the switch for), else the chain. */
-function sentPath(pool) {
-  return poolLinks(pool, poolState.pcs, "chain").ok.length > 2 ? pool.path : "chain";
-}
-
-/** Returns the ids of the PCs of GET pool that are in no pool of the Layout, in the answer's order. */
-function layoutStandby() {
-  const placed = new Set(poolLayout.pools.flatMap((x) => x.pcs));
-  return poolState.pcs.map((pc) => pc.id).filter((id) => !placed.has(id));
-}
-
-/** Shows a line under the Layout's buttons (HTML: any typed text in it is escaped), as a warning unless ok. */
-function layoutNote(html, ok = false) {
-  $("pool-lay-note").innerHTML = html;
-  $("pool-lay-note").className = ok ? "muted small" : "pool-est-note";
-}
-
-/**
- * Draws the Layout: one lane per pool, the standby lane, then the selected pool's map and estimate. Cuts that no longer
- * fit their pool's approved PCs are filled in again first (layoutCuts), and a line says which pools changed, followed by
- * more when given, so the boxes always show what is asked for and saved. Focus in a pool's name or cut box then goes
- * back to that box, or to the pool's name when the box is gone.
- */
-function drawLayout(more = "") {
-  const w = poolLayout, p = poolState, refit = w.pools.filter(cutsUnfit), lanes = $("pool-lanes"), a = document.activeElement;
-  const box = refit.length && a && lanes.contains(a) ? a.dataset.name || a.dataset.cut : null;
-  for (const pool of refit) pool.cuts = layoutCuts(pool);
-  lanes.innerHTML = w.pools.map((pool, i) => laneHtml(p, pool, i, i === w.selected)).join("") + standbyLaneHtml(p);
-  $("pool-lay-new").disabled = w.pools.length >= LAY_MAX_POOLS;
-  drawLayoutSide();
-  if (refit.length) layoutNote(`${refit.map((x) => esc(x.name)).join(", ")}: the cuts were filled in again because a PC's approval changed.${more ? ` ${more}` : ""}`);
-  if (box) (lanes.querySelector(`[data-cut="${box}"]`) || lanes.querySelector(`[data-name="${box.split(":")[0]}"]`)).focus();
-}
-
-/** Returns one pool's lane: its name, the model as text, Remove pool, and its PCs in chain order with a mark for each link between neighbours. */
-function laneHtml(p, pool, i, on) {
-  const model = layoutModel(), ok = poolLinks(pool, p.pcs, "chain").ok;
-  const bounds = [0, ...pool.cuts, model.layers];
-  const cards = pool.pcs.map((id, k) => {
-    const j = ok.indexOf(id);
-    const card = j < 0 ? pcCardHtml(pcOf(p.pcs, id), null, null, null, "var(--st-ink-muted)")
-      : pcCardHtml(pcOf(p.pcs, id), j ? "Stage" : "Head", [bounds[j], bounds[j + 1] - 1], j ? `${i}:${j - 1}` : null, poolColor(j));
-    return (k ? hopHtml(p, pool.pcs[k - 1], id) : "") + card;
-  });
-  return `<div class="pool-lane${on ? " pool-lane-on" : ""}" data-lane="${i}">
-    <div class="req-head"><span class="pool-lay-head"><input class="st-input pool-lane-name" data-name="${i}" value="${esc(pool.name)}" maxlength="32" aria-label="Pool name">
-      <span class="muted small">${modelText(model.name, model)}</span></span>
-      <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-remove-pool="${i}" aria-label="Remove ${esc(pool.name)}">Remove pool</button></div>
-    <div class="pool-lane-row">${cards.join("") || `<div class="pool-drop">Drop a PC here</div>`}</div></div>`;
-}
-
-/** Returns the standby lane: every PC in no pool, and a place to drop one. */
-function standbyLaneHtml(p) {
-  const cards = layoutStandby().map((id) => pcCardHtml(pcOf(p.pcs, id), null, null, null, "var(--st-ink-muted)"));
-  return `<div class="pool-lane" data-lane="standby"><div class="req-head"><span class="card-title">Standby</span>
-      <span class="muted small">Drop a PC here to take it out of its pool</span></div>
-    <div class="pool-lane-row">${cards.join("")}<div class="pool-drop">Drop here</div></div></div>`;
-}
-
-/**
- * Returns one PC's card on the Layout, in the colour color: its name and role, GPU, VRAM, RAM and CPU, a Needs test
- * badge when its facts need a test, and its layers [first, last] in a pool (cut names a stage's start field, null for
- * the head), or why it holds none; then its Details button. Its handle moves it with the mouse or the arrow keys.
- */
-function pcCardHtml(pc, role, range, cut, color) {
-  const name = esc(pc.name), end = (v) => `<span data-end>${Number.isInteger(v) ? v : "–"}</span>`;
-  const layers = !range ? `<span class="small muted">${pc.approved ? "Holds no layers" : "Waiting for approval, holds no layers"}</span>`
-    : cut ? `<label class="pool-card-layers">Layers <input class="st-input" type="number" min="1" step="1" data-cut="${cut}" value="${esc(range[0])}" aria-label="First layer of ${name}"> to ${end(range[1])}</label>`
-      : `<span class="pool-card-layers">Layers 0 to ${end(range[1])}</span>`;
-  return `<div class="pool-card" draggable="true" data-card="${esc(pc.id)}" style="--c:${color}">
-    <div class="pool-card-head"><button class="pool-grip" type="button" data-grip="${esc(pc.id)}" aria-label="Move ${name}" aria-describedby="pool-lay-keys"></button>
-      <span><b>${name}</b>${role ? ` <span class="muted">· ${role}</span>` : ""}</span></div>
-    <dl class="pool-specs">${specsHtml(pc)}</dl>
-    ${pc.state === "n" ? `<span class="small">${lookup(PC_WHY, pc.why) || ""} ${badgeHtml("n")}</span>` : ""}
-    ${layers}
-    <button class="pool-card-more" type="button" data-pc="${esc(pc.id)}" aria-label="Details of ${name}">Details</button></div>`;
-}
-
-/** Returns the mark between two neighbours of a lane in the colour of their link's test state, with its speed and kind as its title. */
-function hopHtml(p, a, b) {
-  const l = linkBetween(p.links || [], a, b);
-  const known = Boolean(l && l.ping_ms != null);
-  const text = known ? [linkSpeedText(l), lookup(LINK_KINDS, l.kind)].filter(Boolean).join(" · ") : "Needs test";
-  return `<span class="pool-hop ${known && l.state === "m" ? "m" : "n"}" title="${esc(text)}" aria-hidden="true"></span>`;
-}
-
-/** Draws the selected pool's map card (its chain or ring, the switch for three or more PCs, its links) and its estimate. */
-function drawLayoutSide() {
-  const w = poolLayout, p = poolState, pool = w.pools[w.selected];
-  if (!pool) {
-    $("pool-lay-map").innerHTML = `<span class="card-title">Pool map</span><p class="muted small wk-note">${LAY_NO_POOL}</p>`;
-  } else {
-    const [map, links] = poolMapParts(p, {...pool, model: layoutModel().name}, pool.path);
-    const pick = poolLinks(pool, p.pcs, "chain").ok.length > 2 ? pathPickHtml(pool.path) : "";
-    $("pool-lay-map").innerHTML = `<div class="req-head"><span class="card-title">${esc(pool.name)} map</span>${pick}</div>
-      ${pool.pcs.length ? map + links : `<p class="muted small wk-note">${LAY_EMPTY}</p>`}`;
-  }
-  drawLayoutEstimate();
 }
 
 /** Returns why the cuts of pool cannot be estimated or saved (a start that is not a whole number, not above the one before, or outside the model), or "". */
@@ -1268,80 +1064,6 @@ function cutsReason(pool) {
   return top > 0 ? `Each start must be higher than the one before and at most ${top}.` : "Each start must be higher than the one before.";
 }
 
-/**
- * Returns what the selected pool's estimate asks POST pool/estimate for, {rows}: the layout, then the planner's best
- * and each PC alone when it has more than one approved PC; or {reason} when it asks nothing. Cuts that no longer fit
- * are filled in again and drawn first (drawLayout), so the rows match the boxes.
- */
-function layoutAsk(w) {
-  const pool = w.pools[w.selected];
-  if (!pool) return {reason: LAY_NO_POOL};
-  if (!pool.pcs.length) return {reason: LAY_EMPTY};
-  const ids = poolLinks(pool, poolState.pcs, "chain").ok;
-  if (!ids.length) return {reason: LAY_NONE_APPROVED};
-  if (w.pools.some(cutsUnfit)) drawLayout();
-  const reason = cutsReason(pool);
-  if (reason) return {reason};
-  const row = {pcs: ids, cuts: pool.cuts.map(Number), path: sentPath(pool)};
-  return {rows: ids.length > 1 ? [row, {pcs: ids, cuts: "best"}, ...ids.map((id) => ({pcs: [id]}))] : [row]};
-}
-
-/** Marks the selected pool's estimate as due and asks for it LAY_DELAY ms after the last change; a layout that asks nothing shows its reason at once. */
-function askLayoutSoon() {
-  const w = poolLayout, ask = layoutAsk(w);
-  clearTimeout(w.timer);
-  w.n++;
-  w.est = {...w.est, reason: ask.reason || "", waiting: !ask.reason, error: ""};
-  drawLayoutEstimate();
-  if (!ask.reason) w.timer = setTimeout(() => askLayoutEstimate(w), LAY_DELAY);
-}
-
-/**
- * Sends the selected pool's rows as one POST pool/estimate, one call at a time (a change during a call asks again when
- * it ends), and keeps the answer, or the line of a failed call beside the last answer, which stays greyed when it was
- * asked for another layout than this one. An answer for an older draft is dropped. While the pool is busy (409) it
- * asks again after LAY_RETRY ms while the Layout is shown.
- */
-async function askLayoutEstimate(w) {
-  if (w.busy) {
-    w.pending = true;
-    return;
-  }
-  const ask = layoutAsk(w), n = w.n;
-  if (!ask.rows) return;
-  w.busy = true;
-  w.pending = false;
-  let answer = null, line = WHAT_NO_ANSWER, status = 0;
-  try {
-    const r = await fetch("pool/estimate", {method: "POST", headers: headers(true), body: JSON.stringify({rows: ask.rows}), signal: AbortSignal.timeout(60000)});
-    const got = await r.json().catch(() => ({}));
-    status = r.status;
-    if (r.ok && Array.isArray(got.estimates) && got.estimates.length === ask.rows.length) answer = got.estimates;
-    else line = whatIfError(r.status, got);
-  } catch (e) {
-    console.error(e);
-  }
-  w.busy = false;
-  if (poolLayout !== w) return;
-  if (w.n !== n) {
-    if (w.pending) askLayoutEstimate(w);
-    return;
-  }
-  const current = JSON.stringify(w.est.ask) === JSON.stringify(ask);
-  w.est = answer ? {ask, answer, reason: "", waiting: false, error: ""} : {...w.est, waiting: Boolean(w.est.answer) && !current, error: line};
-  if (status === 409) w.timer = setTimeout(() => poolLayout === w && poolShown === "layout" && askLayoutEstimate(w), LAY_RETRY);
-  drawLayoutEstimate();
-}
-
-/** Returns the planner's best layout of the last answer, {pcs, cuts}, when it is current, has figures and differs from the selected pool; else null. */
-function layoutBest() {
-  const w = poolLayout, e = w.est, pool = w.pools[w.selected];
-  const best = e.answer && !e.waiting && !e.reason && e.answer[1];
-  if (!pool || !best || !best.ok || !best.layout) return null;
-  const same = JSON.stringify(best.layout) === JSON.stringify({pcs: e.ask.rows[0].pcs, cuts: e.ask.rows[0].cuts});
-  return same ? null : best.layout;
-}
-
 /** Returns why a pool can never be applied as it is (its head is not this PC, a ring) as lines, none when it can be. */
 function neverLines(p, pool) {
   const ok = poolLinks(pool, p.pcs, "chain").ok;
@@ -1350,300 +1072,13 @@ function neverLines(p, pool) {
   return [head, pool.path === "ring" && ok.length > 2 ? LAY_RING : ""].filter(Boolean);
 }
 
-/** Returns why the selected pool can never be applied as it is and which of its PCs hold no layers, as lines. */
-function layoutFactsHtml(p, pool) {
-  const ok = poolLinks(pool, p.pcs, "chain").ok;
-  const lines = [...neverLines(p, pool),
-                 ...pool.pcs.filter((id) => !ok.includes(id)).map((id) => `${esc(pcOf(p.pcs, id).name)} waits for approval and holds no layers.`)];
-  return lines.map((x) => `<p class="muted small wk-note">${x}</p>`).join("");
-}
-
-/**
- * Draws the selected pool's estimate: why it cannot be applied and who holds no layers, the line of a failed call, then
- * the reason no estimate is asked for, else the last answer (greyed while a newer one is due) and the Alone and pooled
- * card. Use planner's best is on only for a current answer whose best layout differs from the draft, and reads
- * "Planner's best in use" when it is the draft.
- */
-function drawLayoutEstimate() {
-  const w = poolLayout, p = poolState, pool = w.pools[w.selected], e = w.est;
-  const best = e.answer && !e.waiting && !e.reason && e.answer[1];
-  $("pool-lay-best").disabled = !layoutBest();
-  $("pool-lay-best").textContent = pool && best && best.ok && best.layout && !layoutBest() ? "Planner's best in use" : "Use planner's best";
-  if (!pool) {
-    $("pool-lay-est").innerHTML = "";
-    return;
-  }
-  const names = Object.fromEntries(p.pcs.map((pc) => [pc.id, pc.name]));
-  const [result, alone] = e.answer && !e.reason ? layoutResultHtml(e.ask, e.answer, names) : ["", ""];
-  const wait = e.waiting ? " pool-lay-wait" : "";
-  const body = e.reason ? `<p class="muted small wk-note">${e.reason}</p>` : result ? `<div class="pool-stack${wait}">${result}</div>`
-    : e.waiting ? `<p class="muted small wk-note">${LAY_WORKING}</p>` : "";
-  $("pool-lay-est").innerHTML = `<div class="st-card wk-card"><div class="req-head"><span class="card-title">${esc(pool.name)} estimates</span>${badgeHtml("e")}</div>
-      ${layoutFactsHtml(p, pool)}${e.error ? `<p class="pool-est-note">${e.error}</p>` : ""}${body}</div>
-    ${alone ? `<div class="pool-stack${wait}">${alone}</div>` : ""}`;
-}
-
-/**
- * Returns the selected pool's estimate from the answers to ask's rows, and the Alone and pooled card: the five figures
- * (all estimated, as the card's badge says) of this layout beside the planner's best, why a column has none, what this layout assumed and what is untested, the planner's
- * best with each PC's layers and whom it leaves out, and which PC is best alone (the highest prose figure, each PC
- * alone is on the Alone and pooled card). One PC has this layout only.
- */
-function layoutResultHtml(ask, answer, names) {
-  const ids = ask.rows[0].pcs, [mine, best, ...alone] = answer, model = layoutModel();
-  const name = (id) => esc(Object.hasOwn(names, id) ? names[id] : "Unknown PC");
-  const prose = (est) => (est.ok && Array.isArray(est.prose_tok_s) ? est.prose_tok_s[0] : -1);
-  const top = alone.reduce((k, est, i) => (prose(est) >= 0 && (k < 0 || prose(est) > prose(alone[k])) ? i : k), -1);
-  const cols = ids.length > 1 ? [[LAY_COLUMNS[0], mine], [LAY_COLUMNS[1], best]] : [[LAY_COLUMNS[0], mine]];
-  const cell = (est, key, unit, d) => (est && est.ok ? figureText(est, key, unit, d) : `<span class="muted">No estimate</span>`);
-  const rows = POOL_FIGURES.map(([key, label, unit, d]) => `<tr><td>${label}</td>${cols.map(([, est]) => `<td class="num">${cell(est, key, unit, d)}</td>`).join("")}</tr>`);
-  const whys = cols.filter(([, est]) => est && !est.ok).map(([label, est]) => `<b>${label}.</b> ${whyText(est.why, names)}`);
-  const left = best && best.layout ? ids.filter((id) => !best.layout.pcs.includes(id)) : [];
-  const notes = [best && best.layout ? `Planner's best: ${layersText(best.layout.pcs, best.layout.cuts, model, names)}.` : "",
-                 left.length ? `It leaves out ${left.map(name).join(", ")}.` : "",
-                 best && (best.assumed || []).includes("near cut") ? ASSUMED["near cut"] : "",
-                 top < 0 ? "" : `Best PC alone: ${name(ids[top])}.`].filter(Boolean).join(" ");
-  return [`<div class="table-wrap"><table class="st-table pool-lay-figures"><thead><tr><th></th>${cols.map(([label]) => `<th class="num">${label}</th>`).join("")}</tr></thead>
-      <tbody>${rows.join("")}</tbody></table></div>
-    ${whys.map((x) => `<p class="muted small wk-note">${x}</p>`).join("")}${assumedHtml(mine, names)}${untestedHtml(mine, names)}
-    ${notes ? `<p class="muted small wk-note">${notes}</p>` : ""}`, aloneHtml(ids, alone, mine, names)];
-}
-
-/**
- * Moves a PC to place at (null: the end) of the lane of pool number lane, or to standby, and fills in the cuts of each
- * pool it left or joined from whatIfCuts; at counts places without the PC itself. A pool already full takes no more
- * (a line says so). Returns whether it moved.
- */
-function moveLayoutPc(id, lane, at = null) {
-  const w = poolLayout, from = w.pools.find((x) => x.pcs.includes(id)), to = lane === "standby" ? null : w.pools[lane];
-  if (to && to !== from && to.pcs.length >= WHAT_MAX_PCS) {
-    layoutNote(LAY_FULL);
-    return false;
-  }
-  if (!from && !to) return false;
-  const was = from ? from.pcs.indexOf(id) : -1;
-  if (from) from.pcs.splice(was, 1);
-  if (to) to.pcs.splice(at == null ? to.pcs.length : Math.max(0, Math.min(at, to.pcs.length)), 0, id);
-  if (from === to && to.pcs.indexOf(id) === was) return false;
-  for (const pool of new Set([from, to])) if (pool) pool.cuts = layoutCuts(pool);
-  if (to && w.pools.indexOf(to) !== w.selected) {
-    w.selected = w.pools.indexOf(to);
-    w.est = {};
-  }
-  layoutNote("");
-  return true;
-}
-
-/** Returns where a PC sits now on the Layout, for the line after a move by keys. */
-function movedText(id) {
-  const pool = poolLayout.pools.find((x) => x.pcs.includes(id)), name = esc(pcOf(poolState.pcs, id).name);
-  return pool ? `${name} is now in ${esc(pool.name)}, place ${pool.pcs.indexOf(id) + 1} of ${pool.pcs.length}.` : `${name} is now on standby.`;
-}
-
-/** Draws the Layout again after a change and asks for the estimate soon. */
-function layoutChanged() {
-  drawLayout();
-  askLayoutSoon();
-}
-
-/**
- * Moves the PC whose handle has focus with the arrow keys: left and right one place in its pool, up and down to the end
- * of the lane above or below (standby last). Focus stays on its handle and a line says where it is now.
- */
-function layoutKey(e) {
-  const id = e.target.dataset && e.target.dataset.grip;
-  if (!id || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
-  e.preventDefault();
-  const w = poolLayout, step = e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 1;
-  const here = w.pools.findIndex((x) => x.pcs.includes(id)), lanes = [...w.pools.keys(), "standby"];
-  const k = lanes.indexOf(here < 0 ? "standby" : here) + step;
-  const moved = e.key === "ArrowLeft" || e.key === "ArrowRight"
-    ? here >= 0 && moveLayoutPc(id, here, w.pools[here].pcs.indexOf(id) + step)
-    : k >= 0 && k < lanes.length && moveLayoutPc(id, lanes[k]);
-  if (!moved) return;
-  layoutChanged();
-  $("pool-lanes").querySelector(`[data-grip="${CSS.escape(id)}"]`).focus();
-  $("pool-lay-moved").innerHTML = movedText(id);
-}
-
-/** Starts dragging a PC's card. */
-function layoutDragStart(e) {
-  const card = e.target.closest && e.target.closest("[data-card]");
-  if (!card) return;
-  poolLayout.dragged = card.dataset.card;
-  e.dataTransfer.setData("text/plain", card.dataset.card);
-  e.dataTransfer.effectAllowed = "move";
-}
-
-/** Lets a dragged card drop on a lane and marks that lane. */
-function layoutDragOver(e) {
-  const lane = e.target.closest && e.target.closest("[data-lane]");
-  if (!poolLayout.dragged || !lane) return;
-  e.preventDefault();
-  for (const other of $("pool-lanes").querySelectorAll("[data-lane]")) other.classList.toggle("pool-lane-over", other === lane);
-}
-
-/** Drops a dragged card on a lane: before or after the card it lands on, by the half it lands on, else at the lane's end. */
-function layoutDrop(e) {
-  const w = poolLayout, lane = e.target.closest && e.target.closest("[data-lane]"), id = w.dragged;
-  if (!id || !lane) return;
-  e.preventDefault();
-  layoutDragEnd();
-  const to = lane.dataset.lane === "standby" ? "standby" : Number(lane.dataset.lane);
-  const card = e.target.closest("[data-card]");
-  let at = null;
-  if (card && to !== "standby" && card.dataset.card !== id) {
-    const box = card.getBoundingClientRect();
-    at = w.pools[to].pcs.filter((x) => x !== id).indexOf(card.dataset.card) + (e.clientX > box.left + box.width / 2 ? 1 : 0);
-  }
-  if ((!card || card.dataset.card !== id) && moveLayoutPc(id, to, at)) layoutChanged();
-}
-
-/** Ends a drag: nothing is dragged and no lane is marked. */
-function layoutDragEnd() {
-  poolLayout.dragged = null;
-  for (const lane of $("pool-lanes").querySelectorAll("[data-lane]")) lane.classList.remove("pool-lane-over");
-}
-
-/** Handles a click on the lanes: Remove pool, a PC's Details, or a pool's lane, which selects that pool. */
-function layoutClick(e) {
-  const w = poolLayout, remove = e.target.closest("[data-remove-pool]"), more = e.target.closest("[data-pc]");
-  if (remove) {
-    const i = Number(remove.dataset.removePool);
-    w.pools.splice(i, 1);
-    w.selected = Math.min(i < w.selected ? w.selected - 1 : w.selected, w.pools.length - 1);
-    w.est = {};
-    layoutChanged();
-    $("pool-lay-new").focus();
-    return;
-  }
-  if (more) {
-    showPc(more.dataset.pc);
-    return;
-  }
-  const lane = e.target.closest("[data-lane]");
-  if (!lane || lane.dataset.lane === "standby" || e.target.closest("input, button") || Number(lane.dataset.lane) === w.selected) return;
-  w.selected = Number(lane.dataset.lane);
-  w.est = {};
-  layoutChanged();
-}
-
-/**
- * Keeps what is typed in the lanes: a pool's name (the side is drawn again), or a stage's start (the last layers on the
- * cards follow, the pool is selected, and the estimate is asked for soon). The lanes are not drawn again, so focus stays.
- */
-function layoutInput(e) {
-  const w = poolLayout, t = e.target;
-  if (t.dataset.name) {
-    w.pools[Number(t.dataset.name)].name = t.value;
-    t.closest("[data-lane]").querySelector("[data-remove-pool]").setAttribute("aria-label", `Remove ${t.value}`);
-    drawLayoutSide();
-  } else if (t.dataset.cut) {
-    const [i, j] = t.dataset.cut.split(":").map(Number), pool = w.pools[i];
-    pool.cuts[j] = Number(t.value);
-    const bounds = [0, ...pool.cuts, layoutModel().layers];
-    t.closest("[data-lane]").querySelectorAll("[data-end]").forEach((el, k) => {
-      el.textContent = Number.isInteger(bounds[k + 1]) ? bounds[k + 1] - 1 : "–";
-    });
-    if (w.selected !== i) {
-      w.selected = i;
-      w.est = {};
-      for (const lane of $("pool-lanes").querySelectorAll("[data-lane]")) lane.classList.toggle("pool-lane-on", lane.dataset.lane === String(i));
-    }
-    drawLayoutSide();
-    askLayoutSoon();
-  }
-}
-
-/** Switches the selected pool between chain and ring from its map card's switch, keeping focus on the switch. */
-function layoutPath(e) {
-  const button = e.target.closest("[data-path]"), pool = poolLayout.pools[poolLayout.selected];
-  if (!button || !pool) return;
-  pool.path = button.dataset.path;
-  drawLayoutSide();
-  askLayoutSoon();
-  $("pool-lay-map").querySelector(`[data-path="${pool.path}"]`).focus();
-}
-
-/** Adds an empty pool named "Pool A", "Pool B", ... (the first free letter), selects it and focuses its name. */
-function newLayoutPool() {
-  const w = poolLayout, taken = w.pools.map((x) => x.name);
-  if (w.pools.length >= LAY_MAX_POOLS) return;
-  w.pools.push({name: `Pool ${[..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].find((c) => !taken.includes(`Pool ${c}`))}`, pcs: [], cuts: [], path: "chain"});
-  w.selected = w.pools.length - 1;
-  w.est = {};
-  layoutChanged();
-  $("pool-lanes").querySelector(`[data-name="${w.selected}"]`).focus();
-}
-
-/**
- * Copies the planner's best layout into the selected pool: its PCs in its order, its cuts and the chain it was searched
- * as. The PCs it leaves out go to standby; one waiting for approval stays at the end. Nothing is applied.
- */
-function useLayoutBest() {
-  const best = layoutBest(), pool = poolLayout.pools[poolLayout.selected];
-  if (!best) return;
-  pool.pcs = [...best.pcs, ...pool.pcs.filter((id) => !pcOf(poolState.pcs, id).approved)];
-  pool.cuts = [...best.cuts];
-  pool.path = "chain";
-  layoutChanged();
-}
-
-/**
- * Returns why the draft cannot be saved as it is (no pool, a name missing, too long, with a control character or a
- * direction mark, or used twice, a pool with no PCs, cuts that do not fit), or "". Names are checked as the server
- * checks them.
- */
-function layoutProblem(w) {
-  if (!w.pools.length) return LAY_NO_POOL;
-  const names = w.pools.map((x) => x.name.trim());
-  const twice = names.find((n, i) => names.indexOf(n) !== i);
-  const empty = w.pools.find((x) => !x.pcs.length), cuts = w.pools.find((x) => cutsReason(x));
-  if (names.some((n) => !n)) return LAY_NO_NAME;
-  if (names.some((n) => [...n].length > 32 || /[\p{Cc}\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(n))) return LAY_BAD_NAME;
-  if (twice) return `Two pools are called ${esc(twice)}.`;
-  if (empty) return `${esc(empty.name)} has no PCs: add one or remove it.`;
-  return cuts ? `${esc(cuts.name)}: ${cutsReason(cuts)}` : "";
-}
-
-/**
- * Saves the draft with POST pool/layout and says how it went; GET pool is asked again so the Overview shows it. Cuts that
- * no longer fit are filled in again and drawn instead, so the admin sees them before saving. Nothing is saved while an
- * apply or a comparison runs or another save is out, and a refusal shows the server's line (the reload line when stale).
- */
-async function saveLayout() {
-  const w = poolLayout, problem = layoutProblem(w);
-  if (poolSaving) return;
-  if (poolApplying() || (poolBenching() && poolState.bench.kind === "compare")) {
-    layoutNote(poolBenching() ? BENCH_BUSY : LAY_APPLYING);
-    return;
-  }
-  if (w.pools.some(cutsUnfit)) {
-    drawLayout(LAY_REFILLED);
-    return;
-  }
-  if (problem) {
-    layoutNote(problem);
-    return;
-  }
-  const model = layoutModel().name;
-  const line = await postLayout({v: 1, pools: w.pools.map((x) => ({name: x.name.trim(), model, pcs: x.pcs, cuts: x.cuts.map(Number), path: sentPath(x)})),
-                                 standby: layoutStandby()});
-  if (poolLayout !== w) return;
-  layoutNote(line || (layoutServes(w.pools[w.selected]) ? LAY_SAVED_SERVES : LAY_SAVED), !line);
-  if (!line) {
-    poolAskedAt = 0;
-    loadPoolState();
-  }
-}
-
 /**
  * Sends one POST pool/layout with body, marking the save in flight meanwhile, and returns "" once it is saved, else the
  * line to show: the reload line when stale, the server's own line for another 409 or a 400, else that it was not saved.
  */
 async function postLayout(body) {
   poolSaving = true;
-  poolButtons();
+  memberButtons();
   let line = LAY_NOT_SAVED;
   try {
     const r = await fetch("pool/layout", {method: "POST", headers: headers(true), body: JSON.stringify(body), signal: AbortSignal.timeout(10000)});
@@ -1655,57 +1090,13 @@ async function postLayout(body) {
     console.error(e);
   }
   poolSaving = false;
-  poolButtons();
+  memberButtons();
   return line;
-}
-
-/** Returns whether a pool of the Layout is the layout that serves now (its approved PCs, cuts and path are GET pool's serving ones), never while nothing serves. */
-function layoutServes(pool) {
-  const s = poolState.serving, shape = (x) => JSON.stringify([poolLinks(x, poolState.pcs, "chain").ok, x.cuts.map(Number)]);
-  return Boolean(pool && s) && !servesNothing(poolState) && sentPath(pool) === "chain" && shape(pool) === shape(s);
 }
 
 /** Returns whether an apply runs, as the last GET pool says, whichever browser started it. */
 function poolApplying() {
   return Boolean(poolState && poolState.apply && poolState.apply.running);
-}
-
-/**
- * Marks Apply, Save and the dialog's Apply disabled while an apply runs, and each while its own request is out (Cancel
- * too while the apply's is), then the Members page's buttons. They stay focusable (aria-disabled), so a pressed button
- * keeps the keyboard focus.
- */
-function poolButtons() {
-  const running = poolApplying();
-  for (const [id, busy] of [["pool-lay-apply", poolSending], ["pool-apply-go", poolSending], ["pool-lay-save", poolSaving]]) {
-    $(id).setAttribute("aria-disabled", String(running || busy));
-  }
-  $("pool-apply-cancel").setAttribute("aria-disabled", String(poolSending));
-  $("pool-apply-go").textContent = poolSending ? "Checking…" : "Apply";
-  memberButtons();
-}
-
-/** Returns whether the Layout's pools differ from the saved ones as a save would send them, or hold cuts that no longer fit. */
-function layoutUnsaved(w, p) {
-  const shape = (x) => [x.name, x.pcs, x.cuts, x.path];
-  const mine = w.pools.map((x) => shape({name: x.name.trim(), pcs: x.pcs, cuts: x.cuts.map(Number), path: sentPath(x)}));
-  return w.pools.some(cutsUnfit) || JSON.stringify(mine) !== JSON.stringify((p.pools || []).map(shape));
-}
-
-/**
- * Returns why the page will not apply the selected pool, before any request: a benchmark, an apply, a link test or a
- * save in flight, an unsaved change, a pool that can never be applied, the main PC alone that its drive switch stops
- * (driveRefusal), or one that already serves (not said while
- * nothing serves); else "".
- */
-function applyRefusal(w, p) {
-  const busy = applyBusy();
-  if (busy) return busy;
-  if (!w.pools[w.selected]) return LAY_NO_POOL;
-  if (layoutUnsaved(w, p)) return LAY_UNSAVED;
-  const pool = p.pools[w.selected];
-  return neverLines(p, pool)[0] || driveRefusal(p, poolLinks(pool, p.pcs, "chain").ok)
-    || (pool.applied && !servesNothing(p) ? LAY_SERVES : "");
 }
 
 /** Returns why no apply can start now (a benchmark, an apply, a link test or a save in flight), else "". */
@@ -1714,50 +1105,14 @@ function applyBusy() {
 }
 
 /**
- * Opens the Apply dialog for the selected pool as it is saved, or says under the buttons why the page will not apply it.
- * The dialog names the PCs whose engines start with the new layers (the pool's) and those that only stop (serving now, not in the pool).
- * Escape and Cancel close it, except while its request is out, and focus goes back to Apply.
+ * Sends POST pool/apply once for a saved pool. 202 shows the progress; any other answer goes to say with its line
+ * (nothing was changed), and every button is usable again. With no answer the server may still start it after its
+ * checks, so GET pool is asked at once. Returns that line, "" once the apply started.
  */
-function openApply() {
-  const w = poolLayout, p = poolState, line = applyRefusal(w, p);
-  layoutNote(line);
-  if (line) return;
-  const pool = p.pools[w.selected], now = servingOf(p).pool, dialog = $("pool-apply");
-  const on = poolLinks(pool, p.pcs, "chain").ok, off = (now ? poolLinks(now, p.pcs, "chain").ok : []).filter((id) => !on.includes(id));
-  const list = (ids) => andList(ids.map((id) => esc(pcOf(p.pcs, id).name)));
-  const stops = off.length ? `, and the engine${off.length > 1 ? "s" : ""} on ${list(off)} ${off.length > 1 ? "stop" : "stops"}` : "";
-  $("pool-apply-title").innerHTML = `Apply ${esc(pool.name)}?`;
-  $("pool-apply-text").innerHTML = `<p>The engines on ${list(on) || "the pool's PCs"} start again with the new layers${stops}. For about one to two minutes
-    nothing is served, and requests get "try again". A request that is running is waited for first, up to five minutes. If a
-    start fails, the layout serving now is put back.</p>${pool.pcs.length > 2 ? `<p>${CHAIN_CERTS}</p>` : ""}`;
-  $("pool-apply-note").innerHTML = "";
-  dialog.oncancel = (e) => {
-    if (poolSending) e.preventDefault();
-  };
-  dialog.onclose = () => $("pool-lay-apply").focus();
-  $("pool-apply-cancel").onclick = () => poolSending || dialog.close();
-  $("pool-apply-go").onclick = () => sendApply(pool);
-  dialog.showModal();
-  poolButtons();
-}
-
-/**
- * Sends POST pool/apply once for the saved pool shown in the dialog, from its Apply only. 202 closes the dialog and
- * the progress shows; any other answer keeps the dialog open with its line (nothing was changed), and every button is
- * usable again. With no answer the server may still start it after its checks, so GET pool is asked at once, and the
- * dialog closes when that shows the apply running. A line for a dialog that was closed meanwhile (Chrome lets a second
- * Escape through), or never opened, goes to say: under the Layout's buttons unless named. Returns that line, "" once
- * the apply started.
- */
-async function sendApply(pool, say = layoutNote) {
-  if (poolSending) return LAY_APPLYING;
-  if (poolApplying()) {
-    $("pool-apply-note").innerHTML = LAY_APPLYING;
-    return LAY_APPLYING;
-  }
+async function sendApply(pool, say) {
+  if (poolSending || poolApplying()) return LAY_APPLYING;
   poolSending = true;
-  poolButtons();
-  $("pool-apply-note").innerHTML = "";
+  memberButtons();
   let line = APPLY_NO_ANSWER, answered = false;
   try {
     const r = await fetch("pool/apply", {method: "POST", headers: headers(true), body: JSON.stringify({name: pool.name, pcs: pool.pcs, cuts: pool.cuts}),
@@ -1769,8 +1124,7 @@ async function sendApply(pool, say = layoutNote) {
     console.error(e);
   }
   poolSending = false;
-  $("pool-apply-note").innerHTML = line;
-  if (line && !$("pool-apply").open) say(line);
+  if (line) say(line);
   if (!line) {
     poolState.apply = {running: true, pool: pool.name, step: null};
     poolPollsAtStart = poolPolls;
@@ -1808,24 +1162,23 @@ function applyText(a, p) {
 }
 
 /**
- * Shows an apply's progress or result on the Layout page and as the Overview's and the Map's banner, coloured by its
- * result, and marks the buttons. The line is a live region written only when it changes, so a screen reader reads each
- * step once; the seconds tick beside it, outside the region. A running apply closes the Apply dialog unless its own
- * request is still out. The apply of a comparison's or the fastest setup's turn shows nothing (applyOfCompare), nor
- * an ended one while what serves cannot answer (workerGone), so no old "serves now" stays beside that.
+ * Shows an apply's progress or result as the Overview's and the Map's banner, coloured by its result, and marks the
+ * buttons. The line is a live region written only when it changes, so a screen reader reads each step once; the
+ * seconds tick beside it, outside the region. The apply of a comparison's or the fastest setup's turn shows nothing
+ * (applyOfCompare), nor an ended one while what serves cannot answer (workerGone), so no old "serves now" stays beside
+ * that.
  */
 function showPoolApply(a) {
   const shown = applyOfCompare(poolState) || (a && !a.running && workerGone(poolState)) ? null : a;
   const [line, seconds] = applyText(shown, poolState), tone = shown && !shown.running && shown.result ? ` ${shown.result}` : "", fresh = line !== poolApplyLine;
   poolApplyLine = line;
-  for (const id of ["pool-apply-over", "pool-apply-lay", "pool-apply-map"]) {
+  for (const id of ["pool-apply-over", "pool-apply-map"]) {
     if (fresh) $(`${id}-line`).innerHTML = line;
     $(`${id}-time`).textContent = seconds;
     $(id).hidden = !line;
     $(id).className = `pool-banner${tone}`;
   }
-  if (a && a.running && !poolSending && $("pool-apply").open) $("pool-apply").close();
-  poolButtons();
+  memberButtons();
 }
 
 /**

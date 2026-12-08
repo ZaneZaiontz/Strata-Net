@@ -234,7 +234,6 @@
         <span class="pool-older" aria-hidden="true" hidden>Older pages</span>
         <button class="st-tab" role="tab" id="pool-btn-overview" aria-controls="pool-page-overview" aria-selected="false" data-tab="pool/overview" hidden>Overview</button>
         <button class="st-tab" role="tab" id="pool-btn-pcs" aria-controls="pool-page-pcs" aria-selected="false" data-tab="pool/pcs" hidden>PCs and links</button>
-        <button class="st-tab" role="tab" id="pool-btn-layout" aria-controls="pool-page-layout" aria-selected="false" data-tab="pool/layout" hidden>Layout</button>
         <button class="st-tab" role="tab" id="pool-btn-members" aria-controls="pool-page-members" aria-selected="false" data-tab="pool/members" hidden>Members</button>
       </nav>
       <p class="muted small" id="pool-loading" role="status">Loading the pool…</p>
@@ -372,29 +371,6 @@
             <span class="card-title">The quick test</span>
             <p class="muted small">Takes seconds, loads no model and stops nothing. It checks each PC's GPU, memory and drive, and
               each link's ping, speed and loss.</p>
-          </div>
-        </div>
-      </div>
-
-      <div class="pool-page" id="pool-page-layout" role="tabpanel" aria-labelledby="pool-btn-layout" hidden>
-        <div class="pool-layout">
-          <div class="pool-stack">
-            <div class="pool-lay-head"><button class="st-btn st-btn--primary pool-btn-sm" type="button" id="pool-lay-new">New pool</button>
-              <span class="muted small" id="pool-lay-keys">Drag a PC onto a pool. The first PC in a pool is its head. With the keyboard, focus a PC's handle and use the arrow keys.</span></div>
-            <div class="pool-stack" id="pool-lanes"></div>
-            <p class="muted small" id="pool-lay-moved" role="status"></p>
-            <div class="pool-lay-head">
-              <button class="st-btn st-btn--secondary pool-btn-sm" type="button" id="pool-lay-best">Use planner's best</button>
-              <button class="st-btn st-btn--secondary pool-btn-sm" type="button" id="pool-lay-reset">Reset</button>
-              <button class="st-btn st-btn--primary pool-btn-sm" type="button" id="pool-lay-save">Save draft</button>
-              <button class="st-btn st-btn--primary pool-btn-sm" type="button" id="pool-lay-apply">Apply</button></div>
-            <p class="pool-est-note" id="pool-lay-note" role="status"></p>
-            <p class="pool-banner" id="pool-apply-lay" hidden><span id="pool-apply-lay-line" role="status"></span><span id="pool-apply-lay-time"></span></p>
-            <p class="muted small">A saved draft does not serve until it is applied.</p>
-          </div>
-          <div class="pool-stack">
-            <div class="st-card wk-card" id="pool-lay-map"></div>
-            <div class="pool-stack" id="pool-lay-est"></div>
           </div>
         </div>
       </div>
@@ -612,13 +588,6 @@
   </div>
 </aside>
 <dialog class="pool-panel" id="pc-panel" aria-labelledby="pc-panel-name"></dialog>
-<dialog class="pool-apply" id="pool-apply" aria-labelledby="pool-apply-title" aria-describedby="pool-apply-text">
-  <span class="card-title" id="pool-apply-title"></span>
-  <div class="pool-stack muted small" id="pool-apply-text"></div>
-  <p class="pool-est-note" id="pool-apply-note" role="alert"></p>
-  <div class="pool-apply-buttons"><button class="st-btn st-btn--secondary pool-btn-sm" type="button" id="pool-apply-cancel">Cancel</button>
-    <button class="st-btn st-btn--primary pool-btn-sm" type="button" id="pool-apply-go">Apply</button></div>
-</dialog>
 <dialog class="pool-apply" id="pool-bench" aria-labelledby="pool-bench-title" aria-describedby="pool-bench-text">
   <span class="card-title" id="pool-bench-title"></span>
   <div class="pool-stack muted small" id="pool-bench-text"></div>

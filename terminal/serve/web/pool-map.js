@@ -1576,8 +1576,8 @@ function layersSaid(layers) {
 }
 
 /**
- * Saves the draft as the layout that serves (POST pool/layout) and applies it (POST pool/apply) as the Layout page
- * does, unless a PC is over its room, layers are left to place, or an apply cannot start now. Once the apply started
+ * Saves the draft as the layout that serves (POST pool/layout) and applies it (POST pool/apply),
+ * unless a PC is over its room, layers are left to place, or an apply cannot start now. Once the apply started
  * the draft is gone and the apply's banner shows its progress; a refusal shows its line by the draft bar.
  */
 async function applyDraft() {
@@ -1592,8 +1592,8 @@ async function applyDraft() {
 }
 
 /**
- * Saves the layout rows as the one that serves (POST pool/layout) and applies it (POST pool/apply) as the Layout page
- * does: the line of a refusal, "" once the apply started.
+ * Saves the layout rows as the one that serves (POST pool/layout) and applies it (POST pool/apply):
+ * the line of a refusal, "" once the apply started.
  */
 async function sendLayout(p, rows) {
   const {body, pool} = draftBodies(p, rows);
