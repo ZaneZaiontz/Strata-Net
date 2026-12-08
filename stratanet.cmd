@@ -5,22 +5,17 @@ setlocal
 set "PYTHONUTF8=1"
 set "STRATANET_COMMAND=1"
 set "T=%~dp0terminal"
+set "PY=%T%\.venv\Scripts\python.exe"
 if exist "%T%\python\python.exe" goto bundled
-if exist "%T%\.venv\Scripts\python.exe" goto run
-echo stratanet: Strata-Net is not set up on this PC yet (no Python in %T%\.venv): run START-HERE.bat in %~dp0 first, then run this again. 1>&2
+if exist "%PY%" goto run
+echo stratanet: Strata-Net is not set up on this PC yet (no Python in "%T%\.venv"): run START-HERE.bat in "%~dp0" first, then run this again. 1>&2
 exit /b 1
 
 :bundled
 set "PYTHONNOUSERSITE=1"
 set "PYTHONHOME="
 set "PYTHONPATH="
-(
-  "%T%\python\python.exe" "%T%\tools\strata_net_join.py" %*
-  call exit /b %%errorlevel%%
-)
+set "PY=%T%\python\python.exe"
 
 :run
-(
-  "%T%\.venv\Scripts\python.exe" "%T%\tools\strata_net_join.py" %*
-  call exit /b %%errorlevel%%
-)
+"%PY%" "%T%\tools\strata_net_join.py" %* & call exit /b %%errorlevel%%

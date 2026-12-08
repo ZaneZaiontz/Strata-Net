@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import venv
 from pathlib import Path, PurePosixPath
 from unittest import mock
 
@@ -561,6 +562,13 @@ class LauncherTest(unittest.TestCase):
         link.symlink_to(os.path.relpath(self.top / "stratanet", link.parent))
         r = subprocess.run(["sh", str(link), "join", "a b"], capture_output=True, text=True, cwd=self.root)
         self.assertEqual((r.returncode, r.stdout), (3, "1 join a b\n"))
+
+    @unittest.skipUnless(os.name == "nt", "cmd.exe")
+    def test_the_cmd_launcher_keeps_a_bracket_and_the_exit_code(self):
+        venv.create(self.top / "terminal" / ".venv", with_pip=False)
+        r = subprocess.run(["cmd", "/c", str(self.top / "stratanet.cmd"), "join", "--data-dir", "D:\\Data(1)"],
+                           capture_output=True, text=True, cwd=self.root)
+        self.assertEqual((r.returncode, r.stdout), (3, "1 join --data-dir D:\\Data(1)\n"))
 
 
 class TimeoutTest(ToolCase):
