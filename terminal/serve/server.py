@@ -9116,10 +9116,11 @@ def make_handler(svc: Service):
                         self._json(403, {"error": {"type": "forbidden", "message": members.ONLY_HERE}})
                 return
             if path in ("/pool/check", "/pool/estimate", "/pool/layout", "/pool/apply", "/pool/members", "/pool/bench",
-                        "/pool/bench/cancel"):
+                        "/pool/bench/cancel", "/pool/fastest", "/pool/fastest/cancel"):
                 if not self._own_page("a layout can be applied" if path == "/pool/apply" else
                                       "members can be managed" if path == "/pool/members" else
                                       "a benchmark can be run" if path.startswith("/pool/bench") else
+                                      "the fastest setup can be looked for" if path.startswith("/pool/fastest") else
                                       "a pool check, estimate or layout can be asked for"):
                     return
                 from serve import members
@@ -9136,7 +9137,9 @@ def make_handler(svc: Service):
                                     "/pool/apply": lambda r: svc.pool.start_apply(r, local),
                                     "/pool/members": svc.pool.manage_members,
                                     "/pool/bench": lambda r: svc.pool.start_bench(r, local),
-                                    "/pool/bench/cancel": svc.pool.cancel_bench}[path]
+                                    "/pool/bench/cancel": svc.pool.cancel_bench,
+                                    "/pool/fastest": lambda r: svc.pool.start_fastest(r, local),
+                                    "/pool/fastest/cancel": svc.pool.cancel_fastest}[path]
                 self._json(*(run(req) if run else (404, {"error": {"message": "no pool data"}})),
                            {"Cache-Control": "no-store"} if path == "/pool/members" else None)
                 return

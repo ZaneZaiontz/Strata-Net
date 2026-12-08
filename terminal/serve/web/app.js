@@ -91,7 +91,7 @@ function showTab(name) {
   if (lastMetrics) render(lastMetrics);
 }
 for (const b of document.querySelectorAll(".st-tab")) b.onclick = () => showTab(b.dataset.tab);
-window.addEventListener("hashchange", () => showTab(location.hash.slice(1)));
+window.addEventListener("hashchange", () => showTab(location.hash === "#pool" ? "pool/map" : location.hash.slice(1)));
 
 // ------------------------------------------------------------------ server access
 let apiKey = store.get("apikey", "");

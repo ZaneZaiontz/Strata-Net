@@ -220,6 +220,19 @@ class PureTest(unittest.TestCase):
         self.assertEqual(pool.reserve({"ram_mib": 2048}, None, {}), {"ram_room": 1})
         self.assertEqual(pool.reserve({}, None, kv), kv)
 
+    def test_room_is_the_most_layers_any_run_of_which_fits_the_ram(self):
+        """1 GiB of experts a layer and a quarter GiB of K/V on every fourth, within RAM less the 6 GiB keep; a Windows
+        member pins half its RAM at most, and room stops at the model's 32 layers."""
+        facts = {"layers": 32, "layer_arena_bytes": 2**30,
+                 "layer_kv": ",".join("1" if layer % 4 == 3 else "0" for layer in range(32))}
+        kv = {"kv_host_layer": str(2**28)}
+        rooms = [pool.room({"ram_mib": ram}, None, facts, kv, True) for ram in (16384, 32768, 65536)]
+        self.assertEqual(rooms, [9, 24, 32])
+        windows = {"ram_mib": 32768, "system": "Windows-11-10.0.26200-SP0"}
+        self.assertEqual((pool.room(windows, None, facts, kv, True), pool.room(windows, None, facts, kv, False)),
+                         (15, 24))
+        self.assertIsNone(pool.room({}, None, facts, kv, True))
+
 
 @unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")
 class AnswerTest(unittest.TestCase):
@@ -625,6 +638,7 @@ class AnswerTest(unittest.TestCase):
         est = got["pools"][0]["estimate"]
         self.assertEqual((est["ok"], est["prose_tok_s"]), (True, [40.0, 40.0]))
         self.assertEqual(len(calls), len(pool_estimate.RUNS))
+        self.assertEqual([x["room"] for x in got["pcs"]], [48, 48])
 
     def test_serving_and_a_renamed_pool_share_one_estimate(self):
         """The saved pool that equals the serving layout and "serving" are one estimate, and renaming the pool asks

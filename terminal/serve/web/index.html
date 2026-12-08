@@ -241,13 +241,15 @@
   <section class="view view--pool" id="view-pool" role="tabpanel" aria-labelledby="tab-btn-pool" hidden>
     <div class="monitor" dir="ltr">
       <nav class="st-tabs pool-pages" id="pool-pages" role="tablist" aria-label="Pool pages" hidden>
+        <button class="st-tab" role="tab" id="pool-btn-map" aria-controls="pool-page-map" aria-selected="false" data-tab="pool/map">Map</button>
+        <button class="st-tab" role="tab" id="pool-btn-results" aria-controls="pool-page-results" aria-selected="false" data-tab="pool/results">Tests and results</button>
+        <button class="st-tab" role="tab" id="pool-btn-security" aria-controls="pool-page-security" aria-selected="false" data-tab="pool/security">Security</button>
+        <span class="pool-older" aria-hidden="true">Older pages</span>
         <button class="st-tab" role="tab" id="pool-btn-overview" aria-controls="pool-page-overview" aria-selected="true" data-tab="pool/overview">Overview</button>
         <button class="st-tab" role="tab" id="pool-btn-pcs" aria-controls="pool-page-pcs" aria-selected="false" data-tab="pool/pcs">PCs and links</button>
         <button class="st-tab" role="tab" id="pool-btn-layout" aria-controls="pool-page-layout" aria-selected="false" data-tab="pool/layout">Layout</button>
         <button class="st-tab" role="tab" id="pool-btn-estimator" aria-controls="pool-page-estimator" aria-selected="false" data-tab="pool/estimator">Estimator</button>
-        <button class="st-tab" role="tab" id="pool-btn-results" aria-controls="pool-page-results" aria-selected="false" data-tab="pool/results">Tests and results</button>
         <button class="st-tab" role="tab" id="pool-btn-members" aria-controls="pool-page-members" aria-selected="false" data-tab="pool/members">Members</button>
-        <button class="st-tab" role="tab" id="pool-btn-security" aria-controls="pool-page-security" aria-selected="false" data-tab="pool/security">Security</button>
       </nav>
       <div class="st-card wk-card pool-stack" id="pool-none" hidden>
         <span class="card-title">No pool yet</span>
@@ -274,6 +276,41 @@
         <div><button class="st-btn st-btn--primary pool-btn-sm" type="button" id="pool-start">Start a pool</button></div>
         <p class="muted small wk-note">Start a pool does step 1's setup on this PC: it makes this PC's key with this server's engine if it has none and <code>pool/cluster.json</code> if there is none, adds the pool to this server's run config so it is still there after a restart, then opens the Members page, where you make the invite. It works only on this PC itself (localhost). A server started without a run config keeps the pool in memory only, so it is gone after a restart. Members hold layers only once the server runs with the command from step 5.</p>
         <p class="small wk-note" id="pool-start-line" role="status"></p>
+      </div>
+      <div class="pool-page" id="pool-page-map" role="tabpanel" aria-labelledby="pool-btn-map" hidden>
+        <div class="pmap-work" id="pool-map-work">
+          <div class="pmap-col">
+            <p class="pool-est-note" id="pool-map-note" role="status"></p>
+            <div class="pool-banner" id="pool-bench-map" hidden><span id="pool-bench-map-line" role="status"></span><span id="pool-bench-map-time"></span>
+              <button class="st-btn st-btn--secondary pool-btn-sm" type="button" id="pool-bench-map-stop" hidden>Cancel</button>
+              <span class="small" id="pool-bench-map-note" role="status"></span></div>
+            <p class="pool-banner" id="pool-apply-map" hidden><span id="pool-apply-map-line" role="status"></span><span id="pool-apply-map-time"></span></p>
+            <div id="pool-map-run"></div>
+            <section class="st-card pmap" id="pool-mapcard" aria-labelledby="pool-map-title">
+              <div class="map-head" id="pool-map-head"></div>
+              <p class="totals" id="pool-map-totals"></p>
+              <div id="pool-map-invite"></div>
+              <div id="pool-map-chain" role="group" aria-label="The chain, in order: each PC holds the layers shown and hands its rows to the next"></div>
+              <div id="pool-map-delay"></div>
+              <div class="strips" id="pool-map-strip"></div>
+              <div id="pool-map-draft"></div>
+              <p class="say" id="pool-map-say" role="status"></p>
+            </section>
+            <section class="st-card pmap" id="pool-shelf" aria-labelledby="pool-shelf-title" hidden>
+              <div class="shelf-head"><h2 class="card-title" id="pool-shelf-title">Not in the chain</h2>
+                <label class="search" id="pool-shelf-find" hidden><span class="small muted">Find a PC</span>
+                  <input class="st-input" type="search" id="pool-shelf-q" autocomplete="off" spellcheck="false"></label></div>
+              <div class="shelf-groups" id="pool-shelf-groups"></div>
+            </section>
+          </div>
+          <aside class="st-card pmap pmap-panel" id="pool-map-panel" aria-label="Chosen">
+            <div class="sheet-head"><button class="sheet-toggle" id="pool-sheet-toggle" type="button" aria-expanded="false" aria-controls="pool-map-side">
+                <span id="pool-sheet-title"></span><svg class="st-icon st-icon--sm st-chev" aria-hidden="true"><use href="web/sprite.svg#i-chevron"/></svg></button>
+              <button class="st-btn st-btn--secondary pool-btn-sm sheet-close" type="button" id="pool-sheet-close">Close</button></div>
+            <div class="panel-body" id="pool-map-side"></div>
+            <p class="small muted" id="pool-map-check" role="status"></p>
+          </aside>
+        </div>
       </div>
       <div class="pool-page" id="pool-page-overview" role="tabpanel" aria-labelledby="pool-btn-overview">
         <p class="pool-banner" id="pool-apply-over" hidden><span id="pool-apply-over-line" role="status"></span><span id="pool-apply-over-time"></span></p>
@@ -628,6 +665,7 @@
 <script src="web/experts.js"></script>
 <script src="web/chats-ui.js"></script>
 <script src="web/pool.js"></script>
+<script src="web/pool-map.js"></script>
 <script src="web/app.js"></script>
 </body>
 </html>

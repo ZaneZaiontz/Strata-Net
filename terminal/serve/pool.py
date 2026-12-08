@@ -95,9 +95,10 @@ APPLY_RUNNING = "A layout is being applied. Try again when it ends."
 MEMBERS_RUNNING = "The members are being changed. Try again in a moment."
 BENCH_RUNNING = "A benchmark is running. Try again when it ends."
 BENCH_WORDS = "The pool is running a benchmark. Try again in a few minutes."
+FASTEST_RUNNING = "The fastest setup is being looked for. Try again when that ends."
 BUSY = {"check": ("check_running", RUNNING), "apply": ("apply_running", APPLY_RUNNING),
         "members": ("members_running", MEMBERS_RUNNING), "bench": ("bench_running", BENCH_RUNNING),
-        "compare": ("bench_running", BENCH_RUNNING)}
+        "compare": ("bench_running", BENCH_RUNNING), "fastest": ("fastest_running", FASTEST_RUNNING)}
 NO_APPLY = {"running": False, "pool": None, "step": None, "pc": None, "done": 0, "steps": 0, "result": None,
             "line": None, "at": None}
 APPLY_FILE = "apply.json"
@@ -526,6 +527,34 @@ def reserve(info: dict, spec, node_facts: dict) -> dict:
     return {**node_facts, **({"ram_room": max(1, int((ram - keep) * 2**20))} if number(ram, 1) else {})}
 
 
+def per_layer(value, n) -> list[int] | None:
+    """A per-layer model fact as the planner reads it: one whole number for every one of the `n` layers, or `n` of
+    them comma-separated.  None in any other shape."""
+    parts = str(value).split(",")
+    if type(n) is not int or n < 1 or len(parts) not in (1, n) or not all(p.strip().isdigit() for p in parts):
+        return None
+    return [int(p) for p in parts] * (n // len(parts))
+
+
+def room(info: dict, spec, facts: dict, node_facts: dict, member: bool) -> int | None:
+    """How many of the model's layers a PC's RAM holds, by the planner's RAM rule (stage_split.cpp evaluate_split):
+    the most layers L such that any run of L layers fits, each layer its experts' arena (`facts`' layer_arena_bytes)
+    plus, on a layer_kv layer, kv_copies of its pinned K/V copy (`node_facts`' kv_host_layer), within reserve's
+    ram_room.  A Windows `member` may pin about half its RAM (stage_split.hpp pin_room), so that caps it too.  None
+    without a RAM figure or without the model's layers and layer_arena_bytes."""
+    r, n = reserve(info, spec, node_facts), facts.get("layers")
+    arena = per_layer(facts.get("layer_arena_bytes"), n)
+    if "ram_room" not in r or arena is None:
+        return None
+    limit = r["ram_room"]
+    if member and str(info.get("system") or "").startswith("Windows"):
+        limit = min(limit, int(info["ram_mib"] * 2**19))
+    kv = int(r.get("kv_host_layer") or 0) * max(int(facts.get("kv_copies") or 1), 1)
+    flags = per_layer(facts.get("layer_kv"), n) or [0] * n
+    sums = list(itertools.accumulate((a + kv * f for a, f in zip(arena, flags)), initial=0))
+    return sum(max(sums[i + k] - sums[i] for i in range(n - k + 1)) <= limit for k in range(1, n + 1))
+
+
 def probed(exe: str, model: dict, layout: dict, results: dict, est: dict, rooms: dict, now: int,
            current: dict) -> dict:
     """`est`, the estimate of `layout`, with the planner's own reason why the layout does not fit when it read "needs
@@ -699,8 +728,9 @@ class Pool:
         self.removed_seen: tuple | None = None
         self.recovered = False
         self.apply_state, self.step_at = dict(NO_APPLY), 0.0
-        from serve import pool_bench
+        from serve import pool_bench, pool_fastest
         self.bench_state, self.bench_run = pool_bench.cut_off(self), None
+        self.fastest_state, self.fastest_run = dict(pool_fastest.NO_RUN), None
         line = cut_off(run_config, self.file) if run_config else None
         if line:
             self.apply_state = {**NO_APPLY, "result": "down", "line": line, "at": int(time.time())}
@@ -852,8 +882,10 @@ class Pool:
     def view(self) -> dict | None:
         """The answer of GET /pool, None when there is no pool data.  "serving" is the layout that serves now, in a
         pool's shape without a name, also when no saved pool equals it, with what the members' agents say of its
-        workers (workers)."""
-        from serve import pool_apply, pool_bench
+        workers (workers).  Each PC's "room" is room's, from its check.json facts as the fit check at apply reads
+        them.  "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's shown) and
+        "fastest" is the setup it last found, or None (its saved)."""
+        from serve import pool_apply, pool_bench, pool_fastest
         g = self.gather()
         if g is None:
             return None
@@ -864,8 +896,11 @@ class Pool:
         now, live, here, invite = int(time.time()), dict(self.live), g["here"], self.invite
         serving = {"model": self.svc.model, **g["serving"]}
         return {"v": 1, "self": here, "check": dict(self.check),
-                "pcs": [pc_view(pid, name, g["results"]["pcs"].get(pid), live.get(pid), ok,
-                                pid == here or live.get(pid) is not None, now) for pid, name, _, ok in g["pcs"]],
+                "pcs": [{**pc_view(pid, name, g["results"]["pcs"].get(pid), live.get(pid), ok,
+                                   pid == here or live.get(pid) is not None, now),
+                         "room": room((g["results"]["pcs"].get(pid) or {}).get("info") or {},
+                                      g.get("main") if spec is None else spec, self.facts, self.node_facts,
+                                      pid != here)} for pid, name, spec, ok in g["pcs"]],
                 "links": [link_view(e, self.kind_now(e, here), now) for e in self.links(g)],
                 "models": [{"name": self.svc.model, "layers": self.facts.get("layers"),
                             "bytes": self.bytes or None}],
@@ -874,14 +909,16 @@ class Pool:
                 "standby": g["standby"],
                 "apply": pool_apply.shown(self),
                 "bench": pool_bench.shown(self),
+                "fastest_run": pool_fastest.shown(self),
+                "fastest": pool_fastest.saved(self),
                 "waiting": members.waiting(self),
                 "invite": {"until": invite["until"]} if invite else None,
                 "protection": ["tls", *members.proven(self, g), "relay", *(["api_key"] if self.svc.api_key else [])]}
 
     def occupy(self, what: str) -> dict | None:
         """What the pool is busy with, kept here alone (a link test "check", an apply "apply", a members action
-        "members", a benchmark "bench", a comparison "compare"): set to `what` when it is busy with nothing, and its
-        token returned, held until free(token); None while it is busy."""
+        "members", a benchmark "bench", a comparison "compare", the fastest setup's job "fastest"): set to `what` when
+        it is busy with nothing, and its token returned, held until free(token); None while it is busy."""
         with self.lock:
             if self.doing is not None:
                 return None
@@ -913,6 +950,16 @@ class Pool:
         """POST /pool/bench/cancel (serve/pool_bench.py's cancel); the body is not read."""
         from serve import pool_bench
         return pool_bench.cancel(self)
+
+    def start_fastest(self, req, local: bool = False) -> tuple[int, dict]:
+        """POST /pool/fastest (serve/pool_fastest.py's start); `local` as start_apply's."""
+        from serve import pool_fastest
+        return pool_fastest.start(self, req, local)
+
+    def cancel_fastest(self, req) -> tuple[int, dict]:
+        """POST /pool/fastest/cancel (serve/pool_fastest.py's cancel); the body is not read."""
+        from serve import pool_fastest
+        return pool_fastest.cancel(self)
 
     def bench_history(self) -> tuple[int, dict]:
         """GET /pool/history (serve/pool_bench.py's history)."""
@@ -1177,12 +1224,14 @@ class Pool:
         return out
 
     def twins(self, g: dict) -> dict:
-        """Pool.measured's `like` for the approved PCs of `g` with one GPU: each PC, then the others with its GPU."""
+        """Pool.measured's `like` for the approved PCs of `g` with one GPU: each PC, then the others with its GPU sorted
+        by id, so the cluster file's order never picks the PC a figure is taken from."""
         out = {}
         for pid in g["approved"]:
             card = one_gpu(pid, g, self.live)
             if number(card.get("vram_mib")):
-                out[pid] = [pid, *(p for p in same_gpu(card.get("name"), card["vram_mib"], g, self.live) if p != pid)]
+                out[pid] = [pid, *sorted(p for p in same_gpu(card.get("name"), card["vram_mib"], g, self.live)
+                                         if p != pid)]
         return out
 
     def make_estimates(self, g: dict) -> None:
@@ -1345,14 +1394,15 @@ class Pool:
         return 200, {"ok": True}
 
     def what_if_rows(self, g: dict, made: dict, typed: list, layouts: list,
-                     off: dict | None = None) -> tuple[int, dict]:
-        """The rows of what_if, (status, body); `off` as facts_for takes it, a new one when not given."""
+                     off: dict | None = None, now: int | None = None) -> tuple[int, dict]:
+        """The rows of what_if, (status, body); `off` as facts_for takes it, a new one when not given; `now` the time
+        every row is estimated at, the clock's when not given."""
         off = {} if off is None else off
         if not self.node_facts:
             self.say('what-if rows leave out the K/V copies: the run config has no "pool_node_facts" until '
                      "stage_tune.py start writes it again")
         exe, _, _, _ = self.spawn()
-        now, current, failed = int(time.time()), self.current(g), False
+        now, current, failed = int(time.time()) if now is None else now, self.current(g), False
         names = {**{p: p for p in made}, **{p[0]: p[1] for p in g["pcs"]}}
         results = {**g["results"], "pcs": {**g["results"]["pcs"], **made}, "links": g["results"]["links"] + typed}
         like = {p: same_gpu(e["info"]["gpus"][0]["name"], e["info"]["gpus"][0]["vram_mib"], g, self.live)
