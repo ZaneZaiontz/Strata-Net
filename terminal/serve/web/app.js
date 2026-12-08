@@ -511,7 +511,6 @@ function render(m) {
   if (tab === "monitor") renderMonitor(live, hw, st, eng, h, last, m.requests || [], m.totals, m.requests_kept);
   if (tab === "monitor") renderConvCache(m.conversation_cache);
   if (tab === "monitor") renderMonitorPools(m);
-  if (tab === "pool") renderPool(m);
   if (tab === "about") renderAbout(eng, hw, st);
 }
 

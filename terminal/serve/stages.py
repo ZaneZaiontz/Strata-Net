@@ -481,18 +481,11 @@ def _opener(keys: str):
     return o
 
 
-def agent_url(url: str) -> str:
-    """An agent's address as https:// (an http:// one from an earlier run config is the same agent)."""
-    url = url.rstrip("/")
-    scheme, sep, rest = url.partition("://")
-    return "https://" + rest if sep and scheme.lower() in ("http", "https") else url
-
-
 class Agent:
     """One node agent: its last /info and the facts of one worker's log, refreshed on a thread."""
 
     def __init__(self, url: str, port: int | None):
-        self.url, self.port = agent_url(url), port
+        self.url, self.port = stage_node().agent_url(url), port
         self.info = None          # the agent's /info, trimmed to what the card shows
         self.facts: dict = {}
         self.read_whole = False   # the worker's log was read since its start (whole, or its tail when that failed)
@@ -619,7 +612,7 @@ class StageMonitor:
             return None
         with self.lock:
             a = self.agents.get(addr)
-            if a is None or a.url != agent_url(url):
+            if a is None or a.url != stage_node().agent_url(url):
                 a = self.agents[addr] = Agent(url, port_of(addr))
             return a
 

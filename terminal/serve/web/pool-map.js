@@ -37,7 +37,6 @@ const MAP_WHY = {
   does_not_fit: (r) => `out, does not fit${r.figure == null ? "" : `, room ${r.figure}`}`,
   too_small: (r) => `out, too small to test alone, room ${r.figure}`,
   no_figure: () => "out, a figure or link test is missing",
-  no_model: () => "out, holds no model",
   not_answering: () => "out, not answering at the test",
 };
 const MAP_END_WHY = {
@@ -48,7 +47,8 @@ const MAP_END_WHY = {
 let mapFast = {confirm: false, sending: false, stopping: false, seen: false, say: "", stopSay: ""}, mapRunHtml = "", mapWhyOpen = false, mapNaming = null;
 
 /**
- * Draws the Map from one GET pool answer: the fastest setup's run card, the head with the model and Add PCs, the totals,
+ * Draws the Map from one GET pool answer: the fastest setup's run card, the head with the model and Add PCs, the totals
+ * (with driveLine's line while the main PC serves alone short of memory or not known),
  * the first steps, the invite, the chain with its network outlines, the delay line and the layer strip, the draft bar and the lines on
  * the fastest setup, the shelf and the panel, lit up again for the
  * PC or link under the pointer or chosen. Rows or Stops is the one chosen last. A draft is drawn in place of the layout
@@ -71,7 +71,8 @@ function drawMap(p) {
       `<button type="button" role="radio" data-view="${k}" aria-checked="${k === mapView}">${text}</button>`).join("")}</div>
     ${p.invite ? "" : `<button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-act="invite" aria-disabled="${memberBlocked("invite")}"
       title="Opens the pool for new PCs for 30 minutes. The pool keeps serving.">+ Add PCs</button>`}`;
-  $("pool-map-totals").innerHTML = totalsHtml(p, model);
+  const drive = pool && !servesNothing(p) ? driveLine(p, poolLinks(pool, p.pcs, "chain").ok) : "";
+  $("pool-map-totals").innerHTML = totalsHtml(p, model) + (drive && `<span class="wk-sub">${drive}</span>`);
   $("pool-map-firsts").innerHTML = firstsHtml(p);
   $("pool-sheet-fast").hidden = !$("pool-map-firsts").innerHTML;
   $("pool-sheet-fast").setAttribute("aria-disabled", String(!fastReady(p)));
@@ -108,7 +109,7 @@ function drawMap(p) {
 
 /**
  * Handles a click on the Map page: a network's name (opens its field; a click anywhere else leaves an open one), the draft's
- * buttons, the fastest setup's, Rows or Stops, the actions (the older pages' own: tests, the benchmark and members; Approve at
+ * buttons, the fastest setup's, Rows or Stops, the actions (tests, the benchmark and members; Approve at
  * once, since the code shows beside it), the invite (open for 30 minutes on the server's own address, or on the one typed
  * under Other address, +30 min, Copy, a join file), a tick, Approve ticked, Refuse all, a PC's limits, the main PC's drive switch, the sheet's buttons, and choosing a PC, a link or the model.
  */
@@ -338,7 +339,7 @@ function useHtml(p, pc) {
     ${cost ? `<span class="cost" data-cost="${esc(pc.id)}" title="Placed last with half the last PC's layers, prose estimate">${cost}</span>` : ""}`;
 }
 
-/** Returns Try again for a PC that does not answer: the PCs page's test of it and its links, which reads it again. */
+/** Returns Try again for a PC that does not answer: the test of it and its links, which reads it again. */
 function tryHtml(pc) {
   return checkButtonHtml("Try again", {pcs: [pc.id]}, `Try ${pc.name} again`);
 }
@@ -749,7 +750,7 @@ function linkText(p, a, b) {
   return k.down ? "Broken" : !k.tested ? "Not tested" : `${k.kind}, ${fmt(k.l.ping_ms, 1)} ms`;
 }
 
-/** Returns a link's panel: its state and kind, its test result, and Test again (the PCs page's test of that pair). */
+/** Returns a link's panel: its state and kind, its test result, and Test again. */
 function linkSide(p, id) {
   const rows = mapRows(p), i = mapIds.indexOf(id), a = rows[i - 1], b = rows[i], k = mapLink(p, a, b), l = k.l;
   const [tone, word] = k.down ? ["error", "Broken"] : !k.tested ? ["", "Not tested"] : [l.kind === "lan" ? "generating" : "queued", k.kind];
@@ -794,7 +795,7 @@ function fitText(p, m) {
  * Draws the Add PCs box while an invite is open (Other address hidden meanwhile): until when, how many PCs joined on it, +30 min and Close, and the join
  * command to copy or save as a join file while the Map holds the invite (as text only). An invite for many PCs that
  * the Map does not hold (after a reload) is asked for again while the Pools tab shows it, unless not ask (leaving the page
- * forgets the line and must not ask for it); a one-PC invite from the Members page is shown once. Drawn
+ * forgets the line and must not ask for it); a one-PC invite is shown once. Drawn
  * only when that changes, the count apart, so Copy keeps focus.
  */
 function drawMapInvite(p, ask = true) {
@@ -853,7 +854,7 @@ async function showMapInvite(until) {
     mapShowFail = until;
   }
   mapShowing = false;
-  if (poolState) drawInvite(poolState);
+  if (poolState) drawMapInvite(poolState);
 }
 
 /**
@@ -1577,8 +1578,8 @@ function layersSaid(layers) {
 }
 
 /**
- * Saves the draft as the layout that serves (POST pool/layout) and applies it (POST pool/apply) as the Layout page
- * does, unless a PC is over its room, layers are left to place, or an apply cannot start now. Once the apply started
+ * Saves the draft as the layout that serves (POST pool/layout) and applies it (POST pool/apply),
+ * unless a PC is over its room, layers are left to place, or an apply cannot start now. Once the apply started
  * the draft is gone and the apply's banner shows its progress; a refusal shows its line by the draft bar.
  */
 async function applyDraft() {
@@ -1593,8 +1594,8 @@ async function applyDraft() {
 }
 
 /**
- * Saves the layout rows as the one that serves (POST pool/layout) and applies it (POST pool/apply) as the Layout page
- * does: the line of a refusal, "" once the apply started.
+ * Saves the layout rows as the one that serves (POST pool/layout) and applies it (POST pool/apply):
+ * the line of a refusal, "" once the apply started.
  */
 async function sendLayout(p, rows) {
   const {body, pool} = draftBodies(p, rows);
