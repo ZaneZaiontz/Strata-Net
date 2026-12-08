@@ -774,7 +774,6 @@ class LauncherTest(unittest.TestCase):
             try:
                 p.wait(timeout=60)
             finally:
-                p.stdin.close()
                 out, err = p.communicate()
             return subprocess.CompletedProcess(p.args, p.returncode, out, err)
         r = launch("join", INVITE)
