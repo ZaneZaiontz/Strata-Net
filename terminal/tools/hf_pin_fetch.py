@@ -9,8 +9,11 @@ Nothing is downloaded: https://huggingface.co/api/models/<repo>/tree/<revision>?
 """
 from __future__ import annotations
 
-import json
 import sys
+if sys.platform == "win32":
+    sys.modules["_wmi"] = None
+
+import json
 import urllib.request
 from pathlib import Path
 
