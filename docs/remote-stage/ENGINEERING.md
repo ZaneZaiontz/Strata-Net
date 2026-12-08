@@ -718,6 +718,11 @@ largest expert blob, filled with this worker's smaller blobs, and capped by free
   11.3-15.2 ms, the 3070's 6.2-8.1 ms (GPU wait 5.3-5.9: 1.32x IQ3_S's expert bytes a layer, ~1.3-1.4x its wait). The 3070's
   prompt chunk: 1,463-1,712 ms; its VRAM was full (183 MiB free).
 
+"100K request" is the measured wall time of the 90,921-token prompt with its 320-token answer. Over a workload of 30%
+8K, 50% 32K and 20% 100K prompts with 500-token answers (prompt / prefill + 500 / decode from the rows above; computed,
+not timed): the 3080 alone ~133 s a request (with the budget; ~190 s all pinned), A + B 46.3 s, A + B + C 47.6 s and
+49.1 s for the tuner's own profile run (below).
+
 ### The tuner on three PCs (UD-Q4_K_XL, 2026-10-10)
 
 `tools/stage_tune.py tune` with the three PCs (two nodes: B a relay, C last), both `"ship": true`; C's agent ran
