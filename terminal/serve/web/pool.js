@@ -48,7 +48,7 @@ function loadMonitorPool() {
  * (a 404 leaves poolText null), so a pool still being asked for is not called missing. With neither the card is hidden.
  */
 function renderMonitorPools(m) {
-  const p = poolState, pools = p ? overviewPools(p).filter((x) => x.applied && x.pcs.length > 1) : [];
+  const p = poolState, pools = p ? shownPools(p).filter((x) => x.applied && x.pcs.length > 1) : [];
   const s = m.stages, live = poolPCs(m);
   const fits = Boolean(s) && pools.length > 0 && poolLinks(pools[0], p.pcs, "chain").ok.length === live.length;
   const plain = s && !fits && (p || poolText === null) ? monitorStageHtml(s, live) : "";
@@ -513,7 +513,7 @@ function modelText(name, model) {
  * Returns the pools of GET pool to draw: what serves first when no saved pool is applied (named as not serving while
  * nothing serves), then the saved pools.
  */
-function overviewPools(p) {
+function shownPools(p) {
   const shown = p.serving && !(p.pools || []).some((x) => x.applied) ? [{...p.serving, name: servingWord(p), applied: true}] : [];
   return [...shown, ...(p.pools || [])];
 }

@@ -113,7 +113,6 @@ W4, UNTIL = "5e6f7a8b9c0d1e2f", 1764205200
 INVITE = "strata-net:bWFkZS11cCBpbnZpdGUgZm9yIHRlc3Rz"
 ONLY_HERE = members.ONLY_HERE
 NO_ANSWER = "No answer from the server. The change may still have been made: the lists below show what is true now."
-OPEN = "It cannot be shown again: if you do not have it, cancel it and make a new one."
 HOST_NAME = ("A PC's certificate holds the PC's host name, or the name given to --stage-keygen when its key was made, so "
              "whoever reaches one of these ports sees that name in the TLS handshake.")
 
@@ -187,10 +186,6 @@ def link_row() -> dict:
 def banner(els: dict) -> str:
     """The apply's banner on the Map: its line, then the seconds beside it."""
     return els["pool-apply-map-line"]["innerHTML"] + els["pool-apply-map-time"]["textContent"]
-
-
-def numbers(tag: str, *names: str) -> list:
-    return [float(re.search(f' {name}="([-0-9.]+)"', tag).group(1)) for name in names]
 
 
 def row(html: str, name: str) -> str:
