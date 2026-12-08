@@ -237,9 +237,9 @@ puts a PC on standby into the chain with half the layers of the PC before it, an
 is a draft with its estimate beside the speed now, **Undo** and **Discard**. **Apply** saves it as the serving pool
 and loads it, after a confirm step; clients get "try again" for a minute or two. Apply stays off while a PC holds
 more than its room, layers are left to place, or a PC is out of use. The main PC alone can be applied too: when the
-model does not fit its memory, it reads the rest from its drive, which is slower. With its panel's "Read from the
-drive when memory is short" off, such a layout is not applied. Members and pools of more PCs do not read from the drive yet. A pool holds 8
-PCs at most.
+model does not fit its memory, it reads the rest from its drive, which is slower. With "Read from the drive when
+memory is short" off in its panel, Apply stays off for such a layout. Only the main PC reads from its drive. A pool
+holds 8 PCs at most.
 
 **Layers are copied by themselves.** When a layout gives a PC layers it does not hold, the apply copies them there
 first, with nothing to press: Apply, Undo, **Back to the fastest setup**, the first layout and every layout **Test and

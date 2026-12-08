@@ -1644,9 +1644,9 @@ workers stop, `nodes.json` is removed, and the engine starts on the run config w
 ended `down` it starts the engine again. When the model needs more RAM than Main PC has, the engine reads the rest
 from its drive by its own rule, which is slower. `"drive_read": false` in the cluster file's `"main"` block (the
 switch "Read from the drive when memory is short" in Main PC's panel) refuses such a layout instead: "Main PC's
-memory holds about 47 of the 54 GiB the model needs in RAM. Turn on "Read from the drive when memory is short" in
-its panel to apply it alone.", or, with its RAM not known, the line for that above. Members and pools of more PCs
-do not read from their drives yet. The run config keeps the pool's `--prefill`, `--max-context` and model name.
+RAM holds about 47 of the 54 GiB the model needs there. Turn on "Read from the drive when memory is short" in its
+panel to apply this layout.", or, with its RAM not known, the line for that above. Only Main PC reads from its
+drive. The run config keeps the pool's `--prefill`, `--max-context` and model name.
 
 Then the apply, in this order:
 
