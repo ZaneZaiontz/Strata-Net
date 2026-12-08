@@ -51,6 +51,9 @@ class ToolCase(unittest.TestCase):
         drive = mock.patch.object(sj.stage_node, "drive_info", return_value={"writable": True, "free_mib": 512000})
         self.drive = drive.start()
         self.addCleanup(drive.stop)
+        kill = mock.patch.object(snj.os, "kill")
+        self.kills = kill.start()
+        self.addCleanup(kill.stop)
         on_path = mock.patch.object(snj, "on_path")
         self.on_path = on_path.start()
         self.addCleanup(on_path.stop)
@@ -59,6 +62,12 @@ class ToolCase(unittest.TestCase):
                       mock.patch.object(snj.getpass, "getuser", return_value="someone")):
             patch.start()
             self.addCleanup(patch.stop)
+
+    def agent_runs(self) -> None:
+        """ps lists an agent with this node.json, as one started by hand; the engine says its version."""
+        self.runs.side_effect = lambda argv, **kw: mock.Mock(
+            returncode=0, stderr="", stdout=f"41 python stage_node.py {self.node}\n" if argv[0] == "ps" else
+            "strata 0.1.74\n")
 
     def windows(self, on: bool):
         return mock.patch.object(snj, "WINDOWS", on)
@@ -348,7 +357,7 @@ class WordsTest(ToolCase):
 
 class StatusTest(ToolCase):
     def test_status_says_the_pool_agent_limits_and_engine_and_no_key(self):
-        self.runs.return_value.stdout = "strata 0.1.74\n"
+        self.agent_runs()
         with self.windows(False):
             self.assertEqual(self.main("status"), "Pool: none. To join: stratanet join LINE\nEngine: strata 0.1.74\n")
         keys = self.node.parent / "stage-tls"
@@ -368,13 +377,13 @@ class StatusTest(ToolCase):
             f"Files for the pool go in {self.node.parent / 'shipped'}: 500 GB free on that drive.\n"
             "Engine: strata 0.1.74\n"))
         (keys / "overseers" / "overseer-0123.pem").unlink()
-        self.runs.return_value = mock.Mock(returncode=0, stdout="", stderr="")
+        self.runs.side_effect = None
         with self.windows(True):
             out = self.main("status")
         self.assertIn("Pool: none, this PC left its pool. To join again: stratanet join LINE\n"
                       "Agent: not running, does not start at login.\nLimits:", out)
         self.assertNotIn("SECRET", out)
-        self.assertEqual({c.args[0][0] for c in self.runs.call_args_list}, {"systemctl", "powershell", str(self.exe)})
+        self.assertEqual({c.args[0][0] for c in self.runs.call_args_list}, {"ps", "powershell", str(self.exe)})
 
 
 class UpdateTest(ToolCase):
@@ -388,15 +397,19 @@ class UpdateTest(ToolCase):
         self.node.write_text("{}")
 
     def test_the_dry_run_stops_updates_and_starts_the_agent_and_runs_nothing(self):
+        self.agent_runs()
+        unit = self.root / "config" / "systemd" / "user" / snj.UNIT
+        unit.parent.mkdir(parents=True)
+        unit.touch()
         with self.windows(False), mock.patch.object(snj.subprocess, "call") as call:
             out = self.main("update", "--dry-run")
         call.assert_not_called()
         said = [line.split(": ", 1)[1] for line in out.splitlines() if line.startswith("stratanet (dry run)")]
-        self.assertEqual(said[:3], [f"systemctl --user stop {snj.UNIT}",
+        self.assertEqual(said[:4], [f"systemctl --user stop {snj.UNIT}", "stop the agent if it runs",
                                     "get the newest code, the Python packages and the engine: setup.py --update",
                                     "update the engine as well when no model is installed here"])
-        self.assertTrue(said[3].startswith("start the agent each time you log in"), said)
-        self.assertEqual(said[4:], ["systemctl --user daemon-reload", f"systemctl --user enable {snj.UNIT}",
+        self.assertTrue(said[4].startswith("start the agent each time you log in"), said)
+        self.assertEqual(said[5:], ["systemctl --user daemon-reload", f"systemctl --user enable {snj.UNIT}",
                                     f"systemctl --user restart {snj.UNIT}"])
         self.on_path.assert_called_once_with(True)
 
@@ -407,10 +420,12 @@ class UpdateTest(ToolCase):
         self.assertEqual(call.call_args_list, [mock.call([sys.executable, "setup.py", "--update"], cwd=here),
                                                mock.call([sys.executable, "-c", snj.MEMBER_ENGINE], cwd=here)])
         self.assertTrue((here / "setup.py").is_file())
+        self.agent_runs()
         with self.windows(False), mock.patch.object(snj.subprocess, "call", return_value=1) as call, \
                 self.assertRaises(SystemExit) as e:
             self.main("update")
         self.assertEqual((call.call_count, e.exception.code), (1, 1))
+        self.kills.assert_called_once_with(41, snj.signal.SIGTERM)
         self.assertEqual(self.runs.call_args_list[-1].args[0][2:], ["restart", snj.UNIT])
         self.runs.reset_mock()
         with self.windows(False), mock.patch.object(snj.subprocess, "call", side_effect=KeyboardInterrupt), \

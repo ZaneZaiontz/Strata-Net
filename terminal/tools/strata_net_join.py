@@ -103,34 +103,41 @@ def systemctl(dry: bool, *args: str) -> None:
 
 
 def agent_pids(node: Path) -> list[int]:
-    """Windows: the processes running the agent with node.json `node`, read from the command lines."""
-    r = subprocess.run(["powershell", "-NoProfile", "-Command",
-                        "Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | "
-                        "ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }"], capture_output=True, text=True)
-    return [int(line.split(" ", 1)[0]) for line in r.stdout.splitlines()
-            if "stage_node.py" in line and str(node) in line]
+    """The processes running the agent with node.json `node`, read from the command lines (CIM on Windows, ps on
+    Linux), so an agent started by hand counts as well as the one the login start runs."""
+    argv = (["powershell", "-NoProfile", "-Command",
+             "Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | "
+             "ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }"] if WINDOWS else ["ps", "-eo", "pid=,args="])
+    try:
+        out = subprocess.run(argv, capture_output=True, text=True).stdout
+    except OSError:
+        return []
+    return [int(line.split(None, 1)[0]) for line in out.splitlines() if "stage_node.py" in line and str(node) in line]
 
 
 def agent_running(node: Path) -> bool:
-    """Whether this PC's agent runs: its user unit is active (Linux), a process runs it (Windows, agent_pids)."""
-    if WINDOWS:
-        return bool(agent_pids(node))
-    return subprocess.run(["systemctl", "--user", "is-active", "--quiet", UNIT], capture_output=True).returncode == 0
+    """Whether this PC's agent runs (agent_pids)."""
+    return bool(agent_pids(node))
 
 
 def stop(dry: bool, node: Path) -> None:
-    """Stops the agent now; its start at login stays."""
-    if WINDOWS:
-        step(dry, "stop the agent if it runs", lambda: stop_windows(node))
-    else:
+    """Stops the agent now, the login start's and one started by hand; its start at login stays."""
+    if not WINDOWS and autostart_file().exists():
         systemctl(dry, "stop", UNIT)
+    step(dry, "stop the agent if it runs", lambda: end_agent(node))
 
 
-def stop_windows(node: Path) -> None:
-    """Ends the agent and its workers.  A venv's python.exe runs the agent as its child, so a later pid can be gone
-    already: taskkill's answer is not read."""
+def end_agent(node: Path) -> None:
+    """Ends the agent and its workers: taskkill on Windows, SIGTERM on Linux (the agent stops its workers then).  A
+    venv's python.exe runs the agent as its child, so a later pid can be gone already: that is not an error."""
     for pid in agent_pids(node):
-        subprocess.run(["taskkill", "/pid", str(pid), "/t", "/f"], capture_output=True)
+        if WINDOWS:
+            subprocess.run(["taskkill", "/pid", str(pid), "/t", "/f"], capture_output=True)
+        else:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
 
 
 def missing(node: Path, exe: Path | None = None) -> str | None:
