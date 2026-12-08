@@ -139,6 +139,17 @@ def log(msg: str) -> None:
     print(f"[strata] pool apply: {msg}", flush=True)
 
 
+def unlinked(path: Path) -> None:
+    """`path` removed, tried again for up to a second while Windows refuses it because another thread has it open
+    (GET /pool reads nodes.json); the last refusal is raised."""
+    for _ in range(20):
+        try:
+            return path.unlink()
+        except PermissionError:
+            time.sleep(0.05)
+    path.unlink()
+
+
 def drain(svc, wait_s: float = WAIT_S) -> bool:
     """With svc.applying set: every inference request that is reserved, running or queued waited for, at most `wait_s`
     seconds, then svc.fifo taken and nothing checked to run again.  True holding the fifo; False when the time ran out
@@ -718,7 +729,7 @@ def run(p, plan: dict) -> tuple[str, str]:
                     if plan["old"]:
                         pool_check.write_results(outdir / "nodes.json", plan["old"])
                     else:
-                        (outdir / "nodes.json").unlink()
+                        unlinked(outdir / "nodes.json")
                 why = WHY_FILES
         if why is not None:
             return back(p, plan, started, old_spawn, why, restart=why != WHY_UNLOAD)
@@ -904,7 +915,7 @@ def undone(p, cfg: dict, spawn: tuple) -> tuple[str, str]:
             unrecord(outdir)
             return ended(p, "unchanged", NOT_WRITTEN)
         try:
-            (outdir / "nodes.json").unlink()
+            unlinked(outdir / "nodes.json")
         except OSError as e:
             log(f"nodes.json cannot be removed: {e}")
         p.cuts, p.written, p.asked_at = new.get("pool_cuts"), new, 0.0

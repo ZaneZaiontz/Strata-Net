@@ -1292,5 +1292,23 @@ class RefusedTest(unittest.TestCase):
             self.assertEqual(pool_apply.forward(p, plan, []), "PC 4's worker refused PC 2's link")
 
 
+class UnlinkedTest(unittest.TestCase):
+    def test_a_removal_refused_once_is_tried_again(self):
+        """Windows refuses the removal while another thread reads the file; the second try removes it."""
+        path = Path(tempfile.mkdtemp()) / "nodes.json"
+        self.addCleanup(shutil.rmtree, path.parent, True)
+        path.write_text("[]")
+        real, tries = Path.unlink, []
+
+        def unlink(p):
+            tries.append(p)
+            if len(tries) == 1:
+                raise PermissionError()
+            real(p)
+        with mock.patch.object(Path, "unlink", unlink):
+            pool_apply.unlinked(path)
+        self.assertEqual((len(tries), path.exists()), (2, False))
+
+
 if __name__ == "__main__":
     unittest.main()
