@@ -172,49 +172,15 @@ so in one line when its own differed). The other routing variables that change a
 
 ## Join with an invite
 
-For a first pool step by step, on a LAN or over the internet, see [POOLS.md](POOLS.md).
+The steps of a join, from the invite to the approve, are in [POOLS.md, By hand](POOLS.md#by-hand). This part is
+what `stage_join.py` does underneath.
 
 `terminal/tools/stage_join.py` does step 1 above and a worker's `node.json` without copying anything by hand. **This
 changes the join for anyone who used it before:** a PC that joins is no longer trusted at once but waits until the main
 PC's admin runs `stage_join.py approve`, and `invite` needs `--cluster`. Both PCs need this version for a join: a main
 PC from before it refuses a new PC with the "used, expired or cancelled" line.
 
-On the main PC:
-
-```
-python tools/stage_join.py invite --address HOST --cluster pool/cluster.json
-```
-
-It prints one line starting with `strata-net:` and waits until one PC joins, the invite expires (1 hour) or you
-press Ctrl+C. Send that line to the other PC's owner, who runs:
-
-```
-python tools/stage_join.py join strata-net:...
-python tools/stage_node.py ~/strata-node/node.json
-```
-
-`join` ends with a short code, and the new PC's id (the first 16 hex characters of its certificate's fingerprint)
-below it:
-
-```
-stage_join: joined. The pool's owner must approve this PC before it is trusted there.
-
-    amber-kite-42
-
-Tell the pool's owner this code.
-stage_join: this PC's long id, if the owner asks for it: 0123456789abcdef
-```
-
-The main PC prints the same code when the PC joins, with the id and the name it gave it:
-
-```
-stage_join: PC 2 joined and waits for approval (id 0123456789abcdef, code amber-kite-42, agent https://ADDRESS:7840). Check the code with its owner, then: python .../stage_join.py approve 0123456789abcdef pool/cluster.json
-```
-
-Ask the new PC's owner for the code their screen shows. When the two match, approve it on the main PC; when they do
-not, someone else used the invite: refuse it and make a new invite. The code comes from a random value the main PC
-picks only after it has the new PC's certificate, so nobody can make a key that gives a code they want; joining again
-gives a new code. When either PC is older and does not know codes, both print the id instead: compare that.
+Its commands on the main PC, once a PC has joined:
 
 ```
 python tools/stage_join.py list pool/cluster.json                       # the members and the waiting PCs
@@ -300,9 +266,7 @@ pin gets a note to add the commit this PC's files came from, or the PCs report a
 read approves nothing; a `main` block's config that cannot be read only leaves the placeholders. The tuner and the planner
 still need the file's `main` block and each PC's `ram_keep_mib`.
 
-**Over Tailscale.** Give the main PC's tailnet address to `invite --address`. The member's join then goes out over
-the tailnet, so its `bind`, and the address in `cluster.json`, is its own tailnet address; its stage worker listens
-there. A link that Tailscale relays instead of connecting directly works, but it is slow.
+**Over Tailscale:** [POOLS.md, Over the internet](POOLS.md#over-the-internet).
 
 The invite is a secret until it is used: whoever has it can join first, and then waits for approval like anyone. The
 worker checks the main PC's certificate against the fingerprint in the invite, so nobody in between can stand in for
@@ -360,20 +324,8 @@ Until it ends, a new `/fetch` into the same folder fails with "still running".
 
 ## From a join to a serving pool
 
-Five commands, run from `terminal/` (the member also starts its agent after the join, as above):
-
-```
-python tools/stage_join.py invite --address main.example --cluster pool/cluster.json     # main; then on the member:
-python tools/stage_join.py join strata-net:...                                            # member
-python tools/stage_join.py approve ID pool/cluster.json --config strata-MODEL.json        # main, ID as join printed it
-python tools/stage_fetch.py start --agent https://worker.example:7840 --cluster pool/cluster.json \
-    REPO 'UD-IQ4_XS/*.gguf' --pack PACK --profile expert-profile.bin                    # main
-python tools/stage_tune.py start pool/cluster.json pool --layer-split 26 --config strata-MODEL.json   # main
-```
-
-The Pools page does the same without a command once the server runs with a run config: **Start a pool**, then the
-Map's **+ Add PCs**, Approve (which starts the download) and **Test and find the fastest setup**, which gives the pool
-its first layout ([POOLS.md](POOLS.md#on-a-lan)).
+The steps are in [POOLS.md, By hand](POOLS.md#by-hand), steps 1 to 6, or the Pools page does them
+([POOLS.md, On a LAN](POOLS.md#on-a-lan)). This part is what `stage_tune.py start` does.
 
 `stage_tune.py start` takes the split you give it instead of tuning one. It checks the split first (whole numbers,
 each above the one before, inside the model's layers, one for each member that serves) and that the run config names
