@@ -22,7 +22,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from serve import pool as pools, pool_apply, pool_bench  # noqa: E402
+from serve import pool as pools, pool_apply, pool_bench, pool_fastest  # noqa: E402
 
 WEB = Path(__file__).resolve().parent / "web"
 NODE = shutil.which("node")
@@ -571,6 +571,63 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(runs["back"], [{"net": 0, "ids": ids[:1]}, {"net": 1, "ids": ids[1:2]}, {"net": 0, "ids": ids[2:3]}])
         self.assertEqual(runs["one"], [])
 
+    def test_each_outline_carries_the_name_most_of_its_pcs_have(self):
+        """Two networks: the unnamed one reads "Network 1", the other the name two of its three PCs have, escaped; a tie
+        takes the first PC's name."""
+        p = chain_state(5)
+        p["links"][1]["kind"] = "direct"
+        for pc, name in zip(p["pcs"][2:], ("<b>Home</b>", "Away", "<b>Home</b>")):
+            pc["network"] = name
+        els = self.render_state(p, "const runs = mapNets(poolState.links, poolState.pcs.map((pc) => pc.id));"
+                                   "els.names = {innerHTML: runs.map((run) => mapNetName(poolState, run))};"
+                                   "els.tags = {innerHTML: runs.map((run, i) => netTagHtml({...run, name: mapNetName(poolState, run)}, i))};"
+                                   "delete poolState.pcs[4].network; els.tie = {innerHTML: mapNetName(poolState, runs[1])};")
+        self.assertEqual(els["names"]["innerHTML"], ["", "<b>Home</b>"])
+        first, second = els["tags"]["innerHTML"]
+        self.assertIn('title="Rename this network">Network 1</button>', first)
+        self.assertIn(">&lt;b&gt;Home&lt;/b&gt;</button>", second)
+        self.assertNotIn("<b>", second)
+        self.assertEqual(els["tie"]["innerHTML"], "<b>Home</b>")
+
+    def test_renaming_a_network_sends_each_of_its_pcs_and_the_name(self):
+        """Its name opens a field holding the name, for every PC on that network; Enter sends the trimmed name for those
+        PCs, Escape leaves and sends nothing."""
+        p = chain_state(4)
+        p["links"][1]["kind"] = "direct"
+        p["pcs"][2]["network"] = "Home"
+        ids = [pc["id"] for pc in p["pcs"]]
+        els = self.map_page("""const sent = [];
+            globalThis.fetch = async (url, opts) => { if (url === 'pool') return {ok: false, status: 500};
+              sent.push(JSON.parse(opts.body)); return {ok: true, status: 200, json: async () => ({ok: true, message: 'done'})}; };
+            const runs = mapNets(poolState.links, mapIds), field = (value) => ({closest: (s) => (s === 'input[data-rename]'
+              ? {dataset: {ids: netTagHtml(runs[1], 1).match(/data-ids="([^"]+)"/)[1]}, value} : null)});
+            press('button[data-rename]', {rename: '1', name: 'Home'}); els.open = {innerHTML: [mapNaming, netTagHtml(runs[1], 1)]};
+            handlers.keydown({key: 'Escape', target: field('Away')}); els.left = {innerHTML: mapNaming};
+            press('button[data-rename]', {rename: '1', name: 'Home'});
+            handlers.keydown({key: 'Enter', target: field(" Sam's home "), preventDefault() {}}); await settle();
+            els.sent = {innerHTML: sent};""", p)
+        naming, field = els["open"]["innerHTML"]
+        self.assertEqual(naming, {"i": 1, "value": "Home"})
+        self.assertIn(f'data-ids="{",".join(ids[2:])}" maxlength="32" value="Home"', field)
+        self.assertIsNone(els["left"]["innerHTML"])
+        self.assertEqual(els["sent"]["innerHTML"], [{"network": ids[2:], "name": "Sam's home"}])
+
+    def test_the_model_panel_says_how_the_pool_fits_each_other_model(self):
+        """One line for each other model this PC holds: every PC can hold it, the PC that cannot, does not fit with the
+        room against its layers, and a model whose experts' sizes are not known says so in place of a fit."""
+        p = pool_state()
+        p["other_models"] = [{"name": "Model B", "layers": 40, "bytes": 31 << 30, "rooms": {S1: 40, S2: 20, PC3: 12}},
+                             {"name": "Model D", "layers": 40, "bytes": 20 << 30, "rooms": {S1: 40, S2: 10, PC3: 0}},
+                             {"name": "Model C", "layers": 60, "bytes": 140 << 30, "rooms": {S1: 30, S2: 8, PC3: 3}},
+                             {"name": "<i>Model E</i>", "layers": 32, "bytes": 9 << 30, "rooms": None}]
+        side = " ".join(self.map_page("mapChoose('model');", p)["pool-map-side"]["innerHTML"].split())
+        lines = re.findall(r"<li><b>(.*?)</b> <span class=\"muted small\">(.*?)</span><span>(.*?)</span></li>", side)
+        self.assertEqual(lines, [("Model B", "31 GB, 40 layers", "Every PC can hold it"),
+                                 ("Model D", "20 GB, 40 layers", "PC 3 cannot hold it"),
+                                 ("Model C", "140 GB, 60 layers", "Does not fit this pool: room for 41 of its 60 layers"),
+                                 ("&lt;i&gt;Model E&lt;/i&gt;", "9 GB, 32 layers", "Not measured for this pool yet")])
+        self.assertNotIn("<h3>Other models</h3>", " ".join(self.map_page("mapChoose('model');")["pool-map-side"]["innerHTML"].split()))
+
     def test_the_map_counts_the_pool_and_breaks_a_link_to_a_silent_pc(self):
         """The totals add up the approved PCs' VRAM, RAM and room; a PC that stops answering is not counted and its
         link reads Broken, and the delay line says so instead of a sum."""
@@ -641,18 +698,20 @@ class PoolTab(unittest.TestCase):
         self.assertIn("<dt>Size</dt><dd>88 GB</dd>", model)
         self.assertIn("Its RAM holds no layer of Model A.", silent)
         self.assertIn(">Not answering<", silent)
-        self.assertIn(f'Approve if it printed<code class="big-code">{W4}</code>', waiting)
+        self.assertIn(f'Approve if its screen shows<code class="code">{W4}</code>', waiting)
 
     def test_the_map_buttons_send_what_the_older_pages_send(self):
-        """Approve and Remove through the Members dialog, Refuse, Add PCs, Close, Test again, Try again and Benchmark
-        send the bodies the Members, PCs and Overview pages send; the invite's line shows as text with Copy."""
+        """Approve at once, Remove through the Members dialog, Refuse, Close, Test again, Try again and Benchmark send
+        the bodies the Members, PCs and Overview pages send, Add PCs opens an invite for 30 minutes; the invite's line
+        shows as text with Copy, and an approve's line has no download command, since the server starts it."""
         p = members_state(invite=None)
         els = self.map_page(f"""const sent = []; $('pool-map-copy').focus = () => {{}};
             globalThis.fetch = async (url, opts) => {{ if (url === 'pool') return {{ok: false, status: 500}};
               sent.push([url, JSON.parse(opts.body)]); const answer = url === 'pool/check' ? {{ok: true, pairs: 1}}
-                : JSON.parse(opts.body).invite ? {{ok: true, invite: {json.dumps(INVITE)}, until: {UNTIL}}} : {{ok: true, message: 'done'}};
+                : JSON.parse(opts.body).invite ? {{ok: true, invite: {json.dumps(INVITE)}, until: {UNTIL}}}
+                : {{ok: true, message: 'done', fetch: 'python tools/stage_fetch.py start'}};
               return {{ok: true, status: url === 'pool/bench' ? 202 : 200, json: async () => answer}}; }};
-            press('[data-act]', {{act: 'approve', id: '{W4}'}}); await $('pool-mem-go').onclick();
+            press('[data-act]', {{act: 'approve', id: '{W4}'}}); await settle(); els.approved = {{innerHTML: $('pool-map-note').innerHTML}};
             press('[data-act]', {{act: 'refuse', id: '{W4}'}}); await settle();
             press('[data-act]', {{act: 'remove', id: '{PC3}'}}); await $('pool-mem-go').onclick();
             press('[data-act]', {{act: 'invite'}}); await settle(); els.line = {{innerHTML: $('pool-map-line').textContent}};
@@ -662,11 +721,194 @@ class PoolTab(unittest.TestCase):
             press('[data-bench]', {{bench: ''}}); await $('pool-bench-go').onclick();
             els.sent = {{innerHTML: sent}};""", p)
         self.assertEqual(els["sent"]["innerHTML"], [
-            ["pool/members", {"approve": W4}], ["pool/members", {"refuse": W4}], ["pool/members", {"remove": PC3}],
-            ["pool/members", {"invite": {}}], ["pool/members", {"cancel": True}], ["pool/check", {"pair": [S1, S2]}],
+            ["pool/members", {"approve": W4, "code": None}], ["pool/members", {"refuse": W4}], ["pool/members", {"remove": PC3}],
+            ["pool/members", {"invite": {"minutes": 30}}], ["pool/members", {"cancel": True}], ["pool/check", {"pair": [S1, S2]}],
             ["pool/check", {"pcs": [PC3]}], ["pool/bench", {}]])
-        self.assertEqual(els["line"]["innerHTML"], f"python tools/stage_join.py join {INVITE}")
+        self.assertEqual(els["line"]["innerHTML"], f"strata-net-join {INVITE}")
         self.assertNotIn(INVITE, els["pool-map-invite"]["innerHTML"])
+        self.assertEqual(els["approved"]["innerHTML"], "done")
+
+    def test_the_add_pcs_box_keeps_one_line_open_for_many_pcs(self):
+        """The box of an invite for many PCs says until when and how many joined (the count alone changes nothing
+        else), with +30 min, Close, the line, Copy, the join files and the line on sending it privately; +30 min moves
+        the end and keeps the line, Close empties the box."""
+        later = UNTIL + 1800
+        els = self.map_page(f"""const sent = [], seen = (k) => els[k] = {{innerHTML: $('pool-map-invite').innerHTML,
+              line: $('pool-map-line').textContent, joined: $('pool-map-joined').textContent}};
+            $('pool-map-copy').focus = () => {{}}; els.when = {{innerHTML: [clock({UNTIL}), clock({later})]}};
+            globalThis.fetch = async (url, opts) => {{ if (url === 'pool') return {{ok: false, status: 500}};
+              const body = JSON.parse(opts.body); sent.push(body);
+              const answer = body.invite ? {{ok: true, invite: {json.dumps(INVITE)}, until: {UNTIL}}} : body.more ? {{ok: true, until: {later}}} : {{ok: true, message: 'closed'}};
+              return {{ok: true, status: 200, json: async () => answer}}; }};
+            press('[data-act]', {{act: 'invite'}}); await settle(); seen('open');
+            poolState.invite.joined = 2; drawMap(poolState); seen('two');
+            press('[data-act]', {{act: 'more'}}); await settle(); seen('more');
+            press('[data-act]', {{act: 'cancel'}}); await settle(); seen('closed');
+            els.sent = {{innerHTML: sent}};""", members_state(invite=None))
+        now, later_text = els["when"]["innerHTML"]
+        self.assertEqual(els["sent"]["innerHTML"], [{"invite": {"minutes": 30}}, {"more": 30}, {"cancel": True}])
+        box = " ".join(els["open"]["innerHTML"].split())
+        for text in (">Add PCs</h3>", f"Open until {now}<", ">+30 min</button>", 'data-act="cancel"', ">Copy</button>",
+                     "Send privately: it lets PCs ask to join.",'data-save="cmd"', 'data-save="sh"'):
+            self.assertIn(text, box)
+        self.assertEqual(els["open"]["line"], f"strata-net-join {INVITE}")
+        self.assertEqual((els["open"]["joined"], els["two"]["joined"]), ("0 joined", "2 joined"))
+        self.assertEqual(els["two"]["innerHTML"], els["open"]["innerHTML"])
+        self.assertIn(f"Open until {later_text}<", els["more"]["innerHTML"])
+        self.assertEqual(els["more"]["line"], els["open"]["line"])
+        self.assertEqual(els["closed"]["innerHTML"], "")
+
+    def test_after_a_reload_the_map_asks_for_the_line_again(self):
+        """An invite for many PCs the Map does not hold is asked for once with show and then drawn; one that cannot be
+        shown is not asked for again; a one-PC invite is never asked for; a line of another shape gets no join file."""
+        many = {"until": UNTIL, "many": True, "joined": 1}
+        for name, answer, invite in (("shown", f"{{ok: true, invite: {json.dumps(INVITE)}, until: {UNTIL}}}", many),
+                                     ("refused", "{ok: false, error: {message: 'closed'}}", many),
+                                     ("odd", f"{{ok: true, invite: 'strata-net:a b', until: {UNTIL}}}", many),
+                                     ("one", "{}", {"until": UNTIL})):
+            with self.subTest(name=name):
+                els = self.map_page(f"""const sent = [];
+                    globalThis.fetch = async (url, opts) => {{ sent.push(JSON.parse(opts.body)); const answer = {answer};
+                      return {{ok: answer.ok, status: answer.ok ? 200 : 409, json: async () => answer}}; }};
+                    mapShowing = false; drawMap(poolState); await settle(); drawMap(poolState); await settle();
+                    els.sent = {{innerHTML: sent}}; els.line = {{innerHTML: $('pool-map-line').textContent}};""",
+                                    members_state(invite=invite))
+                self.assertEqual(els["sent"]["innerHTML"], [] if name == "one" else [{"show": True}])
+                box = els["pool-map-invite"]["innerHTML"]
+                self.assertEqual(els["line"]["innerHTML"], {"shown": f"strata-net-join {INVITE}",
+                                                            "odd": "strata-net-join strata-net:a b"}.get(name, ""))
+                self.assertEqual("data-save" in box, name == "shown")
+                self.assertEqual("Shown once" in box, name == "one")
+
+    def test_leaving_the_page_forgets_the_line_without_asking_again(self):
+        """pagehide forgets the line and takes it off the Map with no show (a reload asks once, from the new page);
+        the Members page says the Map shows the line of an invite for many PCs again."""
+        many = {"until": UNTIL, "many": True, "joined": 1}
+        els = self.map_page(f"""const sent = [];
+            globalThis.fetch = async (url, opts) => {{ sent.push(JSON.parse(opts.body)); return {{ok: true, status: 200,
+              json: async () => ({{ok: true, invite: {json.dumps(INVITE)}, until: {UNTIL}}})}}; }};
+            mapShowing = false; poolInvite = {{text: {json.dumps(INVITE)}, until: {UNTIL}}}; drawMap(poolState);
+            handlers.pagehide(); await settle(); els.sent = {{innerHTML: sent}};""", members_state(invite=many))
+        self.assertEqual(els["sent"]["innerHTML"], [])
+        self.assertNotIn("data-save", els["pool-map-invite"]["innerHTML"])
+        self.assertEqual(els["pool-inv-until"]["textContent"],
+                         f"An invite for many PCs is open until {self.run_page(f'els.c = {{innerHTML: clock({UNTIL})}};')['c']['innerHTML']}. "
+                         "The Map shows its line again.")
+
+    def test_the_join_files_run_the_join_with_the_invite_inside(self):
+        """The Windows file goes to its own folder, runs the join tool with the invite and waits so the code stays on
+        screen; the Linux file does the same through sh."""
+        els = self.run_page(f"els.f = {{innerHTML: [joinFile('cmd', {json.dumps(INVITE)}), joinFile('sh', {json.dumps(INVITE)})]}};")
+        say = ("Joins this PC to the pool. Put it in the Strata-Net folder and run it. Keep it private: whoever has "
+               "it can ask to join.")
+        self.assertEqual(els["f"]["innerHTML"], [
+            {"name": "strata-join.cmd", "body": f'@echo off\r\nrem {say}\r\ncd /d "%~dp0"\r\ncall strata-net-join.cmd {INVITE}\r\npause\r\n'},
+            {"name": "strata-join.sh", "body": f"#!/bin/sh\n# {say}\ncd \"$(dirname \"$0\")\" || exit 1\nexec sh ./strata-net-join.sh '{INVITE}'\n"}])
+
+    def test_a_waiting_pc_shows_its_code_and_approve_ticked_sends_each(self):
+        """A waiting PC with a code shows it large with its long id behind "Show the long id", one without its long id;
+        one line above the group says what to compare. Approve ticked sends nothing with none ticked, then one approve
+        per ticked PC and no other; Approve and Refuse send at once."""
+        w5, w6 = "6a7b8c9d0e1f2a3b", "7b8c9d0e1f2a3b4c"
+        p = members_state(waiting=[{"id": W4, "name": "PC 4", "at": UNTIL, "code": "amber-kite-42"},
+                                   {"id": w5, "name": "PC 5", "at": UNTIL, "code": None},
+                                   {"id": w6, "name": "PC 6", "at": UNTIL, "code": "cedar-moon-17"}])
+        els = self.map_page(f"""const sent = [];
+            globalThis.fetch = async (url, opts) => {{ if (url === 'pool') return {{ok: false, status: 500}};
+              sent.push(JSON.parse(opts.body)); return {{ok: true, status: 200, json: async () => ({{ok: true, message: 'done'}})}}; }};
+            els.shelf = {{innerHTML: $('pool-shelf-groups').innerHTML}};
+            press('[data-ticked]', {{}}); await settle();
+            const tick = (id, checked) => mapClick({{target: {{closest: (s) => (s === '[data-tick]' ? {{dataset: {{tick: id}}, checked}} : null)}}}});
+            tick('{W4}', true); tick('{w5}', true); tick('{w6}', true); tick('{w5}', false); els.count = {{innerHTML: $('pool-map-ticked').textContent}};
+            press('[data-ticked]', {{}}); await settle(50);
+            press('[data-act]', {{act: 'approve', id: '{w5}'}}); await settle();
+            press('[data-act]', {{act: 'refuse', id: '{w5}'}}); await settle();
+            els.sent = {{innerHTML: sent}};""", p)
+        shelf = " ".join(els["shelf"]["innerHTML"].split())
+        self.assertIn('<span class="big-code">amber-kite-42</span>', shelf)
+        self.assertIn(f'<summary>Show the long id</summary><code class="code">{W4}</code>', shelf)
+        self.assertIn(f'<code class="code">{w5}</code>', shelf)
+        self.assertEqual(shelf.count("Show the long id"), 2)
+        self.assertEqual(shelf.count("Approve when codes match."), 1)
+        self.assertEqual(re.findall(r'data-tick="(\w+)"', shelf), [W4, w5, w6])
+        self.assertIn('aria-disabled="true">Approve ticked (0)</button>', shelf)
+        self.assertEqual(els["count"]["innerHTML"], "Approve ticked (2)")
+        self.assertEqual(els["sent"]["innerHTML"], [{"approve": W4, "code": "amber-kite-42"}, {"approve": w6, "code": "cedar-moon-17"},
+                                                       {"approve": w5, "code": None}, {"refuse": w5}])
+        one = self.map_page("", members_state(waiting=[{"id": W4, "name": "PC 4", "at": UNTIL, "code": "amber-kite-42"}]))
+        self.assertNotIn("data-tick", one["pool-shelf-groups"]["innerHTML"])
+        self.assertNotIn("Approve ticked", one["pool-shelf-groups"]["innerHTML"])
+
+    def test_an_approve_names_the_code_that_was_shown(self):
+        """Approve sends the code shown when it was pressed; Approve ticked the code shown when the PC was ticked, also
+        when a later look shows another (the server then refuses it)."""
+        p = members_state(waiting=[{"id": W4, "name": "PC 4", "at": UNTIL, "code": "amber-kite-42"},
+                                   {"id": "6a7b8c9d0e1f2a3b", "name": "PC 5", "at": UNTIL, "code": None}])
+        els = self.map_page(f"""const sent = [];
+            globalThis.fetch = async (url, opts) => {{ if (url === 'pool') return {{ok: false, status: 500}};
+              sent.push(JSON.parse(opts.body)); return {{ok: true, status: 200, json: async () => ({{ok: true, message: 'done'}})}}; }};
+            mapClick({{target: {{closest: (s) => (s === '[data-tick]' ? {{dataset: {{tick: '{W4}'}}, checked: true}} : null)}}}});
+            poolState.waiting[0].code = 'cedar-moon-17'; drawMap(poolState);
+            press('[data-act]', {{act: 'approve', id: '{W4}'}}); await settle();
+            press('[data-ticked]', {{}}); await settle(50); els.sent = {{innerHTML: sent}};""", p)
+        self.assertEqual(els["sent"]["innerHTML"], [{"approve": W4, "code": "cedar-moon-17"},
+                                                    {"approve": W4, "code": "amber-kite-42"}])
+
+    def test_refuse_all_sends_once_from_two_waiting_pcs_on(self):
+        """Beside Approve ticked from two waiting PCs on, disabled while the pool is busy; it sends one refuse_all."""
+        two = [{"id": W4, "name": "PC 4", "at": UNTIL, "code": None}, {"id": "6a7b8c9d0e1f2a3b", "name": "PC 5", "at": UNTIL,
+                                                                        "code": None}]
+        els = self.map_page("""const sent = [];
+            globalThis.fetch = async (url, opts) => { if (url === 'pool') return {ok: false, status: 500};
+              sent.push(JSON.parse(opts.body)); return {ok: true, status: 200, json: async () => ({ok: true, message: 'done'})}; };
+            els.shelf = {innerHTML: $('pool-shelf-groups').innerHTML};
+            poolRunning = true; press('[data-act]', {act: 'refuse_all'}); await settle(); poolRunning = false;
+            press('[data-act]', {act: 'refuse_all'}); await settle(); els.sent = {innerHTML: sent};""", members_state(waiting=two))
+        self.assertIn('data-act="refuse_all" aria-disabled="false">Refuse all</button>', els["shelf"]["innerHTML"])
+        self.assertEqual(els["sent"]["innerHTML"], [{"refuse_all": True}])
+        self.assertNotIn("Refuse all", self.map_page("", members_state(waiting=two[:1]))["pool-shelf-groups"]["innerHTML"])
+
+    def test_an_approved_pc_gets_ready_one_state_at_a_time(self):
+        """After approval a PC is under Getting ready: the model as a bar and "18 of 29 GB", only the bytes so far while
+        the total is not known, a failed download's line (it stays there), or testing its link while a test runs and it
+        has no tested link; then it is on standby. Its panel says the same state."""
+        p = members_state(waiting=[])
+        p["pcs"][2]["online"] = True
+        fetches = [{"state": "getting", "done_bytes": 18 * 2**30 + 5, "total_bytes": 29 * 2**30},
+                   {"state": "getting", "done_bytes": 18 * 2**30, "total_bytes": None},
+                   {"state": "failed", "line": "Free some disk space on PC 7, then try again."}, {"state": "done"}]
+        ids = [f"{k:016x}" for k in range(5, 9)]
+        p["pcs"] += [dict(p["pcs"][2], id=i, name=f"PC {k + 5}", fetch=f) for k, (i, f) in enumerate(zip(ids, fetches))]
+        els = self.map_page(f"""const shelf = () => $('pool-shelf-groups').innerHTML;
+            poolRunning = true; drawMap(poolState); els.testing = {{innerHTML: shelf()}};
+            mapChoose('pc:{ids[0]}'); els.getting = {{innerHTML: $('pool-map-side').innerHTML}};
+            mapChoose('pc:{ids[2]}'); els.failed = {{innerHTML: $('pool-map-side').innerHTML}};
+            poolRunning = false; mapChoose(null); els.after = {{innerHTML: shelf()}};""", p)
+        groups = lambda html: {g.split('"')[0]: re.findall(r'data-choose="pc:(\w+)"', g) for g in html.split('data-group="')[1:]}
+        self.assertEqual(groups(els["testing"]["innerHTML"]), {"prep": ids, "ready": [PC3]})
+        self.assertEqual(groups(els["after"]["innerHTML"]), {"prep": ids[:3], "ready": [PC3, ids[3]]})
+        shelf = " ".join(els["testing"]["innerHTML"].split())
+        for text in ('Model 18 of 29 GB</span> <span class="st-progress" data-tone="info" aria-hidden="true"><span class="st-progress__bar" style="width:62%">',
+                     'Model, 18 GB so far</span> <span class="st-progress busy"', '<span class="chip__why bad">Free some disk space on PC 7, then try again.</span>',
+                     '<span class="chip__why">Testing link</span><span class="st-progress busy"'):
+            self.assertIn(text, shelf)
+        self.assertIn('st-badge--reading">Getting the model<', els["getting"]["innerHTML"])
+        self.assertIn('st-badge--error">Model not downloaded<', els["failed"]["innerHTML"])
+        self.assertNotIn("Use it anyway", els["getting"]["innerHTML"])
+
+    def test_the_first_steps_show_until_the_pool_serves_on_two_pcs(self):
+        """Three marks while the main PC serves alone: Add PCs done once another PC joined, Approve them once none
+        waits; none once two PCs serve or a test kept its fastest setup."""
+        alone, waiting, approved = chain_state(1), chain_state(1), chain_state(1)
+        waiting["waiting"] = [{"id": W4, "name": "PC 4", "at": UNTIL, "code": None}]
+        approved["pcs"].append(dict(approved["pcs"][0], id=PC3, name="PC 3"))
+        for p, done in ((alone, ["false"] * 3), (waiting, ["true", "false", "false"]), (approved, ["true", "true", "false"])):
+            firsts = self.map_page("", p)["pool-map-firsts"]["innerHTML"]
+            self.assertEqual(re.findall(r'data-done="(\w+)"', firsts), done)
+            self.assertEqual(re.findall(r"</span>([\w ]+)", firsts), ["Add PCs", "Approve them", "Find fastest"])
+        self.assertEqual(self.map_page("", chain_state(2))["pool-map-firsts"]["innerHTML"], "")
+        approved["fastest"] = fastest_state()["fastest"]
+        self.assertEqual(self.map_page("", approved)["pool-map-firsts"]["innerHTML"], "")
 
     def test_the_draft_rules(self):
         """The half rule takes from the PC placed after only, at least one and at most the new PC's room; taking out gives
@@ -781,14 +1023,15 @@ class PoolTab(unittest.TestCase):
         the layout on the Map (a draft, which is dropped) for later; a refused start shows its line."""
         els = self.fast_page(f"""seen('idle'); press('[data-fast]', {{fast: 'ask'}}); seen('ask');
             press('[data-edit]', {{edit: 'minus:{S2}'}}); press('[data-fast]', {{fast: 'go'}}); await settle(); seen('started');""")
-        self.assertIn('data-fast="ask">Test and find the fastest setup</button>', els["idle"]["side"])
+        self.assertIn('data-fast="ask" aria-disabled="false">Test and find the fastest setup</button>', els["idle"]["side"])
         ask = " ".join(els["ask"]["side"].split())
-        for word in ("Links", "PCs", "Plan", "Load", "Measure", "Compare"):
+        for word in ("Check", "PCs", "Plan", "Load", "Measure", "Compare"):
             self.assertIn(f'<span aria-hidden="true">{word}</span>', ask)
-        for text in ("Measures each new PC once, about 6 min each, then a few minutes more.", 'Clients get "try again" meanwhile.',
-                     "Your layout is kept and can be brought back.", '<p class="promise">Same PCs, same test results: same setup.</p>',
-                     'data-fast="go"', 'data-fast="notnow"'):
+        for text in ("Measures the layout now, then each new PC (about 6 min each), then a few minutes more.",
+                     'Clients get "try again" until it ends.', "Your layout stays unless another is over 2% faster.",
+                     '<p class="promise">Same PCs, test results and starting point: same setup.</p>', 'data-fast="go"', 'data-fast="notnow"'):
             self.assertIn(text, ask)
+        self.assertNotIn("model's facts", ask)
         self.assertEqual(els["sent"]["innerHTML"], [["pool/fastest", {}]])
         self.assertEqual(json.loads(els["store"]["innerHTML"]["strata.poolMapKept"]), [[S1, 30], [S2, 17]])
         self.assertNotIn('class="draft', els["started"]["innerHTML"])
@@ -799,9 +1042,26 @@ class PoolTab(unittest.TestCase):
         self.assertIn('<p class="say" role="status">The main PC serves &lt;alone&gt;.</p>', els["no"]["side"])
         self.assertNotIn("strata.poolMapKept", els["store"]["innerHTML"])
 
+    def test_the_fastest_button_from_one_pc(self):
+        """From the main PC alone the confirm step says it reads the model's facts first; a refusal that the record
+        could not be written shows the server's line; without a second ready PC the button is off and opens nothing."""
+        p = fastest_state()
+        p["serving"] = {**p["serving"], "pcs": [S1], "cuts": []}
+        not_recorded = {"error": {"message": "Nothing was run: fastest-run.json could not be written beside the cluster file."}}
+        els = self.fast_page("press('[data-fast]', {fast: 'ask'}); seen('ask'); press('[data-fast]', {fast: 'go'}); await settle(); seen('no');",
+                             p, start=(500, not_recorded))
+        self.assertIn("From one PC it first reads the model's facts.", els["ask"]["side"])
+        self.assertIn(not_recorded["error"]["message"] + "</p>", els["no"]["side"])
+        for pc in p["pcs"][1:]:
+            pc["online"] = False
+        els = self.fast_page("press('[data-fast]', {fast: 'ask'}); seen('off');", p)
+        self.assertIn('data-fast="ask" aria-disabled="true" title="A second ready PC is needed."', els["off"]["side"])
+        self.assertNotIn('data-fast="go"', els["off"]["side"])
+
     def test_the_run_card_while_the_test_runs(self):
         """Six marks with the step's state, the server's words, the seconds and Cancel, which sends {}; editing is off
-        with one line, a draft waits, the PC being measured is marked, and the apply's banner stays hidden."""
+        with one line, a draft waits, the PC being measured is marked, the apply's banner stays hidden, and Add PCs is off
+        (the server refuses members actions meanwhile)."""
         p = fastest_state(running=True, step=2, doing="Measuring each PC: <PC 3>", seconds=400,
                           measuring={"pc": "Server 2", "n": 1, "of": 1, "skipped": 0})
         p["apply"] = {**NO_APPLY, "running": True, "pool": "Server 1 and Server 2", "step": "worker", "pc": "Server 2"}
@@ -822,6 +1082,7 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(re.findall(r'data-n="(\d+)"', els["run"]["strip"]), ["30", "18"])
         self.assertIn('<span class="pc__st now">Measuring</span>', els["run"]["chain"])
         self.assertEqual(" ".join(els["run"]["side"].split()), "<h2>Serving now</h2>")
+        self.assertIn('data-act="invite" aria-disabled="true"', self.map_page("", p)["pool-map-head"]["innerHTML"])
 
     def test_each_end_of_the_test(self):
         """"ok" shows nothing loud and the measured figure; "cancelled" its line once seen from this page; "failed" its
@@ -843,6 +1104,47 @@ class PoolTab(unittest.TestCase):
         self.assertIn('class="pool-banner down loud" role="alert"', loud)
         self.assertTrue(loud.endswith(f": {line}</p>"))
 
+    def test_an_end_that_keeps_the_layout_from_before(self):
+        """An "ok" end that kept the layout from before shows the server's line calmly, a new setup's says nothing; "Why
+        this setup?" opens with how it ended, both figures, eight words at most."""
+        line = "Pool A is still the fastest: 70.0 tok/s against 66.7 for the best one tried."
+        p = fastest_state(result="ok", line=line, at=UNTIL)
+        f = p["fastest"]
+        f.update(before={"pcs": [S1, S2], "cuts": [30], "prose_tok_s": 70.0}, tried=[{"pcs": [S1, S2], "cuts": [32], "prose_tok_s": 66.7},
+                                                                                  {"pcs": [S1, PC3], "cuts": [32], "prose_tok_s": 61.0}])
+        whys = {}
+        for end in ("before_faster", "before_within_2pct", "new"):
+            f["end"] = end
+            got = self.fast_page("mapWhyOpen = true; drawMap(poolState); seen('end');", p)["end"]
+            whys[end] = re.search(r'<summary>Why this setup\?</summary><p class="small">([^<]+)</p>', got["side"]).group(1)
+            self.assertLessEqual(len(whys[end].split()), 8)
+            if end == "new":
+                self.assertEqual(got["run"], "")
+            else:
+                self.assertTrue(got["run"].startswith('<p class="pool-banner ">At ') and got["run"].endswith(f": {line}</p>"))
+        self.assertEqual(whys, {"before_faster": "Kept: 70.0 tok/s, best tried 66.7", "before_within_2pct": "Kept: 70.0 tok/s, 66.7 tried is within 2%",
+                                "new": "Faster than before: 52.3 against 70.0 tok/s"})
+        del f["before"]
+        self.assertNotIn("<summary>Why this setup?</summary><p class=", self.fast_page("seen('old');", p)["old"]["side"])
+
+    def test_a_run_cut_off_by_a_restart(self):
+        """The loud line as the server says it, with Put it back, which makes the layout from before the draft and opens
+        Apply's confirm step; no button for a layout of one PC or one that already serves."""
+        line = "A search for the fastest setup was cut off <here>."
+        p = fastest_state(result="cut off", line=line, at=UNTIL, **{"from": {"pcs": [S1, PC3], "cuts": [34]}})
+        els = self.fast_page("seen('cut'); press('[data-fast]', {fast: 'before'}); seen('put');", p)
+        self.assertIn('class="pool-banner down loud" role="alert"', els["cut"]["run"])
+        self.assertIn(esc(line) + '<button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-fast="before">Put it back</button>',
+                      els["cut"]["run"])
+        self.assertEqual(re.findall(r'data-n="(\d+)"', els["put"]["strip"]), ["34", "14"])
+        self.assertIn('data-edit="go:"', els["put"]["innerHTML"])
+        self.assertNotIn('data-fast="before"', els["put"]["run"])
+        for layout in ({"pcs": [S1], "cuts": []}, {"pcs": [S1, S2], "cuts": [30]}, None):
+            p["fastest_run"]["from"] = layout
+            run = self.fast_page("seen('cut');", p)["cut"]["run"]
+            self.assertIn(esc(line), run)
+            self.assertNotIn("Put it back", run)
+
     def test_why_this_setup_has_a_short_line_for_every_reason(self):
         """Closed by default; one line per PC, the setup's first, each reason eight words at most; a reason for a PC that
         is gone is left out; the shortcut gets one line."""
@@ -851,9 +1153,9 @@ class PoolTab(unittest.TestCase):
         p["pcs"] += [{**p["pcs"][2], "id": k, "name": v} for k, v in names.items()]
         f = p["fastest"]
         f["search"], f["pcs"] = "shortcut", [S1, S2, PC3, "a", "b", "gone"]
-        codes = [("won", 52.3, PC3), ("picked", 52.3, None), ("within_2pct", 53.0, None), ("estimated_slower", 48.04, None),
+        codes = [("won", 52.3, PC3), ("before", 70.0, None), ("picked", 52.3, None), ("within_2pct", 53.0, None), ("estimated_slower", 48.04, None),
                  ("does_not_fit", 0, None), ("no_figure", None, None), ("not_answering", None, None)]
-        expected = {"won": "beat PC 3 in step 6", "picked": "placed by the measured figures", "within_2pct": "out, under 2% faster at 53.0 tok/s",
+        expected = {"won": "beat PC 3 in step 6", "before": "in the layout from before, 70.0 tok/s", "picked": "placed by the measured figures", "within_2pct": "out, under 2% faster at 53.0 tok/s",
                     "estimated_slower": "out, estimated slower, 48.0 tok/s", "does_not_fit": "out, does not fit, room 0",
                     "no_figure": "out, a figure or link test is missing", "not_answering": "out, not answering at the test"}
         side = []
@@ -906,6 +1208,36 @@ class PoolTab(unittest.TestCase):
         els = self.fast_page("seen('same');", p, kept={"strata.poolMapKept": json.dumps([[S1, 32], [S2, 16]])})
         self.assertEqual(els["same"]["innerHTML"], "")
         self.assertNotIn("Bring back", els["same"]["side"])
+
+    def test_a_first_layout_that_did_not_finish_is_said_on_the_map(self):
+        """The line GET /pool's apply gives after a first layout was cut off shows on the Map's banner, as a failure; a
+        start whose first layout found no PC with room for a layer shows its server line."""
+        p = fastest_state()
+        p["serving"] = {**p["serving"], "pcs": [S1], "cuts": []}
+        line = pools.FIRST_CUT_OFF + pools.FIRST_LEFT.format(pcs="Server 2")
+        p["apply"] = {**NO_APPLY, "result": "down", "line": line, "at": UNTIL}
+        els = self.map_page("showPoolApply(poolState.apply);", p)
+        self.assertFalse(els["pool-apply-map"]["hidden"])
+        self.assertEqual(els["pool-apply-map"]["className"], "pool-banner down")
+        self.assertTrue(els["pool-apply-map-line"]["innerHTML"].endswith(f": {line}"))
+        no_room = pool_fastest.FAILED.format(step=2, why=pool_fastest.NO_ROOM) + pool_apply.ALONE_SERVES
+        p.update(apply=dict(NO_APPLY), fastest_run={**NO_FAST, "result": "failed", "line": no_room, "step": 2, "at": UNTIL})
+        run = self.fast_page("seen('end');", p)["end"]["run"]
+        self.assertIn('class="pool-banner back"', run)
+        self.assertIn(f": {no_room}</p>", run)
+
+    def test_no_way_back_to_one_pc(self):
+        """A fastest setup of the main PC alone gets its figure and one line in place of the button, a kept layout of one PC
+        no "Bring back", and a draft of one PC an Apply that is off with why."""
+        p = fastest_state()
+        p["fastest"]["setup"] = {"pcs": [S1], "cuts": [], "path": "chain"}
+        els = self.fast_page(f"seen('one'); press('[data-edit]', {{edit: 'out:{S2}'}}); seen('out');", p,
+                             kept={"strata.poolMapKept": json.dumps([[S1, 48]])})
+        lines = " ".join(els["one"]["innerHTML"].split())
+        self.assertIn("Fastest <b>52.3</b> tok/s, Server 1 alone. One PC cannot be applied here.</span>", lines)
+        self.assertNotIn('data-fast="back"', lines)
+        self.assertNotIn("Bring back", els["one"]["side"])
+        self.assertIn('data-edit="apply:" aria-disabled="true" title="One PC cannot be applied here."', els["out"]["innerHTML"])
 
     def test_the_test_buttons_sit_where_they_test(self):
         p = pool_state()
@@ -2004,7 +2336,7 @@ class PoolTab(unittest.TestCase):
         self.assertIn("its certificate leaves this PC's key folder, its entry leaves the cluster file", remove)
         self.assertIn("Engines started before now still accept it until they restart", remove)
         self.assertEqual([s[:3] for s in sent], [["pool/members", "POST", "application/json"]] * 7)
-        self.assertEqual([s[3] for s in sent], [{"approve": W4}, {"remove": PC3}, {"rename": W4, "name": "Server 4"},
+        self.assertEqual([s[3] for s in sent], [{"approve": W4, "code": None}, {"remove": PC3}, {"rename": W4, "name": "Server 4"},
                                                 {"refuse": W4}, {"cancel": True}, {"invite": {"address": "192.0.2.5:7900"}},
                                                 {"invite": {}}])
         self.assertFalse(els["seen"]["open"])

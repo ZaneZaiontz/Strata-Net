@@ -30,6 +30,7 @@ import json
 import re
 import threading
 import time
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import pool_check
@@ -574,25 +575,38 @@ def cut_off(p) -> dict:
     When that is the layout from before (its PCs and cuts), it was put back since: nothing is said and the file is
     removed."""
     path = p.file.parent / BENCH_FILE
-    if not path.exists():
+    words = left_from(p, path)
+    if words is None:
         return dict(NO_BENCH)
+    line = NOT_PUT_BACK + words
+    log(f"{path} was left by a comparison: {line} Nothing was changed.")
+    return {**NO_BENCH, "kind": "compare", "result": "cut off", "line": line, "at": int(time.time())}
+
+
+def left_from(p, path: Path, one: str = "") -> str | None:
+    """What the record of a run at `path` (BENCH_FILE, or the fastest setup's) says at the server's start of the layout
+    it names as "from": None without a record, or when that layout is the one the run config serves (the record is
+    then removed); else the words that name it, CUT_FROM with its PCs as the cluster file names them now (`one` with
+    its name for a layout of one PC), or "" when the record or the cluster file cannot be read."""
+    if not path.exists():
+        return None
     try:
         was = json.loads(path.read_text(encoding="utf-8"))["from"]
         now = pools.serving_layout([*was["pcs"][:1], *(m.lower() for m in p.config.get("pool_members") or [])],
                                    p.spawn()[1], p.cuts)
         if [now["pcs"], now["cuts"]] == [was["pcs"], was["cuts"]]:
             path.unlink()
-            return dict(NO_BENCH)
+            return None
+        if len(was["pcs"]) < 2:
+            return one.format(pool=str(was["name"]))
         nodes = enumerate(json.loads(p.file.read_text(encoding="utf-8")).get("nodes") or [], 1)
         names = {str(n.get("fingerprint") or "").lower()[:16]: pool_check.pc_name(n, i) for i, n in nodes
                  if isinstance(n, dict)}
         pcs = [pool_check.MAIN, *(names.get(x, REMOVED) for x in was["pcs"][1:])]
-        line = NOT_PUT_BACK + CUT_FROM.format(pool=str(was["name"]), pcs=", ".join(pcs),
-                                              cuts=", ".join(str(int(c)) for c in was["cuts"]))
+        return CUT_FROM.format(pool=str(was["name"]), pcs=", ".join(pcs),
+                               cuts=", ".join(str(int(c)) for c in was["cuts"]))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        line = NOT_PUT_BACK
-    log(f"{path} was left by a comparison: {line} Nothing was changed.")
-    return {**NO_BENCH, "kind": "compare", "result": "cut off", "line": line, "at": int(time.time())}
+        return ""
 
 
 def ended(p, result: str, line: str) -> None:

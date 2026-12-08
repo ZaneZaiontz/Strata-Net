@@ -143,6 +143,50 @@ class MembersTest(unittest.TestCase):
         self.cluster.write_text(json.dumps({"nodes": [{"fingerprint": self.fps[1].upper()}]}))
         self.assertEqual(self.wait(1), (False, "its certificate is in cluster.json already"))
 
+    def test_a_join_again_with_a_value_replaces_the_whole_entry(self):
+        """A copy of the PC's certificate joined first from another address and was renamed: the PC's own join again
+        leaves nothing of it, also when MAX_WAITING PCs wait, and approve trusts the address of the join whose code the
+        owner sees.  A value that is not 32 hex leaves the entry out as any bad one."""
+        self.assertEqual(pm.add_waiting(self.cluster, self.d, self.pems[0], "192.0.2.66:7840", "aa" * 16),
+                         (True, "PC 2"))
+        pm.rename(self.cluster, self.ids[0], "Mine")
+        m = pm.load(self.cluster)
+        m["waiting"] += [{"fingerprint": f"{i:064x}", "name": f"PC {i + 3}", "agent": "192.0.2.9:7840", "at": 1}
+                         for i in range(pm.MAX_WAITING - 1)]
+        pm.save(self.cluster, m)
+        self.assertEqual(pm.add_waiting(self.cluster, self.d, self.pems[0], "192.0.2.12:7840", "bb" * 16),
+                         (True, "PC 34"))
+        [w] = [w for w in pm.load(self.cluster)["waiting"] if w["fingerprint"] == self.fps[0]]
+        self.assertEqual((w["value"], w["agent"], w["name"], len(pm.load(self.cluster)["waiting"])),
+                         ("bb" * 16, "192.0.2.12:7840", "PC 34", pm.MAX_WAITING))
+        self.assertFalse(pm.well_formed({**w, "value": "BB" * 16}))
+        self.assertTrue(pm.approve(self.cluster, self.d, self.ids[0])[0])
+        self.assertEqual(pm.read_nodes(self.cluster)[0]["agent"], "https://192.0.2.12:7840")
+
+    def test_approve_with_a_code_refuses_a_join_again_since(self):
+        """The code the owner compared: a join again since then is refused and nothing is written; the code of now
+        approves, and "" approves a PC that showed no code."""
+        main = sj.fingerprint((self.d / "cert.pem").read_text())
+        pm.add_waiting(self.cluster, self.d, self.pems[0], "192.0.2.12:7840", "aa" * 16)
+        pm.add_waiting(self.cluster, self.d, self.pems[0], "192.0.2.66:7840", "bb" * 16)
+        for seen in (sj.short_code("aa" * 16, self.fps[0], main), ""):
+            self.assertEqual(pm.approve(self.cluster, self.d, self.ids[0], seen), (False, pm.CHANGED))
+        self.assertEqual(self.state()[2:], ([], []))
+        self.assertTrue(pm.approve(self.cluster, self.d, self.ids[0], sj.short_code("bb" * 16, self.fps[0], main))[0])
+        self.wait(1)
+        self.assertTrue(pm.approve(self.cluster, self.d, self.ids[1], "")[0])
+
+    def test_the_33rd_waiting_pc_is_refused_and_nothing_is_stored(self):
+        full = [{"fingerprint": f"{i:064x}", "name": f"PC {i + 2}", "agent": "192.0.2.9:7840", "at": 1}
+                for i in range(pm.MAX_WAITING)]
+        self.cluster.parent.mkdir()
+        pm.save(self.cluster, {"v": 1, "waiting": full, "removed": []})
+        before = self.cluster.with_name(pm.MEMBERS).read_bytes()
+        self.assertEqual(self.wait(), (False, "32 PCs wait for approval already"))
+        self.assertEqual(self.cluster.with_name(pm.MEMBERS).read_bytes(), before)
+        pm.save(self.cluster, {"v": 1, "waiting": full[1:], "removed": []})
+        self.assertEqual(self.wait()[0], True)
+
     def test_approve_and_refuse(self):
         """Approve: the cluster entry as a joined PC's, no host name, the certificate in peers/, the waiting entry
         gone.  Refuse: the waiting entry gone, nothing else."""

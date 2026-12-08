@@ -43,11 +43,11 @@ import sys
 import threading
 import time
 import types
-import unicodedata
 from pathlib import Path
 
 import pool_check
 import pool_estimate
+import pool_members
 import stage_node
 import stage_tune
 from serve import members, oomd_pacer, stages
@@ -75,6 +75,8 @@ NEW_ID = re.compile(r"[A-Za-z0-9._-]{1,32}")
 KINDS = ("lan", "direct", "relayed")
 RAM_KEEP_MIB = 6144
 ROW_KEYS = ("row_bytes", "prompt_row_bytes", "drafter_row_bytes")
+SHARD = re.compile(r"(.*)-(\d{5})-of-(\d{5})\.gguf")
+EXPERTS = re.compile(r"blk\.(\d+)\.ffn_(gate|up|down)_exps\.weight")
 MAX_ROWS, MAX_NEW, MAX_PCS = 12, 7, 8
 BAD_ESTIMATE = ('send {"rows": [{"pcs": [IDS], "cuts": [CUTS]}], "new": [{"id", "gpu", "vram_mib", "ram_mib"}], '
                 '"links": [{"a", "b", "ping_ms", "mbit": [A_TO_B, B_TO_A], "kind"}]}: 1 to 12 rows of 1 to 8 approved '
@@ -84,8 +86,7 @@ BAD_ESTIMATE = ('send {"rows": [{"pcs": [IDS], "cuts": [CUTS]}], "new": [{"id", 
 ESTIMATING = "An estimate is already being worked out."
 NO_FACTS = 'the run config has no "pool_facts" until stage_tune.py start writes it'
 SAME_GPU, TYPED_LINK = "same GPU", "typed link"
-MAX_POOLS, NAME_MAX = 8, 32
-DIRECTION_MARKS = {"\u200e", "\u200f", *map(chr, range(0x202A, 0x202F)), *map(chr, range(0x2066, 0x206A))}
+MAX_POOLS, NAME_MAX = 8, pool_members.NAME_MAX
 BAD_LAYOUT = ('send {"v": 1, "pools": [{"name", "model", "pcs": [IDS], "cuts": [CUTS], "path"}], "standby": [IDS]}: '
               '1 to 8 pools, each named once in 1 to 32 characters, with 1 to 8 PCs, rising cuts inside the model '
               'one fewer than its approved PCs and "chain" or "ring", and no PC twice')
@@ -105,6 +106,8 @@ APPLY_FILE = "apply.json"
 CUT_OFF = ("An apply was cut off when the server stopped: the old layout's files are whole, but its workers may be "
            "down. Start the agent of every worker that does not answer, then start the old workers with stage_tune.py "
            "apply (the server's log gives the whole command).")
+FIRST_CUT_OFF = f"A first layout did not finish, so {pool_check.MAIN} serves alone, as its run config says."
+FIRST_LEFT = " A worker of that layout may still run on {pcs}: the next apply stops it."
 NO_WORKER = "No worker runs on {pcs}, so requests are not answered until the pool is started again: {how}."
 NO_ANSWER = ("No answer from {pcs}: the pool may not be serving. Check that the agent runs there (stage_node.py with "
              "its node.json).")
@@ -130,7 +133,9 @@ def cut_off(run_config: Path, cluster_file: Path) -> str | None:
     its new layout, only its delete failed, so it is removed and nothing was cut off (None); when the run config is
     still the old one but nodes.json is not, the old nodes.json is written back from it.  Otherwise an apply was cut
     off: one line in the log with the command that starts the old workers, and the line GET /pool shows (CUT_OFF and
-    the PCs whose workers of the new layout may still run).  No worker is started or stopped."""
+    the PCs whose workers of the new layout may still run).  A first layout's record (no old workers, the run config
+    not its new one, a Settings save since included) writes no nodes.json, removes one that holds its new workers, and says FIRST_CUT_OFF, with
+    FIRST_LEFT for its PCs (first_left: the next apply stops their workers).  No worker is started or stopped."""
     record, nodes = run_config.parent / APPLY_FILE, run_config.parent / "nodes.json"
     if not record.exists():
         return None
@@ -153,6 +158,16 @@ def cut_off(run_config: Path, cluster_file: Path) -> str | None:
             return None
         except OSError as e:
             print(f"[strata] pool: {record} cannot be removed: {e}", flush=True)
+    pcs = [n["name"] for n in new.get("nodes") or [] if isinstance(n, dict) and isinstance(n.get("name"), str)]
+    if old.get("nodes") == [] and main != new.get("main"):
+        if held is not None and held == new.get("nodes"):
+            try:
+                nodes.unlink()
+            except OSError as e:
+                print(f"[strata] pool: {nodes} cannot be removed: {e}", flush=True)
+        print(f"[strata] pool: a first layout did not finish ({record}): this PC serves alone; workers of that layout "
+              f"may still run on {', '.join(pcs) or 'no PC'} until the next apply stops them", flush=True)
+        return FIRST_CUT_OFF + (FIRST_LEFT.format(pcs=", ".join(pcs)) if pcs else "")
     if old and main == old.get("main") and isinstance(old.get("nodes"), list) and held != old["nodes"]:
         try:
             pool_check.write_results(nodes, old["nodes"])
@@ -160,12 +175,25 @@ def cut_off(run_config: Path, cluster_file: Path) -> str | None:
                   f"{record}", flush=True)
         except OSError as e:
             print(f"[strata] pool: the old {nodes} cannot be written back: {e}", flush=True)
-    pcs = [n["name"] for n in new.get("nodes") or [] if isinstance(n, dict) and isinstance(n.get("name"), str)]
     still = f" Workers of the new layout may still run on {', '.join(pcs)}." if pcs else ""
     print(f"[strata] pool: an apply was cut off ({record}): the old layout's files are whole, but its workers may be "
           "down; start the agent of every worker that does not answer, then start them again with: "
           f"{restart_command(cluster_file, run_config.parent)}.{still}", flush=True)
     return CUT_OFF + still
+
+
+def first_left(folder: Path) -> list:
+    """The workers a first layout's apply.json in `folder` started or may have (the "to" nodes of a record whose "from"
+    names no worker), each with a name, an agent and a port: the ones that may still run because that apply did not
+    finish; [] without such a record."""
+    try:
+        saved = json.loads((folder / APPLY_FILE).read_text(encoding="utf-8-sig"))
+        if saved["from"]["nodes"] != []:
+            return []
+        return [n for n in saved["to"]["nodes"] if isinstance(n, dict) and isinstance(n.get("name"), str)
+                and isinstance(n.get("agent"), str) and type(n.get("port")) is int]
+    except (OSError, ValueError, TypeError, KeyError):
+        return []
 
 
 def flags(args) -> dict:
@@ -174,6 +202,13 @@ def flags(args) -> dict:
     args = [str(a) for a in args or []]
     return {a: args[i + 1] if i + 1 < len(args) and not args[i + 1].startswith("--") else True
             for i, a in enumerate(args) if a.startswith("--")}
+
+
+def args_differ(args, saved) -> list:
+    """The engine flags whose values differ between `args` and `saved` (the args the model's facts were read with,
+    "pool_args"), sorted, the layout flags (LAYOUT) left out."""
+    mine, theirs = flags(args), flags(saved)
+    return sorted(f for f in mine.keys() | theirs.keys() if f not in LAYOUT and mine.get(f) != theirs.get(f))
 
 
 def settings(args, env: dict) -> str:
@@ -555,6 +590,43 @@ def room(info: dict, spec, facts: dict, node_facts: dict, member: bool) -> int |
     return sum(max(sums[i + k] - sums[i] for i in range(n - k + 1)) <= limit for k in range(1, n + 1))
 
 
+def network(spec) -> str | None:
+    """The name of a PC's network, its cluster file entry's (`spec`) "network" text, else None."""
+    name = spec.get("network") if isinstance(spec, dict) else None
+    return name if isinstance(name, str) else None
+
+
+def held_model(first: Path) -> dict | None:
+    """A model file's name (without the shard part), size, layers and each layer's experts' arena as room counts it
+    (gate, up and down of every expert, as tools/iq_pack.py packs them), from its shards' headers alone
+    (gguf_reader.GGUFFile): the layers are the trunk's blocks that route experts.  "arena" is None when the headers do
+    not give every such layer's three expert tensors in whole blocks; then the layers are the trunk's blocks.  None for
+    a file that is not a model's first shard, a model with a shard missing, or one with no block count."""
+    from gguf_reader import GGUFFile
+    split = SHARD.fullmatch(first.name)
+    shards = oomd_pacer._gguf_split_siblings(first)
+    if split and (split[2] != "00001" or len(shards) != int(split[3])):
+        return None
+    heads = [GGUFFile(s) for s in shards]
+    meta = heads[0].metadata
+    arch = meta.get("general.architecture")
+    blocks = meta.get(f"{arch}.block_count")
+    if type(blocks) is not int or blocks < 1:
+        return None
+    trunk = blocks - int(meta.get(f"{arch}.nextn_predict_layers") or 0)
+    parts: dict[int, dict] = {}
+    for t in (t for h in heads for t in h.tensors):
+        hit = EXPERTS.fullmatch(t.name)
+        if hit and int(hit[1]) < trunk:
+            parts.setdefault(int(hit[1]), {})[hit[2]] = t.expected_bytes()
+    layers = sorted(parts)
+    whole = bool(layers) and layers == list(range(layers[0], trunk)) \
+        and all(len(v) == 3 and None not in v.values() for v in parts.values())
+    return {"name": split[1] if split else first.stem, "bytes": sum(size(s) for s in shards),
+            "layers": len(layers) if whole else trunk,
+            "arena": ",".join(str(sum(parts[b].values())) for b in layers) if whole else None}
+
+
 def probed(exe: str, model: dict, layout: dict, results: dict, est: dict, rooms: dict, now: int,
            current: dict) -> dict:
     """`est`, the estimate of `layout`, with the planner's own reason why the layout does not fit when it read "needs
@@ -645,8 +717,8 @@ def what_if_body(req, g: dict) -> tuple[dict, list, list] | None:
 
 def layout_body(req, g: dict, model: str, layers) -> tuple[int, dict | None]:
     """A POST /pool/layout body as (200, pools.json's content), or (400, None) when it is not {"v": 1, "pools": [1 to
-    MAX_POOLS {"name": 1 to NAME_MAX characters once trimmed, none a control character (line breaks included) or one
-    of DIRECTION_MARKS, since a name reaches the server's log; used once; "model"; "pcs": 1 to MAX_PCS ids; "cuts": one
+    MAX_POOLS {"name": plain once trimmed (pool_members.plain: 1 to NAME_MAX characters, no control character or
+    direction mark, since a name reaches the server's log); used once; "model"; "pcs": 1 to MAX_PCS ids; "cuts": one
     fewer than the pool's approved PCs (none without one), rising, from 1 to `layers` - 1 when `layers` is known;
     "path": "chain" or "ring"}], "standby": [ids]} with no id twice, or (409, None) when a pool's model is not `model`
     or an id is not a PC of `g` (Pool.gather's): the page read an older pool.  A PC that is not approved may be in a
@@ -663,9 +735,7 @@ def layout_body(req, g: dict, model: str, layers) -> tuple[int, dict | None]:
             return 400, None
         name, pcs, cuts = p.get("name"), p.get("pcs"), p.get("cuts")
         name = name.strip() if type(name) is str else ""
-        if not 1 <= len(name) <= NAME_MAX or name in names \
-                or any(unicodedata.category(c) == "Cc" or c in DIRECTION_MARKS for c in name) \
-                or type(p.get("model")) is not str \
+        if not pool_members.plain(name) or name in names or type(p.get("model")) is not str \
                 or not isinstance(pcs, list) or not 1 <= len(pcs) <= MAX_PCS or not all(type(x) is str for x in pcs) \
                 or not isinstance(cuts, list) or not all(type(c) is int for c in cuts) \
                 or p.get("path") not in ("chain", "ring"):
@@ -720,9 +790,14 @@ class Pool:
         self.kinds: dict[str, dict | None] = {}
         self.estimates: dict[str, tuple[str, dict]] = {}
         self.busy, self.asked_at, self.waited, self.bytes, self.read_at = False, 0.0, False, 0, 0.0
+        self.others: list[dict] = []
+        self.headers: dict[Path, tuple[list, dict | None]] = {}
         self.check = dict(NO_CHECK)
         self.doing: dict | None = None
         self.invite: dict | None = None
+        self.untested: set[str] = set()
+        self.fetches: dict[str, dict] = {}
+        self.jobs: dict[str, dict | None] = {}
         self.reports: dict[str, dict | None] = {}
         self.clean: set[str] = set()
         self.removed_seen: tuple | None = None
@@ -730,7 +805,7 @@ class Pool:
         self.apply_state, self.step_at = dict(NO_APPLY), 0.0
         from serve import pool_bench, pool_fastest
         self.bench_state, self.bench_run = pool_bench.cut_off(self), None
-        self.fastest_state, self.fastest_run = dict(pool_fastest.NO_RUN), None
+        self.fastest_state, self.fastest_run = pool_fastest.cut_off(self), None
         line = cut_off(run_config, self.file) if run_config else None
         if line:
             self.apply_state = {**NO_APPLY, "result": "down", "line": line, "at": int(time.time())}
@@ -883,8 +958,11 @@ class Pool:
         """The answer of GET /pool, None when there is no pool data.  "serving" is the layout that serves now, in a
         pool's shape without a name, also when no saved pool equals it, with what the members' agents say of its
         workers (workers).  Each PC's "room" is room's, from its check.json facts as the fit check at apply reads
-        them.  "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's shown) and
-        "fastest" is the setup it last found, or None (its saved)."""
+        them, its "network" the name of its network (network), and its "fetch" is its model download
+        (members.fetch_view).  "other_models" are the other models this PC holds (held), with each PC's room for one
+        by the same rule from its experts' sizes alone (no pinned K/V copies), or "rooms" null when its file does not
+        give those.  "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's
+        shown) and "fastest" is the setup it last found, or None (its saved)."""
         from serve import pool_apply, pool_bench, pool_fastest
         g = self.gather()
         if g is None:
@@ -895,15 +973,21 @@ class Pool:
             self.first.wait(FIRST_WAIT_S)
         now, live, here, invite = int(time.time()), dict(self.live), g["here"], self.invite
         serving = {"model": self.svc.model, **g["serving"]}
+        facts = {pid: ((g["results"]["pcs"].get(pid) or {}).get("info") or {}, g.get("main") if spec is None else spec)
+                 for pid, _, spec, _ in g["pcs"]}
+        others = [{"name": m["name"], "layers": m["layers"], "bytes": m["bytes"],
+                   "rooms": {pid: room(*f, {"layers": m["layers"], "layer_arena_bytes": m["arena"]}, {}, pid != here)
+                             for pid, f in facts.items()} if m["arena"] else None} for m in self.others]
         return {"v": 1, "self": here, "check": dict(self.check),
                 "pcs": [{**pc_view(pid, name, g["results"]["pcs"].get(pid), live.get(pid), ok,
                                    pid == here or live.get(pid) is not None, now),
-                         "room": room((g["results"]["pcs"].get(pid) or {}).get("info") or {},
-                                      g.get("main") if spec is None else spec, self.facts, self.node_facts,
-                                      pid != here)} for pid, name, spec, ok in g["pcs"]],
+                         "room": room(*facts[pid], self.facts, self.node_facts, pid != here),
+                         "network": network(facts[pid][1]),
+                         "fetch": members.fetch_view(self, pid)} for pid, name, spec, ok in g["pcs"]],
                 "links": [link_view(e, self.kind_now(e, here), now) for e in self.links(g)],
                 "models": [{"name": self.svc.model, "layers": self.facts.get("layers"),
                             "bytes": self.bytes or None}],
+                "other_models": others,
                 "pools": [{**p, "applied": self.applied(p, g), **self.found(p, g)} for p in g["pools"]],
                 "serving": {**serving, **self.found(serving, g), **self.workers(g)},
                 "standby": g["standby"],
@@ -911,8 +995,9 @@ class Pool:
                 "bench": pool_bench.shown(self),
                 "fastest_run": pool_fastest.shown(self),
                 "fastest": pool_fastest.saved(self),
-                "waiting": members.waiting(self),
-                "invite": {"until": invite["until"]} if invite else None,
+                "waiting": members.waiting(self, g),
+                "invite": {"until": invite["until"], "many": invite["inv"].many,
+                           "joined": invite["inv"].joins} if invite else None,
                 "protection": ["tls", *members.proven(self, g), "relay", *(["api_key"] if self.svc.api_key else [])]}
 
     def occupy(self, what: str) -> dict | None:
@@ -992,6 +1077,10 @@ class Pool:
         try:
             model = self.model_file()
             self.bytes = sum(size(p) for p in oomd_pacer._gguf_split_siblings(model)) if model else 0
+            try:
+                self.others = self.held(model) if model else []
+            except OSError as e:
+                self.say(f"the other models this PC holds cannot be listed: {e}")
             members.recover_once(self, g)
             before, started = members.removed_fps(self), time.time()
             self.read_all(g)
@@ -1005,10 +1094,47 @@ class Pool:
             except Exception as e:
                 self.say(f"what the pool measured could not be gathered: {e!r}")
             self.make_estimates(g)
+            self.test_new(g)
         finally:
             with self.lock:
                 self.busy = False
             self.first.set()
+
+    def held(self, model: Path) -> list[dict]:
+        """The other models this PC holds, held_model's for each GGUF file in the folder of the serving `model` and,
+        when that folder sits in a "models" folder, in the folders beside it; the serving model's own shards left out,
+        and a file that does not read too.  Each file's headers are read once and kept (self.headers) until one of its
+        shards changes size or time."""
+        root = model.parent.parent if model.parent.parent.name.lower() == "models" else model.parent
+        own = {s.resolve() for s in oomd_pacer._gguf_split_siblings(model)}
+        out = []
+        for f in sorted({*root.glob("*.gguf"), *root.glob("*/*.gguf")}):
+            if f.resolve() in own:
+                continue
+            try:
+                stamp = [(s.stat().st_size, s.stat().st_mtime_ns) for s in oomd_pacer._gguf_split_siblings(f)]
+            except OSError:
+                continue
+            if f not in self.headers or self.headers[f][0] != stamp:
+                try:
+                    got = held_model(f)
+                except Exception:
+                    got = None
+                self.headers[f] = (stamp, got)
+            if self.headers[f][1]:
+                out.append(self.headers[f][1])
+        return out
+
+    def test_new(self, g: dict) -> None:
+        """The link test of the PCs approved here (self.untested), started by itself: every pair with one of them that
+        pairs_to_test({}) gives, as start_check starts it, so never while the pool is busy or a request is served.  A
+        PC leaves self.untested once its test started or it needs none, so a pair that keeps failing is not started
+        again by itself."""
+        new = self.untested & g["approved"]
+        if new:
+            wanted = {pair for pair in self.pairs_to_test({}, g) if pair & new}
+            if not wanted or self.begin_check(g, wanted)[0] == 200:
+                self.untested -= new
 
     def read_all(self, g: dict) -> None:
         """Every PC of `g` read at once (read_pc)."""
@@ -1020,9 +1146,10 @@ class Pool:
             t.join()
 
     def read_pc(self, pid: str, spec: dict | None, g: dict) -> None:
-        """One PC's facts now (None when its agent did not answer), and for a node the kind of its link from here and
-        its own report of what it trusts and runs (self.reports: its /info's "trust" and "workers", None when it did
-        not answer), the call pinned to its own certificate (members.call)."""
+        """One PC's facts now (None when its agent did not answer), and for a node the kind of its link from here, its
+        own report of what it trusts and runs (self.reports: its /info's "trust" and "workers", None when it did not
+        answer) and its model download (members.read_fetch, when it answered), the calls pinned to its own certificate
+        (members.call)."""
         now = int(time.time())
         try:
             if spec is None:
@@ -1038,6 +1165,11 @@ class Pool:
             self.live[pid] = None
             if spec is not None:
                 self.reports[pid] = None
+        if spec is not None:
+            if self.live.get(pid) is None:
+                self.jobs[pid] = None
+            else:
+                members.read_fetch(self, g, pid, spec)
 
     def current(self, g: dict) -> dict:
         """What pool_check.stale compares with now: each PC's facts read now, and the kind of this PC's links."""
@@ -1108,9 +1240,8 @@ class Pool:
         engine = self.svc.engine
         path, now = self.file.parent / RESULTS, int(time.time())
         self.lines = read_lines(path)
-        mine, saved = flags(self.written.get("args")), flags(self.written.get("pool_args"))
-        differ = sorted(f for f in mine.keys() | saved.keys()
-                        if f not in LAYOUT and mine.get(f) != saved.get(f)) if "pool_args" in self.written else []
+        differ = args_differ(self.written.get("args"), self.written.get("pool_args")) \
+            if "pool_args" in self.written else []
         self.blocked = None
         if not str(env.get("STRATA_REMOTE_TIMING", "")).startswith("1"):
             self.blocked = (f"the engine (start {getattr(engine, 'gen', None)}) runs without STRATA_REMOTE_TIMING=1, so "
@@ -1260,8 +1391,8 @@ class Pool:
                                {"pcs": layout["pcs"], "cuts": layout["cuts"]})
             self.seen[key] = seen(line["sums"]) if line else None
             facts = self.facts if self.applied(pool, g) else self.facts_for(layout, g, off)
-            inputs = json.dumps([layout, facts, g["results"], got, current, now // 3600, self.applied(pool, g)],
-                                sort_keys=True)
+            inputs = json.dumps([layout, facts, g["results"], got, current, now // 3600, self.applied(pool, g),
+                                 [p for p in layout["pcs"] if members.getting(self, p)]], sort_keys=True)
             if self.estimates.get(key, (None,))[0] == inputs or not layout["pcs"]:
                 continue
             try:
@@ -1317,6 +1448,11 @@ class Pool:
             return 400, {"error": {"message": BAD_CHECK}}
         if not wanted:
             return 200, {"ok": True, "pairs": 0}
+        return self.begin_check(g, wanted)
+
+    def begin_check(self, g: dict, wanted: set) -> tuple[int, dict]:
+        """The check of the pairs `wanted` started on a thread of its own: 200 at once, else the pool's busy answer or
+        a 409 while a request is being served."""
         with self.lock:
             if self.doing is not None:
                 return self.busy_answer()
@@ -1350,8 +1486,9 @@ class Pool:
         holds a keep and the K/V copies in its RAM (reserve), and a row with no GPU time for a PC is asked again for
         whether it fits (probed), except the serving layout with nothing made up: that row is GET /pool's estimate,
         the planner's no-fit included.  Every pair of any other row must have a link with numbers (gaps), else it reads "needs
-        test".  A best row (cuts None) is searched by pool_estimate.estimate, which checks every pair itself and keeps
-        "layout", the PCs it kept and their cuts; its figures come from the serving layout's lines first, it is never
+        test", and so does any row with a PC that is getting the model (members.getting), with that PC in
+        "untested".  A best row (cuts None) is searched by pool_estimate.estimate, which checks every pair itself and
+        keeps "layout", the PCs it kept and their cuts; its figures come from the serving layout's lines first, it is never
         the serving layout and never probed, and SAME_GPU and TYPED_LINK count only the PCs it kept.  After the
         planner fails, the later rows read FAILED without asking it.  404 without a pool or the model's facts
         (NO_FACTS), 400 for a body what_if_body refuses, 409 while a request is served or queued (asked before each
@@ -1421,7 +1558,8 @@ class Pool:
                                 {k: serving[k] for k in ("pcs", "cuts")} if best else None)
             for p, room in rooms.items():
                 got.setdefault("pcs", {}).setdefault(p, {}).update(room)
-            holes = [] if plain or best else gaps(pcs, results["links"])
+            holes = [p for p in pcs if members.getting(self, p)]
+            holes += [] if plain or best else gaps(pcs, results["links"])
             facts = self.facts if plain else self.facts_for(layout, g, off)
             est = pool_estimate.estimate("" if holes else run, facts, layout, results, got, now, current)
             if holes:

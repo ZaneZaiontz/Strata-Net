@@ -16,22 +16,31 @@ import re
 import ssl
 import threading
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
 import pool_check
 import pool_members
+import stage_fetch
 import stage_join
 import stage_node
+import stage_ship
+import stage_tune
 from serve import stages
 
 ONLY_HERE = "Members are managed on the main PC itself: open this page there (localhost) or through an ssh tunnel."
 LOCAL_HOST = re.compile(r"(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?")
 FORWARDED = ("Forwarded", "X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP")
-BAD_BODY = ('send one of {"invite": {"address": "HOST[:PORT]"}}, {"cancel": true}, {"approve": ID}, {"refuse": ID}, '
-            '{"remove": ID}, {"rename": ID, "name": NAME}')
+MAX_MINUTES = 120
+MAX_OPEN_MINUTES = 240
+BAD_BODY = ('send one of {"invite": {"address": "HOST[:PORT]", "minutes": 1 to 120}}, {"more": 1 to 120}, '
+            '{"show": true}, {"cancel": true}, {"approve": ID}, {"refuse": ID}, {"refuse_all": true}, {"remove": ID}, '
+            '{"rename": ID, "name": NAME}, {"network": [IDS], "name": NAME}')
 OPEN = "An invite is already open. Cancel it first."
 NO_INVITE = "No invite is open."
+ONE_PC = "This invite is for one PC: it cannot be made longer or shown again."
+LONGEST = f"An invite stays open {MAX_OPEN_MINUTES // 60} hours at most: close it and add PCs again for a new line."
 CANCELLED = "The invite is cancelled."
 BAD_ADDRESS = "Not an address the new PC can reach: give an IPv4 address or a name, with :PORT if not 7839."
 IN_USE = "Port {} is in use on this PC (another invite?)."
@@ -40,6 +49,14 @@ KEYS = ("This PC's key folder is not the cluster file's \"tls_dir\" (STRATA_STAG
         "in.")
 NOT_SAVED = "The members could not be changed: the server's log says why."
 REMOVED = "{} removed. Engines started before now still accept it until they restart."
+AGAIN = "then run the download command its approval gave."
+STARTING = {"state": "getting", "done_bytes": 0, "total_bytes": None}
+NO_AGENT = "The model did not start: its agent did not answer. Start its agent, " + AGAIN
+NO_FETCH = ("The model did not start: that PC does not allow downloads (its node.json \"allow_fetch\" or "
+            "STRATA_NO_ACQUIRE). Allow them, " + AGAIN)
+NOT_STARTED = "The model did not start: the server's log says why. Fix that, " + AGAIN
+NO_DISK = "The model did not download: that PC has too little free disk space. Free some, " + AGAIN
+NOT_DONE = "The model did not download: fetch.log in that PC's log folder says why. Fix that, " + AGAIN
 
 
 def on_this_pc(peer: str, headers) -> bool:
@@ -109,12 +126,15 @@ def removed_fps(p) -> tuple[str, ...] | None:
         return None
 
 
-def waiting(p) -> list[dict]:
+def waiting(p, g: dict) -> list[dict]:
     """GET /pool's "waiting": each PC that joined and waits for approval, from members.json alone (its id, name and
-    join time)."""
+    join time) and this PC's certificate: its "code", the short code its last join showed (stage_join.short_code),
+    null for a PC too old to show one."""
     try:
-        return [{"id": w["fingerprint"][:16], "name": w["name"], "at": int(w["at"])}
-                for w in pool_members.load(p.file)["waiting"]]
+        ws = pool_members.load(p.file)["waiting"]
+        main = stage_join.fingerprint((Path(g["keys"]) / "cert.pem").read_text(encoding="ascii")) if ws else ""
+        return [{"id": w["fingerprint"][:16], "name": w["name"], "at": int(w["at"]),
+                 "code": pool_members.code_of(w, main)} for w in ws]
     except (OSError, ValueError) as e:
         p.say(f"the waiting PCs cannot be read: {e}")
         return []
@@ -280,20 +300,37 @@ def keys_of(p, g: dict) -> Path | None:
 
 
 def members_body(req) -> tuple[str, object] | None:
-    """A POST /pool/members body as (action, its argument), None for any other shape."""
+    """A POST /pool/members body as (action, its argument), None for any other shape.  {"network": [IDS], "name": NAME}
+    names the network of those PCs (pool_members.name_network)."""
     if not isinstance(req, dict):
         return None
     if set(req) == {"rename", "name"}:
         return ("rename", (req["rename"], req["name"])) if all(type(v) is str for v in req.values()) else None
+    if set(req) == {"network", "name"}:
+        ok = texts(req["network"]) and req["network"] and type(req["name"]) is str
+        return ("network", (req["network"], req["name"])) if ok else None
+    if set(req) == {"approve", "code"}:
+        ok = type(req["approve"]) is str and (req["code"] is None or type(req["code"]) is str)
+        return ("approve", (req["approve"], req["code"] or "")) if ok else None
     if len(req) != 1:
         return None
     (kind, arg), = req.items()
-    if kind == "cancel":
+    if kind in ("cancel", "show", "refuse_all"):
         return (kind, None) if arg is True else None
+    if kind == "more":
+        return (kind, arg) if whole_minutes(arg) else None
     if kind == "invite":
-        ok = isinstance(arg, dict) and set(arg) <= {"address"} and type(arg.get("address", "")) is str
-        return (kind, arg.get("address")) if ok else None
-    return (kind, arg) if kind in ("approve", "refuse", "remove") and type(arg) is str else None
+        ok = isinstance(arg, dict) and set(arg) <= {"address", "minutes"} and type(arg.get("address", "")) is str \
+            and ("minutes" not in arg or whole_minutes(arg["minutes"]))
+        return (kind, (arg.get("address"), arg.get("minutes"))) if ok else None
+    if kind == "approve":
+        return (kind, (arg, None)) if type(arg) is str else None
+    return (kind, arg) if kind in ("refuse", "remove") and type(arg) is str else None
+
+
+def whole_minutes(x) -> bool:
+    """A whole number of minutes from 1 to MAX_MINUTES."""
+    return type(x) is int and 1 <= x <= MAX_MINUTES
 
 
 def refused(line: str) -> dict:
@@ -301,18 +338,22 @@ def refused(line: str) -> dict:
 
 
 def act(p, req) -> tuple[int, dict]:
-    """POST /pool/members: (status, body).  Every action but cancel is refused while the pool is busy (a link test, an
-    apply or another action, Pool.occupy), and takes it before it reads the pool (so the serving layout is the one an
-    apply left) and runs recover().  Approve and remove then look at every PC and hand the certificates out before
-    they answer, and remove says what still trusts the removed PC.  Approve's answer carries "fetch", the command
-    stage_join.py approve prints to download the model onto the new PC (fetch_of).  400 for another shape, 404
-    without a pool, 409 for a refusal (one plain line), 500 when a file cannot be written (why, in the log only)."""
+    """POST /pool/members: (status, body).  Every action but cancel, more and show (window) is refused while the pool is
+    busy (a link test, an apply or another action, Pool.occupy), and takes it before it reads the pool (so the serving
+    layout is the one an apply left) and runs recover().  Approve and remove then look at every PC and hand the
+    certificates out before they answer, and remove says what still trusts the removed PC; an approved PC's links are
+    tested by the next look (Pool.test_new), and its model download starts on a thread of its own (get_model), which
+    never changes the answer.  Approve's answer carries "fetch", the command stage_join.py approve prints to download
+    the model onto the new PC (fetch_of), the way to start it again by hand.  400 for another shape, 404 without a
+    pool, 409 for a refusal (one plain line), 500 when a file cannot be written (why, in the log only)."""
     asked = members_body(req)
     if asked is None:
         return 400, {"error": {"message": BAD_BODY}}
     kind, arg = asked
     if kind == "cancel":
         return cancel(p)
+    if kind in ("more", "show"):
+        return window(p, arg)
     token = p.occupy("members")
     if token is None:
         return p.busy_answer()
@@ -326,14 +367,20 @@ def act(p, req) -> tuple[int, dict]:
         for line in pool_members.recover(p.file, keys):
             print(f"[strata] pool: {line}", flush=True)
         if kind == "invite":
-            return invite(p, keys, arg)
+            return invite(p, keys, *arg)
         if kind == "approve":
-            w = pool_members.waiting_entry(pool_members.load(p.file), arg)
-            ok, said = pool_members.approve(p.file, keys, arg)
+            w = pool_members.waiting_entry(pool_members.load(p.file), arg[0])
+            ok, said = pool_members.approve(p.file, keys, *arg)
+            if ok:
+                p.untested.add(w["fingerprint"][:16])
         elif kind == "refuse":
             ok, said = pool_members.refuse(p.file, arg)
+        elif kind == "refuse_all":
+            ok, said = pool_members.refuse_all(p.file)
         elif kind == "remove":
             ok, said = pool_members.remove(p.file, keys, arg, set(g["serving"]["pcs"]))
+        elif kind == "network":
+            ok, said = pool_members.name_network(p.file, keys, *arg)
         else:
             ok, said = pool_members.rename(p.file, *arg)
     except (OSError, ValueError) as e:
@@ -344,6 +391,10 @@ def act(p, req) -> tuple[int, dict]:
     if not ok:
         return 409, refused(said)
     print(f"[strata] pool: {said}", flush=True)
+    if kind == "approve":
+        pid = w["fingerprint"][:16]
+        p.fetches[pid] = dict(STARTING)
+        threading.Thread(target=get_model, args=(p, keys, pid, w["name"]), daemon=True, name="pool-fetch").start()
     if kind not in ("approve", "remove"):
         return 200, {"ok": True, "message": said}
     answer = {"ok": True, "message": said, **({"fetch": fetch_of(p, keys, w)} if kind == "approve" else {})}
@@ -375,10 +426,120 @@ def fetch_of(p, keys: Path, w: dict) -> str:
         return stage_join.fetch_command(w["agent"], keys, p.file, {})
 
 
-def invite(p, keys: Path, address: str | None) -> tuple[int, dict]:
+def served_source(p) -> dict | None:
+    """stage_join.fetch_source of the run config the cluster file's "main" block names: what fetch_of downloads."""
+    return stage_join.fetch_source(stage_join.default_run(json.loads(p.file.read_text(encoding="utf-8"))))
+
+
+def get_model(p, keys: Path, pid: str, name: str) -> None:
+    """The model's download onto the just approved PC `pid`, through its agent's /fetch with the body
+    tools/stage_fetch.py start sends for fetch_of's command (served_source, stage_fetch.start_body).  A PC that already
+    holds every file the model's layers from 1 up need (stage_ship.covers over its /ranges, as an apply checks it) gets
+    no download, only its model named (name_model).  Meanwhile p.fetches holds STARTING; after it, nothing when the
+    agent took the download (p.jobs then holds its job), else a failed state with one line (NO_AGENT, NO_FETCH or
+    NOT_STARTED, why in the log).  Never raises."""
+    try:
+        spec = next(n for n in pool_members.read_nodes(p.file) if pool_members.node_fp(n)[:16] == pid)
+        src = served_source(p)
+        if src is None or src["source"] is None:
+            raise ValueError("the main PC's run config does not name a Hugging Face model's files")
+        body = stage_fetch.start_body(src["source"], [src["shards"]], src["pack"].name, src["pack_args"],
+                                      src["profile"].name)
+        n, model = node(str(keys), spec), stage_fetch.member_model(body)
+        layers = stage_tune.model_layers(str(src["native"]))[0]
+        if not stage_ship.covers(lambda rel: n.call(f"/ranges?path={urllib.parse.quote(rel)}",
+                                                    timeout=stages.AGENT_TIMEOUT_S),
+                                 src["native"], src["pack"], src["profile"], model, 1, layers):
+            p.fetches.pop(pid, None)
+            name_model(p, keys, spec, model)
+            return
+        got = n.call("/fetch", body, timeout=stages.AGENT_TIMEOUT_S)
+    except Exception as e:
+        got = {"ok": False, "error": repr(e)}
+    if got.get("ok"):
+        p.jobs[pid] = got.get("fetch")
+        p.fetches.pop(pid, None)
+        return
+    why = str(got.get("error"))
+    line = NO_AGENT if got.get("unanswered") else NO_FETCH if why.startswith("HTTP 403") else NOT_STARTED
+    print(f"[strata] pool: {name}'s model did not start: {stage_fetch.printable(why)}", flush=True)
+    p.fetches[pid] = {"state": "failed", "line": line}
+
+
+def name_model(p, keys: Path, spec: dict, model: dict) -> None:
+    """`model` as the member's "model" in the cluster file (pool_members.set_model) when its entry names another."""
+    if spec.get("model") != model:
+        print(f"[strata] pool: {pool_members.set_model(p.file, keys, spec['agent'], model)[1]}", flush=True)
+
+
+def read_fetch(p, g: dict, pid: str, spec: dict) -> None:
+    """A member's download as its agent's GET /fetch tells it, kept in p.jobs (None without an answer).  A running one
+    replaces what get_model left in p.fetches; one that is done names its model (name_model) when it is the download
+    fetch_of's command makes: the repository, its pinned commit, exactly the files of its shards (shard_names), the
+    pack, its options and the profile of served_source.  Never raises."""
+    try:
+        got = call(g["keys"], spec, "/fetch")
+        job = got.get("fetch") if got.get("ok") else None
+        p.jobs[pid] = job = job if isinstance(job, dict) else None
+        if job and job.get("state") == "running":
+            p.fetches.pop(pid, None)
+        if not job or job.get("state") != "done":
+            return
+        src = served_source(p)
+        repo, _, pin = str((src or {}).get("source") or "").partition("@")
+        files = job.get("files")
+        if repo and job.get("repo") == repo and (not pin or job.get("revision") == pin) \
+                and isinstance(files, dict) and sorted(files) == shard_names(src["native"]) \
+                and [job.get(k) for k in ("pack", "pack_args", "profile")] == \
+                [src["pack"].name, src["pack_args"], src["profile"].name]:
+            name_model(p, Path(g["keys"]), spec, stage_fetch.member_model({**job, "files": list(files)}))
+    except Exception as e:
+        p.say(f"a member's download could not be read: {e!r}")
+
+
+def shard_names(native: Path) -> list[str]:
+    """The file names of every shard of the model whose first shard is `native` (NAME-00001-of-NNNNN.gguf), in order;
+    [its name] for a model in one file."""
+    m = re.fullmatch(r"(.*)-00001-of-(\d{5})\.gguf", native.name)
+    return [f"{m[1]}-{i:05d}-of-{m[2]}.gguf" for i in range(1, int(m[2]) + 1)] if m else [native.name]
+
+
+def whole(x) -> bool:
+    return type(x) is int and x >= 0
+
+
+def fetch_view(p, pid: str) -> dict | None:
+    """GET /pool's "fetch" of a PC: {"state": "getting", "done_bytes", "total_bytes"} while its agent downloads the
+    model or this server starts that (the total null until every file's size is known); {"state": "failed", "line"}
+    when the start failed, with what to do; else from the agent's job at the last look, {"state": "done"} or failed
+    (NO_DISK or NOT_DONE, a cancel too); null without one (the agent knows no job since it started, or did not
+    answer)."""
+    job, mine = p.jobs.get(pid) or {}, p.fetches.get(pid)
+    if job.get("state") == "running":
+        files = [f for f in job["files"].values() if isinstance(f, dict)] if isinstance(job.get("files"), dict) else []
+        sizes = [f.get("size") for f in files]
+        return {"state": "getting", "done_bytes": sum(f["done_bytes"] for f in files if whole(f.get("done_bytes"))),
+                "total_bytes": sum(sizes) if files and all(map(whole, sizes)) else None}
+    if mine:
+        return dict(mine)
+    if job.get("state") == "done":
+        return {"state": "done"}
+    if job.get("state") in ("failed", "cancelled"):
+        return {"state": "failed", "line": NO_DISK if "not enough disk space" in str(job.get("error")) else NOT_DONE}
+    return None
+
+
+def getting(p, pid: str) -> bool:
+    """Whether the PC `pid` is getting the model (fetch_view): a layout must not count on it yet."""
+    return (fetch_view(p, pid) or {}).get("state") == "getting"
+
+
+def invite(p, keys: Path, address: str | None, minutes: int | None = None) -> tuple[int, dict]:
     """An invite to HOST:PORT (this PC's address on the default route when not given): this PC's overseers/ made when
-    it has none, as stage_join.py invite does, then stage_join's listener on PORT for one join.  The answer holds the
-    invite, the only place it ever is; the server keeps only its expiry time."""
+    it has none, as stage_join.py invite does, then stage_join's listener on PORT for one join within the hour, or,
+    with `minutes`, for any number of joins within that many minutes.  The answer holds the invite.  A one-PC invite is
+    never kept, so the answer is the only place it ever is; an invite for many PCs is kept in memory while it is open,
+    for show (window), and never put in GET /pool or the log."""
     if p.invite is not None:
         return 409, refused(OPEN)
     try:
@@ -388,7 +549,8 @@ def invite(p, keys: Path, address: str | None) -> tuple[int, dict]:
     except ValueError:
         return 400, {"error": {"message": BAD_ADDRESS}}
     stage_join.make_overseers(keys, "this PC")
-    inv, fp = stage_join.Invite(), stage_join.fingerprint((keys / "cert.pem").read_text("ascii"))
+    inv = stage_join.Invite() if minutes is None else stage_join.Invite(minutes / 60, many=True)
+    fp = stage_join.fingerprint((keys / "cert.pem").read_text("ascii"))
     try:
         ctx = stage_join.server_context(keys)
         srv = stage_join.JoinServer(("", port), stage_join.make_join_handler(keys, inv, p.file, joined), ctx)
@@ -400,7 +562,8 @@ def invite(p, keys: Path, address: str | None) -> tuple[int, dict]:
     stop = threading.Event()
     threading.Thread(target=srv.serve_forever, daemon=True, name="pool-join").start()
     watch = threading.Thread(target=listen, args=(p, srv, inv, stop), daemon=True, name="pool-invite")
-    p.invite = {"until": int(inv.deadline), "stop": stop, "thread": watch}
+    p.invite = {"until": int(inv.deadline), "stop": stop, "thread": watch, "inv": inv,
+                "text": text if inv.many else None, "latest": time.time() + MAX_OPEN_MINUTES * 60}
     watch.start()
     print(f"[strata] pool: an invite is open until {time.strftime('%H:%M', time.localtime(inv.deadline))}", flush=True)
     return 200, {"ok": True, "invite": text, "until": int(inv.deadline)}
@@ -411,8 +574,10 @@ def joined(pc_id: str) -> None:
 
 
 def listen(p, srv, inv, stop: threading.Event) -> None:
-    """The invite's listener kept until a PC joins, the invite expires or it is cancelled (`stop`), then closed.  From
-    then on the invite admits nobody, also a join already under way (the join handler asks it under its lock)."""
+    """The invite's listener kept until a PC joins a one-PC invite, the invite expires (window may move its deadline)
+    or it is cancelled (`stop`), then closed.  From then on the invite admits nobody, also a join already under way
+    (the join handler asks it under its lock).  The PCs that joined an invite for many PCs and were not approved are
+    then refused (pool_members.refuse_all), so they never hold a waiting place past it."""
     while not stop.wait(0.2) and not inv.done.is_set() and time.time() < inv.deadline:
         pass
     with inv.lock:
@@ -421,6 +586,13 @@ def listen(p, srv, inv, stop: threading.Event) -> None:
     srv.server_close()
     print("[strata] pool: the invite " + ("was cancelled" if stop.is_set() else "was used" if inv.done.is_set() else
                                           "expired"), flush=True)
+    if inv.many:
+        try:
+            ok, said = pool_members.refuse_all(p.file, inv.id)
+            if ok:
+                print(f"[strata] pool: {said}", flush=True)
+        except (OSError, ValueError) as e:
+            p.say(f"the PCs that joined the closed invite cannot be refused: {e}")
     with p.lock:
         if p.invite is not None and p.invite["stop"] is stop:
             p.invite = None
@@ -434,3 +606,27 @@ def cancel(p) -> tuple[int, dict]:
     held["stop"].set()
     held["thread"].join(10)
     return 200, {"ok": True, "message": CANCELLED}
+
+
+def window(p, more: int | None) -> tuple[int, dict]:
+    """The open invite for many PCs: its deadline `more` minutes later, never past MAX_MINUTES from now nor
+    MAX_OPEN_MINUTES after it opened (LONGEST once it is there), or with `more` None the invite shown again.  Refused
+    for a one-PC invite and once the invite closed."""
+    held = p.invite
+    if held is None:
+        return 409, refused(NO_INVITE)
+    inv = held["inv"]
+    if not inv.many:
+        return 409, refused(ONE_PC)
+    with inv.lock:
+        if time.time() >= inv.deadline:
+            return 409, refused(NO_INVITE)
+        if more is not None:
+            if inv.deadline >= held["latest"]:
+                return 409, refused(LONGEST)
+            inv.deadline = min(inv.deadline + more * 60, time.time() + MAX_MINUTES * 60, held["latest"])
+            held["until"] = int(inv.deadline)
+    if more is None:
+        return 200, {"ok": True, "invite": held["text"], "until": held["until"]}
+    print(f"[strata] pool: the invite is open until {time.strftime('%H:%M', time.localtime(inv.deadline))}", flush=True)
+    return 200, {"ok": True, "until": held["until"]}

@@ -27,11 +27,13 @@ this PC does not trust it until `approve` puts its certificate in peers/ and its
 certificate that is this PC's own, in peers/, waiting, removed or in FILE already is refused.
 
 `join` makes this PC's key if it has none and joins, giving its agent as the address the join went out on, or
---address HOST (what the other PCs reach it at, behind NAT), and prints this PC's id for the admin to check.  Only
+--address HOST (what the other PCs reach it at, behind NAT), and prints the short code for the admin to check (the
+long id when the inviting PC is too old to send its random value).  Only
 once the inviting PC said yes, its certificate goes into peers/ (its engine may link with this PC's) and overseers/
-(it drives this PC's agent), and NODE_JSON is written if there is none: the engine, the address the join went out on
-as "bind", port AGENT_PORT and a data_dir.  An existing NODE_JSON gets that address as its "bind" and "agent_bind"
-where they named another one (not an empty one or 0.0.0.0), the rest kept.  A join over loopback (a tunnel) changes
+(it drives this PC's agent), and NODE_JSON is written if there is none: the engine and its library folders
+(engine_libs), the address the join went out on as "bind", port AGENT_PORT and a data_dir.  An existing NODE_JSON
+gets that address as its "bind" and "agent_bind" where they named another one (not an empty one or 0.0.0.0), the
+rest kept.  A join over loopback (a tunnel) changes
 nothing there without --address; with it, "bind" is that address when this PC can bind it, else 0.0.0.0.
 
 `remove` refuses a member that serves: one in RUN_CONFIG's "pool_members" (a run config without that list says
@@ -39,8 +41,11 @@ nothing and is refused), or none with --not-serving, the caller's word that it s
 
 The join is HTTPS, TLS 1.3, with this PC's key.  The joining PC checks this PC's certificate against the invite's
 fingerprint and trusts nothing else; this PC asks for no client certificate.  A request shows the invite's token as
-"Authorization: Bearer TOKEN" and sends {"cert": PEM, "agent": "host:port"}.  The token is checked first (in constant
-time), the body only after; every refusal gets the same answer.
+"Authorization: Bearer TOKEN" and sends {"cert": PEM, "agent": "host:port", "code": 1}.  The token is checked first
+(in constant time), the body only after; every refusal gets the same answer.  With "code": 1 the answer carries
+"value", 16 random bytes picked once the certificate is read, kept in the PC's waiting entry and in no other place;
+both PCs show short_code of it.  The same certificate joining again with "code": 1 gets a new value, and an invite
+takes at most MAX_JOINS joins, so a code cannot be tried for more than that many times on one invite.
 """
 from __future__ import annotations
 
@@ -50,6 +55,7 @@ if sys.platform == "win32":
 
 import argparse
 import base64
+import functools
 import hashlib
 import hmac
 import http.client
@@ -83,10 +89,14 @@ MAX_CONNECTIONS = 16
 MAX_PER_ADDRESS = 2
 JOIN_DEADLINE_S = 15
 KEYGEN_S = 60
+NO_LIBRARY = (127, 0xC0000135)
 MAX_REFUSED_SHOWN = 16
+MAX_JOINS = 64
 DEFAULT_ROUTE_PROBE = ("192.0.2.1", 9)
 ADDRESS = re.compile(r"(\[[0-9A-Fa-f:.]{2,45}\]|[A-Za-z0-9.\-]{1,253})(?::(\d{1,5}))?")
 FINGERPRINT = re.compile(r"[0-9a-f]{64}")
+VALUE = re.compile(r"[0-9a-f]{32}")
+CODE_LABEL = b"strata-net join code 1\n"
 
 
 def split_address(addr: str, port: int = JOIN_PORT) -> tuple[str, int]:
@@ -125,6 +135,19 @@ def default_exe() -> Path:
     return Path(__file__).resolve().parents[1] / "engine" / ("strata.exe" if os.name == "nt" else "strata")
 
 
+def engine_libs(exe: Path) -> list[str]:
+    """The folders the engine loads its libraries from, as setup finds them for a run config: its own folder, then
+    its BUILD.json's, else the CUDA wheels (cuBLAS, the runtime) setup installed into this Python."""
+    import setup
+
+    toolkit = setup.config_toolkit({"exe": str(exe)})
+    try:
+        found = setup.engine_lib_dirs(exe.parent, toolkit)
+    except (OSError, ValueError):
+        found = setup.cuda_lib_dirs(toolkit)
+    return list(dict.fromkeys([str(exe.parent), *found]))
+
+
 def node_paths(node_json: Path, exe: Path | None = None) -> tuple[dict | None, Path, Path]:
     """NODE_JSON's contents (None without the file), its key folder and its engine (`exe` when given)."""
     cfg = json.loads(node_json.read_text(encoding="utf-8")) if node_json.exists() else None
@@ -134,28 +157,63 @@ def node_paths(node_json: Path, exe: Path | None = None) -> tuple[dict | None, P
 
 def ensure_key(d: Path, exe: Path, cfg: dict | None, env: dict | None = None) -> None:
     """This PC's key in d, made with the engine's `--stage-keygen` when it has none (Python cannot make one), in
-    `env`, else with node.json's "lib_dirs" as the agent starts the engine (without node.json, the engine's own
-    folder).  A keygen takes about a second; KEYGEN_S leaves room for a cold start under a virus scanner and still
-    ends an engine that hangs, which on POST /pool/start would hold the run config's lock (Settings saves wait)."""
+    `env`, else with node.json's "lib_dirs" as the agent starts the engine (without node.json, engine_libs).  An
+    engine that could not load its libraries (NO_LIBRARY, or no word at all) is told apart, with the folders it had.
+    A keygen takes about a second; KEYGEN_S leaves room for a cold start under a virus scanner and still ends an
+    engine that hangs, which on POST /pool/start would hold the run config's lock (Settings saves wait)."""
     if (d / "cert.pem").exists() and (d / "key.pem").exists():
         return
     if not exe.exists():
         sys.exit(f"stage_join: no key in {d}, and no engine at {exe} to make one")
     d.parent.mkdir(parents=True, exist_ok=True)
+    dirs = None
     if env is None:
-        env = stage_node.with_libs(dict(os.environ), cfg.get("lib_dirs", []) if cfg is not None else [str(exe.parent)])
+        dirs = cfg.get("lib_dirs", []) if cfg is not None else engine_libs(exe)
+        env = stage_node.with_libs(dict(os.environ), dirs)
     try:
         r = subprocess.run([str(exe), "--stage-keygen", str(d)], capture_output=True, text=True, env=env,
                            timeout=KEYGEN_S)
     except subprocess.TimeoutExpired:
         sys.exit(f"stage_join: {exe} --stage-keygen {d} did not end within {KEYGEN_S} s")
+    said = (r.stderr or r.stdout or "").strip()
+    if r.returncode in NO_LIBRARY or (r.returncode != 0 and not said):
+        sys.exit(f"stage_join: {exe} could not start (exit {r.returncode}): its libraries (cuBLAS and the CUDA "
+                 f"runtime) are missing from {os.pathsep.join(dirs) if dirs else 'its library path'}. Run setup on "
+                 f"this PC, or add their folder to node.json's \"lib_dirs\"" + (f" ({said})" if said else ""))
     if r.returncode != 0:
-        sys.exit(f"stage_join: {exe} --stage-keygen {d}: {(r.stderr or r.stdout).strip()}")
+        sys.exit(f"stage_join: {exe} --stage-keygen {d}: {said}")
     print(f"stage_join: made this PC's key in {d}", flush=True)
 
 
 def fingerprint(pem: str) -> str:
     return hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+
+
+@functools.cache
+def join_words() -> list[str]:
+    """join_words.txt beside this file: 1,024 words, one per line."""
+    return Path(__file__).with_name("join_words.txt").read_text(encoding="ascii").split()
+
+
+def short_code(value: str, pc_fp: str, main_fp: str) -> str:
+    """The code both PCs show for one join, as word-word-NN: the SHA-256 of CODE_LABEL, then the 16 bytes of the main
+    PC's random value, the 32 bytes of the joining PC's fingerprint and the 32 of the main PC's, each given in hex.
+    The hash's first 20 bits pick the two words (10 bits each) and its bytes 3 to 6, as a number, give the digits
+    (mod 100).  ValueError for an input of another length."""
+    if not (VALUE.fullmatch(value) and FINGERPRINT.fullmatch(pc_fp) and FINGERPRINT.fullmatch(main_fp)):
+        raise ValueError("a short code needs a 32-hex value and two 64-hex fingerprints")
+    h = hashlib.sha256(CODE_LABEL + bytes.fromhex(value + pc_fp + main_fp)).digest()
+    n, words = int.from_bytes(h[:3], "big") >> 4, join_words()
+    return f"{words[n >> 10]}-{words[n & 1023]}-{int.from_bytes(h[3:7], 'big') % 100:02d}"
+
+
+def sent_value(raw: bytes) -> str | None:
+    """The random value in a join's answer, None when the inviting PC is too old to send one."""
+    try:
+        v = json.loads(raw).get("value")
+    except (ValueError, AttributeError):
+        return None
+    return v if isinstance(v, str) and VALUE.fullmatch(v) else None
 
 
 canonical_pem = stage_node.canonical_pem
@@ -201,19 +259,24 @@ def client_context(fp: str) -> ssl.SSLContext:
 
 
 class Invite:
-    """One invite: its token (kept as a SHA-256), its deadline, and whether a PC joined with it."""
+    """One invite: its token (kept as a SHA-256), its deadline, how many PCs joined with it, and whether it is used.
+    One join uses it, unless it is open to `many` PCs: then up to MAX_JOINS may join (a PC joining again counts too)
+    until its deadline, each waiting entry marked with the invite's random id."""
 
-    def __init__(self, hours: float = INVITE_HOURS):
+    def __init__(self, hours: float = INVITE_HOURS, many: bool = False):
+        self.id = secrets.token_hex(8)
         self.token = secrets.token_urlsafe(32)
         self.digest = hashlib.sha256(self.token.encode()).digest()
         self.deadline = time.time() + hours * 3600
         self.lock = threading.Lock()
         self.done = threading.Event()
+        self.many, self.joins = many, 0
 
     def admits(self, header: str) -> bool:
-        """An Authorization header with this invite's token, before it is used or expired."""
+        """An Authorization header with this invite's token, before it is used, full or expired."""
         given = hashlib.sha256(header.removeprefix("Bearer ").encode()).digest()
-        return hmac.compare_digest(given, self.digest) and not self.done.is_set() and time.time() < self.deadline
+        return hmac.compare_digest(given, self.digest) and not self.done.is_set() and self.joins < MAX_JOINS \
+            and time.time() < self.deadline
 
 
 def plain_name(name: str) -> str:
@@ -301,8 +364,7 @@ def make_join_handler(d: Path, invite: Invite, cluster: Path, joined=None):
             self.wfile.write(body)
 
         def do_POST(self):
-            with invite.lock:
-                why = self.admit()
+            why = self.admit()
             if why:
                 if self.client_address[0] not in refused and len(refused) < MAX_REFUSED_SHOWN:
                     refused.add(self.client_address[0])
@@ -311,7 +373,8 @@ def make_join_handler(d: Path, invite: Invite, cluster: Path, joined=None):
                     sys.stderr.write(f"stage_join: {self.client_address[0]} refused: {why} (its next refusals are "
                                      f"not shown{more})\n")
                 self.drain()
-                self.answer(403, {"ok": False, "error": "refused"})
+                full = why == pool_members.FULL
+                self.answer(503 if full else 403, {"ok": False, "error": "full" if full else "refused"})
 
         do_GET = do_POST
         unread = True
@@ -328,8 +391,10 @@ def make_join_handler(d: Path, invite: Invite, cluster: Path, joined=None):
 
         def admit(self) -> str | None:
             """Writes the request's PC as waiting for approval (pool_members.add_waiting) and answers; else why it
-            was refused."""
-            if self.path != "/join" or not invite.admits(self.headers.get("Authorization", "")):
+            was refused.  The body is read before the invite's lock, so a sender that stalls holds up no other join;
+            the invite is asked again under the lock, so a join read while it closed is refused."""
+            header = self.headers.get("Authorization", "")
+            if self.path != "/join" or not invite.admits(header):
                 return "no valid invite (wrong, used or expired)"
             n = self.headers.get("Content-Length", "")
             if not n.isdigit() or not 0 < int(n) <= MAX_BODY:
@@ -342,23 +407,34 @@ def make_join_handler(d: Path, invite: Invite, cluster: Path, joined=None):
                 split_address(agent)
             except (ValueError, KeyError, TypeError, OSError) as e:
                 return f"a bad request ({e})"
-            try:
-                ok, said = pool_members.add_waiting(cluster, d, pem, agent)
-            except (OSError, ValueError) as e:
-                sys.stderr.write(f"stage_join: a PC was not let in and nothing of it was kept: {e}\n")
-                self.answer(500, {"ok": False, "error": "the inviting PC could not save the join"})
-                return None
-            if not ok:
-                return said
-            pc_id = fingerprint(pem)[:16]
-            if joined is not None:
-                joined(pc_id)
-            else:
-                print(f"stage_join: {said} joined and waits for approval (id {pc_id}, agent https://{agent}). "
-                      "Check the id with its owner, then: "
-                      + command_line([sys.executable, Path(__file__).resolve(), "approve", pc_id, cluster]), flush=True)
-            invite.done.set()
-            self.answer(200, {"ok": True})
+            value = secrets.token_bytes(16).hex() if req.get("code") == 1 else None
+            with invite.lock:
+                if not invite.admits(header):
+                    return "no valid invite (wrong, used or expired)"
+                try:
+                    ok, said = pool_members.add_waiting(cluster, d, pem, agent, value,
+                                                        invite.id if invite.many else None)
+                except (OSError, ValueError) as e:
+                    sys.stderr.write(f"stage_join: a PC was not let in and nothing of it was kept: {e}\n")
+                    self.answer(500, {"ok": False, "error": "the inviting PC could not save the join"})
+                    return None
+                if not ok:
+                    return said
+                pc_id = fingerprint(pem)[:16]
+                if joined is not None:
+                    joined(pc_id)
+                else:
+                    code = value and short_code(value, fingerprint(pem),
+                                                fingerprint((d / "cert.pem").read_text(encoding="ascii")))
+                    shown = f"{pc_id}, code {code}" if code else pc_id
+                    print(f"stage_join: {said} joined and waits for approval (id {shown}, agent https://{agent}). "
+                          f"Check the {'code' if code else 'id'} with its owner, then: "
+                          + command_line([sys.executable, Path(__file__).resolve(), "approve", pc_id, cluster]),
+                          flush=True)
+                invite.joins += 1
+                if not invite.many:
+                    invite.done.set()
+            self.answer(200, {"ok": True, **({"value": value} if value else {})})
             return None
 
     return Handler
@@ -467,7 +543,10 @@ def invite_command(address: str | None, node_json: Path, cluster: Path, exe: Pat
         srv.server_close()
 
 
-def join_command(text: str, node_json: Path, exe: Path | None = None, address: str | None = None) -> None:
+def join_command(text: str, node_json: Path, exe: Path | None = None, address: str | None = None,
+                 hint: bool = True) -> None:
+    """Joins the pool of the invite `text`; `hint` False leaves out the last line, how to start the agent by hand (the
+    join tool, tools/strata_net_join.py, starts it)."""
     inv, node_json = parse_invite(text), node_json.resolve()
     reach = split_address(address)[0] if address else None
     cfg, d, exe = node_paths(node_json, exe)
@@ -483,10 +562,11 @@ def join_command(text: str, node_json: Path, exe: Path | None = None, address: s
         local, admin = c.sock.getsockname()[0], ssl.DER_cert_to_PEM_cert(c.sock.getpeercert(binary_form=True))
         warn_drivers(d, admin)
         body = {"cert": (d / "cert.pem").read_text(encoding="ascii"),
-                "agent": f"{reach or local}:{(cfg or {}).get('agent_port', AGENT_PORT)}"}
+                "agent": f"{reach or local}:{(cfg or {}).get('agent_port', AGENT_PORT)}", "code": 1}
         c.request("POST", "/join", json.dumps(body), {"Authorization": f"Bearer {inv['token']}"})
         sent = True
-        status = c.getresponse().status
+        r = c.getresponse()
+        status, value = r.status, sent_value(r.read(MAX_BODY))
     except OSError as e:
         if sent:
             sys.exit(f"stage_join: the request went out but its answer was lost ({e}): the invite may be used, ask "
@@ -506,6 +586,9 @@ def join_command(text: str, node_json: Path, exe: Path | None = None, address: s
     if status == 500:
         sys.exit("stage_join: the inviting PC could not save the join, so this PC was not let in: ask its owner to "
                  "look at what it printed, then join again")
+    if status == 503:
+        sys.exit("stage_join: the pool has too many PCs waiting for approval: ask its owner to approve or refuse some, "
+                 "then join again")
     if status != 200:
         sys.exit("stage_join: the invite was refused (used, expired or cancelled): ask for a new one")
     make_overseers(d, "the PC that sent the invite")
@@ -515,15 +598,22 @@ def join_command(text: str, node_json: Path, exe: Path | None = None, address: s
     if cfg is None:
         node_json.parent.mkdir(parents=True, exist_ok=True)
         write_json(node_json, {
-            "exe": str(exe), "lib_dirs": [str(exe.parent)], "bind": bind, "agent_port": AGENT_PORT,
+            "exe": str(exe), "lib_dirs": engine_libs(exe), "bind": bind, "agent_port": AGENT_PORT,
             "log_dir": str(node_json.parent), "tls_dir": str(d), "data_dir": str(node_json.parent / "shipped")})
     elif rebind(cfg, bind):
         write_json(node_json, cfg)
         print("stage_join: restart this PC's agent to listen there: it reads node.json only when it starts")
-    print(f"stage_join: joined. The inviting PC's admin must approve this PC before it is trusted there; this PC's "
-          f"id, for the admin to check: {stage_node.own_id(d)}")
-    print("stage_join: start this PC's agent with: "
-          + command_line([sys.executable, Path(__file__).with_name("stage_node.py"), node_json]))
+    if value is None:
+        print(f"stage_join: joined. The inviting PC's admin must approve this PC before it is trusted there; this "
+              f"PC's id, for the admin to check: {stage_node.own_id(d)}")
+    else:
+        print(f"stage_join: joined. The inviting PC's admin must approve this PC before it is trusted there.\n\n"
+              f"    {short_code(value, fingerprint(canonical_pem(body['cert'])), inv['fp'])}\n\n"
+              f"Tell the pool's owner this code.\n"
+              f"stage_join: this PC's long id, if the owner asks for it: {stage_node.own_id(d)}")
+    if hint:
+        print("stage_join: start this PC's agent with: "
+              + command_line([sys.executable, Path(__file__).with_name("stage_node.py"), node_json]))
 
 
 def list_members(cluster: Path, d: Path) -> None:
@@ -559,17 +649,37 @@ def fetch_command(agent: str, d: Path, cluster: Path, run: dict) -> str:
     conversions.json says, and the profile.  The repository goes with setup's pinned commit when it has one (what setup
     installed here), else a note says to add the commit this PC's files came from.  Without a run config that names
     the three files, with placeholders and what to put in them."""
-    import setup
-
-    files = [pool_estimate.arg_value(run.get("args", []), f) for f in ("--native", "--pack", "--expert-profile")]
     argv = [sys.executable, Path(__file__).with_name("stage_fetch.py"), "start", "--agent", f"https://{agent}",
             "--tls-dir", d, "--cluster", cluster]
-    if None in files:
+    src = fetch_source(run)
+    if src is None:
         return (command_line(argv + ["REPO", "FILES", "--pack", "PACK", "--profile", "PROFILE"])
                 + ", with REPO the Hugging Face owner/name of the model this PC serves (with @COMMIT, the commit its "
                 "files came from, when setup does not pin it) and FILES its .gguf path there (FOLDER/*.gguf, quoted), "
                 "PACK and PROFILE the names of its run config's --pack and --expert-profile, and --compat-bf16 if "
                 "setup built the pack with it (approve --config RUN_CONFIG fills them in)")
+    cmd = command_line(argv + [src["source"] or "REPO", src["shards"], "--pack", src["pack"].name, *src["pack_args"],
+                               "--profile", src["profile"].name])
+    if not src["source"]:
+        cmd += f", with REPO the Hugging Face owner/name {src['native'].name} comes from"
+    if not src["pin"]:
+        cmd += ", with @COMMIT after the repository for the commit this PC's files came from (else that PC gets the " \
+               "repository's current files)"
+    return cmd + (", and --compat-bf16 if setup built the pack with it" if src["compat"] is None else "")
+
+
+def fetch_source(run: dict) -> dict | None:
+    """What fetch_command downloads for the run config `run`, the same for the server's own start: its "native",
+    "pack" and "profile" files (from its working folder), "source", the repository from --native's folder (setup keeps a
+    repository's files in <owner>--<name>) with setup's pinned commit as @COMMIT when it has one ("pin"), None when the
+    folder is no repository's, "shards", --native's name as a pattern of every shard, and "pack_args" with
+    --compat-bf16 when the pack's conversions.json says so ("compat", None when it cannot be read).  None when the run
+    config does not name the three files."""
+    import setup
+
+    files = [pool_estimate.arg_value(run.get("args", []), f) for f in ("--native", "--pack", "--expert-profile")]
+    if None in files:
+        return None
     native, pack, profile = (Path(run.get("cwd") or ".") / f for f in files)
     repo = native.parent.name.replace("--", "/", 1)
     known = stage_node.REPO.fullmatch(repo)
@@ -577,16 +687,11 @@ def fetch_command(agent: str, d: Path, cluster: Path, run: dict) -> str:
         compat = json.loads((pack / "conversions.json").read_text(encoding="utf-8")).get("compat_bf16") is True
     except (OSError, ValueError, AttributeError):
         compat = None
-    shards = "*" + re.sub(r"-00001-of-(\d{5})\.gguf$", r"-?????-of-\1.gguf", native.name)
     pin = setup.HF_REVISIONS.get(repo) if known else None
-    cmd = command_line(argv + [(repo + ("@" + pin if pin else "")) if known else "REPO", shards, "--pack", pack.name,
-                               *(["--compat-bf16"] if compat else []), "--profile", profile.name])
-    if not known:
-        cmd += f", with REPO the Hugging Face owner/name {native.name} comes from"
-    if not pin:
-        cmd += ", with @COMMIT after the repository for the commit this PC's files came from (else that PC gets the " \
-               "repository's current files)"
-    return cmd + (", and --compat-bf16 if setup built the pack with it" if compat is None else "")
+    return {"native": native, "pack": pack, "profile": profile, "pin": pin,
+            "source": (repo + ("@" + pin if pin else "")) if known else None,
+            "shards": "*" + re.sub(r"-00001-of-(\d{5})\.gguf$", r"-?????-of-\1.gguf", native.name),
+            "pack_args": ["--compat-bf16"] if compat else [], "compat": compat}
 
 
 def default_run(cl: dict) -> dict:

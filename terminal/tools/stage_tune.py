@@ -1011,7 +1011,9 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
     a pool's main.json too: its saved facts and Settings edits, parking included, are kept).  With `cluster_file` (the
     file `cluster` was read from), main.json also names it as "pool" and holds every cut of the chain ("pool_cuts") and
     the ids of the nodes that serve in chain order ("pool_members", a node without a fingerprint left out), for the
-    server's GET /pool.  `node_of` makes the Node of a cluster entry (default: one with this PC's client context)."""
+    server's GET /pool.  The prompt chunk is the main's --prefill, 2048 without one or for one that is not a number
+    (setup's "auto"), and --max-context the main's, 131072 without one; both are written into main.json's args.
+    `node_of` makes the Node of a cluster entry (default: one with this PC's client context)."""
     tls = stage_node.tls_dir(cluster.get("tls_dir"), "stage_tune")
     main = Main({"config": config} if config else cluster["main"], tls, outdir)
     if not (main.spec.get("exe") or main.base.get("exe")):
@@ -1029,7 +1031,12 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
             sys.exit(f"stage_tune: {n.name} ({n.agent}) does not answer: {info.get('error')}")
         gpus = ", ".join(str(g.get("name")) for g in info.get("gpus", []))
         say(f"{n.name}: {info.get('host')}, {gpus or 'no GPU'}")
-    chunk = int(arg_value(main.base["args"], "--prefill") or 2048)
+    given = arg_value(main.base["args"], "--prefill") or ""
+    chunk = int(given) if given.isdigit() else 2048
+    if given and not given.isdigit():
+        say(f"--prefill {given} lets the engine size the prompt chunk itself, but every PC of a pool must use the same "
+            f"number, so this pool reads prompts in chunks of {chunk} tokens: to use another size, set --prefill to a "
+            "number in Settings (or in the run config)")
     max_context = int(arg_value(main.base["args"], "--max-context") or 131072)
     cfg = {**main.config(splits, chunk, nodes[0], True, max_context, park=True),
            "stage_agents": {n.stage_addr: n.agent for n in nodes}}

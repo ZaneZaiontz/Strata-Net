@@ -1,8 +1,15 @@
 """A pool's members: members.json, beside the cluster file (tools/stage_tune.py's), holds the PCs that joined with an
 invite (tools/stage_join.py) and wait for an admin's approval, and the fingerprints of the PCs removed from the pool:
 
-    {"v": 1, "waiting": [{"fingerprint": FP, "name": "PC 3", "agent": "HOST:PORT", "at": EPOCH_S, "pem": PEM}],
+    {"v": 1, "waiting": [{"fingerprint": FP, "name": "PC 3", "agent": "HOST:PORT", "at": EPOCH_S, "pem": PEM,
+                          "value": HEX, "invite": ID}],
      "removed": [FP, ...]}
+
+A network's name (name_network) is kept in the cluster file itself, as the "network" of each PC on that network.
+
+"value" is the random value of the PC's last join (stage_join.short_code), absent for a PC too old to show a code.
+"invite" is the id of the invite for many PCs it joined on (stage_join.Invite), absent for a one-PC invite: its
+entries go when that invite closes (refuse_all).
 
 A waiting PC is in no folder of the key folder and not in the cluster file, so nothing here trusts it or calls it.
 Every change reads and writes the file whole while it holds members.lock beside it, the join listener and the command
@@ -27,6 +34,7 @@ import os
 import re
 import ssl
 import time
+import unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -46,6 +54,12 @@ HEX16 = re.compile(r"[0-9A-Fa-f]{16}")
 NOT_WAITING = "No PC with this id is waiting."
 BAD_ID = "An id is 16 hex characters (stage_join.py list shows them)."
 NAME_RULE = "A name is 1 to 32 letters, digits, spaces, dots, dashes or underscores."
+NAME_MAX = 32
+DIRECTION_MARKS = {"‎", "‏", *map(chr, range(0x202A, 0x202F)), *map(chr, range(0x2066, 0x206A))}
+NETWORK_RULE = f"A network's name is 1 to {NAME_MAX} characters, with no line break."
+MAX_WAITING = 32
+FULL = f"{MAX_WAITING} PCs wait for approval already"
+CHANGED = "This PC joined again since its code was shown: compare the new code, then approve."
 
 
 @contextlib.contextmanager
@@ -75,11 +89,13 @@ def locked(cluster: Path):
 
 
 def well_formed(w) -> bool:
-    """A waiting entry with a fingerprint, a name, an agent address and a join time."""
+    """A waiting entry with a fingerprint, a name, an agent address, a join time and, when it has them, a value and an
+    invite id."""
     try:
         stage_join.split_address(w["agent"])
         return bool(stage_join.FINGERPRINT.fullmatch(w["fingerprint"])) and isinstance(w["name"], str) \
-            and type(w["at"]) in (int, float)
+            and type(w["at"]) in (int, float) and ("value" not in w or bool(stage_join.VALUE.fullmatch(w["value"]))) \
+            and ("invite" not in w or isinstance(w["invite"], str))
     except (KeyError, TypeError, ValueError):
         return False
 
@@ -151,35 +167,56 @@ def next_name(nodes: list, waiting: list) -> str:
     return f"PC {n}"
 
 
-def add_waiting(cluster: Path, d: Path, pem: str, agent: str) -> tuple[bool, str]:
-    """A joined PC's waiting entry, named by next_name, and nothing else: (True, its name).  Refused when its
-    certificate is this PC's own, in peers/, waiting, removed or in the cluster file already."""
+def add_waiting(cluster: Path, d: Path, pem: str, agent: str, value: str | None = None,
+                invite: str | None = None) -> tuple[bool, str]:
+    """A joined PC's waiting entry, named by next_name, with its join's random `value` (32 hex) and the id of the
+    `invite` for many PCs it came in on when it has them, and nothing else: (True, its name).  A PC that waits already and joins again with a value gets a new entry in place of
+    its old one, wholly from this join, so what an approve trusts always comes from the join whose code the owner sees.
+    Refused when its certificate is this PC's own, in peers/, waiting (and no value given), removed or in the cluster
+    file already, or when MAX_WAITING PCs wait already."""
     fp = stage_join.fingerprint(pem)
     with locked(cluster):
         m, nodes = load(cluster), read_nodes(cluster)
+        w = next((w for w in m["waiting"] if w["fingerprint"] == fp), None)
         why = ("it is this PC's own certificate"
                if fp in stage_node.fingerprints((d / "cert.pem").read_text(encoding="ascii")) else
                "its certificate is in peers/ already" if fp in trusted(d) else
-               "it waits for approval already" if any(w["fingerprint"] == fp for w in m["waiting"]) else
+               "it waits for approval already" if w is not None and value is None else
                "it was removed from the pool" if fp in m["removed"] else
-               f"its certificate is in {cluster.name} already" if any(node_fp(n) == fp for n in nodes) else None)
+               f"its certificate is in {cluster.name} already" if any(node_fp(n) == fp for n in nodes) else
+               FULL if w is None and len(m["waiting"]) >= MAX_WAITING
+               else None)
         if why:
             return False, why
-        name = next_name(nodes, m["waiting"])
-        m["waiting"].append({"fingerprint": fp, "name": name, "agent": agent, "at": int(time.time()), "pem": pem})
+        if w is not None:
+            m["waiting"].remove(w)
+        w = {"fingerprint": fp, "name": next_name(nodes, m["waiting"]), "agent": agent, "at": int(time.time()),
+             "pem": pem, **({"value": value} if value is not None else {}),
+             **({"invite": invite} if invite is not None else {})}
+        m["waiting"].append(w)
         save(cluster, m)
-    return True, name
+    return True, w["name"]
 
 
-def approve(cluster: Path, d: Path, pc_id: str) -> tuple[bool, str]:
+def code_of(w: dict, main_fp: str) -> str | None:
+    """A waiting entry's short code (stage_join.short_code) with this PC's fingerprint, None without a value."""
+    return stage_join.short_code(w["value"], w["fingerprint"], main_fp) if "value" in w else None
+
+
+def approve(cluster: Path, d: Path, pc_id: str, code: str | None = None) -> tuple[bool, str]:
     """A waiting PC made a member: its cluster entry (stage_join.record_node), its certificate in d/peers/, then its
-    waiting entry dropped.  The stored certificate is checked again first; a PC whose agent address is already a
-    member's is refused.  When peers/ cannot be written the cluster file is put back."""
+    waiting entry dropped.  With `code`, the code the owner compared ("" for a PC that showed none), it is refused
+    (CHANGED) when the entry's code is another, so a join again after the owner looked is never approved unseen.  The
+    stored certificate is checked again first; a PC whose agent address is already a member's is refused.  When peers/
+    cannot be written the cluster file is put back."""
     with locked(cluster):
         m = load(cluster)
         w = waiting_entry(m, pc_id)
         if w is None:
             return False, NOT_WAITING
+        main = stage_join.fingerprint((d / "cert.pem").read_text(encoding="ascii"))
+        if code is not None and code != (code_of(w, main) or ""):
+            return False, CHANGED
         if w["fingerprint"] in m["removed"]:
             return False, f"{w['name']} was removed from the pool: refuse it."
         pem = stored_pem(w)
@@ -228,6 +265,19 @@ def refuse(cluster: Path, pc_id: str) -> tuple[bool, str]:
         m["waiting"].remove(w)
         save(cluster, m)
     return True, f"{w['name']} refused: nothing of it is kept here."
+
+
+def refuse_all(cluster: Path, invite: str | None = None) -> tuple[bool, str]:
+    """Every waiting PC's entry dropped, or with `invite` only those that joined on that invite."""
+    with locked(cluster):
+        m = load(cluster)
+        keep = [w for w in m["waiting"] if invite is not None and w.get("invite") != invite]
+        n = len(m["waiting"]) - len(keep)
+        if not n:
+            return False, "No PC is waiting."
+        m["waiting"] = keep
+        save(cluster, m)
+    return True, f"{n} waiting PC{'s' if n > 1 else ''} refused: nothing of {'them' if n > 1 else 'it'} is kept here."
 
 
 def forget(cluster: Path, d: Path, fp: str) -> tuple[bool, bool]:
@@ -310,6 +360,35 @@ def rename(cluster: Path, pc_id: str, name: str) -> tuple[bool, str]:
             cl["nodes"] = nodes
             stage_join.write_json(cluster, cl)
     return True, f"{target[0]} is now {name}. A --members list with the old name stops working."
+
+
+def plain(name: str) -> bool:
+    """1 to NAME_MAX characters, none a control character (line breaks included) or one of DIRECTION_MARKS, since a
+    name reaches the server's log: the rule for a layout's name and a network's."""
+    return 1 <= len(name) <= NAME_MAX and not any(unicodedata.category(c) == "Cc" or c in DIRECTION_MARKS for c in name)
+
+
+def name_network(cluster: Path, d: Path, ids: list[str], name: str) -> tuple[bool, str]:
+    """A network's name, trimmed, as the "network" of each PC of `ids`: this PC's in the cluster file's "main", a
+    member's on its entry; "" takes it away.  Refused for a name that is not plain and when an id is neither this PC's
+    nor a member's."""
+    name, ids = name.strip(), {i.lower() for i in ids}
+    if name and not plain(name):
+        return False, NETWORK_RULE
+    with locked(cluster):
+        cl = json.loads(cluster.read_text(encoding="utf-8"))
+        nodes, here = stage_join.cluster_nodes(cl), stage_node.own_id(d)
+        if not ids <= {node_fp(n)[:16] for n in nodes} | {here}:
+            return False, "No PC has one of these ids."
+        if here in ids and not isinstance(cl.get("main"), dict):
+            cl["main"] = {}
+        for entry in [n for n in nodes if node_fp(n)[:16] in ids] + ([cl["main"]] if here in ids else []):
+            if name:
+                entry["network"] = name
+            else:
+                entry.pop("network", None)
+        stage_join.write_json(cluster, cl)
+    return True, f"The network is {name} now." if name else "The network has no name now."
 
 
 def recover(cluster: Path, d: Path) -> list[str]:

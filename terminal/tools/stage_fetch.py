@@ -219,6 +219,14 @@ def resolve(source: str, patterns: list[str]) -> tuple[str, str, list[str]]:
     return repo, rev, files
 
 
+def start_body(source: str, patterns: list[str], pack: str | None, pack_args: list[str], profile: str | None) -> dict:
+    """The body `start` sends to each agent's /fetch: the files of REPO[@COMMIT] that match `patterns` (resolve, which
+    raises as it does) with the pack and profile options."""
+    repo, rev, files = resolve(source, patterns)
+    return {"repo": repo, "revision": rev, "files": files, "pack": pack, "pack_args": list(pack_args),
+            "profile": profile}
+
+
 def call(url: str, ctx, body: dict | None = None) -> dict:
     """GET an agent's /fetch, or POST `body` to it; its JSON answer (a refusal's too)."""
     data = None if body is None else json.dumps(body).encode()
@@ -280,13 +288,18 @@ def model_entry(repo: str, files: list[str], pack: str | None, profile: str | No
     return {"dir": model_dir(Path(), repo).name, "native": native, "pack": pack, "profile": profile}
 
 
+def member_model(body: dict) -> dict:
+    """The "model" a member's cluster entry gets for the download `body` (model_entry, its empty names left out)."""
+    return {k: v for k, v in model_entry(body["repo"], body["files"], body["pack"], body["profile"]).items() if v}
+
+
 def record_models(cluster: Path, answers: dict, body: dict) -> None:
     """The model of `body` as the "model" of each agent's member in `cluster` (pool_members.set_model, with the
     cluster's key folder) when that agent's job is this download and it is done; a line for each agent."""
     import pool_members
 
     d = stage_node.tls_dir(json.loads(cluster.read_text(encoding="utf-8")).get("tls_dir"), "stage_fetch")
-    model = {k: v for k, v in model_entry(body["repo"], body["files"], body["pack"], body["profile"]).items() if v}
+    model = member_model(body)
     names = [f.split("/")[-1] for f in body["files"]]
     for u, answer in answers.items():
         job = answer.get("fetch") if isinstance(answer, dict) else None
@@ -347,12 +360,10 @@ def main() -> None:
         if a.cluster and not a.pack:
             sys.exit("stage_fetch: --cluster needs --pack: a member's model is named by its pack")
         try:
-            repo, rev, files = resolve(a.source, a.files)
+            body = start_body(a.source, a.files, a.pack, a.pack_args, a.profile)
         except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException) as e:
             sys.exit(f"stage_fetch: {printable(e)}")
-        print(f"{repo} at {rev}: {', '.join(files)}")
-        body = {"repo": repo, "revision": rev, "files": files, "pack": a.pack, "pack_args": a.pack_args,
-                "profile": a.profile}
+        print(f"{body['repo']} at {body['revision']}: {', '.join(body['files'])}")
     if a.cmd == "start" or getattr(a, "watch", False):
         for u in a.agent if body else []:
             print(f"{u}: {summary(call(u, ctx, body))}")

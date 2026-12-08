@@ -7,8 +7,10 @@ import http.client
 import io
 import json
 import os
+import shlex
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -30,8 +32,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import pool_check  # noqa: E402
 import pool_estimate  # noqa: E402
 import pool_members  # noqa: E402
+import setup  # noqa: E402
+import stage_fetch  # noqa: E402
 import stage_join as sj  # noqa: E402
 import stage_node as sn  # noqa: E402
+import stage_ship  # noqa: E402
 import stage_tune  # noqa: E402
 from test_stage_node import OPENSSL, make_keys  # noqa: E402
 
@@ -42,9 +47,28 @@ SAVED = {"system": "Linux", "engine": "0.1.66-net.1", "cpu": {"model": "CPU", "c
 FACTS = {"layers": 48, "experts": 256, "slot_bytes": "1", "layer_arena_bytes": "1"}
 
 
+def gguf(path: Path, meta: dict, tensors: list) -> None:
+    """A GGUF v3 file of its header alone: `meta` of text and whole numbers, `tensors` as (name, shape, type)."""
+    def text(s: str) -> bytes:
+        return struct.pack("<Q", len(s.encode())) + s.encode()
+    out = struct.pack("<IIQQ", 0x46554747, 3, len(tensors), len(meta))
+    for k, v in meta.items():
+        out += text(k) + (struct.pack("<I", 8) + text(v) if isinstance(v, str) else struct.pack("<II", 4, v))
+    for name, shape, kind in tensors:
+        out += text(name) + struct.pack(f"<I{len(shape)}QIQ", len(shape), *shape, kind, 0)
+    path.write_bytes(out + b"\0" * (-len(out) % 32))
+
+
 def wait_idle(p: pool.Pool) -> None:
     t0 = time.time()
     while p.busy and time.time() - t0 < 20:
+        time.sleep(0.02)
+
+
+def wait_free(p: pool.Pool) -> None:
+    """Until the pool is busy with nothing (a check it started by itself ended)."""
+    t0 = time.time()
+    while p.doing is not None and time.time() - t0 < 60:
         time.sleep(0.02)
 
 
@@ -315,6 +339,28 @@ class AnswerTest(unittest.TestCase):
         self.svc.api_key = "k"
         self.assertEqual(p.view()["protection"], ["tls", "relay", "api_key"])
 
+    def test_other_models_this_pc_holds_with_each_pcs_room(self):
+        """A model whose headers give its experts' sizes gets each PC's room by the room rule (7 of its 10 layers of 3.2
+        GiB in 31000 MiB less the keep), one with no experts no rooms; a file that does not read or misses a shard is
+        left out, and so are the serving model's shards; a file is read once until it changes."""
+        model = Path(self.tmp, "model")
+        roles = ("gate", "up", "down")
+        exps = [(f"blk.{b}.ffn_{r}_exps.weight", [4096, 1024, 256], 8) for b in range(11) for r in roles]
+        head = {"general.architecture": "qwen4exp", "qwen4exp.block_count": 11, "qwen4exp.nextn_predict_layers": 1}
+        gguf(model / "moe-00001-of-00002.gguf", head, exps[:15])
+        gguf(model / "moe-00002-of-00002.gguf", {}, exps[15:])
+        gguf(model / "lost-00001-of-00002.gguf", head, exps)
+        gguf(model / "dense.gguf", {"general.architecture": "llama", "llama.block_count": 2}, [("blk.0.q", [64], 0)])
+        moe = sum((model / f"moe-0000{k}-of-00002.gguf").stat().st_size for k in (1, 2))
+        got = self.pool(self.agent()).view()["other_models"]
+        dense = (model / "dense.gguf").stat().st_size
+        self.assertEqual(got, [{"name": "dense", "layers": 2, "bytes": dense, "rooms": None},
+                               {"name": "moe", "layers": 10, "bytes": moe, "rooms": {self.here: 7, self.id: 7}}])
+        with mock.patch.object(pool, "held_model", side_effect=AssertionError):
+            self.assertEqual(len(self.svc.pool.held(model / "m-00001-of-00002.gguf")), 2)
+        gguf(model / "dense.gguf", {"general.architecture": "llama", "llama.block_count": 3}, [])
+        self.assertEqual(self.svc.pool.held(model / "m-00001-of-00002.gguf")[0]["layers"], 3)
+
     def test_a_down_agent_keeps_its_saved_facts_and_no_error_text(self):
         p = self.pool("https://127.0.0.1:1")
         got = p.view()
@@ -581,6 +627,26 @@ class AnswerTest(unittest.TestCase):
             got = self.checked(p, {"pair": [self.here, self.id]})
         self.assertEqual((got["running"], got["error"]), (False, pool.STOPPED))
         self.assertIn("boom", log.getvalue())
+
+    def test_a_pc_approved_here_is_tested_by_itself_once(self):
+        """Not while an apply runs or a request is served, then once; a pair still untested after it (a failed test)
+        is not started again by itself."""
+        Path(self.tmp, "check.json").write_text(json.dumps({**self.check, "links": []}))
+        p = self.pool("https://127.0.0.1:1")
+        g = p.gather()
+        p.untested.add(self.id)
+        with mock.patch.object(pool.Pool, "run_check") as run:
+            p.doing = {"what": "apply"}
+            p.test_new(g)
+            p.doing, self.svc.status["busy"] = None, True
+            p.test_new(g)
+            self.svc.status["busy"] = False
+            self.assertEqual((run.call_count, p.untested), (0, {self.id}))
+            for _ in range(2):
+                p.test_new(g)
+                wait_free(p)
+        run.assert_called_once_with(g, {frozenset((self.here, self.id))})
+        self.assertEqual((p.untested, p.pairs_to_test({}, g)), (set(), {frozenset((self.here, self.id))}))
 
     def test_a_pc_that_needs_a_test_is_tested_with_its_links_current(self):
         self.check["pcs"][self.id]["at"] = self.now - 8 * 86400
@@ -1740,6 +1806,18 @@ class MembersTest(unittest.TestCase):
                          (409, {"error": {"type": "members_refused", "message": members.NO_INVITE}}))
         self.assertEqual(self.post(b"[]", Authorization="Bearer k")[:2], (400, {"error": {"message": members.BAD_BODY}}))
 
+    def test_show_is_refused_to_any_other_caller(self):
+        """The open line goes only to this PC itself: a foreign Host or Origin gets 403 and no line."""
+        p = self.pool([])
+        status, answer = self.act(p, {"invite": {"address": f"127.0.0.1:{self.free_port()}", "minutes": 30}})
+        self.addCleanup(self.act, p, {"cancel": True})
+        self.svc.allowed_hosts = ["*"]
+        for extra in ({"Host": "evil.example"}, {"Origin": "http://evil.example"}):
+            got = self.post(json.dumps({"show": True}).encode(), **extra)
+            self.assertEqual(got[0], 403, extra)
+            self.assertNotIn(sj.parse_invite(answer["invite"])["token"], json.dumps(got[1]))
+        self.assertEqual(self.post(json.dumps({"show": True}).encode())[1]["invite"], answer["invite"])
+
     def test_an_invite_is_shown_once_and_a_join_waits(self):
         p, port = self.pool(["a"]), self.free_port()
         out = io.StringIO()
@@ -1748,16 +1826,19 @@ class MembersTest(unittest.TestCase):
             self.assertEqual((status, sent.get("Cache-Control")), (200, "no-store"))
             token = sj.parse_invite(answer["invite"])["token"]
             got = p.view()
-            self.assertEqual((got["invite"], got["waiting"]), ({"until": answer["until"]}, []))
+            self.assertEqual((got["invite"], got["waiting"]), ({"until": answer["until"], "many": False, "joined": 0}, []))
             self.assertEqual(p.manage_members({"invite": {"address": f"127.0.0.1:{self.free_port()}"}}),
                              (409, {"error": {"type": "members_refused", "message": members.OPEN}}))
+            for body in ({"show": True}, {"more": 30}):
+                self.assertEqual(p.manage_members(body), (409, {"error": {"type": "members_refused",
+                                                                          "message": members.ONE_PC}}))
             self.assertEqual(self.join(answer["invite"]), 200)
             t0 = time.time()
             while p.invite is not None and time.time() - t0 < 10:
                 time.sleep(0.05)
             got = p.view()
         self.assertEqual((got["invite"], got["waiting"]), (None, [{"id": self.id["c"], "name": "PC 3",
-                                                                   "at": got["waiting"][0]["at"]}]))
+                                                                   "at": got["waiting"][0]["at"], "code": None}]))
         self.assertNotIn(self.id["c"], [x["id"] for x in got["pcs"]])
         self.assertTrue((self.main / "overseers").is_dir())
         self.assertFalse((self.main / "peers" / f"PC3-{self.id['c']}.pem").exists())
@@ -1781,6 +1862,77 @@ class MembersTest(unittest.TestCase):
             socket.create_connection(("127.0.0.1", port), timeout=2).close()
         self.assertEqual(self.act(p, {"invite": {"address": "[::1]:7839"}}),
                          (400, {"error": {"message": members.BAD_ADDRESS}}))
+
+    def test_an_invite_for_many_pcs_is_open_until_it_is_closed(self):
+        """Two PCs join on one line and both wait, the same certificate again makes no second waiting PC, "+30 min"
+        moves the deadline (never past two hours from now), the line is shown again on this route and never in GET
+        /pool, and after Close nobody joins on it and the PCs that joined on it no longer wait; a PC of another invite
+        still does."""
+        p, port = self.pool([]), self.free_port()
+        status, answer = self.act(p, {"invite": {"address": f"127.0.0.1:{port}", "minutes": 30}})
+        self.assertEqual(status, 200)
+        self.assertAlmostEqual(answer["until"], time.time() + 1800, delta=5)
+        self.assertEqual([self.join(answer["invite"], n) for n in ("c", "h", "c")], [200, 200, 403])
+        got = p.view()
+        self.assertEqual(([w["id"] for w in got["waiting"]], got["invite"]),
+                         ([self.id["c"], self.id["h"]], {"until": answer["until"], "many": True, "joined": 2}))
+        self.assertNotIn(sj.parse_invite(answer["invite"])["token"], json.dumps(got))
+        self.assertEqual(self.act(p, {"show": True}), (200, {"ok": True, **answer}))
+        self.assertEqual(self.act(p, {"more": 30}), (200, {"ok": True, "until": answer["until"] + 1800}))
+        self.assertEqual(p.view()["invite"]["until"], answer["until"] + 1800)
+        self.assertLessEqual(self.act(p, {"more": 120})[1]["until"], time.time() + 7200)
+        for body in ({"more": 0}, {"more": 121}, {"more": True}, {"invite": {"minutes": "30"}}, {"show": 1},
+                     {"refuse_all": 1}):
+            self.assertEqual(self.act(p, body), (400, {"error": {"message": members.BAD_BODY}}), body)
+        pool_members.add_waiting(self.cluster, self.main, self.pem["b"], "192.0.2.13:7840")
+        self.assertEqual(self.act(p, {"cancel": True})[0], 200)
+        with self.assertRaises(OSError):
+            self.join(answer["invite"], "a")
+        self.assertEqual((self.act(p, {"show": True}), p.view()["invite"]),
+                         ((409, {"error": {"type": "members_refused", "message": members.NO_INVITE}}), None))
+        self.assertEqual([w["fingerprint"] for w in pool_members.load(self.cluster)["waiting"]], [self.fp["b"]])
+
+    def test_an_approve_with_the_code_it_showed_is_refused_once_the_pc_joined_again(self):
+        p = self.pool([])
+        main = sj.fingerprint((self.main / "cert.pem").read_text())
+        agent = f"127.0.0.1:{self.free_port()}"
+        pool_members.add_waiting(self.cluster, self.main, self.pem["c"], agent, "aa" * 16)
+        shown = p.view()["waiting"][0]["code"]
+        pool_members.add_waiting(self.cluster, self.main, self.pem["c"], agent, "bb" * 16)
+        for body in ({"approve": self.id["c"], "code": 5}, {"approve": 1, "code": shown}):
+            self.assertEqual(self.act(p, body), (400, {"error": {"message": members.BAD_BODY}}), body)
+        self.assertEqual(self.act(p, {"approve": self.id["c"], "code": shown}),
+                         (409, {"error": {"type": "members_refused", "message": pool_members.CHANGED}}))
+        self.assertEqual(pool_members.read_nodes(self.cluster), [])
+        status, answer = self.act(p, {"approve": self.id["c"], "code": sj.short_code("bb" * 16, self.fp["c"], main)})
+        self.assertEqual((status, answer["message"].split(":")[0]), (200, "PC 2 approved"))
+
+    def test_more_time_stops_at_the_invites_longest(self):
+        """+30 min never moves the end past MAX_OPEN_MINUTES after the invite opened; there it is refused."""
+        p = self.pool([])
+        self.assertEqual(self.act(p, {"invite": {"address": f"127.0.0.1:{self.free_port()}", "minutes": 30}})[0], 200)
+        self.addCleanup(self.act, p, {"cancel": True})
+        latest = p.invite["latest"]
+        self.assertAlmostEqual(latest, time.time() + members.MAX_OPEN_MINUTES * 60, delta=5)
+        p.invite["latest"] = p.invite["inv"].deadline + 600
+        self.assertEqual(self.act(p, {"more": 30}), (200, {"ok": True, "until": int(p.invite["latest"])}))
+        self.assertEqual(self.act(p, {"more": 30}), (409, {"error": {"type": "members_refused", "message": members.LONGEST}}))
+
+    def test_refuse_all_drops_every_waiting_pc(self):
+        p = self.pool([])
+        for name in ("c", "h"):
+            pool_members.add_waiting(self.cluster, self.main, self.pem[name], "192.0.2.12:7840")
+        self.assertEqual(self.act(p, {"refuse_all": True}),
+                         (200, {"ok": True, "message": "2 waiting PCs refused: nothing of them is kept here."}))
+        self.assertEqual((p.view()["waiting"], self.act(p, {"refuse_all": True})),
+                         ([], (409, {"error": {"type": "members_refused", "message": "No PC is waiting."}})))
+
+    def test_a_waiting_pc_shows_the_code_of_its_join(self):
+        p = self.pool([])
+        pool_members.add_waiting(self.cluster, self.main, self.pem["c"], "192.0.2.12:7840", "ab" * 16)
+        main = sj.fingerprint((self.main / "cert.pem").read_text())
+        self.assertEqual([(w["id"], w["code"]) for w in p.view()["waiting"]],
+                         [(self.id["c"], sj.short_code("ab" * 16, sj.fingerprint(self.pem["c"]), main))])
 
     def test_a_waiting_pc_gets_no_call(self):
         quiet = socket.socket()
@@ -1809,6 +1961,8 @@ class MembersTest(unittest.TestCase):
         self.assertEqual((self.link_test("a"), self.link_test("c")), ({self.id["c"]}, {self.id["a"]}))
         got = self.look(p)
         self.assertEqual((got["waiting"], got["protection"]), ([], ["tls", "control", "invite", "relay"]))
+        self.assertEqual((got["check"]["pairs"], p.untested), (2, set()))
+        wait_free(p)
         self.assertEqual(self.act(p, {"refuse": self.id["c"]}),
                          (409, {"error": {"type": "members_refused", "message": pool_members.NOT_WAITING}}))
 
@@ -1825,6 +1979,180 @@ class MembersTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("REPO FILES --pack PACK --profile PROFILE", answer["fetch"])
         self.assertEqual(self.link_test("c"), {self.id["a"]})
+
+    def served(self) -> Path:
+        """A run config named in the cluster file's "main" that serves owner/Model-GGUF from this PC, pinned, with a
+        bf16 pack; its path."""
+        run = Path(self.tmp, "run.json")
+        Path(self.tmp, "packs", "p1").mkdir(parents=True)
+        Path(self.tmp, "packs", "p1", "conversions.json").write_text('{"compat_bf16": true}')
+        run.write_text(json.dumps({"cwd": self.tmp, "args": [
+            "--native", "models/owner--Model-GGUF/Model-Q4-00001-of-00002.gguf", "--pack", "packs/p1",
+            "--expert-profile", "data/expert-profile.bin"]}))
+        self.cluster.write_text(json.dumps({**json.loads(self.cluster.read_text()), "main": {"config": str(run)}}))
+        return run
+
+    @contextlib.contextmanager
+    def fetching(self, code: int = 200):
+        """setup's pin for the repository, Hugging Face's files of it (stage_fetch.resolve, each call kept in
+        self.resolved), what each PC lacks (stage_ship.covers asks the agent, then gives self.lacking) and each stand-in
+        agent's /fetch: a POST body kept in self.posts by PC and, when `code` is 200, a running job of it; GET answers
+        self.jobs' job of that PC."""
+        self.posts, self.jobs, self.resolved, self.lacking = {}, {}, [], ["a file is not there"]
+        files = ["Q4/Model-Q4-00001-of-00002.gguf", "Q4/Model-Q4-00002-of-00002.gguf"]
+
+        def resolve(source, patterns):
+            self.resolved.append((source, patterns))
+            return "owner/Model-GGUF", "c" * 40, files
+
+        def request(f, req):
+            name = Path(f.cfg["_tls"]).name
+            self.posts.setdefault(name, []).append(req)
+            if code != 200:
+                return code, {"ok": False, "error": "downloads are turned off here (node.json allow_fetch)"}
+            self.jobs[name] = {**req, "state": "running", "error": None, "files": {
+                n.split("/")[-1]: {"size": 100, "done_bytes": 40, "state": "downloading"} for n in req["files"]}}
+            return 200, {"ok": True, "fetch": self.jobs[name]}
+
+        with mock.patch.dict(setup.HF_REVISIONS, {"owner/Model-GGUF": "c" * 40}), \
+                mock.patch.object(stage_fetch, "resolve", side_effect=resolve), \
+                mock.patch.object(stage_ship, "covers",
+                                  side_effect=lambda ask, *a: ask("data/p.bin") and self.lacking), \
+                mock.patch.object(sn.Fetcher, "request", request), \
+                mock.patch.object(sn.Fetcher, "status", lambda f: {"ok": True,
+                                                                   "fetch": self.jobs.get(Path(f.cfg["_tls"]).name)}):
+            yield
+
+    def until(self, test) -> None:
+        t0 = time.time()
+        while not test():
+            self.assertLess(time.time() - t0, 20)
+            time.sleep(0.02)
+
+    def cli_body(self, run: Path, agent: str) -> tuple[str, dict]:
+        """The download command approve gives for `agent` and the /fetch body tools/stage_fetch.py start sends when it
+        is run."""
+        with mock.patch.object(sj, "command_line", side_effect=lambda args, windows=None: shlex.join(map(str, args))):
+            argv = shlex.split(sj.fetch_command(agent, self.main, self.cluster, json.loads(run.read_text())))
+        with mock.patch.object(sys, "argv", ["stage_fetch.py", *argv[2:]]), \
+                mock.patch.object(stage_fetch, "call", return_value={"ok": True}) as sent, \
+                mock.patch.object(stage_fetch, "watch", return_value={}), mock.patch.object(sn, "client_context"), \
+                mock.patch.object(stage_fetch, "record_models"), contextlib.redirect_stdout(io.StringIO()):
+            stage_fetch.main()
+        return sj.command_line(argv), sent.call_args.args[2]
+
+    def fetch_of(self, got: dict) -> dict:
+        return {x["id"]: x["fetch"] for x in got["pcs"]}
+
+    def test_approve_starts_the_model_download_by_itself(self):
+        """One /fetch, off the request's thread, with the body the command approve gives sends; GET /pool shows it."""
+        self.agent("a")
+        p = self.pool(["a"])
+        run = self.served()
+        pool_members.add_waiting(self.cluster, self.main, self.pem["c"], self.agent("c")[len("https://"):])
+        with self.fetching():
+            status, answer = self.act(p, {"approve": self.id["c"]})
+            self.assertEqual(status, 200)
+            self.until(lambda: self.id["c"] not in p.fetches)
+            got = self.look(p)
+            command, body = self.cli_body(run, self.urls["c"][len("https://"):])
+        self.assertEqual((answer["fetch"], self.posts), (command, {"c": [body]}))
+        self.assertEqual(self.resolved[0], self.resolved[1])
+        self.assertEqual(self.fetch_of(got), {self.here: None, self.id["a"]: None,
+                                              self.id["c"]: {"state": "getting", "done_bytes": 80, "total_bytes": 200}})
+
+    def test_no_download_after_a_refuse_or_onto_a_pc_that_has_the_files(self):
+        """A refused PC gets no call; a PC whose agent holds every file gets its model named in the cluster file."""
+        self.agent("a")
+        p = self.pool(["a"])
+        self.served()
+        pool_members.add_waiting(self.cluster, self.main, self.pem["c"], self.agent("c")[len("https://"):])
+        pool_members.add_waiting(self.cluster, self.main, self.pem["h"], self.agent("h")[len("https://"):])
+        with self.fetching():
+            self.assertEqual(self.act(p, {"refuse": self.id["c"]})[0], 200)
+            self.lacking = []
+            self.assertEqual(self.act(p, {"approve": self.id["h"]})[0], 200)
+            self.until(lambda: self.id["h"] not in p.fetches)
+            got = self.look(p)
+        self.assertEqual((self.posts, self.fetch_of(got)[self.id["h"]]), ({}, None))
+        self.assertNotIn("/fetch", self.seen["c"])
+        entry = next(n for n in json.loads(self.cluster.read_text())["nodes"] if n["fingerprint"] == self.fp["h"])
+        self.assertEqual(entry["model"], {"dir": "owner--Model-GGUF", "native": "Model-Q4-00001-of-00002.gguf",
+                                          "pack": "p1", "profile": "expert-profile.bin"})
+
+    def test_a_start_that_fails_leaves_the_pc_approved_with_its_line(self):
+        """An agent that refuses downloads and one that does not answer: each PC is approved and says why."""
+        self.agent("a")
+        p = self.pool(["a"])
+        self.served()
+        pool_members.add_waiting(self.cluster, self.main, self.pem["c"], self.agent("c")[len("https://"):])
+        pool_members.add_waiting(self.cluster, self.main, self.pem["h"], f"127.0.0.1:{self.free_port()}")
+        with self.fetching(403):
+            for name in ("c", "h"):
+                self.assertEqual(self.act(p, {"approve": self.id[name]})[0], 200)
+                self.until(lambda: p.fetches[self.id[name]]["state"] == "failed")
+            got = self.look(p)
+        self.assertEqual([n["fingerprint"] for n in json.loads(self.cluster.read_text())["nodes"]],
+                         [self.fp["a"], self.fp["c"], self.fp["h"]])
+        self.assertEqual((self.fetch_of(got)[self.id["c"]], self.fetch_of(got)[self.id["h"]]),
+                         ({"state": "failed", "line": members.NO_FETCH}, {"state": "failed", "line": members.NO_AGENT}))
+
+    def test_a_download_is_read_from_the_agent_and_not_started_again(self):
+        """A server started while PC 3 downloads shows its job and sends no /fetch; once done its model is named, and
+        a failed job says why."""
+        self.agent("a")
+        self.agent("b")
+        p = self.pool(["a", "b"])
+        self.served()
+        with self.fetching():
+            self.jobs["b"] = {"repo": "owner/Model-GGUF", "revision": "c" * 40, "pack": "p1",
+                              "pack_args": ["--compat-bf16"], "profile": "expert-profile.bin", "state": "running",
+                              "error": None, "files": {"Model-Q4-00001-of-00002.gguf": {"size": 100, "done_bytes": 7},
+                                                       "Model-Q4-00002-of-00002.gguf": {"size": None, "done_bytes": 0}}}
+            self.assertEqual(self.fetch_of(self.look(p))[self.id["b"]],
+                             {"state": "getting", "done_bytes": 7, "total_bytes": None})
+            self.jobs["b"]["state"] = "done"
+            self.assertEqual(self.fetch_of(self.look(p))[self.id["b"]], {"state": "done"})
+            self.jobs["b"].update(state="failed", error="not enough disk space in /x: 30.0 GB to download")
+            self.assertEqual(self.fetch_of(self.look(p))[self.id["b"]], {"state": "failed", "line": members.NO_DISK})
+        self.assertEqual(self.posts, {})
+        self.assertEqual(json.loads(self.cluster.read_text())["nodes"][1]["model"]["pack"], "p1")
+
+    def test_a_done_download_names_the_model_only_with_exactly_its_shards(self):
+        """A file name with more in front, or one shard missing, names no model; the two shards do."""
+        self.agent("b")
+        p = self.pool(["b"])
+        self.served()
+        with self.fetching():
+            for names in (["x/\nModel-Q4-00001-of-00002.gguf", "Model-Q4-00002-of-00002.gguf"],
+                          ["Model-Q4-00001-of-00002.gguf"],
+                          ["Model-Q4-00002-of-00002.gguf", "Model-Q4-00001-of-00002.gguf"]):
+                self.jobs["b"] = {"repo": "owner/Model-GGUF", "revision": "c" * 40, "pack": "p1",
+                                  "pack_args": ["--compat-bf16"], "profile": "expert-profile.bin", "state": "done",
+                                  "error": None, "files": {n: {"size": 1, "done_bytes": 1} for n in names}}
+                self.look(p)
+                models = [n.get("model") for n in json.loads(self.cluster.read_text())["nodes"]]
+                self.assertEqual(models[0] is not None, names[0].startswith("Model-Q4-00002"), names)
+        self.assertEqual(models[0]["native"], "Model-Q4-00001-of-00002.gguf")
+
+    def test_a_pc_getting_the_model_is_not_ready(self):
+        """Not for the fastest setup's job, and a row with it reads "needs test" with it in "untested"."""
+        from serve import pool_fastest
+        self.agent("a")
+        self.agent("b")
+        p = self.pool(["a", "b"])
+        with self.fetching():
+            self.jobs["b"] = {"state": "running", "files": {}}
+            self.look(p)
+            g = p.gather()
+            self.assertEqual(pool_fastest.ready(p, g), [self.here, self.id["a"]])
+            p.facts = dict(FACTS)
+            est = p.what_if_rows(g, {}, [], [{"pcs": [self.here, self.id["b"]], "cuts": [24], "path": "chain"}])[1]
+            self.jobs["b"]["state"] = "done"
+            self.look(p)
+            self.assertEqual(pool_fastest.ready(p, g), [self.here, *sorted((self.id["a"], self.id["b"]))])
+        self.assertEqual(est["estimates"][0]["why"], "needs test")
+        self.assertIn(self.id["b"], est["estimates"][0]["untested"])
 
     def test_an_entry_at_another_members_address_reaches_nobody(self):
         """PC 5's entry gives Server 2's agent address: every call meant for PC 5 fails, so Server 2 never reads as PC
@@ -2070,6 +2398,7 @@ class MembersTest(unittest.TestCase):
             status, answer = self.act(p, {"approve": self.id["c"]})
             self.assertEqual(status, 200)
             self.look(p)
+            wait_free(p)
 
     def test_control_needs_every_member_driven_by_this_pc_alone(self):
         self.agent("a")
@@ -2093,6 +2422,23 @@ class MembersTest(unittest.TestCase):
         self.engine.spawn = ("strata", [], None, None, {"STRATA_STAGE_TLS": str(Path(self.tmp, "a"))}, False, None)
         self.assertEqual(self.act(p, {"refuse": self.id["c"]}),
                          (409, {"error": {"type": "members_refused", "message": members.KEYS}}))
+
+
+    def test_a_network_name_is_kept_on_each_of_its_pcs(self):
+        """{"network": IDS, "name": NAME} names this PC and a member alike and GET /pool shows it on both; a name with a
+        line break and an id of no PC are refused with the cluster file left as it was, and "" takes a name away."""
+        p = self.pool(["a", "b"])
+        self.assertEqual(self.act(p, {"network": [self.here, self.id["a"]], "name": " Sam's home "}),
+                         (200, {"ok": True, "message": "The network is Sam's home now."}))
+        self.assertEqual([x["network"] for x in self.look(p)["pcs"]], ["Sam's home", "Sam's home", None])
+        before = self.cluster.read_text()
+        self.assertEqual(self.act(p, {"network": [self.here], "name": "Home\nAway"}),
+                         (409, {"error": {"type": "members_refused", "message": pool_members.NETWORK_RULE}}))
+        self.assertEqual(self.act(p, {"network": [self.id["c"]], "name": "Home"})[0], 409)
+        self.assertEqual(self.act(p, {"network": self.here, "name": "Home"})[0], 400)
+        self.assertEqual(self.cluster.read_text(), before)
+        self.assertEqual(self.act(p, {"network": [self.id["a"]], "name": ""})[0], 200)
+        self.assertEqual([x["network"] for x in self.look(p)["pcs"]], ["Sam's home", None, None])
 
 
 class ReadyLineTest(unittest.TestCase):
