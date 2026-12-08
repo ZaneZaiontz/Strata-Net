@@ -11,6 +11,7 @@ or by name once a join has put it on the PATH.  strata-net-join.sh and strata-ne
     stratanet resume                          start it again, now and at login
     stratanet leave                           pause, and stop taking orders from the pool's main PC
     stratanet status                          this PC's pool, agent, limits, data folder and engine
+    stratanet update                          the newest code and engine (a git checkout), the agent restarted
     --dry-run                                 print each step, and what it writes, instead of doing it
 
 Any other command goes to this install's strata command: stratanet serve runs strata serve.
@@ -44,7 +45,10 @@ LINGER_DIR = Path("/var/lib/systemd/linger")
 TOP = Path(__file__).resolve().parents[2]
 BUILT = TOP / "build-hip"
 STRATA = TOP / "terminal" / "strata.py"
-WORDS = ("join", "limit", "pause", "resume", "leave", "status")
+MEMBER_ENGINE = ("import os, setup\n"
+                 "if not setup.installed_configs():\n"
+                 "    setup.update_installed_engine(os.environ.get('STRATA_PREBUILT_URL', setup.PREBUILT_URL))\n")
+WORDS = ("join", "limit", "pause", "resume", "leave", "status", "update")
 
 
 def tool() -> str:
@@ -111,6 +115,14 @@ def agent_running(node: Path) -> bool:
     return subprocess.run(["systemctl", "--user", "is-active", "--quiet", UNIT], capture_output=True).returncode == 0
 
 
+def stop(dry: bool, node: Path) -> None:
+    """Stops the agent now; its start at login stays."""
+    if WINDOWS:
+        step(dry, "stop the agent if it runs", lambda: stop_windows(node))
+    else:
+        systemctl(dry, "stop", UNIT)
+
+
 def stop_windows(node: Path) -> None:
     """Ends the agent and its workers.  A venv's python.exe runs the agent as its child, so a later pid can be gone
     already: taskkill's answer is not read."""
@@ -175,7 +187,7 @@ def start(dry: bool, node: Path) -> None:
          lambda: (f.parent.mkdir(parents=True, exist_ok=True),
                   f.write_text(autostart_text(node), encoding="utf-8", newline="")))
     if WINDOWS:
-        step(dry, "stop the agent if it runs", lambda: stop_windows(node))
+        stop(dry, node)
         step(dry, "start the agent now, in a minimized window", lambda: os.startfile(f))
         return
     for args in (("daemon-reload",), ("enable", UNIT), ("restart", UNIT)):
@@ -241,7 +253,7 @@ def pause(dry: bool, node: Path) -> None:
     """Stops the agent and takes its start at login away."""
     f = autostart_file()
     if WINDOWS:
-        step(dry, "stop the agent if it runs", lambda: stop_windows(node))
+        stop(dry, node)
     elif f.exists():
         systemctl(dry, "disable", "--now", UNIT)
     step(dry, f"remove {f}", lambda: f.unlink(missing_ok=True))
@@ -361,6 +373,28 @@ def leave(dry: bool, node: Path) -> None:
           "to remove them. The pool's owner removes this PC on their side.")
 
 
+def update(dry: bool, node: Path) -> None:
+    """Updates a git checkout: stops the agent when it runs (Windows keeps a running engine locked), runs setup.py
+    --update (the newest code, the Python packages and the engine), then the engine update on its own when no model
+    is installed (setup.py --update stops before it there, and a pool member has none: MEMBER_ENGINE, in a new
+    Python so it runs the new code), and starts the agent again when it ran.  Exits with setup's code when it fails."""
+    if not (TOP / ".git").exists():
+        sys.exit(f"stratanet: updating needs a git checkout for now, and {TOP} is not one.")
+    running = agent_running(node)
+    if running:
+        stop(dry, node)
+    codes = []
+    step(dry, "get the newest code, the Python packages and the engine: setup.py --update",
+         lambda: codes.append(subprocess.call([sys.executable, "setup.py", "--update"], cwd=STRATA.parent)))
+    if not any(codes):
+        step(dry, "update the engine as well when no model is installed here",
+             lambda: codes.append(subprocess.call([sys.executable, "-c", MEMBER_ENGINE], cwd=STRATA.parent)))
+    if running:
+        start(dry, node)
+    if any(codes):
+        sys.exit(max(codes))
+
+
 def main(argv: list[str] | None = None) -> None:
     """Runs one stratanet command; a first word that is none of its own goes on to this install's strata command."""
     argv = sys.argv[1:] if argv is None else argv
@@ -402,6 +436,8 @@ def main(argv: list[str] | None = None) -> None:
             leave(a.dry_run, node)
         elif a.what == "status":
             status(node)
+        elif a.what == "update":
+            update(a.dry_run, node)
         else:
             join(a.line or a.what, a.address, a.dry_run, node,
                  stage_join.node_settings(a.data_dir, True if a.download else False if a.no_download else None,

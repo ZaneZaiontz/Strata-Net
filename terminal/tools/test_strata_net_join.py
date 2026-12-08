@@ -360,6 +360,60 @@ class StatusTest(ToolCase):
         self.assertEqual({c.args[0][0] for c in self.runs.call_args_list}, {"systemctl", "powershell", str(self.exe)})
 
 
+class UpdateTest(ToolCase):
+    def setUp(self):
+        super().setUp()
+        (self.root / ".git").mkdir()
+        top = mock.patch.object(snj, "TOP", self.root)
+        top.start()
+        self.addCleanup(top.stop)
+        self.node.parent.mkdir()
+        self.node.write_text("{}")
+
+    def test_the_dry_run_stops_updates_and_starts_the_agent_and_runs_nothing(self):
+        with self.windows(False), mock.patch.object(snj.subprocess, "call") as call:
+            out = self.main("update", "--dry-run")
+        call.assert_not_called()
+        said = [line.split(": ", 1)[1] for line in out.splitlines() if line.startswith("stratanet (dry run)")]
+        self.assertEqual(said[:3], [f"systemctl --user stop {snj.UNIT}",
+                                    "get the newest code, the Python packages and the engine: setup.py --update",
+                                    "update the engine as well when no model is installed here"])
+        self.assertTrue(said[3].startswith("start the agent each time you log in"), said)
+        self.assertEqual(said[4:], ["systemctl --user daemon-reload", f"systemctl --user enable {snj.UNIT}",
+                                    f"systemctl --user restart {snj.UNIT}"])
+
+    def test_setup_runs_then_the_engine_alone_and_a_failure_still_restarts_the_agent(self):
+        here = snj.STRATA.parent
+        with self.windows(True), mock.patch.object(snj.subprocess, "call", return_value=0) as call:
+            self.main("update")
+        self.assertEqual(call.call_args_list, [mock.call([sys.executable, "setup.py", "--update"], cwd=here),
+                                               mock.call([sys.executable, "-c", snj.MEMBER_ENGINE], cwd=here)])
+        self.assertTrue((here / "setup.py").is_file())
+        with self.windows(False), mock.patch.object(snj.subprocess, "call", return_value=1) as call, \
+                self.assertRaises(SystemExit) as e:
+            self.main("update")
+        self.assertEqual((call.call_count, e.exception.code), (1, 1))
+        self.assertEqual(self.runs.call_args_list[-1].args[0][2:], ["restart", snj.UNIT])
+
+    def test_the_engine_step_runs_only_without_a_model(self):
+        for configs, calls in (([], 1), (["strata-model.json"], 0)):
+            fake = mock.Mock(PREBUILT_URL="https://example.invalid/")
+            fake.installed_configs.return_value = configs
+            with mock.patch.dict(sys.modules, {"setup": fake}), mock.patch.dict("os.environ"):
+                os.environ.pop("STRATA_PREBUILT_URL", None)
+                exec(snj.MEMBER_ENGINE, {})
+            self.assertEqual(fake.update_installed_engine.call_args_list,
+                             [mock.call("https://example.invalid/")] * calls)
+
+    def test_outside_a_git_checkout_it_says_so_in_one_line(self):
+        (self.root / ".git").rmdir()
+        with mock.patch.object(snj.subprocess, "call") as call, self.assertRaises(SystemExit) as e:
+            self.main("update")
+        self.assertEqual(str(e.exception),
+                         f"stratanet: updating needs a git checkout for now, and {self.root} is not one.")
+        call.assert_not_called()
+
+
 class TimeoutTest(ToolCase):
     def test_a_join_that_times_out_names_the_port_and_the_owners_lines(self):
         with mock.patch.object(sj, "ensure_key"), mock.patch.object(sj, "default_address", return_value="192.0.2.5"), \
