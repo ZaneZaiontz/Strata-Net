@@ -184,7 +184,7 @@ What works today, in this tree:
   VPN such as Tailscale. To set one up: [docs/POOLS.md](docs/POOLS.md).
 
   ![The Map on the Pools tab](docs/img/pools/map.png)
-  The Map, with made-up PCs: two PCs serve and a third waits on standby.
+  The Map, with made-up PCs: the **+ Add PCs** box is open, two PCs serve and two wait on standby.
 
 Slow links have only been tested on a LAN with two PCs (an RTX 3080 and an RTX 5070), through a proxy that slows the
 link to 15 ms and 20 Mbit/s each way. No run between two homes has happened yet.

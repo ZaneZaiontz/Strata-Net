@@ -7,7 +7,7 @@ range. This page gets you to a first pool, on a LAN or over the internet. The de
 The Pools tab has three pages: the Map ([The Map](#the-map) below), where it opens, Tests and results, and Security.
 
 ![The Map on the Pools tab](img/pools/map.png)
-The Map: two PCs serve and a third waits on standby.
+The Map with the **+ Add PCs** box open: two PCs serve and two wait on standby.
 
 ![Pools Tests and results page](img/pools/compare.png)
 Tests and results: the setups that Test and find the fastest setup tried, and the history of tests.
