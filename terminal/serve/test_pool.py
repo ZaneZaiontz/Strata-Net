@@ -2182,6 +2182,12 @@ class MembersTest(unittest.TestCase):
         self.assertEqual((p.view()["waiting"], self.act(p, {"refuse_all": True})),
                          ([], (409, {"error": {"type": "members_refused", "message": "No PC is waiting."}})))
 
+    def test_the_drive_switch_is_kept_in_the_main_block(self):
+        p = self.pool([])
+        self.assertEqual(self.act(p, {"drive": False}), (200, {"ok": True, "message": "Reading from the drive is off."}))
+        self.assertEqual(json.loads(self.cluster.read_text())["main"]["drive_read"], False)
+        self.assertEqual(self.act(p, {"drive": 1}), (400, {"error": {"message": members.BAD_BODY}}))
+
     def test_a_waiting_pc_shows_the_code_of_its_join(self):
         p = self.pool([])
         pool_members.add_waiting(self.cluster, self.main, self.pem["c"], "192.0.2.12:7840", "ab" * 16)

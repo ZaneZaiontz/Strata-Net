@@ -120,6 +120,8 @@ OUTSIDE = ("The pool was changed from outside since it was started: start it aga
            "then apply.")
 NO_RAM = "{pc}'s RAM is not known yet, so the fit cannot be checked: run a link test first."
 NO_FIT = "This layout does not fit: {why}."
+NO_DRIVE = (f"{pool_check.MAIN}'s memory holds {{held}} of the {{layers}} layers. Turn on \"Read from the drive when "
+            "memory is short\" in its panel to apply it alone.")
 FREE_NOW = " Other programs on {pc} leave {gb:.1f} GiB of its RAM free."
 FIT_UNKNOWN = "The fit could not be checked: the server's log says why."
 DRAINING = "The server is shutting down."
@@ -407,10 +409,17 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
 
 def one_pc(p, g: dict, pool: dict) -> tuple[str | None, dict | None]:
     """refusal for a pool of this PC alone while a pool of more PCs serves: OLD_CONFIG without the run config of a
-    pool or its nodes.json, HOOKS and CHANGED as for any pool; else the plan of undone, the run config as it is less
+    pool or its nodes.json, NO_DRIVE when its room (pool.room, as GET /pool counts it) is short of the model's layers
+    and the cluster file's "main" block turned reading from the drive off (pool.drive_read), HOOKS and CHANGED as for
+    any pool; else the plan of undone, the run config as it is less
     "pool_cuts", "pool_members" and the layout flags (pool.LAYOUT), and the engine's spawn without them."""
     if p.run_config is None or "pool_members" not in p.written or not (p.run_config.parent / "nodes.json").exists():
         return OLD_CONFIG, None
+    facts, node_facts = p.room_facts()
+    info = p.live.get(g["here"]) or (g["results"]["pcs"].get(g["here"]) or {}).get("info") or {}
+    held = pools.room(info, g.get("main"), facts, node_facts, False)
+    if held is not None and held < (facts.get("layers") or 0) and not pools.drive_read(g.get("main")):
+        return NO_DRIVE.format(held=held, layers=facts["layers"]), None
     if getattr(p.svc, "before_load", None) or getattr(p.svc, "model_control", None):
         return HOOKS, None
     if changed(p):

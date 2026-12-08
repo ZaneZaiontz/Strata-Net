@@ -14,6 +14,8 @@ const MAP_FEW = "A second ready PC is needed.";
 const MAP_BARE = "No model here";
 const MAP_NO_CARD = "No usable card";
 const MAP_OFF = "Out of use";
+const MAP_DRIVE = "Read from the drive when memory is short";
+const MAP_DRIVE_LATER = "Reading from the drive is not available on this PC yet.";
 let mapView = null, mapWidth = 0, mapIds = [], mapHover = null, mapSize = null, mapChosen = null, mapFold = {}, mapInvite = "";
 let mapDraft = null, mapFigures = new Map(), mapEstOf = "", mapAsking = false, mapAskTimer = null, mapDragging = null, mapBorderDrag = null;
 let mapSending = false, mapAskAfter = 0, mapTicked = new Map(), mapLong = new Set(), mapShowing = false, mapShowFail = 0, mapCopyStopping = false, mapLimit = null;
@@ -55,7 +57,7 @@ let mapFast = {confirm: false, sending: false, stopping: false, seen: false, say
  */
 function drawMap(p) {
   const {pool, model} = servingOf(p), rows = mapRows(p), el = $("pool-map-chain"), page = $("pool-page-map"), a = document.activeElement;
-  const keep = a && page.contains(a) && ["edit", "edge", "k", "choose", "tick", "rename", "limit"].map((k) => a.dataset?.[k] != null && `[data-${k}="${CSS.escape(a.dataset[k])}"]`).find(Boolean);
+  const keep = a && page.contains(a) && ["edit", "edge", "k", "choose", "tick", "rename", "limit", "drive"].map((k) => a.dataset?.[k] != null && `[data-${k}="${CSS.escape(a.dataset[k])}"]`).find(Boolean);
   if (estimatesOf(p) !== mapEstOf) {
     mapEstOf = estimatesOf(p);
     mapFigures.clear();
@@ -108,12 +110,13 @@ function drawMap(p) {
  * Handles a click on the Map page: a network's name (opens its field; a click anywhere else leaves an open one), the draft's
  * buttons, the fastest setup's, Rows or Stops, the actions (the older pages' own: tests, the benchmark and members; Approve at
  * once, since the code shows beside it), the invite (open for 30 minutes on the server's own address, or on the one typed
- * under Other address, +30 min, Copy, a join file), a tick, Approve ticked, Refuse all, a PC's limits, the sheet's buttons, and choosing a PC, a link or the model.
+ * under Other address, +30 min, Copy, a join file), a tick, Approve ticked, Refuse all, a PC's limits, the main PC's drive switch, the sheet's buttons, and choosing a PC, a link or the model.
  */
 function mapClick(e) {
   const t = e.target, view = t.closest("[data-view]"), test = t.closest("[data-check]"), act = t.closest("[data-act]");
   const pick = t.closest("[data-choose], #pool-mapcard [data-k]"), edit = t.closest("[data-edit]"), fast = t.closest("[data-fast]");
   const tick = t.closest("[data-tick]"), save = t.closest("[data-save]"), does = act && act.dataset.act, rename = t.closest("button[data-rename]");
+  const drive = t.closest("[data-drive]");
   if (mapNaming && !t.closest("input[data-rename]")) {
     mapNaming = null;
     drawMap(poolState);
@@ -130,6 +133,9 @@ function mapClick(e) {
     saveJoinFile(save.dataset.save);
   } else if (t.closest("[data-limits]")) {
     if (!memberBlocked("limit")) saveLimits(limitOf(t.closest(".limit")));
+  } else if (drive) {
+    if (memberBlocked("drive")) e.preventDefault();
+    else sendMembers({drive: drive.checked});
   } else if (["invite", "more", "approve", "refuse_all"].includes(does)) {
     const address = does === "invite" && $("pool-map-addr-in").value.trim();
     if (!memberBlocked(does)) sendMembers(does === "approve" ? approveBody(act.dataset.id) : address ? {invite: {minutes: 30, address}} : MAP_MEMBER_BODIES[does]);
@@ -636,7 +642,8 @@ function proseStat(pool) {
  * its controls in the chain or "Use this PC" on standby, and its actions. A waiting PC shows its code to compare, a PC
  * getting ready what it does, a PC in the chain the layers being copied to it, and a PC that holds no model that its
  * layers come when it is used.
- * A limit its worker does not run with yet says that it counts from the next load, with Load again.
+ * A limit its worker does not run with yet says that it counts from the next load, with Load again. The main PC has its
+ * drive switch (driveHtml), an approved member one line that it cannot read from its drive yet.
  */
 function pcSide(p, pc) {
   const {model} = servingOf(p), rows = mapRows(p), i = mapIds.indexOf(pc.id), here = pc.id === p.self;
@@ -667,7 +674,7 @@ function pcSide(p, pc) {
     ${waiting ? `<div class="need">Approve if its screen shows${codeHtml(pc)}</div>` : prep ? `<div class="need">${prep[1]}</div>` : copying ? `<div class="need">${copying}</div>` : ""}
     ${card ? `<p class="need">It has no card its engine can use, so it cannot serve.</p>` : bare && i < 0 && !pc.off ? `<p class="need">${MAP_BARE}: its layers are copied to it when it is used.</p>` : pc.room === 0 && !pc.off ? `<p class="need bad">Its ${pc.free?.sets_room ? "free RAM" : "RAM"} holds no layer of ${esc(model.name)}.</p>` : ""}${edit}
     <dl class="pool-specs">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
-    ${!here && !waiting && pc.approved ? limitHtml(pc) : ""}${over > 0 ? `<p class="need bad">It holds ${over} layer${over > 1 ? "s" : ""} more than its new limit leaves room for. Move layers off it, or press Test and find the fastest setup.</p>`
+    ${!here && !waiting && pc.approved ? limitHtml(pc) : ""}${here ? driveHtml(pc) : !waiting && pc.approved ? `<p class="small muted">${MAP_DRIVE_LATER}</p>` : ""}${over > 0 ? `<p class="need bad">It holds ${over} layer${over > 1 ? "s" : ""} more than its new limit leaves room for. Move layers off it, or press Test and find the fastest setup.</p>`
       : pc.stale_limit ? `<p class="need">Its new limit counts from the next load. ${reloadHtml(p, "Load again")}</p>` : ""}
     ${acts && `<div class="btns">${acts}</div>`}`;
 }
@@ -700,6 +707,12 @@ function limitHtml(pc) {
   return `<div class="limit" data-id="${esc(pc.id)}"><span class="small muted">Use at most</span>${field("vram", "VRAM")}${field("ram", "RAM")}
     <label><input type="checkbox" data-limit="on"${v.on ? " checked" : ""}> In use</label>
     <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-limits aria-disabled="${memberBlocked("limit")}">Save</button></div>`;
+}
+
+/** Returns the main PC's switch for reading from its drive when its memory is short, with where it counts. */
+function driveHtml(pc) {
+  return `<div class="limit"><label><input type="checkbox" data-drive${pc.drive_read ? " checked" : ""} aria-disabled="${memberBlocked("drive")}"> ${MAP_DRIVE}</label>
+    <span class="small muted">Only while this PC serves alone. Not in a pool of more PCs yet.</span></div>`;
 }
 
 /** Returns what a limits box (limitHtml) holds now: the PC's id, the two fields' text and whether "In use" is ticked. */

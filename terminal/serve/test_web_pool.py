@@ -782,6 +782,23 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(els["sent"]["innerHTML"], [{"limit": S2, "vram_mib": 6144, "ram_mib": None, "off": True}])
         self.assertEqual(els["block"]["innerHTML"], "PC 3 is out of use.")
 
+    def test_the_drive_switch_sits_in_the_main_pcs_panel(self):
+        """The main PC's panel has the switch and sends it; a member's says it cannot read from its drive yet."""
+        p = members_state(waiting=[])
+        p["pcs"][0]["drive_read"] = True
+        els = self.map_page(f"""const sent = [];
+            globalThis.fetch = async (url, opts) => {{ if (url === 'pool') return {{ok: false, status: 500}};
+              sent.push(JSON.parse(opts.body)); return {{ok: true, status: 200, json: async () => ({{ok: true, message: 'off'}})}}; }};
+            mapChoose('pc:{S1}'); els.main = {{innerHTML: $('pool-map-side').innerHTML}};
+            mapChoose('pc:{S2}'); els.member = {{innerHTML: $('pool-map-side').innerHTML}};
+            mapClick({{target: {{closest: (s) => (s === '[data-drive]' ? {{checked: false}} : null)}}}}); await settle();
+            els.sent = {{innerHTML: sent}};""", p)
+        self.assertIn("data-drive checked", els["main"]["innerHTML"])
+        self.assertIn("Read from the drive when memory is short</label>", els["main"]["innerHTML"])
+        self.assertNotIn("data-drive", els["member"]["innerHTML"])
+        self.assertIn("Reading from the drive is not available on this PC yet.", els["member"]["innerHTML"])
+        self.assertEqual(els["sent"]["innerHTML"], [{"drive": False}])
+
     def map_page(self, after: str, p: dict | None = None) -> dict:
         """The Map drawn from `p` (members_state() by default), then `after`, which can press(selector, dataset) one of
         its buttons and settle() until what that sent is answered."""

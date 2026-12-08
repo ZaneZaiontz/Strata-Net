@@ -596,6 +596,12 @@ def off(spec) -> bool:
     return isinstance(spec, dict) and spec.get("off") is True
 
 
+def drive_read(spec) -> bool:
+    """Whether the main PC serving alone may read from its drive what its memory cannot hold: the cluster file's
+    "main" block (`spec`) says so unless its "drive_read" is false."""
+    return not (isinstance(spec, dict) and spec.get("drive_read") is False)
+
+
 def limits(info: dict, spec) -> dict:
     """The most VRAM and RAM the pool may use on a PC, {"vram_mib", "ram_mib"}: the lower of its lender's (its facts'
     "limit", stage_node.lent) and the owner's (its cluster entry's max_vram_mib and max_ram_mib), None where neither
@@ -1184,7 +1190,7 @@ class Pool:
         the last look, absent when not known.  "other_models" are the other models this PC holds (held), with each PC's
         room for one by the same rule from its experts' sizes alone (no pinned K/V copies), or "rooms" null when its
         file does not give those.  A PC's "stale_limit" is true when its worker of the serving layout runs with an older
-        limit (stale_limits).  "fastest_run" follows the job of "Test and find the fastest setup"
+        limit (stale_limits).  This PC's "drive_read" is drive_read's.  "fastest_run" follows the job of "Test and find the fastest setup"
         (serve/pool_fastest.py's shown) and "fastest" is the setup it last found, or None (its saved)."""
         from serve import pool_apply, pool_bench, pool_fastest
         g = self.gather()
@@ -1213,7 +1219,8 @@ class Pool:
                          "cap": limits({}, spec), "off": off(spec),
                          "network": network(facts[pid][1]), "has_model": spec is None or bool(spec.get("model")),
                          "fetch": members.fetch_view(self, pid), "copy": self.copies.get(pid),
-                         "stale_limit": pid in stale}
+                         "stale_limit": pid in stale,
+                         **({"drive_read": drive_read(g.get("main"))} if pid == here else {})}
                         for pid, name, spec, ok in g["pcs"]],
                 "links": [link_view(e, self.kind_now(e, here), now) for e in self.links(g)],
                 "models": [{"name": self.svc.model, "layers": self.facts.get("layers") or self.file_layers,

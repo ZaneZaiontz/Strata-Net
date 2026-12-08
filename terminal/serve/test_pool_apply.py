@@ -1112,6 +1112,18 @@ class OnePcTest(Setup):
         self.assertEqual(pool.flags(self.calls[-1][2][0])["--remote-stage"], "192.0.2.12:7841")
         self.assertEqual(self.p.view()["serving"]["pcs"], [HERE, S2])
 
+    def test_main_pc_alone_reads_from_its_drive_unless_that_is_off(self):
+        """2 GiB of experts a layer: 64 GiB of RAM, less the main PC's keep, hold 27 of the 48 layers."""
+        self.p.facts = {**FACTS, "layer_arena_bytes": str(2 * 2**30)}
+        self.assertIsNone(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool M"))[0])
+        self.assertEqual(pool_members.set_drive(self.tmp / "cluster.json", False), (True, "Reading from the drive is off."))
+        self.assertEqual(json.loads((self.tmp / "cluster.json").read_text())["main"], {"drive_read": False})
+        line = pool_apply.NO_DRIVE.format(held=27, layers=48)
+        self.assertEqual(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool M")), (line, None))
+        self.assertFalse(next(x for x in self.p.view()["pcs"] if x["id"] == HERE)["drive_read"])
+        pool_members.set_drive(self.tmp / "cluster.json", True)
+        self.assertTrue(next(x for x in self.p.view()["pcs"] if x["id"] == HERE)["drive_read"])
+
     def test_main_pc_alone_is_refused_without_a_pools_files(self):
         (self.tmp / "nodes.json").unlink()
         self.assertEqual(pool_apply.apply(self.p, "Pool M", [HERE], []), ("unchanged", pool_apply.OLD_CONFIG))
