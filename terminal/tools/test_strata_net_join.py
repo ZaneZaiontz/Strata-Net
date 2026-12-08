@@ -329,6 +329,37 @@ class WordsTest(ToolCase):
         self.assertIn("join needs the line from the pool's owner", err.getvalue())
 
 
+class StatusTest(ToolCase):
+    def test_status_says_the_pool_agent_limits_and_engine_and_no_key(self):
+        self.runs.return_value.stdout = "strata 0.1.74\n"
+        with self.windows(False):
+            self.assertEqual(self.main("status"), "Pool: none. To join: stratanet join LINE\nEngine: strata 0.1.74\n")
+        keys = self.node.parent / "stage-tls"
+        (keys / "overseers").mkdir(parents=True)
+        (keys / "overseers" / "overseer-0123.pem").write_text("x")
+        (keys / "key.pem").write_text("SECRET")
+        self.node.write_text(json.dumps({"bind": "192.0.2.11", "max_vram_gb": 8, "allow_fetch": False}))
+        with self.windows(False):
+            out = self.main("status")
+        self.assertEqual(out, (
+            f"Pool: joined. The main PC's certificate is in {keys.resolve() / 'overseers'}.\n"
+            "Agent: running, does not start at login.\n"
+            "Linux: the agent stops when you log out. To keep it running, once, as root:\n"
+            "    sudo loginctl enable-linger someone\n"
+            "Limits: VRAM 8 GB, RAM no limit.\n"
+            "Downloads: off. The pool copies the layers this PC needs.\n"
+            f"Files for the pool go in {self.node.parent / 'shipped'}: 500 GB free on that drive.\n"
+            "Engine: strata 0.1.74\n"))
+        (keys / "overseers" / "overseer-0123.pem").unlink()
+        self.runs.return_value = mock.Mock(returncode=0, stdout="", stderr="")
+        with self.windows(True):
+            out = self.main("status")
+        self.assertIn("Pool: none, this PC left its pool. To join again: stratanet join LINE\n"
+                      "Agent: not running, does not start at login.\nLimits:", out)
+        self.assertNotIn("SECRET", out)
+        self.assertEqual({c.args[0][0] for c in self.runs.call_args_list}, {"systemctl", "powershell", str(self.exe)})
+
+
 class TimeoutTest(ToolCase):
     def test_a_join_that_times_out_names_the_port_and_the_owners_lines(self):
         with mock.patch.object(sj, "ensure_key"), mock.patch.object(sj, "default_address", return_value="192.0.2.5"), \

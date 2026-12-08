@@ -10,6 +10,7 @@ or by name once a join has put it on the PATH.  strata-net-join.sh and strata-ne
     stratanet pause                           stop the agent, and its start at login
     stratanet resume                          start it again, now and at login
     stratanet leave                           pause, and stop taking orders from the pool's main PC
+    stratanet status                          this PC's pool, agent, limits, data folder and engine
     --dry-run                                 print each step, and what it writes, instead of doing it
 
 Any other command goes to this install's strata command: stratanet serve runs strata serve.
@@ -43,7 +44,7 @@ LINGER_DIR = Path("/var/lib/systemd/linger")
 TOP = Path(__file__).resolve().parents[2]
 BUILT = TOP / "build-hip"
 STRATA = TOP / "terminal" / "strata.py"
-WORDS = ("join", "limit", "pause", "resume", "leave")
+WORDS = ("join", "limit", "pause", "resume", "leave", "status")
 
 
 def tool() -> str:
@@ -103,6 +104,13 @@ def agent_pids(node: Path) -> list[int]:
             if "stage_node.py" in line and str(node) in line]
 
 
+def agent_running(node: Path) -> bool:
+    """Whether this PC's agent runs: its user unit is active (Linux), a process runs it (Windows, agent_pids)."""
+    if WINDOWS:
+        return bool(agent_pids(node))
+    return subprocess.run(["systemctl", "--user", "is-active", "--quiet", UNIT], capture_output=True).returncode == 0
+
+
 def stop_windows(node: Path) -> None:
     """Ends the agent and its workers.  A venv's python.exe runs the agent as its child, so a later pid can be gone
     already: taskkill's answer is not read."""
@@ -111,22 +119,29 @@ def stop_windows(node: Path) -> None:
 
 
 def missing(node: Path, exe: Path | None = None) -> str | None:
-    """What setup has not put on this PC yet, None when nothing is missing: the engine (`exe`, else node.json's), or
-    the libraries it needs, asked of the engine itself (`--version` with the library folders on the loader path), so a
-    CUDA build and an AMD (HIP) build are judged alike.  When it does not start, the end of what it or the loader
-    said."""
+    """What setup has not put on this PC yet, None when nothing is missing (engine_says)."""
+    started, said = engine_says(node, exe)
+    return None if started else said
+
+
+def engine_says(node: Path, exe: Path | None = None) -> tuple[bool, str]:
+    """Whether the engine (`exe`, else node.json's) starts here, and what it said: asked of the engine itself
+    (`--version` with the library folders on the loader path), so a CUDA build and an AMD (HIP) build are judged
+    alike.  When it does not start, what is missing: the engine, or the end of what it or the loader said."""
     cfg, _, exe = stage_join.node_paths(node, exe)
     if not exe.exists():
-        return f"no engine at {exe}"
+        return False, f"no engine at {exe}"
     dirs = list(dict.fromkeys([*(cfg or {}).get("lib_dirs", []), *stage_join.engine_libs(exe)]))
     env = stage_join.stage_node.with_libs(dict(os.environ), dirs)
     try:
         r = subprocess.run([str(exe), "--version"], capture_output=True, text=True, env=env, timeout=stage_join.KEYGEN_S)
     except (OSError, subprocess.TimeoutExpired) as e:
-        return f"{exe} --version did not run: {e}"
+        return False, f"{exe} --version did not run: {e}"
     said = (r.stderr or r.stdout or "").strip()
-    return None if r.returncode == 0 else (f"the engine does not start with the libraries in {', '.join(dirs)}"
-                                           + (f": {said[-300:]}" if said else f", exit {r.returncode}"))
+    if r.returncode == 0:
+        return True, said
+    return False, (f"the engine does not start with the libraries in {', '.join(dirs)}"
+                   + (f": {said[-300:]}" if said else f", exit {r.returncode}"))
 
 
 def engine_for(node: Path) -> Path | None:
@@ -165,10 +180,15 @@ def start(dry: bool, node: Path) -> None:
         return
     for args in (("daemon-reload",), ("enable", UNIT), ("restart", UNIT)):
         systemctl(dry, *args)
+    if linger_line():
+        print(f"\n{linger_line()}\n")
+
+
+def linger_line() -> str:
+    """Linux: the line that keeps the agent running after logout (lingering, it needs root); "" when it is on."""
     user = getpass.getuser()
-    if not (LINGER_DIR / user).exists():
-        print(f"\nLinux: the agent stops when you log out. To keep it running, once, as root:\n"
-              f"    sudo loginctl enable-linger {user}\n")
+    return "" if (LINGER_DIR / user).exists() else ("Linux: the agent stops when you log out. To keep it running, "
+                                                    f"once, as root:\n    sudo loginctl enable-linger {user}")
 
 
 def field_text(key: str, value) -> str:
@@ -242,12 +262,42 @@ def limit(dry: bool, node: Path, max_vram: float | None, max_ram: float | None) 
             new.pop(key, None)
         elif gb:
             new[key] = gb
-    said = ", ".join(f"{word} {new[key]:g} GB" if key in new else f"{word} no limit"
-                     for word, key in (("VRAM", "max_vram_gb"), ("RAM", "max_ram_gb")))
+    said = limits_text(new)
     if new == cfg:
         print(f"This PC lends the pool at most: {said}.")
         return
     step(dry, f"write {node}: lend the pool at most {said}", lambda: stage_join.write_json(node, new))
+
+
+def limits_text(cfg: dict) -> str:
+    """The most VRAM and RAM node.json `cfg` lends: "VRAM 8 GB, RAM no limit"."""
+    return ", ".join(f"{word} {cfg[key]:g} GB" if key in cfg else f"{word} no limit"
+                     for word, key in (("VRAM", "max_vram_gb"), ("RAM", "max_ram_gb")))
+
+
+def status(node: Path) -> None:
+    """Says this PC's part in a pool, read from this PC alone: node.json and the main PC's certificate, the agent and
+    its start at login (and lingering on Linux), the limits, downloads, the data folder and the engine.  No key."""
+    cfg, d, _ = stage_join.node_paths(node)
+    if cfg is None:
+        print(f"Pool: none. To join: {tool()} join LINE")
+    elif not [p for p in (d / "overseers").glob("*.*") if p.suffix in (".pem", ".crt")]:
+        print(f"Pool: none, this PC left its pool. To join again: {tool()} join LINE")
+    else:
+        print(f"Pool: joined. The main PC's certificate is in {d / 'overseers'}.")
+    if cfg is not None:
+        print(f"Agent: {'running' if agent_running(node) else 'not running'}, "
+              f"{'starts' if autostart_file().exists() else 'does not start'} at login.")
+        if not WINDOWS:
+            print(linger_line() or "Linux: lingering is on, so the agent keeps running after you log out.")
+        print(f"Limits: {limits_text(cfg)}.")
+        print(downloads_line(node, {}))
+        try:
+            print(data_line(node, {}))
+        except SystemExit as e:
+            print(e)
+    started, said = engine_says(node)
+    print(f"Engine: {(said.splitlines() or ['starts'])[0] if started else said}")
 
 
 def gb(text: str) -> float:
@@ -350,6 +400,8 @@ def main(argv: list[str] | None = None) -> None:
             start(a.dry_run, node)
         elif a.what == "leave":
             leave(a.dry_run, node)
+        elif a.what == "status":
+            status(node)
         else:
             join(a.line or a.what, a.address, a.dry_run, node,
                  stage_join.node_settings(a.data_dir, True if a.download else False if a.no_download else None,
