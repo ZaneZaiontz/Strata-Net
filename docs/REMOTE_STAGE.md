@@ -271,7 +271,7 @@ python tools/stage_node.py ~/strata-node/node.json
 below it:
 
 ```
-stage_join: joined. The inviting PC's admin must approve this PC before it is trusted there.
+stage_join: joined. The pool's owner must approve this PC before it is trusted there.
 
     amber-kite-42
 

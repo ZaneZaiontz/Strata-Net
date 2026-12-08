@@ -105,6 +105,15 @@ class PureTest(unittest.TestCase):
         self.assertEqual((failed["why"], failed["mbit"], failed["tested_at"], failed["error"]),
                          ("never", [None, None], None, "refused"))
 
+    def test_a_pc_shows_only_the_card_its_engine_runs_on(self):
+        """The pool uses one card per PC: the main PC's is the server's own card, a member's the one CUDA numbers 0."""
+        two = {"gpus": [{"name": "RTX 3080", "cuda": 1}, {"name": "RTX 3070", "cuda": 0}], "ram_mib": 65536}
+        names = [[g["name"] for g in pool.pc_view("a", "Main PC", None, two, True, True, 0, card)["gpus"]]
+                 for card in (0, 1, None)]
+        self.assertEqual(names, [["RTX 3080"], ["RTX 3070"], ["RTX 3070"]])
+        self.assertEqual(pool.served_gpus([{"name": "RTX 5070"}], None), [{"name": "RTX 5070"}])
+        self.assertEqual(pool.served_gpus([], 0), [])
+
     def test_pools_json_or_the_serving_pool(self):
         serving = pool.serving_layout(["a", "b"], ["--layer-split", "30", "--remote-stage", "x:1"])
         self.assertEqual(serving, {"pcs": ["a", "b"], "cuts": [30], "path": "chain"})
@@ -257,6 +266,27 @@ class PureTest(unittest.TestCase):
                          (15, 24))
         self.assertIsNone(pool.room({}, None, facts, kv, True))
 
+    def test_a_member_with_no_usable_card_has_no_room(self):
+        """Its agent lists no card its engine can use, so no worker can start there, whatever its RAM."""
+        facts = {"layers": 32, "layer_arena_bytes": 2**30}
+        self.assertEqual(pool.room({"ram_mib": 65536, "gpus": []}, None, facts, {}, True), 0)
+        self.assertEqual(pool.room({"ram_mib": 65536, "gpus": []}, None, {}, {}, True), 0)
+        self.assertEqual(pool.room({"ram_mib": 65536, "gpus": [{"name": "GPU"}]}, None, facts, {}, True), 32)
+
+    def test_the_lower_limit_counts_in_the_room(self):
+        """The lender's limit (the facts' "limit") and the owner's (the entry's max_*_mib): the lower one, each kind on
+        its own, caps ram_room and gives a vram_room no larger than the card; a PC out of use has no room."""
+        info = {"ram_mib": 65536, "gpus": [{"name": "GPU", "vram_mib": 10240}],
+                "limit": {"vram_mib": 8192, "ram_mib": None}}
+        owner = {"max_vram_mib": 12288, "max_ram_mib": 16384}
+        self.assertEqual(pool.limits(info, owner), {"vram_mib": 8192, "ram_mib": 16384})
+        self.assertEqual(pool.limits({}, None), {"vram_mib": None, "ram_mib": None})
+        self.assertEqual(pool.reserve(info, owner, {}), {"vram_room": 8192 * 2**20, "ram_room": 16384 * 2**20})
+        self.assertEqual(pool.reserve({**info, "limit": None}, {"max_vram_mib": 20480}, {}),
+                         {"vram_room": 10240 * 2**20, "ram_room": (65536 - 6144) * 2**20})
+        facts = {"layers": 32, "layer_arena_bytes": 2**30}
+        self.assertEqual([pool.room(info, spec, facts, {}, True) for spec in (None, owner, {"off": True})], [32, 16, 0])
+
 
 @unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")
 class AnswerTest(unittest.TestCase):
@@ -352,7 +382,9 @@ class AnswerTest(unittest.TestCase):
         gguf(model / "lost-00001-of-00002.gguf", head, exps)
         gguf(model / "dense.gguf", {"general.architecture": "llama", "llama.block_count": 2}, [("blk.0.q", [64], 0)])
         moe = sum((model / f"moe-0000{k}-of-00002.gguf").stat().st_size for k in (1, 2))
-        got = self.pool(self.agent()).view()["other_models"]
+        now = {**SAVED, "gpus": GPUS, "ram": {"total_mib": 31000}}
+        with mock.patch.object(sn, "pc_info", return_value=now):
+            got = self.pool(self.agent()).view()["other_models"]
         dense = (model / "dense.gguf").stat().st_size
         self.assertEqual(got, [{"name": "dense", "layers": 2, "bytes": dense, "rooms": None},
                                {"name": "moe", "layers": 10, "bytes": moe, "rooms": {self.here: 7, self.id: 7}}])
@@ -360,6 +392,28 @@ class AnswerTest(unittest.TestCase):
             self.assertEqual(len(self.svc.pool.held(model / "m-00001-of-00002.gguf")), 2)
         gguf(model / "dense.gguf", {"general.architecture": "llama", "llama.block_count": 3}, [])
         self.assertEqual(self.svc.pool.held(model / "m-00001-of-00002.gguf")[0]["layers"], 3)
+
+    def test_the_models_layers_come_from_its_file_until_the_facts_are_read(self):
+        """Before a first layout reads the facts, the serving model's layers are counted from its file, as that layout
+        counts them; the facts win once there."""
+        model = Path(self.tmp, "model")
+        gguf(model / "m-00001-of-00002.gguf", {"general.architecture": "q", "q.block_count": 49,
+                                               "q.nextn_predict_layers": 1}, [])
+        for name in ("m-00002-of-00002.gguf", "draft.gguf"):
+            gguf(model / name, {}, [])
+        self.assertEqual(self.pool(self.agent()).view()["models"][0]["layers"], 48)
+        self.assertEqual(self.pool(self.agent(), {"layers": 40}).view()["models"][0]["layers"], 40)
+
+    def test_room_is_made_from_the_facts_now(self):
+        """A check made while Server 2's agent listed no card gave it no room; once its agent lists one, its room is
+        made from the facts now."""
+        self.check["pcs"][self.id]["info"] = {**SAVED, "gpus": []}
+        Path(self.tmp, "check.json").write_text(json.dumps(self.check))
+        p = self.pool(self.agent(), FACTS)
+        with contextlib.redirect_stdout(io.StringIO()):
+            p.view()
+            wait_idle(p)
+            self.assertEqual(p.view()["pcs"][1]["room"], 48)
 
     def test_a_down_agent_keeps_its_saved_facts_and_no_error_text(self):
         p = self.pool("https://127.0.0.1:1")
@@ -386,8 +440,9 @@ class AnswerTest(unittest.TestCase):
             got = p.view()["serving"]
         self.assertEqual((got["workers"], got["line"]),
                          ({self.id: "gone"}, pool.NO_WORKER.format(pcs="Server 2", how=pool_apply.RESTART)))
+        self.assertEqual(p.worker_gone(), got["line"])
         self.assertIn(f"no worker runs on Server 2: start the agent of every worker that does not answer, then run: "
-                      f"{pool.restart_command(p.file, Path(self.tmp))}", log.getvalue())
+                      f"{pool.restart_command(p.file, p.run_config)}", log.getvalue())
         for report, state, line in ((members.report({"workers": [7841]}), "runs", None),
                                     (members.report({"ok": True}), "unknown", None),
                                     (None, "silent", pool.NO_ANSWER.format(pcs="Server 2"))):
@@ -396,10 +451,28 @@ class AnswerTest(unittest.TestCase):
             self.assertEqual((got["workers"], got["line"]), ({self.id: state}, line), state)
         p.reports[self.id] = members.report({"workers": []})
         p.read_at -= pool.LOOK_KEPT_S
+        self.assertIsNone(p.worker_gone())
         self.assertEqual((p.view()["serving"]["workers"], p.view()["serving"]["line"]), ({self.id: "unknown"}, None))
         p.read_at = time.time()
         p.apply_state = {**pool.NO_APPLY, "result": "applied", "at": int(time.time()) + 1}
         self.assertEqual((p.view()["serving"]["workers"], p.view()["serving"]["line"]), ({self.id: "unknown"}, None))
+
+    def test_the_server_knows_a_gone_worker_without_the_page(self):
+        """The server's own look, with no GET /pool: Server 2's agent runs no worker, so worker_gone has the line; the
+        watch asks only while this is the server's pool."""
+        p = self.svc.pool = self.pool(self.agent())
+        p.run_config = Path(self.tmp, "main.json")
+        with mock.patch.object(pool.stages, "AGENT_EVERY_S", 0.01), contextlib.redirect_stdout(io.StringIO()):
+            t = threading.Thread(target=p.watched)
+            t.start()
+            t0 = time.time()
+            while p.worker_gone() is None and time.time() - t0 < 20:
+                time.sleep(0.02)
+            self.svc.pool = None
+            t.join(5)
+            wait_idle(p)
+        self.assertEqual(p.worker_gone(), pool.NO_WORKER.format(pcs="Server 2", how=pool_apply.RESTART))
+        self.assertFalse(t.is_alive())
 
     def test_a_pc_approved_after_an_older_start_is_not_judged(self):
         """A run config from before "pool_members" serves the members it had then, one for each cut: PC 3, approved
@@ -862,6 +935,18 @@ class MeasuredTest(unittest.TestCase):
         p.asked_at = 0.0
         self.answer(p)
         self.assertEqual(len(Path(self.tmp, pool.RESULTS).read_text(encoding="utf-8").splitlines()), 2)
+
+    def test_requests_from_before_the_engine_was_ready_are_not_counted(self):
+        """The same engine run, but every request started before its engine said READY (a layout from before): the
+        pool's own figure is absent, not mixed; started after it, they count."""
+        history = [{**r, "time": 1000.0} for r in RUN_2["history"]]
+        for ready, prose in ((2000.0, None), (500.0, 66.72)):
+            with self.subTest(ready=ready):
+                p = self.server(history=history)
+                p.svc.engine.ready_at = ready
+                got, _ = self.answer(p)
+                self.assertEqual((got["pools"][0]["measured"] or {}).get("prose_tok_s"), prose)
+                Path(self.tmp, pool.RESULTS).unlink(missing_ok=True)
 
     def test_a_member_that_serves_nothing_is_on_standby(self):
         """A member that joined but serves nothing (made-up ids): the cluster file lists Server 2 and PC 3, and
@@ -1905,7 +1990,7 @@ class MembersTest(unittest.TestCase):
                          (409, {"error": {"type": "members_refused", "message": pool_members.CHANGED}}))
         self.assertEqual(pool_members.read_nodes(self.cluster), [])
         status, answer = self.act(p, {"approve": self.id["c"], "code": sj.short_code("bb" * 16, self.fp["c"], main)})
-        self.assertEqual((status, answer["message"].split(":")[0]), (200, "PC 2 approved"))
+        self.assertEqual((status, answer["message"]), (200, "PC 2 approved."))
 
     def test_more_time_stops_at_the_invites_longest(self):
         """+30 min never moves the end past MAX_OPEN_MINUTES after the invite opened; there it is refused."""
@@ -1955,8 +2040,7 @@ class MembersTest(unittest.TestCase):
         p = self.pool(["a"])
         pool_members.add_waiting(self.cluster, self.main, self.pem["c"], self.agent("c")[len("https://"):])
         status, answer = self.act(p, {"approve": self.id["c"]})
-        self.assertEqual((status, answer["message"]), (200, "PC 3 approved: its certificate is in peers/ and its entry "
-                                                            "in cluster.json."))
+        self.assertEqual((status, answer["message"]), (200, "PC 3 approved."))
         self.assertIn(f"stage_fetch.py start --agent {self.urls['c']} ", answer["fetch"])
         self.assertEqual((self.link_test("a"), self.link_test("c")), ({self.id["c"]}, {self.id["a"]}))
         got = self.look(p)
@@ -2080,22 +2164,56 @@ class MembersTest(unittest.TestCase):
         self.assertEqual(entry["model"], {"dir": "owner--Model-GGUF", "native": "Model-Q4-00001-of-00002.gguf",
                                           "pack": "p1", "profile": "expert-profile.bin"})
 
+    def test_a_pc_with_shipped_parts_of_the_model_gets_no_download(self):
+        """A PC that holds the model's files as parts of the same copy gets its model named and no call to Hugging
+        Face, also in a pool started from the page, whose cluster file has no "main" block."""
+        self.agent("a")
+        p = self.pool(["a"])
+        p.written = json.loads(self.served().read_text())
+        self.cluster.write_text(json.dumps({k: v for k, v in json.loads(self.cluster.read_text()).items()
+                                            if k != "main"}))
+        pool_members.add_waiting(self.cluster, self.main, self.pem["h"], self.agent("h")[len("https://"):])
+        with self.fetching():
+            self.lacking = ["models/x/m.gguf" + stage_ship.LACKS]
+            self.assertEqual(self.act(p, {"approve": self.id["h"]})[0], 200)
+            self.until(lambda: self.id["h"] not in p.fetches)
+        self.assertEqual((self.posts, self.resolved), ({}, []))
+        entry = next(n for n in json.loads(self.cluster.read_text())["nodes"] if n["fingerprint"] == self.fp["h"])
+        self.assertEqual(entry["model"]["dir"], "owner--Model-GGUF")
+
     def test_a_start_that_fails_leaves_the_pc_approved_with_its_line(self):
-        """An agent that refuses downloads and one that does not answer: each PC is approved and says why."""
+        """An agent that refuses downloads holds no model on purpose, so nothing failed; one that does not answer says
+        why.  Both PCs are approved."""
         self.agent("a")
         p = self.pool(["a"])
         self.served()
         pool_members.add_waiting(self.cluster, self.main, self.pem["c"], self.agent("c")[len("https://"):])
         pool_members.add_waiting(self.cluster, self.main, self.pem["h"], f"127.0.0.1:{self.free_port()}")
         with self.fetching(403):
-            for name in ("c", "h"):
-                self.assertEqual(self.act(p, {"approve": self.id[name]})[0], 200)
-                self.until(lambda: p.fetches[self.id[name]]["state"] == "failed")
+            self.assertEqual(self.act(p, {"approve": self.id["c"]})[0], 200)
+            self.until(lambda: self.id["c"] not in p.fetches)
+            self.assertEqual(self.act(p, {"approve": self.id["h"]})[0], 200)
+            self.until(lambda: p.fetches[self.id["h"]]["state"] == "failed")
             got = self.look(p)
         self.assertEqual([n["fingerprint"] for n in json.loads(self.cluster.read_text())["nodes"]],
                          [self.fp["a"], self.fp["c"], self.fp["h"]])
         self.assertEqual((self.fetch_of(got)[self.id["c"]], self.fetch_of(got)[self.id["h"]]),
-                         ({"state": "failed", "line": members.NO_FETCH}, {"state": "failed", "line": members.NO_AGENT}))
+                         (None, {"state": "failed", "line": members.NO_AGENT}))
+        self.assertEqual([x["has_model"] for x in got["pcs"]], [True, False, False, False])
+
+    def test_a_model_shipped_after_the_approve_is_found(self):
+        """PC 3 held no model when it was approved; once its files are there, the next look names its model."""
+        self.agent("b")
+        p = self.pool(["b"])
+        self.served()
+        with self.fetching(), mock.patch.object(stage_tune, "model_layers", return_value=(2, [1, 1])):
+            self.lacking = []
+            self.assertEqual([x["has_model"] for x in self.look(p)["pcs"]], [True, False])
+            first = Path(self.tmp, "models", "owner--Model-GGUF", "Model-Q4-00001-of-00002.gguf")
+            first.parent.mkdir(parents=True)
+            first.write_bytes(b"x")
+            self.assertEqual([x["has_model"] for x in self.look(p)["pcs"]], [True, True])
+        self.assertEqual(self.posts, {})
 
     def test_a_download_is_read_from_the_agent_and_not_started_again(self):
         """A server started while PC 3 downloads shows its job and sends no /fetch; once done its model is named, and
@@ -2141,6 +2259,9 @@ class MembersTest(unittest.TestCase):
         self.agent("a")
         self.agent("b")
         p = self.pool(["a", "b"])
+        cluster = json.loads(self.cluster.read_text())
+        cluster["nodes"] = [{**n, "model": {"dir": "x"}} for n in cluster["nodes"]]
+        self.cluster.write_text(json.dumps(cluster))
         with self.fetching():
             self.jobs["b"] = {"state": "running", "files": {}}
             self.look(p)
@@ -2439,6 +2560,24 @@ class MembersTest(unittest.TestCase):
         self.assertEqual(self.cluster.read_text(), before)
         self.assertEqual(self.act(p, {"network": [self.id["a"]], "name": ""})[0], 200)
         self.assertEqual([x["network"] for x in self.look(p)["pcs"]], ["Sam's home", None, None])
+
+    def test_the_owners_limits_are_kept_on_the_member(self):
+        """{"limit": ID, "vram_mib", "ram_mib", "off"} goes on the member's cluster entry and GET /pool shows it as
+        "cap", "limit" and "off"; a PC out of use gets no link test; null takes a limit away, this PC and a body of
+        another shape are refused."""
+        p = self.pool(["a"])
+        self.assertEqual(self.act(p, {"limit": self.id["a"], "vram_mib": 6144, "ram_mib": None, "off": True})[0], 200)
+        pc = self.look(p)["pcs"][1]
+        self.assertEqual((pc["cap"], pc["limit"]["vram_mib"], pc["off"]),
+                         ({"vram_mib": 6144, "ram_mib": None}, 6144, True))
+        self.assertEqual(p.pairs_to_test({}, p.gather()), set())
+        self.assertEqual(self.act(p, {"limit": self.here, "vram_mib": None, "ram_mib": None, "off": False})[0], 409)
+        for bad in ({"limit": self.id["a"], "vram_mib": 0, "ram_mib": None, "off": False},
+                    {"limit": self.id["a"], "vram_mib": None, "ram_mib": None, "off": 1}):
+            self.assertEqual(self.act(p, bad)[0], 400, bad)
+        self.assertEqual(self.act(p, {"limit": self.id["a"], "vram_mib": None, "ram_mib": 8192, "off": False})[0], 200)
+        entry = json.loads(self.cluster.read_text())["nodes"][0]
+        self.assertEqual((entry.get("max_vram_mib"), entry["max_ram_mib"], "off" in entry), (None, 8192, False))
 
 
 class ReadyLineTest(unittest.TestCase):

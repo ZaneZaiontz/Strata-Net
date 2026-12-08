@@ -4,7 +4,9 @@ prompt chunk, and writes the configs that run them.
 
     python3 tools/stage_tune.py tune  cluster.json OUTDIR     measure, search, write OUTDIR/{main.json,nodes.json,report.md}
     python3 tools/stage_tune.py apply cluster.json OUTDIR     start the nodes' workers as OUTDIR/nodes.json says
-                                                              (then serve OUTDIR/main.json as any config)
+                                                              (then serve OUTDIR/main.json as any config); give
+                                                              the run config in place of OUTDIR when it is not
+                                                              OUTDIR/main.json (a pool started from the Pools page)
     python3 tools/stage_tune.py start cluster.json OUTDIR --layer-split K[,K2...] [--config RUN_CONFIG]
                                   [--members NAME[,NAME...]]
                                                               no tuning: start the nodes' workers for that split and
@@ -106,6 +108,7 @@ import stage_node  # noqa: E402  (the agents' TLS)
 
 N_LAYERS_DEFAULT = 48      # Qwen3.8-Flash-Next (every variant Strata runs), when the GGUF cannot be read
 MIN_LAYERS = 2             # the fewest layers a stage may hold
+WINDOW_ROOM = "16"
 CHARS_PER_TOKEN = 3.0      # this tokenizer on English prose (bench_ctx.py; real prompts come out ~10% shorter)
 LONG_ANSWER = 320
 SHORT_PROMPTS = ("Write a Python function that merges two sorted lists into one sorted list, with a docstring and "
@@ -807,20 +810,33 @@ def plan(cluster: dict, out: Path, facts_only: bool) -> None:
 
 
 def apply(cluster: dict, outdir: Path, checked: bool = False) -> None:
-    """The workers OUTDIR/nodes.json names started (start_workers) once check_held passed on them and OUTDIR/main.json
-    (with `checked`, start ran it before writing them); the first that does not start ends the run with its
-    member's name and line.  When all run, a leftover OUTDIR/apply.json (the server's record of an apply that was cut
-    off) is removed: a start by hand is the way back from one."""
+    """The workers OUTDIR/nodes.json names started (start_workers) once check_held passed on them and the run config,
+    OUTDIR/main.json, or OUTDIR itself when it is a file (then its folder is OUTDIR) (with `checked`, start ran it
+    before writing them); the first that does not start ends the run with its member's name and line.  When all run, a
+    leftover OUTDIR/apply.json (the server's record of an apply that was cut off) is removed: a start by hand is the
+    way back from one."""
+    config, outdir = (outdir, outdir.parent) if outdir.is_file() else (outdir / "main.json", outdir)
     ctx = stage_node.client_context(stage_node.tls_dir(cluster.get("tls_dir"), "stage_tune"), "stage_tune")
     nodes = json.loads((outdir / "nodes.json").read_text(encoding="utf-8"))
     if not checked:
         named = any(s.get("model") for s in nodes)
-        check_held(ctx, json.loads((outdir / "main.json").read_text(encoding="utf-8")) if named else {}, nodes)
+        check_held(ctx, json.loads(config.read_text(encoding="utf-8")) if named else {}, nodes)
     failed = start_workers(ctx, nodes)
     if failed:
         sys.exit(f"{failed[0]}: {failed[1]}")
     (outdir / "apply.json").unlink(missing_ok=True)
-    say(f"the workers run; serve {outdir / 'main.json'} (serve/server.py --engine strata --config ...)")
+    say(f"the workers run; serve {config} (serve/server.py --engine strata --config ...)")
+
+
+def model_files(cfg: dict) -> tuple[Path, Path, Path]:
+    """The main's --native, --pack and --expert-profile in the run config `cfg`, from its working folder; SystemExit
+    when one is not named."""
+    files = [arg_value(cfg["args"], f) for f in ("--native", "--pack", "--expert-profile")]
+    if None in files:
+        sys.exit("stage_tune: the main's run config names no --native, --pack or --expert-profile, so the "
+                 "members' files cannot be checked")
+    native, pack, profile = (Path(cfg.get("cwd") or ".") / f for f in files)
+    return native, pack, profile
 
 
 def check_held(ctx, cfg: dict, nodes: list[dict], timeout: float = 60, node_of=None) -> None:
@@ -831,11 +847,7 @@ def check_held(ctx, cfg: dict, nodes: list[dict], timeout: float = 60, node_of=N
     makes the Node of an entry (default: one with `ctx`)."""
     import stage_ship
     if any(s.get("model") for s in nodes):
-        files = [arg_value(cfg["args"], f) for f in ("--native", "--pack", "--expert-profile")]
-        if None in files:
-            sys.exit("stage_tune: the main's run config names no --native, --pack or --expert-profile, so the "
-                     "members' files cannot be checked")
-        native, pack, profile = (Path(cfg.get("cwd") or ".") / f for f in files)
+        native, pack, profile = model_files(cfg)
         n_layers = model_layers(str(native))[0]
     for spec in nodes:
         if not spec.get("model"):
@@ -948,15 +960,19 @@ def check_trusted(tls: Path, specs: list) -> None:
                      f"certificate is not in {tls / 'peers'} (a PC that joined waits for stage_join.py approve)")
 
 
-def agreed_flags(args: list) -> list:
+def agreed_flags(args: list, allowed: list | None = None) -> list:
     """The main's flags its workers must agree on, sent in each /start's "extra" after node.json's "args", so the
     main's value wins (the engine keeps a flag's last value).  From docs/REMOTE_STAGE.md, "What must agree", and the
     hello checks in engine/src/net/stage_link.cpp: --kv must match (hello_matches refuses another K/V type), --spec
-    must be at least the main's, and a main with --vision refuses a worker without it.  The prompt chunk and
-    --max-context, also in that list, go as the /start's "prefill" and its --max-context; the model pack and K are
-    the files and the split themselves."""
+    must be at least the main's, and a main with --vision refuses a worker without it.  The verify window must be at
+    least the main's too (the worker's hello in generate.cpp), and its default differs by build (12 in the 8-row CUDA
+    build, 6 in the 16-row HIP one: lookup_default.hpp), so a worker whose agent allows it (`allowed`, /info's
+    "extra_allow") gets the main's --lookup-max-t, or else WINDOW_ROOM, the widest window of every build (kVerifyLongT
+    in verify_kernels.hpp): the main's default cannot be read from here.  The prompt chunk and --max-context, also in that list, go as the /start's "prefill" and its
+    --max-context; the model pack and K are the files and the split themselves."""
     out = [x for f in ("--kv", "--spec") if arg_value(args, f) is not None for x in (f, arg_value(args, f))]
-    return out + (["--vision"] if "--vision" in args else [])
+    window = ["--lookup-max-t", arg_value(args, "--lookup-max-t") or WINDOW_ROOM]
+    return out + (["--vision"] if "--vision" in args else []) + (window if "--lookup-max-t" in (allowed or []) else [])
 
 
 def off_lan_rows(env: dict, hosts: list[str]) -> bool:
@@ -1006,14 +1022,15 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
     `timeout` seconds); returns main.json's config (with "stage_agents" naming each node's own agent address, the
     engine's timing lines on for the Pools page's figures, and bf16 rows when off_lan_rows says so, noted as
     "pool_rows" too, so a later call drops the bf16 it wrote itself before asking off_lan_rows again) and nodes.json's
-    entries, as `tune` writes them, with the main's agreed_flags and a node entry's "model" (a model in its data folder,
-    named as /start names one).  The main config is cluster.json's "main" block, or `config` (a run config of its own,
-    a pool's main.json too: its saved facts and Settings edits, parking included, are kept).  With `cluster_file` (the
-    file `cluster` was read from), main.json also names it as "pool" and holds every cut of the chain ("pool_cuts") and
-    the ids of the nodes that serve in chain order ("pool_members", a node without a fingerprint left out), for the
-    server's GET /pool.  The prompt chunk is the main's --prefill, 2048 without one or for one that is not a number
-    (setup's "auto"), and --max-context the main's, 131072 without one; both are written into main.json's args.
-    `node_of` makes the Node of a cluster entry (default: one with this PC's client context)."""
+    entries, as `tune` writes them, with the main's agreed_flags, the pool owner's VRAM limit on a node (its entry's
+    "max_vram_mib") as stage_node.vram_reserve's --vram-reserve-mib, and a node entry's "model" (a model in its data
+    folder, named as /start names one).  The main config is cluster.json's "main" block, or `config` (a run config of
+    its own, a pool's main.json too: its saved facts and Settings edits, parking included, are kept).  With
+    `cluster_file` (the file `cluster` was read from), main.json also names it as "pool" and holds every cut of the
+    chain ("pool_cuts") and the ids of the nodes that serve in chain order ("pool_members", a node without a fingerprint
+    left out), for the server's GET /pool.  The prompt chunk is the main's --prefill, 2048 without one or for one that
+    is not a number (setup's "auto"), and --max-context the main's, 131072 without one; both are written into
+    main.json's args.  `node_of` makes the Node of a cluster entry (default: one with this PC's client context)."""
     tls = stage_node.tls_dir(cluster.get("tls_dir"), "stage_tune")
     main = Main({"config": config} if config else cluster["main"], tls, outdir)
     if not (main.spec.get("exe") or main.base.get("exe")):
@@ -1025,8 +1042,8 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
                           members is not None)
     ctx = stage_node.client_context(tls, "stage_tune")
     nodes = [node_of(n) if node_of else Node(n, ctx) for n in specs]
-    for n in nodes:
-        info = n.call("/info", timeout=timeout)
+    infos = [n.call("/info", timeout=timeout) for n in nodes]
+    for n, info in zip(nodes, infos):
         if not info.get("ok"):
             sys.exit(f"stage_tune: {n.name} ({n.agent}) does not answer: {info.get('error')}")
         gpus = ", ".join(str(g.get("name")) for g in info.get("gpus", []))
@@ -1052,8 +1069,10 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
         cfg["pool_members"] = [n.id.lower() for n in nodes if n.id]
     reqs = []
     for i, (n, spec, lo) in enumerate(zip(nodes, specs, splits)):
+        extra = n.extra + ["--max-context", str(max_context)] \
+            + agreed_flags(main.base["args"], infos[i].get("extra_allow"))
         req = {"name": n.name, "agent": n.agent, "begin": lo, "port": n.port, "prefill": chunk, "cache": n.cache,
-               "extra": n.extra + ["--max-context", str(max_context)] + agreed_flags(main.base["args"])}
+               "extra": extra + stage_node.vram_reserve(extra, spec.get("max_vram_mib"), infos[i].get("gpus") or [])}
         if spec.get("model"):
             req["model"] = spec["model"]
         reqs.append({**req, "end": splits[i + 1], "next": nodes[i + 1].stage_addr} if i + 1 < len(nodes) else req)

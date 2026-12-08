@@ -4,9 +4,9 @@ The run config's "pool" names the cluster file (tools/stage_tune.py's).  Its PCs
 "fingerprint"; their links come from check.json beside it (tools/pool_check.py) and the pools from pools.json beside
 it, or one pool that mirrors what is serving, with the PCs that serve nothing on standby, while there is none.  Each
 PC's facts come from its node agent's /info (this PC's are read here), asked on threads of their own at most every
-stages.AGENT_EVERY_S and only while the page asks, so a slow or dead agent is never on a request's path.  The first
-request after a start waits up to FIRST_WAIT_S for the first answers.  The estimates (tools/pool_estimate.py) are made
-on that thread as well, and only again when what they rest on changed.  Nothing in the answer names an address, a
+stages.AGENT_EVERY_S, while the page asks or a layout with other PCs serves (Pool.watched), so a slow or dead agent is
+never on a request's path.  The first request after a start waits up to FIRST_WAIT_S for the first answers.  The
+estimates (tools/pool_estimate.py) are made on that thread as well, and only again when what they rest on changed.  Nothing in the answer names an address, a
 host, a path or an error's text: a PC is its id and its name.
 
 What the serving two-PC chain measured is gathered on that thread too: the requests the server noted and the main
@@ -75,8 +75,7 @@ NEW_ID = re.compile(r"[A-Za-z0-9._-]{1,32}")
 KINDS = ("lan", "direct", "relayed")
 RAM_KEEP_MIB = 6144
 ROW_KEYS = ("row_bytes", "prompt_row_bytes", "drafter_row_bytes")
-SHARD = re.compile(r"(.*)-(\d{5})-of-(\d{5})\.gguf")
-EXPERTS = re.compile(r"blk\.(\d+)\.ffn_(gate|up|down)_exps\.weight")
+SHARD, EXPERTS = stage_node.SHARD, stage_node.EXPERTS
 MAX_ROWS, MAX_NEW, MAX_PCS = 12, 7, 8
 BAD_ESTIMATE = ('send {"rows": [{"pcs": [IDS], "cuts": [CUTS]}], "new": [{"id", "gpu", "vram_mib", "ram_mib"}], '
                 '"links": [{"a", "b", "ping_ms", "mbit": [A_TO_B, B_TO_A], "kind"}]}: 1 to 12 rows of 1 to 8 approved '
@@ -119,11 +118,12 @@ def flag_kind(words: str) -> tuple[str, str]:
     return ("pool_benchmarking", "bench_running") if words == BENCH_WORDS else ("pool_applying", "apply_running")
 
 
-def restart_command(cluster_file: Path, folder: Path) -> str:
+def restart_command(cluster_file: Path, run_config: Path) -> str:
     """The command that starts the old workers again from any folder: the Python this server runs under and
-    stage_tune.py's full path, quoted for this system's shell."""
+    stage_tune.py's full path, quoted for this system's shell, given the run config itself, so it also works for a pool
+    started from the Pools page, whose folder has no main.json."""
     parts = [sys.executable, str(Path(pool_check.__file__).resolve().with_name("stage_tune.py")), "apply",
-             str(cluster_file), str(folder)]
+             str(cluster_file), str(run_config)]
     return subprocess.list2cmdline(parts) if os.name == "nt" else shlex.join(parts)
 
 
@@ -178,7 +178,7 @@ def cut_off(run_config: Path, cluster_file: Path) -> str | None:
     still = f" Workers of the new layout may still run on {', '.join(pcs)}." if pcs else ""
     print(f"[strata] pool: an apply was cut off ({record}): the old layout's files are whole, but its workers may be "
           "down; start the agent of every worker that does not answer, then start them again with: "
-          f"{restart_command(cluster_file, run_config.parent)}.{still}", flush=True)
+          f"{restart_command(cluster_file, run_config)}.{still}", flush=True)
     return CUT_OFF + still
 
 
@@ -440,13 +440,24 @@ def drive_view(drive) -> dict | None:
             "read_mb_s": read["decode_mb_s"] if direct else None, "read": "m" if direct else "n"}
 
 
+def served_gpus(gpus: list, index: int | None) -> list:
+    """The one card of `gpus` (a PC's, as /info lists them) its engine runs on, as a list, since the pool uses one card
+    per PC: the one nvidia-smi numbers `index` (the main PC's server, svc.gpu_index), else the one CUDA numbers 0, else
+    the first; [] when there is none."""
+    if isinstance(index, int) and 0 <= index < len(gpus):
+        return [gpus[index]]
+    return [next((g for g in gpus if isinstance(g, dict) and g.get("cuda") == 0), gpus[0])] if gpus else []
+
+
 def pc_view(pid: str, name: str, entry: dict | None, live: dict | None, approved: bool, online: bool,
-            now: int) -> dict:
+            now: int, card: int | None = None) -> dict:
     """One PC of the answer from its check.json entry and its facts now (a pc_entry's "info", None while its agent
-    has not answered): the facts now when there are any, else the saved ones."""
+    has not answered): the facts now when there are any, else the saved ones, with only the card its engine runs on
+    (served_gpus, `card` the server's own for the main PC)."""
     why = pool_check.stale(entry, now, live)
     facts = live or (entry or {}).get("info") or {}
-    return {"id": pid, "name": name, "approved": approved, "online": online, "gpus": facts.get("gpus") or [],
+    return {"id": pid, "name": name, "approved": approved, "online": online,
+            "gpus": served_gpus(facts.get("gpus") or [], card),
             "ram_mib": facts.get("ram_mib"), "cpu": facts.get("cpu"), "drive": drive_view(facts.get("drive")),
             "state": "n" if why else "m", "why": why,
             "tested_at": entry.get("at") if entry and "error" not in entry else None, "solo": []}
@@ -552,14 +563,34 @@ def same_gpu(gpu: str, vram_mib: int, g: dict, live: dict) -> list[str]:
             and abs(one_gpu(pid, g, live)["vram_mib"] - vram_mib) <= vram_mib / 10]
 
 
+def off(spec) -> bool:
+    """Whether the owner took a member out of use (its cluster entry's "off"): it keeps no layers and gets no test."""
+    return isinstance(spec, dict) and spec.get("off") is True
+
+
+def limits(info: dict, spec) -> dict:
+    """The most VRAM and RAM the pool may use on a PC, {"vram_mib", "ram_mib"}: the lower of its lender's (its facts'
+    "limit", stage_node.lent) and the owner's (its cluster entry's max_vram_mib and max_ram_mib), None where neither
+    sets one."""
+    lender = info.get("limit") if isinstance(info.get("limit"), dict) else {}
+    owner = spec if isinstance(spec, dict) else {}
+    return {k: min([v for v in (lender.get(k), owner.get(f"max_{k}")) if number(v, 1)], default=None)
+            for k in ("vram_mib", "ram_mib")}
+
+
 def reserve(info: dict, spec, node_facts: dict) -> dict:
     """A PC's room in a what-if row: its RAM (check.json's "info") less a keep, the cluster file entry's ram_keep_mib
-    (`spec`) or else RAM_KEEP_MIB, as ram_room (at least one byte: 0 would read as no limit), and `node_facts` (the
+    (`spec`) or else RAM_KEEP_MIB, and at most its RAM limit (limits), as ram_room (at least one byte: 0 would read as
+    no limit), its VRAM limit as vram_room when it has one (its card's size when that is less), and `node_facts` (the
     model's kv_host_layer, so its pinned K/V copies count against that room).  No ram_room without a RAM figure."""
     keep = spec.get("ram_keep_mib") if isinstance(spec, dict) else None
     keep = keep if number(keep) else RAM_KEEP_MIB
-    ram = info.get("ram_mib")
-    return {**node_facts, **({"ram_room": max(1, int((ram - keep) * 2**20))} if number(ram, 1) else {})}
+    ram, most = info.get("ram_mib"), limits(info, spec)
+    card = ((info.get("gpus") or [{}])[0] or {}).get("vram_mib")
+    vram = min(most["vram_mib"], card if number(card, 1) else math.inf) if most["vram_mib"] else None
+    return {**node_facts, **({"vram_room": int(vram * 2**20)} if vram else {}),
+            **({"ram_room": max(1, int((min(ram - keep, most["ram_mib"] or math.inf)) * 2**20))}
+               if number(ram, 1) else {})}
 
 
 def per_layer(value, n) -> list[int] | None:
@@ -575,8 +606,12 @@ def room(info: dict, spec, facts: dict, node_facts: dict, member: bool) -> int |
     """How many of the model's layers a PC's RAM holds, by the planner's RAM rule (stage_split.cpp evaluate_split):
     the most layers L such that any run of L layers fits, each layer its experts' arena (`facts`' layer_arena_bytes)
     plus, on a layer_kv layer, kv_copies of its pinned K/V copy (`node_facts`' kv_host_layer), within reserve's
-    ram_room.  A Windows `member` may pin about half its RAM (stage_split.hpp pin_room), so that caps it too.  None
-    without a RAM figure or without the model's layers and layer_arena_bytes."""
+    ram_room.  A Windows `member` may pin about half its RAM (stage_split.hpp pin_room), so that caps it too.  0 for a
+    member whose agent lists no card its engine can use (its "gpus" empty), as no worker can start there, and for a
+    member out of use (off).  The RAM limit counts through reserve.  None without a RAM figure or without the model's
+    layers and layer_arena_bytes."""
+    if member and (info.get("gpus") == [] or off(spec)):
+        return 0
     r, n = reserve(info, spec, node_facts), facts.get("layers")
     arena = per_layer(facts.get("layer_arena_bytes"), n)
     if "ram_room" not in r or arena is None:
@@ -790,6 +825,7 @@ class Pool:
         self.kinds: dict[str, dict | None] = {}
         self.estimates: dict[str, tuple[str, dict]] = {}
         self.busy, self.asked_at, self.waited, self.bytes, self.read_at = False, 0.0, False, 0, 0.0
+        self.file_layers: int | None = None
         self.others: list[dict] = []
         self.headers: dict[Path, tuple[list, dict | None]] = {}
         self.check = dict(NO_CHECK)
@@ -798,7 +834,10 @@ class Pool:
         self.untested: set[str] = set()
         self.fetches: dict[str, dict] = {}
         self.jobs: dict[str, dict | None] = {}
+        self.copies: dict[str, dict] = {}
+        self.copy_stop = threading.Event()
         self.reports: dict[str, dict | None] = {}
+        self.gone_seen: tuple[str | None, float] = (None, 0.0)
         self.clean: set[str] = set()
         self.removed_seen: tuple | None = None
         self.recovered = False
@@ -838,7 +877,8 @@ class Pool:
         layout is this PC and the run config's "pool_members" (the ids stage_tune.py start started, in chain order,
         kept even when one left the cluster file; read in lower case, each once, leaving out this PC's own id, an
         empty one and one that is not text), or without that list every PC while the engine has a --remote-stage
-        and this PC alone while it has none (nothing serves on another PC then); the other PCs are on standby.  None
+        and this PC alone while it has none (nothing serves on another PC then); the other PCs are on standby.  A PC's
+        saved facts take its lender's limit from its facts read now (self.live), so a changed one counts at once.  None
         when the cluster file or this PC's key folder cannot be read.  A node that is not an object reads as one
         without a fingerprint."""
         _, args, env, _ = self.spawn()
@@ -868,10 +908,16 @@ class Pool:
         serving = serving_layout(ids, args, self.cuts)
         pools, standby = read_pools(self.file.parent / "pools.json", serving, self.svc.model,
                                     [p[0] for p in pcs if p[0] not in ids])
+        results = pool_check.read_results(self.file.parent / "check.json")
+        for pid, entry in results["pcs"].items():
+            if not self.live.get(pid) or not isinstance(entry.get("info"), dict):
+                continue
+            now, saved = self.live[pid].get("limit"), entry["info"].get("limit")
+            if now != saved and any([*(now or {}).values(), *(saved or {}).values()]):
+                entry["info"] = {**entry["info"], "limit": now}
         return {"keys": str(keys), "here": here, "main": cluster.get("main"), "pcs": pcs, "serving": serving,
                 "pools": pools,
-                "standby": standby, "approved": {p[0] for p in pcs if p[3]},
-                "results": pool_check.read_results(self.file.parent / "check.json")}
+                "standby": standby, "approved": {p[0] for p in pcs if p[3]}, "results": results}
 
     def facts_for(self, layout: dict, g: dict, off: dict) -> dict:
         """self.facts with the row sizes `layout` would run with once applied.  The run config's env decides, less a
@@ -930,8 +976,7 @@ class Pool:
         Nothing is refused or cut on this."""
         from serve import pool_apply
         specs, names = {p[0]: p[2] for p in g["pcs"]}, {p[0]: p[1] for p in g["pcs"]}
-        s = self.apply_state
-        fresh = not s["running"] and self.read_at >= (s["at"] or 0) and time.time() - self.read_at < LOOK_KEPT_S
+        at, fresh = self.read_at, self.fresh()
         out, held = {}, g["serving"]["pcs"][1:]
         if "pool_members" not in self.config:
             held = held[:len(g["serving"]["cuts"])]
@@ -949,19 +994,39 @@ class Pool:
         gone, silent = ([names[pid] for pid, state in out.items() if state == kind] for kind in ("gone", "silent"))
         if gone and self.run_config:
             self.say(f"no worker runs on {', '.join(gone)}: start the agent of every worker that does not answer, then "
-                     f"run: {restart_command(self.file, self.run_config.parent)}")
+                     f"run: {restart_command(self.file, self.run_config)}")
         lines = [NO_WORKER.format(pcs=", ".join(gone), how=pool_apply.RESTART) if gone else "",
                  NO_ANSWER.format(pcs=", ".join(silent)) if silent else ""]
+        self.gone_seen = (lines[0] or None, at)
         return {"workers": out, "line": " ".join(x for x in lines if x) or None}
+
+    def fresh(self) -> bool:
+        """Whether the agents' last look may judge the workers: no apply runs, the look began after the last apply
+        ended and it is younger than LOOK_KEPT_S."""
+        s = self.apply_state
+        return not s["running"] and self.read_at >= (s["at"] or 0) and time.time() - self.read_at < LOOK_KEPT_S
+
+    def worker_gone(self) -> str | None:
+        """The NO_WORKER line workers last made, while the look it was made from is still the latest and fresh: a
+        worker of the serving layout is gone, so a request cannot be answered.  Else None."""
+        line, at = self.gone_seen
+        return line if line and at == self.read_at and self.fresh() else None
 
     def view(self) -> dict | None:
         """The answer of GET /pool, None when there is no pool data.  "serving" is the layout that serves now, in a
         pool's shape without a name, also when no saved pool equals it, with what the members' agents say of its
-        workers (workers).  Each PC's "room" is room's, from its check.json facts as the fit check at apply reads
-        them, its "network" the name of its network (network), and its "fetch" is its model download
-        (members.fetch_view).  "other_models" are the other models this PC holds (held), with each PC's room for one
-        by the same rule from its experts' sizes alone (no pinned K/V copies), or "rooms" null when its file does not
-        give those.  "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's
+        workers (workers).  Each PC's "room" is room's, from its facts now (its agent's last answer, else its
+        check.json facts, as pc_view shows them), so a check's verdict does not outlive the facts it was made from,
+        its "limit" the most VRAM and RAM the pool may use there (limits: the lower of its lender's and the owner's),
+        its "cap" the owner's alone, "off" whether the owner took it out of use (off), its "network" the name of its
+        network (network), "has_model" whether it holds the model (this PC, or a member whose cluster entry names it;
+        an apply copies any other the layers it gives it), its "fetch" its model download (members.fetch_view) and
+        its "copy" the layers an apply copies to it (serve/pool_copy.py's copy):
+        {"state": "copying", "layers": [FIRST, LAST], "from": the sending PC's name, "done_bytes", "total_bytes"},
+        {"state": "failed", "layers", "from", "line"}, or null.  The serving model's "layers" are its facts', else counted from
+        its file (refresh), so a pool of one PC can be laid out by hand.  "other_models" are the other models this PC holds (held), with
+        each PC's room for one by the same rule from its experts' sizes alone (no pinned K/V copies), or "rooms" null
+        when its file does not give those.  "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's
         shown) and "fastest" is the setup it last found, or None (its saved)."""
         from serve import pool_apply, pool_bench, pool_fastest
         g = self.gather()
@@ -973,19 +1038,23 @@ class Pool:
             self.first.wait(FIRST_WAIT_S)
         now, live, here, invite = int(time.time()), dict(self.live), g["here"], self.invite
         serving = {"model": self.svc.model, **g["serving"]}
-        facts = {pid: ((g["results"]["pcs"].get(pid) or {}).get("info") or {}, g.get("main") if spec is None else spec)
-                 for pid, _, spec, _ in g["pcs"]}
+        facts = {pid: (live.get(pid) or (g["results"]["pcs"].get(pid) or {}).get("info") or {},
+                       g.get("main") if spec is None else spec) for pid, _, spec, _ in g["pcs"]}
         others = [{"name": m["name"], "layers": m["layers"], "bytes": m["bytes"],
                    "rooms": {pid: room(*f, {"layers": m["layers"], "layer_arena_bytes": m["arena"]}, {}, pid != here)
                              for pid, f in facts.items()} if m["arena"] else None} for m in self.others]
         return {"v": 1, "self": here, "check": dict(self.check),
                 "pcs": [{**pc_view(pid, name, g["results"]["pcs"].get(pid), live.get(pid), ok,
-                                   pid == here or live.get(pid) is not None, now),
+                                   pid == here or live.get(pid) is not None, now,
+                                   getattr(self.svc, "gpu_index", None) if pid == here else None),
                          "room": room(*facts[pid], self.facts, self.node_facts, pid != here),
-                         "network": network(facts[pid][1]),
-                         "fetch": members.fetch_view(self, pid)} for pid, name, spec, ok in g["pcs"]],
+                         "limit": limits(*facts[pid]),
+                         "cap": limits({}, spec), "off": off(spec),
+                         "network": network(facts[pid][1]), "has_model": spec is None or bool(spec.get("model")),
+                         "fetch": members.fetch_view(self, pid), "copy": self.copies.get(pid)}
+                        for pid, name, spec, ok in g["pcs"]],
                 "links": [link_view(e, self.kind_now(e, here), now) for e in self.links(g)],
-                "models": [{"name": self.svc.model, "layers": self.facts.get("layers"),
+                "models": [{"name": self.svc.model, "layers": self.facts.get("layers") or self.file_layers,
                             "bytes": self.bytes or None}],
                 "other_models": others,
                 "pools": [{**p, "applied": self.applied(p, g), **self.found(p, g)} for p in g["pools"]],
@@ -1046,6 +1115,11 @@ class Pool:
         from serve import pool_fastest
         return pool_fastest.cancel(self)
 
+    def cancel_copy(self, req) -> tuple[int, dict]:
+        """POST /pool/copy/cancel (serve/pool_copy.py's cancel); the body is not read."""
+        from serve import pool_copy
+        return pool_copy.cancel(self)
+
     def bench_history(self) -> tuple[int, dict]:
         """GET /pool/history (serve/pool_bench.py's history)."""
         from serve import pool_bench
@@ -1070,13 +1144,39 @@ class Pool:
             self.busy, self.asked_at = True, now
         threading.Thread(target=self.refresh, args=(g,), daemon=True, name="pool-agents").start()
 
+    def watch(self) -> None:
+        """The server's own look at the agents (watched) started on a thread that ends with the server."""
+        threading.Thread(target=self.watched, daemon=True, name="pool-watch").start()
+
+    def watched(self) -> None:
+        """Every stages.AGENT_EVERY_S, while this is the server's pool and it is not shutting down: the agents asked
+        (ask, one look at a time) while a layout with other PCs serves and the pool is busy with nothing, so a gone
+        worker is known (worker_gone) without the page open."""
+        while True:
+            time.sleep(stages.AGENT_EVERY_S)
+            if self.svc.pool is not self or self.svc.draining:
+                return
+            try:
+                g = self.gather()
+                if g and g["serving"]["pcs"][1:] and self.doing is None:
+                    self.ask(g)
+            except Exception as e:
+                self.say(f"the look at the workers failed: {e!r}")
+
     def refresh(self, g: dict) -> None:
-        """Sums the model's files (the --native file and the other parts of its split), asks every PC at once, hands
-        the members' certificates out (members.after_reads), gathers what the serving chain measured, then makes the
+        """Sums the model's files (the --native file and the other parts of its split) and counts its layers from them
+        once (stage_tune.model_layers, as a first layout counts them), asks every PC at once and judges the serving
+        layout's workers from those answers (workers, so worker_gone follows each look), hands the members'
+        certificates out (members.after_reads), gathers what the serving chain measured, then makes the
         estimates."""
         try:
             model = self.model_file()
             self.bytes = sum(size(p) for p in oomd_pacer._gguf_split_siblings(model)) if model else 0
+            if model and self.file_layers is None and model.exists():
+                try:
+                    self.file_layers = stage_tune.model_layers(str(model))[0]
+                except Exception as e:
+                    self.say(f"the model's layers cannot be counted from its file: {e!r}")
             try:
                 self.others = self.held(model) if model else []
             except OSError as e:
@@ -1085,6 +1185,7 @@ class Pool:
             before, started = members.removed_fps(self), time.time()
             self.read_all(g)
             self.read_at = started
+            self.workers(g)
             try:
                 members.after_reads(self, g, before)
             except Exception as e:
@@ -1224,7 +1325,8 @@ class Pool:
         once per engine run), and only with the engine's timing lines on (STRATA_REMOTE_TIMING=1: said once per
         engine run when off) and the arguments the model's facts were read with (said once, with the flags that
         differ, when not): otherwise self.blocked says why and no figure is handed over.  The requests are the
-        server's history of this engine run not counted yet, the lines MainLog.take's.
+        server's history of this engine run not counted yet that started once it was ready (so none from before the
+        layout), the lines MainLog.take's.
 
         A line's sums: "windows", the decode windows of the requests that count (see windows); for the main "main"
         (ms: the sum over those requests of their window time less the planner's network and the worker's line at
@@ -1264,7 +1366,9 @@ class Pool:
             history = [r for r in self.svc.history if isinstance(r, dict)]
         self.svc.stages.poll(engine)
         t = self.svc.stages.main_log.take()
-        new = [r for r in history if r.get("gen") == getattr(engine, "gen", None) and r.get("id") not in self.counted]
+        ready = getattr(engine, "ready_at", None) or 0
+        new = [r for r in history if r.get("gen") == getattr(engine, "gen", None) and r.get("id") not in self.counted
+               and (r.get("time") or 0) >= ready]
         self.counted = {r.get("id") for r in history if r.get("id") in self.counted} | {r.get("id") for r in new}
         if not new and not any(t[k] for k in ("samples", "main_chunks", "worker_chunks", "short_chunks")):
             return
@@ -1392,7 +1496,8 @@ class Pool:
             self.seen[key] = seen(line["sums"]) if line else None
             facts = self.facts if self.applied(pool, g) else self.facts_for(layout, g, off)
             inputs = json.dumps([layout, facts, g["results"], got, current, now // 3600, self.applied(pool, g),
-                                 [p for p in layout["pcs"] if members.getting(self, p)]], sort_keys=True)
+                                 [p for p in layout["pcs"] if members.getting(self, p)],
+                                 [s for pid, _, s, _ in g["pcs"] if pid in layout["pcs"]]], sort_keys=True)
             if self.estimates.get(key, (None,))[0] == inputs or not layout["pcs"]:
                 continue
             try:
@@ -1419,10 +1524,10 @@ class Pool:
         """The pairs (frozensets of two ids) a POST /pool/check body asks for: {"pair": [A, B]} that pair, {"pcs": [IDS]}
         every pair of approved PCs with one of them, and {} (or both null) every pair of approved PCs whose link, or
         either PC's own entry, was never tested or needs a new test.  None when the body is none of these, or names a PC
-        that is not approved."""
+        that is not approved.  A PC out of use (off) counts as not approved here."""
         if not isinstance(req, dict) or (req.get("pcs") is not None and req.get("pair") is not None):
             return None
-        ok = [p[0] for p in g["pcs"] if p[3]]
+        ok = [p[0] for p in g["pcs"] if p[3] and not off(p[2])]
         every = {frozenset((a, b)) for k, a in enumerate(ok) for b in ok[k + 1:]}
         named = req.get("pair") if req.get("pair") is not None else req.get("pcs")
         if named is not None:

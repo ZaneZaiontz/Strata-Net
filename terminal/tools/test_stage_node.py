@@ -351,6 +351,66 @@ class SessionDirTest(unittest.TestCase):
         self.assertIn("stage_session_dir", str(got.exception))
 
 
+class LentTest(unittest.TestCase):
+    """node.json's "max_vram_gb" and "max_ram_gb": read again at each start, a worker's expert cache stops at the
+    VRAM one, and a start whose layers' experts need more RAM is refused before anything runs."""
+
+    setUp, tearDown, workers, argv_of = (SessionDirTest.setUp, SessionDirTest.tearDown, SessionDirTest.workers,
+                                         SessionDirTest.argv_of)
+    BASE = SessionDirTest.BASE
+
+    def node(self, **fields) -> dict:
+        """A worker config whose node.json file holds `fields`, over a model of four layers of experts (96 bytes each)."""
+        node = Path(self.tmp.name, "node.json")
+        node.write_text(json.dumps(fields))
+        names = tuple(f"blk.{b}.ffn_{p}_exps.weight" for b in range(4) for p in ("gate", "up", "down"))
+        write_gguf(Path(self.tmp.name, "m.gguf"), names)
+        return {"_path": str(node), "native": str(Path(self.tmp.name, "m.gguf"))}
+
+    def test_the_lent_figures_and_info(self):
+        self.assertEqual(sn.lent(self.node(max_vram_gb=8, max_ram_gb=0.5)), {"vram_mib": 8192, "ram_mib": 512})
+        self.assertEqual(sn.lent(self.node(max_vram_gb=0, max_ram_gb="9")), {"vram_mib": None, "ram_mib": None})
+        self.assertEqual(sn.lent({}), {"vram_mib": None, "ram_mib": None})
+
+    def test_a_start_over_the_ram_limit_is_refused(self):
+        cfg = self.node(max_ram_gb=1)
+        self.assertEqual(sn.experts_mib(cfg["native"], 1, 3) * 2**20, 192)
+        self.assertEqual(sn.experts_mib(cfg["native"], 2, None) * 2**20, 192)
+        w = self.workers(**cfg)
+        need = mock.patch.object(sn, "experts_mib", side_effect=lambda native, begin, end: 2000 if end else 500)
+        with need, mock.patch.object(sn.subprocess, "Popen", side_effect=AssertionError("started")):
+            self.assertIn("need 2.0 GB of RAM, and this PC lends at most 1 GB",
+                          w.start({"begin": 0, "end": 3, "next": "x:1"})["error"])
+        with need:
+            self.assertEqual(self.argv_of(w, {"begin": 2})[:6], self.BASE[:4] + ["--stage-begin", "2"])
+
+    def test_the_vram_limit_is_a_reserve(self):
+        cfg = self.node(max_vram_gb=6)
+        with mock.patch.object(sn, "gpu_info", return_value=[{"vram_mib": 4096}, {"vram_mib": 10240, "cuda": 0}]):
+            argv = self.argv_of(self.workers(**cfg), {"begin": 40})
+            self.assertEqual(argv[len(self.BASE):], ["--vram-reserve-mib", "4096"])
+            argv = self.argv_of(self.workers(**cfg), {"begin": 40, "extra": ["--vram-reserve-mib", "5000"]})
+            self.assertEqual(argv[-2:], ["--vram-reserve-mib", "5000"])
+        self.assertEqual(sn.vram_reserve([], 6144, []), [])
+
+
+@unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")
+class EnvTest(unittest.TestCase):
+    def test_node_json_env_goes_into_the_agents_environment(self):
+        """node.json's "env" is set in the agent's environment, which its workers inherit; a malformed one stops it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            node = Path(tmp, "node.json")
+            for bad in ({"A B": "1"}, {"A": 1}, ["A=1"]):
+                node.write_text(json.dumps({"env": bad, "tls_dir": tmp}))
+                with self.subTest(env=bad), self.assertRaisesRegex(SystemExit, "env must be"):
+                    sn.load_config(str(node))
+            keys = make_keys(Path(tmp, "k"), "pc")
+            node.write_text(json.dumps({"env": {"HSA_ENABLE_SDMA": "0"}, "tls_dir": str(keys)}))
+            with mock.patch.dict(os.environ, {"STRATA_STAGE_TLS": ""}):
+                sn.load_config(str(node))
+                self.assertEqual(os.environ["HSA_ENABLE_SDMA"], "0")
+
+
 class ModelTest(unittest.TestCase):
     """/start's "model": a model shipped under data_dir, by plain names."""
 
@@ -761,6 +821,15 @@ class TunerPiecesTest(unittest.TestCase):
         self.assertEqual(r["cache"], 1000)
         self.assertEqual(t.nodes[0].stage_agent, "https://198.51.100.11:7840")   # (an http:// agent: https://)
 
+    def test_the_window_is_stated_where_the_agent_allows_it(self):
+        """A worker gets the main's --lookup-max-t, or the widest window when the main sets none, so builds with other
+        defaults agree; an agent that does not allow the flag gets none."""
+        allowed = sn.allowed_flags({})
+        self.assertEqual(st.agreed_flags(["--kv", "int8", "--lookup-max-t", "12"], allowed),
+                         ["--kv", "int8", "--lookup-max-t", "12"])
+        self.assertEqual(st.agreed_flags(["--vision"], allowed), ["--vision", "--lookup-max-t", "16"])
+        self.assertEqual(st.agreed_flags(["--lookup-max-t", "12"], ["--kv"]), [])
+
     def test_notes(self):
         t = self.tuner([{"name": "w", "agent": "http://192.0.2.12:7840", "host": "192.0.2.12"},
                         {"name": "l", "agent": "http://192.0.2.11:7840", "host": "192.0.2.11"}])
@@ -865,6 +934,18 @@ class ShipTest(unittest.TestCase):
         with mock.patch.object(ss.Agent, "put", lambda s, *a: (puts.append(1), put(s, *a))[1]):
             ss.ship(agent, [it], say=lambda m: None)
         self.assertEqual(puts, [])   # there now: not sent again
+
+    def test_a_stopped_ship_goes_on_where_it_stopped(self):
+        agent, _ = self.agent()
+        items, seen = self.items(), []
+        with self.assertRaises(SystemExit) as stopped:
+            ss.ship(agent, items, say=lambda m: None, parallel=1, stop_when=lambda sent: seen.append(sent) or sent > 0)
+        self.assertEqual(str(stopped.exception), ss.STOPPED)
+        store = sn.Store({"data_dir": str(self.dst)})
+        held = sum(n for it in items for _, n in store.ranges(it.rel)["ranges"])
+        self.assertTrue(0 < held < sum(it.nbytes for it in items))
+        self.assertEqual(ss.ship(agent, items, say=lambda m: None), sum(it.nbytes for it in items) - held)
+        self.check(items)
 
     def test_no_proxy(self):
         # an HTTP proxy in the environment (unreachable here) is not used for the agent: urllib takes the proxies
@@ -1768,6 +1849,18 @@ class CoversTest(unittest.TestCase):
         self.assertIn("is not this PC's", self.covers({**self.MODEL, "native": "m-00002-of-00002.gguf"})[0])
         self.assertIn("is not this PC's", self.covers({"native": self.MODEL["native"]})[0])
 
+    def test_what_a_copy_sends_is_only_what_is_missing(self):
+        want = lambda lo: ss.wanted(self.native, self.here / "pk", self.here / "prof.bin", self.MODEL, lo, 4)  # noqa: E731
+        self.assertEqual(ss.to_send(self.store.ranges, want(2)), [])
+        g = ss.GGUFFile(self.native)
+        t = next(t for t in g.tensors if t.name == "blk.1.a")
+        Path(self.node, "data/prof.bin").unlink()
+        got = ss.to_send(self.store.ranges, want(1))
+        self.assertEqual([(it.rel, it.ranges) for it in got],
+                         [("models/m/m-00001-of-00001.gguf", [[g.data_start + t.offset, 32]]), ("data/prof.bin", [[0, 70]])])
+        with self.assertRaises(ValueError):
+            ss.to_send(lambda rel: {"ok": True, "size": None}, want(1))
+
     def test_an_older_agent_or_no_answer_is_one_line(self):
         old = lambda rel: {k: v for k, v in self.store.ranges(rel).items() if k != "recorded"}  # noqa: E731
         self.assertEqual(self.covers(ask=old), ["its agent is too old to say which parts of its files it holds: "
@@ -1844,6 +1937,25 @@ class GpuInfoTest(unittest.TestCase):
         self.assertEqual(("cuda" in a, a["max_clock_mhz"]), (False, None))
         self.assertEqual((b["name"], b["cuda"], b["sms"], b["max_clock_mhz"], b["free_mib"]),
                          ("RTX B", 0, 68, 2100, 9800))
+
+    def test_amd_cards_without_nvidia_smi(self):
+        """An AMD PC lists its cards; a chip that shares the RAM gets the engine's room for its cache: the RAM less the
+        desktop's reserve (8 GiB, or STRATA_UMA_RESERVE_GIB), within its GTT pool."""
+        import setup
+        cards = [{"name": "AMD Radeon (gfx1013)", "arch": "gfx1013", "vram_gb": 0.5, "pci_id": 1},
+                 {"name": "AMD Radeon RX 7900 series (gfx1100)", "arch": "gfx1100", "vram_gb": 24.0, "pci_id": 2}]
+        with mock.patch.object(sn.shutil, "which", return_value=None), \
+                mock.patch.object(setup, "amd_gpus", return_value=cards), \
+                mock.patch.object(setup, "amd_pci_devices", return_value=[{"pci_id": 1, "gtt_gb": 7.0}]), \
+                mock.patch.object(sn, "ram_info", return_value={"total_mib": 14336, "available_mib": 11264}):
+            with mock.patch.dict(os.environ, {"STRATA_UMA_RESERVE_GIB": ""}):
+                shared, own = sn.gpu_info()
+            with mock.patch.dict(os.environ, {"STRATA_UMA_RESERVE_GIB": "4"}):
+                four = sn.gpu_info()[0]
+        self.assertEqual((shared["shared"], shared["vram_mib"], shared["free_mib"], shared["used_mib"]),
+                         (True, 6144, 3072, 3072))
+        self.assertEqual((four["vram_mib"], four["free_mib"]), (7168, 7168))
+        self.assertEqual((own["shared"], own["vram_mib"], own["free_mib"]), (False, 24576, None))
 
     def test_idle_kept_while_a_worker_runs(self):
         w = sn.Workers({"bind": "x"})
@@ -2290,6 +2402,11 @@ class StartTest(unittest.TestCase):
                                                                         (out / "main.json").resolve()])
                     + " (once it is up it prints the Pools page's address)"])
                 self.assertFalse(Path(out, "apply.json").exists())
+                Path(out, "main.json").rename(Path(out, "run.json"))
+                st.apply(cluster, Path(out, "run.json"))
+                self.assertEqual(say.call_args.args[0],
+                                 f"the workers run; serve {out / 'run.json'} (serve/server.py --engine strata --config ...)")
+                Path(out, "run.json").rename(Path(out, "main.json"))
                 answer = {"ok": False, "error": "node.json names no pack, native, expert_profile"}
                 with self.assertRaisesRegex(SystemExit, "by hand"):
                     st.start(cluster, out, "2", str(base))
@@ -2440,6 +2557,22 @@ class StartTest(unittest.TestCase):
         self.assertEqual((cfg["model_name"], cfg["pool_facts"], cfg["pool_cuts"], cfg["pool_members"]),
                          ("q-stages", {"layers": 48}, [30], ["ab" * 8]))
         self.assertEqual([r["begin"] for r in reqs], [30])
+
+    def test_the_owners_vram_limit_is_the_workers_reserve(self):
+        """A node entry's max_vram_mib (the pool owner's limit) starts its worker with --vram-reserve-mib: its card's
+        size less the limit; without one the worker gets no reserve."""
+        with tempfile.TemporaryDirectory() as t:
+            base = Path(t, "main.json")
+            base.write_text(json.dumps({"exe": "/e/strata", "args": ["--native", "m.gguf"]}))
+            node = {"name": "w", "agent": "https://192.0.2.12:7840", "host": "192.0.2.12", "fingerprint": "ab" * 32}
+            for limit, want in ((6144, ["--vram-reserve-mib", "4096"]), (None, [])):
+                cluster = {"tls_dir": t, "nodes": [{**node, **({"max_vram_mib": limit} if limit else {})}]}
+                with mock.patch.object(st.Node, "call", return_value={"ok": True, "gpus": [{"vram_mib": 10240}]}), \
+                        mock.patch.object(st.stage_node, "client_context"), mock.patch.object(st, "say"), \
+                        mock.patch.object(st.stage_node, "tls_dir", return_value=Path(t)), \
+                        mock.patch.object(st.pool_members, "trusted", return_value={"ab" * 32}):
+                    extra = st.prepare(cluster, Path(t, "out"), "30", str(base), Path(t, "cluster.json"))[1][0]["extra"]
+                self.assertEqual(extra[-2:] if want else [x for x in extra if x == "--vram-reserve-mib"], want)
 
     def test_bf16_rows_it_wrote_go_when_every_member_is_on_the_lan(self):
         """An off-LAN member gets bf16 rows marked as written here; fed back with a LAN member they are dropped,

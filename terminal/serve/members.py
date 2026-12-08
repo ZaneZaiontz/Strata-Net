@@ -36,7 +36,8 @@ MAX_MINUTES = 120
 MAX_OPEN_MINUTES = 240
 BAD_BODY = ('send one of {"invite": {"address": "HOST[:PORT]", "minutes": 1 to 120}}, {"more": 1 to 120}, '
             '{"show": true}, {"cancel": true}, {"approve": ID}, {"refuse": ID}, {"refuse_all": true}, {"remove": ID}, '
-            '{"rename": ID, "name": NAME}, {"network": [IDS], "name": NAME}')
+            '{"rename": ID, "name": NAME}, {"network": [IDS], "name": NAME}, '
+            '{"limit": ID, "vram_mib": N or null, "ram_mib": N or null, "off": true or false}')
 OPEN = "An invite is already open. Cancel it first."
 NO_INVITE = "No invite is open."
 ONE_PC = "This invite is for one PC: it cannot be made longer or shown again."
@@ -48,13 +49,12 @@ KEYS = ("This PC's key folder is not the cluster file's \"tls_dir\" (STRATA_STAG
         "config's \"env\"): make both the same folder, so an approval trusts a PC in the folder its join was checked "
         "in.")
 NOT_SAVED = "The members could not be changed: the server's log says why."
-REMOVED = "{} removed. Engines started before now still accept it until they restart."
+REMOVED = ("{} removed. Engines started before now still accept it until they restart. It can rejoin only with a new "
+           "key.")
 AGAIN = "then run the download command its approval gave."
 STARTING = {"state": "getting", "done_bytes": 0, "total_bytes": None}
-NO_AGENT = "The model did not start: its agent did not answer. Start its agent, " + AGAIN
-NO_FETCH = ("The model did not start: that PC does not allow downloads (its node.json \"allow_fetch\" or "
-            "STRATA_NO_ACQUIRE). Allow them, " + AGAIN)
-NOT_STARTED = "The model did not start: the server's log says why. Fix that, " + AGAIN
+NO_AGENT = "The model download did not start: its agent did not answer. Start its agent, " + AGAIN
+NOT_STARTED = "The model download did not start: the server's log says why. Fix that, " + AGAIN
 NO_DISK = "The model did not download: that PC has too little free disk space. Free some, " + AGAIN
 NOT_DONE = "The model did not download: fetch.log in that PC's log folder says why. Fix that, " + AGAIN
 
@@ -301,7 +301,8 @@ def keys_of(p, g: dict) -> Path | None:
 
 def members_body(req) -> tuple[str, object] | None:
     """A POST /pool/members body as (action, its argument), None for any other shape.  {"network": [IDS], "name": NAME}
-    names the network of those PCs (pool_members.name_network)."""
+    names the network of those PCs (pool_members.name_network); {"limit": ID, "vram_mib": N or null, "ram_mib": N or
+    null, "off": true or false} sets the owner's limits on a member (pool_members.set_limit)."""
     if not isinstance(req, dict):
         return None
     if set(req) == {"rename", "name"}:
@@ -309,6 +310,10 @@ def members_body(req) -> tuple[str, object] | None:
     if set(req) == {"network", "name"}:
         ok = texts(req["network"]) and req["network"] and type(req["name"]) is str
         return ("network", (req["network"], req["name"])) if ok else None
+    if set(req) == {"limit", "vram_mib", "ram_mib", "off"}:
+        ok = type(req["limit"]) is str and type(req["off"]) is bool \
+            and all(req[k] is None or type(req[k]) is int and 1 <= req[k] < 1 << 30 for k in ("vram_mib", "ram_mib"))
+        return ("limit", (req["limit"], req["vram_mib"], req["ram_mib"], req["off"])) if ok else None
     if set(req) == {"approve", "code"}:
         ok = type(req["approve"]) is str and (req["code"] is None or type(req["code"]) is str)
         return ("approve", (req["approve"], req["code"] or "")) if ok else None
@@ -381,6 +386,8 @@ def act(p, req) -> tuple[int, dict]:
             ok, said = pool_members.remove(p.file, keys, arg, set(g["serving"]["pcs"]))
         elif kind == "network":
             ok, said = pool_members.name_network(p.file, keys, *arg)
+        elif kind == "limit":
+            ok, said = pool_members.set_limit(p.file, *arg)
         else:
             ok, said = pool_members.rename(p.file, *arg)
     except (OSError, ValueError) as e:
@@ -395,6 +402,8 @@ def act(p, req) -> tuple[int, dict]:
         pid = w["fingerprint"][:16]
         p.fetches[pid] = dict(STARTING)
         threading.Thread(target=get_model, args=(p, keys, pid, w["name"]), daemon=True, name="pool-fetch").start()
+    if kind == "limit":
+        p.asked_at = 0.0
     if kind not in ("approve", "remove"):
         return 200, {"ok": True, "message": said}
     answer = {"ok": True, "message": said, **({"fetch": fetch_of(p, keys, w)} if kind == "approve" else {})}
@@ -416,54 +425,97 @@ def act(p, req) -> tuple[int, dict]:
 
 
 def fetch_of(p, keys: Path, w: dict) -> str:
-    """The download command for the approved waiting entry `w` (stage_join.fetch_command) with the run config the
-    cluster file's "main" block names, or with placeholders when that cannot be read or used, so an approve that
-    succeeded always answers as one."""
+    """The download command for the approved waiting entry `w` (stage_join.fetch_command) with served_run's run
+    config, or with placeholders when that cannot be read or used, so an approve that succeeded always answers as
+    one."""
     try:
-        run = stage_join.default_run(json.loads(p.file.read_text(encoding="utf-8")))
-        return stage_join.fetch_command(w["agent"], keys, p.file, run)
+        return stage_join.fetch_command(w["agent"], keys, p.file, served_run(p))
     except Exception:
         return stage_join.fetch_command(w["agent"], keys, p.file, {})
 
 
+def served_run(p) -> dict:
+    """The run config the cluster file's "main" block names, else this server's own (a pool started from the Pools
+    page has no "main" block)."""
+    return stage_join.default_run(json.loads(p.file.read_text(encoding="utf-8"))) or p.written
+
+
 def served_source(p) -> dict | None:
-    """stage_join.fetch_source of the run config the cluster file's "main" block names: what fetch_of downloads."""
-    return stage_join.fetch_source(stage_join.default_run(json.loads(p.file.read_text(encoding="utf-8"))))
+    """stage_join.fetch_source of served_run: what fetch_of downloads."""
+    return stage_join.fetch_source(served_run(p))
 
 
 def get_model(p, keys: Path, pid: str, name: str) -> None:
     """The model's download onto the just approved PC `pid`, through its agent's /fetch with the body
     tools/stage_fetch.py start sends for fetch_of's command (served_source, stage_fetch.start_body).  A PC that already
-    holds every file the model's layers from 1 up need (stage_ship.covers over its /ranges, as an apply checks it) gets
-    no download, only its model named (name_model).  Meanwhile p.fetches holds STARTING; after it, nothing when the
-    agent took the download (p.jobs then holds its job), else a failed state with one line (NO_AGENT, NO_FETCH or
-    NOT_STARTED, why in the log).  Never raises."""
+    holds every file of this PC's model, whole or as parts shipped from the same copy (stage_ship.covers over its
+    /ranges for the layers from 1 up, where a part may lack some layers' bytes: an apply checks the layers it gives),
+    gets no download and no call to Hugging Face, only its model named (name_model).  Meanwhile p.fetches holds
+    STARTING; after it, nothing when the agent took the download (p.jobs then holds its job) or when no download can
+    start (the run config names no Hugging Face model, or the agent answers 403: downloads are off there), so the PC
+    holds no model on purpose; else a failed state with one line (NO_AGENT or NOT_STARTED).  Why is in the log.  Never
+    raises."""
     try:
         spec = next(n for n in pool_members.read_nodes(p.file) if pool_members.node_fp(n)[:16] == pid)
         src = served_source(p)
-        if src is None or src["source"] is None:
-            raise ValueError("the main PC's run config does not name a Hugging Face model's files")
-        body = stage_fetch.start_body(src["source"], [src["shards"]], src["pack"].name, src["pack_args"],
-                                      src["profile"].name)
-        n, model = node(str(keys), spec), stage_fetch.member_model(body)
-        layers = stage_tune.model_layers(str(src["native"]))[0]
-        if not stage_ship.covers(lambda rel: n.call(f"/ranges?path={urllib.parse.quote(rel)}",
-                                                    timeout=stages.AGENT_TIMEOUT_S),
-                                 src["native"], src["pack"], src["profile"], model, 1, layers):
+        if src is None:
+            raise ValueError("the main PC's run config does not name the model's files")
+        n, model = node(str(keys), spec), model_of(src)
+        if holds(n, src, model):
             p.fetches.pop(pid, None)
             name_model(p, keys, spec, model)
             return
-        got = n.call("/fetch", body, timeout=stages.AGENT_TIMEOUT_S)
+        if src["source"] is None:
+            got = {"ok": False, "none": "the main PC's run config names no Hugging Face model to download"}
+        else:
+            body = stage_fetch.start_body(src["source"], [src["shards"]], src["pack"].name, src["pack_args"],
+                                          src["profile"].name)
+            got = n.call("/fetch", body, timeout=stages.AGENT_TIMEOUT_S)
     except Exception as e:
         got = {"ok": False, "error": repr(e)}
     if got.get("ok"):
         p.jobs[pid] = got.get("fetch")
         p.fetches.pop(pid, None)
         return
-    why = str(got.get("error"))
-    line = NO_AGENT if got.get("unanswered") else NO_FETCH if why.startswith("HTTP 403") else NOT_STARTED
-    print(f"[strata] pool: {name}'s model did not start: {stage_fetch.printable(why)}", flush=True)
-    p.fetches[pid] = {"state": "failed", "line": line}
+    why = str(got.get("none") or got.get("error"))
+    if got.get("none") or why.startswith("HTTP 403"):
+        print(f"[strata] pool: {name} holds no model and gets none: {stage_fetch.printable(why)}", flush=True)
+        p.fetches.pop(pid, None)
+        return
+    print(f"[strata] pool: {name}'s model download did not start: {stage_fetch.printable(why)}", flush=True)
+    p.fetches[pid] = {"state": "failed", "line": NO_AGENT if got.get("unanswered") else NOT_STARTED}
+
+
+def model_of(src: dict) -> dict:
+    """A member's "model" for the files of served_source `src`."""
+    return {"dir": src["native"].parent.name, "native": src["native"].name, "pack": src["pack"].name,
+            "profile": src["profile"].name}
+
+
+def ranges(n, rel: str) -> dict:
+    """Agent `n`'s GET /ranges answer for data_dir/`rel`."""
+    return n.call(f"/ranges?path={urllib.parse.quote(rel)}", timeout=stages.AGENT_TIMEOUT_S)
+
+
+def holds(n, src: dict, model: dict) -> bool:
+    """Whether agent `n` holds every file of `model`, whole or as parts shipped from the same copy (stage_ship.covers
+    for the layers from 1 up, where a part may lack some layers' bytes: an apply checks the layers it gives)."""
+    layers = stage_tune.model_layers(str(src["native"]))[0]
+    lacking = stage_ship.covers(lambda rel: ranges(n, rel), src["native"], src["pack"], src["profile"], model, 1,
+                                layers)
+    return all(line.endswith(stage_ship.LACKS) for line in lacking)
+
+
+def look_again(p, keys: Path, spec: dict) -> None:
+    """A member whose entry names no model gets it named (name_model) once its agent holds the files (holds), as when
+    layers are shipped to it after its approve.  Its first shard is asked first, so a PC that holds none costs one
+    call."""
+    src = served_source(p)
+    if src is None:
+        return
+    n, model = node(str(keys), spec), model_of(src)
+    if ranges(n, f"models/{model['dir']}/{model['native']}").get("size") is not None and holds(n, src, model):
+        name_model(p, keys, spec, model)
 
 
 def name_model(p, keys: Path, spec: dict, model: dict) -> None:
@@ -476,13 +528,16 @@ def read_fetch(p, g: dict, pid: str, spec: dict) -> None:
     """A member's download as its agent's GET /fetch tells it, kept in p.jobs (None without an answer).  A running one
     replaces what get_model left in p.fetches; one that is done names its model (name_model) when it is the download
     fetch_of's command makes: the repository, its pinned commit, exactly the files of its shards (shard_names), the
-    pack, its options and the profile of served_source.  Never raises."""
+    pack, its options and the profile of served_source.  With no download there, a member whose entry names no model
+    is looked at again (look_again).  Never raises."""
     try:
         got = call(g["keys"], spec, "/fetch")
         job = got.get("fetch") if got.get("ok") else None
         p.jobs[pid] = job = job if isinstance(job, dict) else None
         if job and job.get("state") == "running":
             p.fetches.pop(pid, None)
+        if not job and not spec.get("model") and pid not in p.fetches:
+            look_again(p, Path(g["keys"]), spec)
         if not job or job.get("state") != "done":
             return
         src = served_source(p)

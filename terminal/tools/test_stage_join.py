@@ -598,8 +598,8 @@ class JoinCommandTest(ListenerCase):
         exe.touch()
         for f in ("cert.pem", "key.pem"):
             (self.keys / f).unlink()
-        missing = (r"could not start \(exit {}\): its libraries \(cuBLAS and the CUDA runtime\) are missing "
-                   r"from .+engine")
+        missing = (r"could not start \(exit {}\): the libraries it was built with \(CUDA's or AMD's\) are "
+                   r"missing from .+engine")
         for code, said, why in ((0xC0000135, "", missing.format(3221225781)), (1, "", missing.format(1)),
                                 (127, "libcublas.so.13: cannot open", missing.format(127) + r".+libcublas\.so\.13"),
                                 (1, "bad folder", r"--stage-keygen .+: bad folder$")):
@@ -693,7 +693,7 @@ class JoinCommandTest(ListenerCase):
         """A main PC that sends no value: the joining PC shows its long id as before, and no code."""
         with mock.patch.object(http.client.HTTPResponse, "read", return_value=b'{"ok": true}'):
             out = self.join()
-        self.assertIn(f"this PC's id, for the admin to check: {self.member_id}", out)
+        self.assertIn(f"this PC's id, for the owner to check: {self.member_id}", out)
         self.assertNotIn("Tell the pool's owner", out)
 
     def test_a_used_invite_changes_nothing(self):

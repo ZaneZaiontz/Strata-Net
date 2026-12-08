@@ -26,7 +26,7 @@ INVITE = sj.make_invite("192.0.2.10:7839", "ab" * 32, "t" * 43)
 
 
 class ToolCase(unittest.TestCase):
-    """A temporary home, Startup folder and unit folder, and an engine with its cuBLAS beside it."""
+    """A temporary home, Startup folder and unit folder, and an engine (its --version, as every command, a mock)."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -39,8 +39,7 @@ class ToolCase(unittest.TestCase):
         self.addCleanup(env.stop)
         self.exe = self.root / "engine" / "strata"
         self.exe.parent.mkdir()
-        for f in (self.exe, self.exe.parent / "cublas64_13.dll", self.exe.parent / "libcublas.so.13"):
-            f.touch()
+        self.exe.touch()
         exe = mock.patch.object(sj, "default_exe", return_value=self.exe)
         exe.start()
         self.addCleanup(exe.stop)
@@ -48,6 +47,11 @@ class ToolCase(unittest.TestCase):
         self.run = mock.patch.object(snj.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="", stderr=""))
         self.runs = self.run.start()
         self.addCleanup(self.run.stop)
+        for patch in (mock.patch.object(sj.stage_node, "gpu_info", return_value=[{"name": "GPU", "vram_mib": 8192}]),
+                      mock.patch.object(snj, "LINGER_DIR", self.root / "linger"),
+                      mock.patch.object(snj.getpass, "getuser", return_value="someone")):
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def windows(self, on: bool):
         return mock.patch.object(snj, "WINDOWS", on)
@@ -117,10 +121,10 @@ class AutostartTest(ToolCase):
 
 class DryRunTest(ToolCase):
     def test_the_dry_run_lists_each_step_in_order_and_does_none(self):
-        for windows, steps in ((True, ["join the pool at 192.0.2.10:7839", "start the agent each time you log in",
-                                       "stop the agent if it runs", "start the agent now"]),
-                               (False, ["join the pool at 192.0.2.10:7839", "start the agent each time you log in",
-                                        "systemctl --user daemon-reload", "systemctl --user enable",
+        joins = ["make this PC's key in", "join the pool at 192.0.2.10:7839", f"write {self.node}:",
+                 f"downloads on, models in {self.node.parent / 'shipped'}", "start the agent each time you log in"]
+        for windows, steps in ((True, [*joins, "stop the agent if it runs", "start the agent now"]),
+                               (False, [*joins, "systemctl --user daemon-reload", "systemctl --user enable",
                                         "systemctl --user restart"])):
             with self.subTest(windows=windows), self.windows(windows):
                 out = self.main("--dry-run", INVITE)
@@ -129,8 +133,57 @@ class DryRunTest(ToolCase):
                 self.assertTrue(all(s.startswith(w) for s, w in zip(said, steps)), said)
                 self.assertEqual(("New-NetFirewallRule" in out), windows)
                 self.assertTrue(out.endswith(f"To leave:  {snj.tool()} leave\n"))
-        self.runs.assert_not_called()
+        self.assertEqual({c.args[0][1] for c in self.runs.call_args_list}, {"--version"})
         self.assertFalse((self.root / "appdata").exists() or (self.root / "config").exists() or self.node.exists())
+
+    def test_the_dry_run_names_the_model_folder_and_downloads_off(self):
+        models = self.root / "models"
+        with self.windows(True):
+            out = self.main("--dry-run", "--data-dir", str(models), "--no-download", INVITE)
+        self.assertIn(f"\n    data_dir: {models}\n    allow_fetch: False\n", out)
+        self.assertIn(f"downloads off, models in {models}\n", out)
+        self.node.parent.mkdir()
+        self.node.write_text(json.dumps({"bind": "192.0.2.11", "data_dir": "x"}))
+        with self.windows(True):
+            out = self.main("--dry-run", "--no-download", INVITE)
+        self.assertIn(f"keep {self.node}, exe: {self.exe}, env: none, allow_fetch: False, bind:", out)
+        self.assertIn("downloads off, models in x\n", out)
+        self.assertEqual(json.loads(self.node.read_text()), {"bind": "192.0.2.11", "data_dir": "x"})
+
+    def test_the_limits_go_into_node_json_and_limit_changes_them(self):
+        with self.windows(True):
+            out = self.main("--dry-run", "--max-vram", "8", "--max-ram", "12.5", INVITE)
+        self.assertIn("\n    max_vram_gb: 8.0\n    max_ram_gb: 12.5\n", out)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            self.main("--max-ram", "-1", INVITE)
+        self.runs.reset_mock()
+        self.node.parent.mkdir()
+        self.node.write_text(json.dumps({"bind": "x", "max_ram_gb": 16}))
+        self.assertIn("at most: VRAM no limit, RAM 16 GB.", self.main("limit"))
+        out = self.main("limit", "--dry-run", "--max-vram", "6", "--max-ram", "0")
+        self.assertIn(f"(dry run): write {self.node}: lend the pool at most VRAM 6 GB, RAM no limit", out)
+        self.assertEqual(json.loads(self.node.read_text()), {"bind": "x", "max_ram_gb": 16})
+        self.main("limit", "--max-vram", "6", "--max-ram", "0")
+        self.assertEqual(json.loads(self.node.read_text()), {"bind": "x", "max_vram_gb": 6.0})
+        self.assertEqual(self.runs.call_args_list, [])
+
+    def test_linux_says_the_lingering_line_until_it_is_on(self):
+        with self.windows(False):
+            out = self.main("--dry-run", INVITE)
+            self.assertIn("\nLinux: the agent stops when you log out. To keep it running, once, as root:\n"
+                          "    sudo loginctl enable-linger someone\n", out)
+            (self.root / "linger").mkdir()
+            (self.root / "linger" / "someone").touch()
+            self.assertNotIn("enable-linger", self.main("--dry-run", INVITE))
+        with self.windows(True):
+            self.assertNotIn("enable-linger", self.main("--dry-run", INVITE))
+
+    def test_a_pc_without_a_usable_card_is_told_and_still_joins(self):
+        with mock.patch.object(sj.stage_node, "gpu_info", return_value=[]), self.windows(True):
+            out = self.main("--dry-run", INVITE)
+        self.assertIn("strata-net-join: no graphics card here that the engine can use: this PC can join, but it "
+                      "cannot serve.\n", out)
+        self.assertIn("join the pool at 192.0.2.10:7839", out)
 
     def test_a_pc_without_setup_gets_one_line(self):
         self.exe.unlink()
@@ -140,12 +193,41 @@ class DryRunTest(ToolCase):
                                            f"{self.exe}): run START-HERE.bat in this folder first, then run this "
                                            "again.")
         self.exe.touch()
-        for f in self.exe.parent.glob("*cublas*"):
-            f.unlink()
+        self.runs.return_value = mock.Mock(returncode=127, stdout="", stderr="strata: error while loading shared "
+                                           "libraries: libamdhip64.so.6: cannot open shared object file")
         with self.windows(False), mock.patch.object(sj, "engine_libs", return_value=[str(self.exe.parent)]), \
-                self.assertRaisesRegex(SystemExit, r"\(no cuBLAS for the engine in .+\): run \./setup\.sh in this"):
+                self.assertRaisesRegex(SystemExit, r"\(the engine does not start with the libraries in .+: strata: "
+                                                   r"error while loading .+libamdhip64\.so\.6.+\): run \./setup\.sh"):
             self.main(INVITE)
         self.assertFalse(self.node.exists())
+
+    def test_an_engine_that_starts_is_set_up_whatever_its_libraries(self):
+        """An AMD (HIP) build has no cuBLAS: the engine itself starting, with the library folders on the loader path,
+        is what counts."""
+        rocm = self.root / "rocm-lib"
+        self.node.parent.mkdir()
+        self.node.write_text(json.dumps({"exe": str(self.exe), "lib_dirs": [str(rocm)]}))
+        with self.windows(False):
+            out = self.main("--dry-run", INVITE)
+        self.assertNotIn("not set up", out)
+        version = next(c for c in self.runs.call_args_list if c.args[0][1:] == ["--version"])
+        self.assertTrue(version.kwargs["env"]["PATH" if os.name == "nt" else "LD_LIBRARY_PATH"].startswith(str(rocm)))
+
+    def test_a_new_node_json_names_an_engine_that_starts_and_an_old_one_keeps_its_own(self):
+        """This install's engine does not start (a CUDA build on an AMD PC), the checkout's AMD build does: a new
+        node.json names the AMD build; a node.json that names an engine keeps it."""
+        built = self.root / "build-hip" / self.exe.name
+        built.parent.mkdir()
+        built.touch()
+        self.runs.side_effect = lambda argv, **kw: mock.Mock(returncode=0 if argv[0] == str(built) else 127,
+                                                            stdout="", stderr="libcuda.so.1: cannot open")
+        with mock.patch.object(snj, "BUILT", built.parent), self.windows(False):
+            out = self.main("--dry-run", INVITE)
+            self.assertIn(f"\n    exe: {built}\n", out)
+            self.assertIn("\n    env: none\n", out)
+            self.node.parent.mkdir()
+            self.node.write_text(json.dumps({"exe": str(self.exe), "env": {"HSA_ENABLE_SDMA": "0"}}))
+            self.assertIn(f"keep {self.node}, exe: {self.exe}, env: HSA_ENABLE_SDMA=0", self.main("--dry-run", INVITE))
 
     def test_the_firewall_rule_names_the_tailnet_for_a_tailnet_address(self):
         self.node.parent.mkdir()
@@ -176,6 +258,27 @@ class JoinTest(ListenerCase, ToolCase):
         self.assertIn(str(self.exe.parent), json.loads(self.node.read_text())["lib_dirs"])
         self.assertTrue(out.endswith("\nThis PC joins the pool whenever it is on and you are logged in.\n"
                                      "To pause:  strata-net-join pause\nTo leave:  strata-net-join leave\n"))
+
+    def test_the_options_go_into_node_json(self):
+        with self.windows(True), mock.patch.object(snj.os, "startfile", create=True):
+            self.main(sj.make_invite(f"127.0.0.1:{self.port}", self.fp, self.inv.token), "--no-download",
+                      "--data-dir", str(self.root / "models"))
+        node = json.loads(self.node.read_text())
+        self.assertEqual((node["data_dir"], node["allow_fetch"]), (str(self.root / "models"), False))
+
+
+class TimeoutTest(ToolCase):
+    def test_a_join_that_times_out_names_the_port_and_the_owners_lines(self):
+        with mock.patch.object(sj, "ensure_key"), mock.patch.object(sj, "default_address", return_value="192.0.2.5"), \
+                mock.patch.object(sj.http.client.HTTPSConnection, "connect", side_effect=TimeoutError("timed out")), \
+                self.assertRaises(SystemExit) as e:
+            sj.join_command(INVITE, self.node)
+        self.assertEqual(str(e.exception), (
+            "stage_join: the main PC did not answer on port 7839. Most likely its firewall drops that port. Its owner "
+            "lets this PC in once with one of these lines, then you run this again:\n"
+            "    Linux:    sudo ufw allow proto tcp from 192.0.2.5 to any port 7839\n"
+            "    Windows (PowerShell as administrator):  New-NetFirewallRule -DisplayName \"Strata-Net join\" "
+            "-Direction Inbound -Protocol TCP -LocalPort 7839 -RemoteAddress 192.0.2.5 -Action Allow"))
 
 
 if __name__ == "__main__":

@@ -9116,8 +9116,8 @@ def make_handler(svc: Service):
                         self._json(403, {"error": {"type": "forbidden", "message": members.ONLY_HERE}})
                 return
             if path in ("/pool/check", "/pool/estimate", "/pool/layout", "/pool/apply", "/pool/members", "/pool/bench",
-                        "/pool/bench/cancel", "/pool/fastest", "/pool/fastest/cancel"):
-                if not self._own_page("a layout can be applied" if path == "/pool/apply" else
+                        "/pool/bench/cancel", "/pool/fastest", "/pool/fastest/cancel", "/pool/copy/cancel"):
+                if not self._own_page("a layout can be applied" if path in ("/pool/apply", "/pool/copy/cancel") else
                                       "members can be managed" if path == "/pool/members" else
                                       "a benchmark can be run" if path.startswith("/pool/bench") else
                                       "the fastest setup can be looked for" if path.startswith("/pool/fastest") else
@@ -9139,7 +9139,8 @@ def make_handler(svc: Service):
                                     "/pool/bench": lambda r: svc.pool.start_bench(r, local),
                                     "/pool/bench/cancel": svc.pool.cancel_bench,
                                     "/pool/fastest": lambda r: svc.pool.start_fastest(r, local),
-                                    "/pool/fastest/cancel": svc.pool.cancel_fastest}[path]
+                                    "/pool/fastest/cancel": svc.pool.cancel_fastest,
+                                    "/pool/copy/cancel": svc.pool.cancel_copy}[path]
                 self._json(*(run(req) if run else (404, {"error": {"message": "no pool data"}})),
                            {"Cache-Control": "no-store"} if path == "/pool/members" else None)
                 return
@@ -9190,10 +9191,12 @@ def make_handler(svc: Service):
             reserved = False
             try:
                 if path in ("/completion", "/v1/chat/completions", "/v1/messages", "/v1/responses"):
-                    reserved = svc.reserve_inference()
+                    pool = getattr(svc, "pool", None)
+                    gone = pool.worker_gone() if pool else None
+                    reserved = None if gone else svc.reserve_inference()
                     if reserved is None:
                         from serve.pool import flag_kind
-                        applying = svc.applying
+                        applying = svc.applying or gone
                         error = {"type": "server_error", "code": flag_kind(applying)[0] if applying else "server_draining",
                                  "message": applying or "this instance is draining; retry against the next instance"}
                         body = responses_error_body(error["message"], "server_error", code=error["code"]) \
@@ -10293,14 +10296,17 @@ def serve(svc: Service, host="127.0.0.1", port=8095) -> ThreadingHTTPServer:
 
 def pool_of(svc: Service, cfg: dict, written: dict, path: str):
     """The pool the run config at `path` names ("pool", a cluster file read from the config's folder), as `cfg` the
-    server starts the engine with and `written` as the file holds it (serve/pool.py's Pool)."""
+    server starts the engine with and `written` as the file holds it (serve/pool.py's Pool), watching its workers
+    (Pool.watch)."""
     from serve.pool import Pool
     facts = cfg.get("pool_facts")
     if facts is not None and not isinstance(facts, dict):
         print("[strata] pool: \"pool_facts\" in the run config is not an object, so no pool gets an estimate",
               flush=True)
         facts = None
-    return Pool(svc, Path(path).parent / cfg["pool"], facts, cfg.get("pool_cuts"), cfg, written, Path(path))
+    pool = Pool(svc, Path(path).parent / cfg["pool"], facts, cfg.get("pool_cuts"), cfg, written, Path(path))
+    pool.watch()
+    return pool
 
 
 def start_engine_or_fallback(cfg: dict, exe: str, effort_end: list[str] | None, env: dict, lazy: bool, tok, *, offline: bool = False,

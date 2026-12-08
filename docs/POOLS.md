@@ -38,14 +38,12 @@ the main PC and 192.0.2.11 for the other PC. `~` is your home folder.
 
 ## On a LAN
 
-The steps use the command line. The Pools page can do step 1 instead: on a server with no pool it shows a
-**Start a pool** button, which makes this PC's key and `pool/cluster.json`, adds the pool to the server's run config so
-it is still there after a restart, and opens the Members page, where **Create invite** makes the invite. Press it on
-the main PC itself (localhost). Such a pool can skip steps 5 to 10: on the Map, **+ Add PCs** makes the invite (step
-1), the model download and the link test start by themselves after an approval, and **Test and find the fastest
-setup** gives the pool its first layout. **Apply** on a saved pool or a draft on the Map does that too, once the links
-are tested. The first time, either one reads the model's facts with the engine stopped for that, then starts the
-other PCs' workers and the new layout. When a step fails, the main PC serves alone again.
+The steps use the command line. The Pools page can do most of them instead. On a server with no pool it shows a
+**Start a pool** button: it makes this PC's key and `pool/cluster.json`, adds the pool to the server's run config and
+opens the Map. Press it on the main PC itself (localhost). On the Map, **+ Add PCs** makes the invite (step 1), an
+approval starts the model download and the link test, and **Test and find the fastest setup**, or **Apply** on a draft
+once the links are tested, gives the pool its first layout. The first time, the engine stops while the model's facts
+are read. When a step fails, the main PC serves alone again.
 
 **1. Make an invite** (main PC):
 
@@ -86,6 +84,14 @@ back. `strata-net-join leave` pauses and removes the main PC's certificate, so i
 `node.json`, the agent's logs and any model it downloaded stay in `~/strata-node` until you delete that folder.
 `--dry-run` prints each step instead of doing it.
 
+The join takes a few more options. `--data-dir DIR` is where this PC keeps models (`data_dir` in `node.json`), and
+`--no-download` turns downloads onto it off (`allow_fetch`); layers the pool copies from its main PC still arrive.
+`--max-vram GB` and `--max-ram GB` cap what this PC lends the pool ([Limits](#limits) below), and
+`strata-net-join limit --max-vram GB --max-ram GB` changes them later without joining again: 0 takes one away, no
+option shows them, and the agent reads them at each start. A new `node.json` also has an empty `"env"` for values
+this PC's engine needs in its environment, such as `"HSA_ENABLE_SDMA": "0"`. The agent and every worker it starts get
+them; restart the agent after a change.
+
 The manual way, without the join tool, from `terminal/`: join, then start the agent with the command the join printed
 last, keep it running, and start it again after each restart of the PC.
 
@@ -108,8 +114,8 @@ python tools/stage_join.py approve 0123456789abcdef pool/cluster.json --config s
 whole.
 
 **5. Get the model onto the other PC** (main PC). An approve from the Pools page starts this by itself: the PC
-shows "getting the model" until the download is done, then its model is in `pool/cluster.json`. If it says the model
-did not start or did not download, fix what it names and run the command below. After `stage_join.py approve`, run
+shows "getting the model" until the download is done, then its model is in `pool/cluster.json`. If the download did
+not start or did not finish, fix what its line names and run the command below. After `stage_join.py approve`, run
 the command it printed. It is quoted for the shell of the PC that printed it, and on Linux it looks like this:
 
 ```
@@ -179,28 +185,41 @@ layout uses the new PC.
 
 The Map shows the pool that serves now, on one page:
 
-- **The chain.** One card per PC in chain order, with its layers and how full its room is ("26 of 48": the layers its
-  RAM holds of this model). Between two cards is their link: a line with a head at each end, since the answer comes
+- **The chain.** One card per PC in chain order, with its layers and how full its room is ("26 of 48": it holds 26
+  layers and its RAM has room for 48 of this model). Between two cards is their link: a line with a head at each end, since the answer comes
   back along it, thicker for faster, solid for a LAN, dotted for the internet, dashed when relayed, with its ping. A
   line under the chain adds the pings up ("1 to 3: 9.5 ms · there and back 19.0 ms · links only"), and the strip under
   it shows each PC's part of the model's layers. **Rows** wraps the chain like a snake; **Stops** puts it on one line
   that never wraps, which reads better with many PCs. The page remembers the choice.
 - **Networks.** PCs joined by LAN links are one network, drawn as one outline around them. There is no outline while
   the whole chain is one network. Press a network's name to rename it ("Home"); every PC on it keeps the name.
-- **The totals** in one line: PCs, VRAM, RAM, and the room of all PCs against the layers the model needs.
-- **The shelf** under it: PCs waiting for approval (with their codes), getting the model or testing their link, on
-  standby, and not answering.
+- **The totals** in one line: PCs, the VRAM and RAM they lend, and the room of all PCs against the layers the model
+  needs. A PC out of use is not counted.
+- **The shelf** under it: PCs waiting for approval (with their codes), getting the model, having layers copied or
+  testing their link, on standby, and not answering.
 - **The panel** beside it shows what you pick: the pool (its measured or estimated speed, Benchmark, "Why this
-  setup?"), a PC (its cards, RAM, room, layers, link, Take out, Remove), a link (ping, speed each way, Test again) or
-  the model (its size, the room each PC has for it, and one line for each other model on this PC: "Every PC can hold
-  it", "Mini PC cannot hold it" or "Does not fit this pool"). Choosing another model there changes nothing.
+  setup?"), a PC (its cards, RAM, room, layers, link, limits, Take out, Remove), a link (ping, speed each way, Test
+  again) or the model (its size, the room each PC has for it, and one line for each other model on this PC: "Every
+  PC can hold it", "Mini PC cannot hold it" or "Does not fit this pool"). Choosing another model there changes
+  nothing.
 
 **Changing the layout by hand.** Pick a PC to get its controls: one layer fewer or more, earlier or later in the
 chain, take it out. Drag a card, or drag a border on the strip (or move it with the arrow keys). **Use it anyway**
 puts a PC on standby into the chain with half the layers of the PC before it, and shows what that costs. Every change
 is a draft with its estimate beside the speed now, **Undo** and **Discard**. **Apply** saves it as the serving pool
 and loads it, after a confirm step; clients get "try again" for a minute or two. Apply stays off while a PC holds
-more than its room, layers are left to place, or the draft is the main PC alone. A pool holds 8 PCs at most.
+more than its room, layers are left to place, a PC is out of use, or the draft is the main PC alone. A pool holds 8
+PCs at most.
+
+**Layers are copied by themselves.** When a layout gives a PC layers it does not hold, the apply copies them there
+first, with nothing to press: Apply, Undo, **Back to the fastest setup**, the first layout and every layout **Test and
+find the fastest setup** loads. A PC with no model gets everything its layers need, so "No model here" is only a fact.
+The layers come from the main PC, the only PC that can send today, over the pool's own link: nothing is downloaded,
+and `--no-download` does not stop it. The old layout serves while they are copied; the pool stops only for the load.
+The confirm step says what is copied and about how long ("First copies layers 40 to 47 to PC 3, about 5 min."), and
+the PC's card and chip show "Copying layers 40 to 47 from Server 1" with a thin bar. Cancel on the chip stops it, and
+what arrived is kept for the next copy. The apply stops before copying when the PC's drive is too full or the layers
+need more RAM than its limit. A failed copy shows "Copy failed" on the card and its line under the chip.
 
 **Test and find the fastest setup.** One button that runs six fixed steps, the same in the same order every time,
 shown as a stepper with the step it is on and Cancel:
@@ -229,6 +248,22 @@ that moves much of the model off the main PC is never tried. With four or more P
 back. If the server stops in the middle, the next start says so on the Map and names the layout from before; for one
 of two PCs or more, **Put it back** makes it a draft to apply. A run that could not put the layout from before back
 says so in red.
+
+### Limits
+
+A PC's panel has **Use at most** VRAM and RAM in GB (empty for all of it), **In use** and **Save**. The PC's lender
+can set the same on their side with the join tool, and the lower of the two counts. A limited PC shows it where its
+memory shows ("8 of 12 GB").
+
+- **VRAM**: its workers start with `--vram-reserve-mib`, the card's size less the limit, so the engine's automatic
+  expert cache stops there. Nothing else the engine puts on the card is capped.
+- **RAM**: the room per PC, the planner, the drafts and the apply's fit check use it, so a layout over it stops with
+  one line. The lender's agent also refuses a worker whose layers' experts need more RAM than its own limit. The
+  memory a running worker takes beyond that is not capped.
+- **In use** off: the PC stays on the shelf as "Out of use", with no layers, no link test, no copy and no place in
+  the fastest setup. A lender who wants out runs `strata-net-join pause`, and the PC reads "Not answering".
+
+The main PC has no limits on the Map.
 
 ## Over the internet
 
@@ -289,7 +324,7 @@ and check that PC's firewall. If the join changed its `node.json`, restart the a
 
 **`stage_join: the invite was refused (used, expired or cancelled): ask for a new one`**: the main PC is waiting on
 a different invite, or this PC already joined or was removed. Ask for a new invite. A removed PC cannot
-join again with the same certificate.
+join again with the same certificate: delete the key folder the message names, and the join makes a new key.
 
 **`stage_join: the pool has too many PCs waiting for approval`**: 32 PCs already wait on the main PC. Its owner
 approves or refuses some, then this PC joins again with the same line while the invite is open.

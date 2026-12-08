@@ -275,6 +275,9 @@ class ResultsTest(unittest.TestCase):
     def test_an_agent_without_cpu_and_drive_still_gets_an_entry(self):
         e = pc.pc_entry({"host": "x", "system": "s", "gpus": [], "ram": {"total_mib": 8}}, 100)
         self.assertIsNone(e["info"]["cpu"])
+        shared = pc.pc_entry({"gpus": [{"name": "a", "vram_mib": 7, "shared": True}, {"name": "b", "shared": False}]}, 1)
+        self.assertEqual(shared["info"]["gpus"], [{"name": "a", "vram_mib": 7, "shared": True},
+                                                  {"name": "b", "vram_mib": None}])
         self.assertIsNone(e["info"]["drive"])
         self.assertNotIn("x", str(e))
 

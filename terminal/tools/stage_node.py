@@ -8,6 +8,8 @@ node.json (paths are this PC's):
     {
       "exe": "/srv/stage/bin/strata",              the engine (strata.exe on Windows)
       "lib_dirs": ["/srv/stage/bin"],              added to LD_LIBRARY_PATH (PATH on Windows)
+      "env": {"HSA_ENABLE_SDMA": "0"},             optional: set in the agent's environment, which the workers it
+                                                   starts inherit (what this PC's engine needs)
       "bind": "192.0.2.11",                        the address the workers (and the agent) listen on
       "agent_bind": "0.0.0.0",                     optional: the agent's own (default: bind) - "0.0.0.0" also on a
                                                    second NIC, so the tuner's link test runs over the stage link
@@ -28,6 +30,9 @@ node.json (paths are this PC's):
                                                    optional: lock the GPU's clocks (MHz) while a worker runs - for a
                                                    Windows worker (see Workers.lock_clocks); needs administrator/root
       "restart": true                              default: start a worker that ended by itself again (Workers.exited)
+      "max_vram_gb": 8, "max_ram_gb": 16           optional: the most this PC lends a pool (lent): a worker's expert
+                                                   cache stops at the VRAM one (--vram-reserve-mib), and a /start
+                                                   whose layers' experts need more RAM is refused
       "stage_session_dir": "/srv/stage/sessions",  optional: the folder a worker keeps its half of its main process's
       "stage_session_keep": 4                      session files in, and how many (docs/remote-stage/SESSIONS.md); a
                                                    /start with "session_dir": true passes them (the caller names no path)
@@ -56,14 +61,15 @@ keeps them (a faster restart with the same layers).
 The workers get the folder as STRATA_STAGE_TLS, so they accept the same main processes.  Endpoints (JSON in and
 out, https://):
     GET  /ping                 {"ok": true}: a round trip with no work behind it
-    GET  /info                 the GPU (nvidia-smi; with the driver also its CUDA index and SMs), RAM, CPU ("cpu":
+    GET  /info                 the GPU (nvidia-smi; with the driver also its CUDA index and SMs; else the AMD cards,
+                               amd_gpu_info), RAM, CPU ("cpu":
                                its model and physical cores), "drive": the drive under data_dir (its kind, PCIe
                                generation, whether it can be written, total and free MiB) and the workers running
                                here; "idle": the free VRAM and RAM last read while no worker of this agent ran;
                                "ports": each port's worker - running, restarts so far, its last exit (code, time),
                                the next start's time and its layers ("begin", "end"); "trust": the ids in peers/
                                and link-test/ and of the drivers (trust_ids); "extra_allow": the engine flags a
-                               /start may add (allowed_flags)
+                               /start may add (allowed_flags); "limit": the most VRAM and RAM this PC lends (lent)
     POST /drive                {"seconds": 2}? (at most 10) - drive_probe on data_dir's model file, one at a time
                                (another meanwhile: 409); /info's "drive" then carries its rates as "read"
     POST /start                {"begin": K, "end": K2?, "next": "host:port"?, "port": 7841, "prefill": 5888,
@@ -122,6 +128,7 @@ import http.client
 import io
 import ipaddress
 import json
+import math
 import mmap
 import os
 import platform
@@ -144,9 +151,12 @@ from urllib.parse import parse_qs, urlparse
 # engine flags a /start may add (the tuner's): no flag that names a file to write or read
 EXTRA_ALLOWED = {"--max-context", "--stage-bind", "--vram-reserve-mib", "--vram-reserve-later-mib", "--spec",
                  "--kv", "--kv-resident", "--pcie-frac", "--pool-workers", "--adapt-every", "--adapt-swaps",
-                 "--adapt-decay", "--spec-min-p",
+                 "--adapt-decay", "--spec-min-p", "--lookup-max-t",
                  "--vision"}   # a main process that reads images needs its workers' position tables (no file named)
 PLAIN_NAME = re.compile(r"[A-Za-z0-9._-]+")   # a /start's model names: no separator, no drive, no space
+SHARD = re.compile(r"(.*)-(\d{5})-of-(\d{5})\.gguf")
+EXPERTS = re.compile(r"blk\.(\d+)\.ffn_(gate|up|down)_exps\.weight")
+ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 DEVICE_NAME = re.compile(r"(CON|PRN|AUX|NUL|COM\d|LPT\d)(\..*)?", re.I)   # a Windows device in any directory
 LISTEN_TIMEOUT_S = 600     # loading a worker's experts: up to ~30 GB from disk on a cold cache
 LISTEN_POLL_S = 1.0        # how often a /start reads the worker's log for "listening on"
@@ -473,6 +483,16 @@ def peer_name(sock: ssl.SSLSocket) -> str:
 SERVICE_ACTIONS = ("start", "stop", "status")
 SERVICE_TIMEOUT_S = 300.0      # a service command's default limit ("timeout_s", at most SERVICE_TIMEOUT_MAX_S)
 SERVICE_TIMEOUT_MAX_S = 3600.0
+
+
+def check_env(value) -> dict:
+    """node.json's "env": {NAME: value} (both text, NAME a variable's name) -> the same, checked (ValueError)."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict) or not all(isinstance(k, str) and ENV_NAME.fullmatch(k) and isinstance(v, str)
+                                              for k, v in value.items()):
+        raise ValueError("env must be an object of NAME: \"value\" texts")
+    return value
 
 
 def check_services(value) -> dict:
@@ -810,14 +830,18 @@ def session_args(cfg: dict) -> list[str] | None:
 
 
 def load_config(path: str) -> dict:
+    """node.json read and checked; its "env" goes into this agent's environment, so every worker it starts and every
+    figure it reads (amd_gpu_info's reserve) has it."""
     cfg = json.loads(Path(path).read_text(encoding="utf-8"))
     if cfg.get("token_file"):
         sys.stderr.write("stage_node: node.json's token_file is not used any more (tls_dir instead)\n")
     try:
         cfg["_services"] = check_services(cfg.get("services"))
+        os.environ.update(check_env(cfg.get("env")))
         session_args(cfg)
     except ValueError as e:
         sys.exit(f"stage_node: node.json: {e}")
+    cfg["_path"] = path
     d = tls_dir(cfg.get("tls_dir"), "stage_node")
     try:
         cfg["_stamp"] = trust_stamp(d)
@@ -826,6 +850,47 @@ def load_config(path: str) -> dict:
     except (OSError, ssl.SSLError, ValueError) as e:
         sys.exit(f"stage_node: the key folder {d}: {e}")
     return cfg
+
+
+def lent(cfg: dict) -> dict:
+    """The most VRAM and RAM this PC lends a pool, node.json's "max_vram_gb" and "max_ram_gb" (GB of 1024 MiB), read
+    from its file again at each call, so the join tool's "limit" counts without a restart: {"vram_mib", "ram_mib"},
+    None for each not set or not a number above 0.  /info gives them as "limit"."""
+    try:
+        cfg = {**cfg, **json.loads(Path(cfg["_path"]).read_text(encoding="utf-8"))}
+    except (KeyError, OSError, ValueError, TypeError):
+        pass
+    return {k: int(gb * 1024) if type(gb) in (int, float) and 0 < gb < 1e6 else None
+            for k, gb in (("vram_mib", cfg.get("max_vram_gb")), ("ram_mib", cfg.get("max_ram_gb")))}
+
+
+def experts_mib(native: str, begin: int, end: int | None) -> float:
+    """The MiB the experts of layers `begin` to `end` (not included; to the trunk's last when None) take in RAM, from
+    the headers of every shard of the model file `native` (gguf_reader.GGUFFile).  OSError or ValueError when a shard
+    is missing or a header does not read."""
+    from gguf_reader import GGUFFile
+    split = SHARD.fullmatch(Path(native).name)
+    shards = [Path(native).with_name(f"{split[1]}-{i:05d}-of-{split[3]}.gguf") for i in range(1, int(split[3]) + 1)] \
+        if split else [Path(native)]
+    heads = [GGUFFile(s) for s in shards]
+    meta = heads[0].metadata
+    arch = meta.get("general.architecture")
+    blocks = meta.get(f"{arch}.block_count")
+    top = end if end is not None else blocks - int(meta.get(f"{arch}.nextn_predict_layers") or 0) \
+        if type(blocks) is int else math.inf
+    hits = [(EXPERTS.fullmatch(t.name), t) for h in heads for t in h.tensors]
+    return sum(t.expected_bytes() or 0 for m, t in hits if m and begin <= int(m[1]) < top) / 2**20
+
+
+def vram_reserve(args: list, limit_mib: int | None, gpus: list) -> list[str]:
+    """The --vram-reserve-mib a worker gets under the lender's VRAM limit: the card's size (the one CUDA numbers 0,
+    else the first) less the limit, or the reserve `args` ask already when that is more, so the expert cache stops
+    at the limit; [] without a limit or a card size."""
+    card = next((g for g in gpus if g.get("cuda") == 0), gpus[0]) if gpus else {}
+    if limit_mib is None or not card.get("vram_mib"):
+        return []
+    asked = [int(v) for f, v in zip(args, args[1:]) if f == "--vram-reserve-mib" and str(v).isdigit()]
+    return ["--vram-reserve-mib", str(max([card["vram_mib"] - limit_mib, *asked[-1:]]))]
 
 
 def bus_key(bus_id: str) -> str:
@@ -854,19 +919,59 @@ def cuda_gpus() -> dict[str, dict]:
     return gpus
 
 
+def uma_reserve_mib(total_mib: int) -> int:
+    """The RAM the engine keeps for the desktop beside a GPU that shares it (engine uma_cache.hpp,
+    uma_desktop_reserve_bytes): STRATA_UMA_RESERVE_GIB when set, else the larger of 8 GiB and 8% of the RAM."""
+    try:
+        gib = float(os.environ.get("STRATA_UMA_RESERVE_GIB", ""))
+    except ValueError:
+        gib = -1.0
+    return int(gib * 1024) if gib >= 0 else max(8192, total_mib * 8 // 100)
+
+
+def amd_gpu_info() -> list[dict]:
+    """The AMD cards as setup finds them (setup.amd_gpus: the kernel driver's topology on Linux, the HIP engine's own
+    list or the display adapters on Windows), each with its arch and whether it shares the system memory (setup's
+    "uma", or an arch of engine_component.HIP_IGPU_ARCHS).  A shared one's memory is what the engine sizes its cache
+    from (uma_cache.hpp): the RAM less the desktop's reserve (uma_reserve_mib), free the available RAM less it, both
+    within the pool the chip reaches (the kernel's GTT pool, mem_info_gtt_total, else half the RAM).  A card of its
+    own gives its size, its free memory unread.  [] without any."""
+    root = str(Path(__file__).resolve().parents[1])
+    if root not in sys.path:
+        sys.path.append(root)
+    try:
+        import setup
+        from strata_control import engine_component
+        cards, gtt = setup.amd_gpus(), {d["pci_id"]: d["gtt_gb"] for d in setup.amd_pci_devices()}
+    except Exception:
+        return []
+    ram, out = ram_info(), []
+    for g in cards:
+        shared = bool(g.get("uma")) or g.get("arch") in engine_component.HIP_IGPU_ARCHS
+        total, free = int(float(g.get("vram_gb") or 0) * 1024), None
+        if shared and ram.get("total_mib"):
+            keep, reach = uma_reserve_mib(ram["total_mib"]), int(gtt.get(g.get("pci_id"), 0) * 1024)
+            reach = reach or ram["total_mib"] // 2
+            total = min(reach, max(0, ram["total_mib"] - keep))
+            free = min(reach, max(0, (ram.get("available_mib") or 0) - keep))
+        out.append({"name": g.get("name"), "arch": g.get("arch"), "shared": shared, "vram_mib": total,
+                    "free_mib": free, "used_mib": None if free is None else total - free})
+    return out
+
+
 def gpu_info() -> list[dict]:
     """nvidia-smi's GPUs (with the highest SM clock it allows, MHz), each with its CUDA index and SMs (cuda_gpus)
-    when the driver gives them."""
+    when the driver gives them; without any, the AMD cards (amd_gpu_info)."""
     smi = shutil.which("nvidia-smi")
     if smi is None:
-        return []
+        return amd_gpu_info()
     q = ("name,memory.total,memory.free,memory.used,pcie.link.gen.max,pcie.link.width.current,pcie.link.width.max,"
          "pci.bus_id,clocks.max.sm")
     try:
         out = subprocess.run([smi, f"--query-gpu={q}", "--format=csv,noheader,nounits"], capture_output=True,
                              text=True, timeout=20).stdout
     except (OSError, subprocess.TimeoutExpired):
-        return []
+        return amd_gpu_info()
     gpus = []
     for line in out.strip().splitlines():
         f = [x.strip() for x in line.split(",")]
@@ -875,7 +980,7 @@ def gpu_info() -> list[dict]:
         gpus.append({"name": f[0], "vram_mib": int(f[1]), "free_mib": int(f[2]), "used_mib": int(f[3]),
                      "pcie_gen": f[4], "pcie_width": f[5], "pcie_width_max": f[6],
                      "max_clock_mhz": int(f[8]) if f[8].isdigit() else None, **cuda_gpus().get(bus_key(f[7]), {})})
-    return gpus
+    return gpus or amd_gpu_info()
 
 
 def idle_reading(gpus: list[dict], ram: dict) -> dict:
@@ -1417,7 +1522,8 @@ class Workers:
 
     def _refusal(self, req: dict) -> dict | None:
         """A start's answer when it cannot run here (a number that is not one, flags not allowed, a relay without
-        both end and next, a model not shipped here); None when it can."""
+        both end and next, a model not shipped here, layers whose experts take more RAM than this PC lends, lent);
+        None when it can."""
         try:
             int(req.get("port", 7841)), int(req["begin"]), int(req.get("prefill", 2048))
             if req.get("end") is not None:
@@ -1436,9 +1542,21 @@ class Workers:
             if sd and session_args(self.cfg) is None:
                 return {"ok": False, "error": "session_dir: this PC's node.json names no stage_session_dir (the "
                                               "folder its workers keep session files in)"}
-            self.model(req)
+            native = self.model(req)["native"]
         except ValueError as e:
             return {"ok": False, "error": str(e)}
+        ram = lent(self.cfg)["ram_mib"]
+        if ram is None:
+            return None
+        end = None if req.get("end") is None else int(req["end"])
+        try:
+            need = experts_mib(native, int(req["begin"]), end)
+        except (OSError, ValueError) as e:
+            return {"ok": False, "error": f"this PC lends at most {ram / 1024:g} GB of RAM (node.json max_ram_gb), and "
+                                          f"the size of these layers cannot be read: {e}"}
+        if need > ram:
+            return {"ok": False, "error": f"these layers need {need / 1024:.1f} GB of RAM, and this PC lends at most "
+                                          f"{ram / 1024:g} GB (node.json max_ram_gb)"}
         return None
 
     def _start(self, req: dict, gen: int) -> dict:
@@ -1475,6 +1593,9 @@ class Workers:
         if req.get("session_dir") is True:   # (node.json's folder, checked by _refusal: the caller names no path;
             args += session_args(c) or []   # before extra: an extra ending in a flag cannot take its value)
         args += extra
+        limit = lent(c)["vram_mib"]
+        if limit is not None:
+            args += vram_reserve(args, limit, gpu_info())
         env = dict(os.environ)
         env.pop("STRATA_STAGE_TOKEN", None)
         env["STRATA_STAGE_TLS"] = str(c["_tls"])
@@ -1897,7 +2018,7 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
                 info = {"ok": True, "host": platform.node(), "cpus": os.cpu_count(), **pc_info(cfg.get("data_dir")),
                         "workers": workers.running(), "ports": workers.ports(), "bind": cfg["bind"],
                         "gpu_clocks": cfg.get("gpu_clocks"), "restart": bool(cfg.get("restart", True)),
-                        "trust": trust_ids(cfg["_tls"]), "extra_allow": allowed_flags(cfg)}
+                        "trust": trust_ids(cfg["_tls"]), "extra_allow": allowed_flags(cfg), "limit": lent(cfg)}
                 info["idle"] = workers.note_idle(info["gpus"], info["ram"])
                 if info["drive"] and "_drive_read" in cfg:
                     info["drive"]["read"] = cfg["_drive_read"]

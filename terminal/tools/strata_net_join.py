@@ -2,20 +2,26 @@
 strata-net-join.cmd (Windows) or strata-net-join.sh (Linux) in the Strata-Net folder, where START-HERE.bat is:
 
     strata-net-join INVITE [--address HOST]   join the pool, start the agent now and each time you log in
+        [--data-dir DIR] [--no-download]      where this PC keeps models, and no downloads onto it (node.json)
+        [--max-vram GB] [--max-ram GB]        the most VRAM and RAM this PC lends the pool (node.json)
+    strata-net-join limit [--max-vram GB] [--max-ram GB]
+                                              change those later (0 takes a limit away), or show them
     strata-net-join pause                     stop the agent, and its start at login
     strata-net-join resume                    start it again, now and at login
     strata-net-join leave                     pause, and stop taking orders from the pool's main PC
-    --dry-run                                 print each step instead of doing it
+    --dry-run                                 print each step, and what it writes, instead of doing it
 
 It checks that setup ran here (the engine and its libraries), joins as tools/stage_join.py join does, and starts the
 agent (tools/stage_node.py ~/strata-node/node.json) without an administrator: from a .cmd file in the user's Startup
 folder (%APPDATA%/Microsoft/Windows/Start Menu/Programs/Startup) on Windows, from a systemd user unit
-($XDG_CONFIG_HOME/systemd/user, else ~/.config/systemd/user) on Linux.  The Windows firewall rule needs an
-administrator, so it is only printed, for the user to run.
+($XDG_CONFIG_HOME/systemd/user, else ~/.config/systemd/user) on Linux.  The Windows firewall rule and Linux's
+lingering (without it the user unit stops at logout) need an administrator, so they are only printed, for the user
+to run.
 """
 from __future__ import annotations
 
 import argparse
+import getpass
 import ipaddress
 import os
 import subprocess
@@ -30,6 +36,8 @@ UNIT = "strata-net-agent.service"
 LAUNCHER = "Strata-Net agent.cmd"
 WORKER_PORT = 7841
 TAILNET = ipaddress.ip_network("100.64.0.0/10")
+LINGER_DIR = Path("/var/lib/systemd/linger")
+BUILT = Path(__file__).resolve().parents[2] / "build-hip"
 
 
 def tool() -> str:
@@ -96,15 +104,34 @@ def stop_windows(node: Path) -> None:
         subprocess.run(["taskkill", "/pid", str(pid), "/t", "/f"], capture_output=True)
 
 
-def missing(node: Path) -> str | None:
-    """What setup has not put on this PC yet (the engine, its cuBLAS), None when nothing is missing."""
-    cfg, _, exe = stage_join.node_paths(node)
+def missing(node: Path, exe: Path | None = None) -> str | None:
+    """What setup has not put on this PC yet, None when nothing is missing: the engine (`exe`, else node.json's), or
+    the libraries it needs, asked of the engine itself (`--version` with the library folders on the loader path), so a
+    CUDA build and an AMD (HIP) build are judged alike.  When it does not start, the end of what it or the loader
+    said."""
+    cfg, _, exe = stage_join.node_paths(node, exe)
     if not exe.exists():
         return f"no engine at {exe}"
     dirs = list(dict.fromkeys([*(cfg or {}).get("lib_dirs", []), *stage_join.engine_libs(exe)]))
-    if not any(next(Path(d).glob("cublas64_*.dll" if WINDOWS else "libcublas.so*"), None) for d in dirs):
-        return f"no cuBLAS for the engine in {', '.join(dirs)}"
-    return None
+    env = stage_join.stage_node.with_libs(dict(os.environ), dirs)
+    try:
+        r = subprocess.run([str(exe), "--version"], capture_output=True, text=True, env=env, timeout=stage_join.KEYGEN_S)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"{exe} --version did not run: {e}"
+    said = (r.stderr or r.stdout or "").strip()
+    return None if r.returncode == 0 else (f"the engine does not start with the libraries in {', '.join(dirs)}"
+                                           + (f": {said[-300:]}" if said else f", exit {r.returncode}"))
+
+
+def engine_for(node: Path) -> Path | None:
+    """The engine a join names in a new node.json: None when node.json names one already (the lender's is kept), else
+    the first of this install's engine and the checkout's own AMD build (BUILT: docs/AMD_HIP.md builds it there) that
+    starts here (missing), else this install's."""
+    cfg = stage_join.node_paths(node)[0]
+    if (cfg or {}).get("exe"):
+        return None
+    own = stage_join.default_exe()
+    return next((e for e in (own, BUILT / own.name) if missing(node, e) is None), own)
 
 
 def firewall_line(node: Path) -> str:
@@ -120,7 +147,8 @@ def firewall_line(node: Path) -> str:
 
 
 def start(dry: bool, node: Path) -> None:
-    """Makes the agent start at login, then starts it now (a running one is stopped first, so it reads node.json)."""
+    """Makes the agent start at login, then starts it now (a running one is stopped first, so it reads node.json).  On
+    Linux without lingering the user unit stops at logout, so the line that turns it on is printed (it needs root)."""
     f = autostart_file()
     step(dry, f"start the agent each time you log in: write {f}",
          lambda: (f.parent.mkdir(parents=True, exist_ok=True),
@@ -128,9 +156,38 @@ def start(dry: bool, node: Path) -> None:
     if WINDOWS:
         step(dry, "stop the agent if it runs", lambda: stop_windows(node))
         step(dry, "start the agent now, in a minimized window", lambda: os.startfile(f))
+        return
+    for args in (("daemon-reload",), ("enable", UNIT), ("restart", UNIT)):
+        systemctl(dry, *args)
+    user = getpass.getuser()
+    if not (LINGER_DIR / user).exists():
+        print(f"\nLinux: the agent stops when you log out. To keep it running, once, as root:\n"
+              f"    sudo loginctl enable-linger {user}\n")
+
+
+def field_text(key: str, value) -> str:
+    """A node.json field as the dry run says it: a list joined, "env" as NAME=value pairs ("none" when empty)."""
+    if key == "env":
+        return ", ".join(f"{k}={v}" for k, v in value.items()) or "none"
+    return ", ".join(value) if isinstance(value, list) else str(value)
+
+
+def node_plan(node: Path, settings: dict, exe: Path | None = None) -> list[str]:
+    """What a join writes on this PC, for the dry run, in its order: the key, then node.json with each field (the
+    fields it changes and the engine it names when there is one), then whether downloads are on and where models go.
+    `exe`: the engine a new node.json names (engine_for)."""
+    cfg, d, exe = stage_join.node_paths(node, exe)
+    key = f"{'keep' if (d / 'cert.pem').exists() else 'make'} this PC's key in {d}"
+    if cfg is None:
+        fields = stage_join.new_node(node, d, exe, "the address the join goes out on", settings)
+        said = f"write {node}:" + "".join(f"\n    {k}: {field_text(k, v)}" for k, v in fields.items())
     else:
-        for args in (("daemon-reload",), ("enable", UNIT), ("restart", UNIT)):
-            systemctl(dry, *args)
+        fields = {**cfg, **settings}
+        said = (f"keep {node}, exe: {exe}, env: {field_text('env', cfg.get('env') or {})}"
+                + "".join(f", {k}: {v}" for k, v in settings.items())
+                + ", bind: the address the join goes out on, when it names another")
+    downloads = "off" if fields.get("allow_fetch", True) is False else "on"
+    return [key, said, f"downloads {downloads}, models in {fields.get('data_dir') or node.parent / 'shipped'}"]
 
 
 def pause(dry: bool, node: Path) -> None:
@@ -145,17 +202,56 @@ def pause(dry: bool, node: Path) -> None:
         systemctl(dry, "daemon-reload")
 
 
-def join(line: str, address: str | None, dry: bool, node: Path) -> None:
-    """Checks setup, joins, prints the firewall rule on Windows, starts the agent and says how to pause or leave."""
-    addr = stage_join.parse_invite(line)["addr"]
-    why = missing(node)
+def limit(dry: bool, node: Path, max_vram: float | None, max_ram: float | None) -> None:
+    """Sets the most VRAM and RAM this PC lends in node.json, "max_vram_gb" and "max_ram_gb" (0 takes one away), or
+    says them when neither is given.  The agent reads them again at each worker start (stage_node.lent), so it needs
+    no restart; a worker running now keeps its size until it starts again."""
+    cfg = stage_join.node_paths(node)[0]
+    if cfg is None:
+        sys.exit(f"strata-net-join: this PC is in no pool yet: run {tool()} with the pool owner's line")
+    new = dict(cfg)
+    for key, gb in (("max_vram_gb", max_vram), ("max_ram_gb", max_ram)):
+        if gb == 0:
+            new.pop(key, None)
+        elif gb:
+            new[key] = gb
+    said = ", ".join(f"{word} {new[key]:g} GB" if key in new else f"{word} no limit"
+                     for word, key in (("VRAM", "max_vram_gb"), ("RAM", "max_ram_gb")))
+    if new == cfg:
+        print(f"This PC lends the pool at most: {said}.")
+        return
+    step(dry, f"write {node}: lend the pool at most {said}", lambda: stage_join.write_json(node, new))
+
+
+def gb(text: str) -> float:
+    """A --max-vram or --max-ram value: GB, 0 or more."""
+    value = float(text)
+    if not 0 <= value < 1e6:
+        raise argparse.ArgumentTypeError("GB from 0 up")
+    return value
+
+
+def join(line: str, address: str | None, dry: bool, node: Path, settings: dict) -> None:
+    """Checks setup and the card, joins with `settings` (stage_join.node_settings) in node.json, prints the firewall
+    rule on Windows, starts the agent and says how to pause or leave.  A PC without a card the engine can use (the
+    agent's /info would list none) still joins: it is said once, plainly."""
+    addr, exe = stage_join.parse_invite(line)["addr"], engine_for(node)
+    why = missing(node, exe)
     if why:
         said = (f"Strata-Net is not set up on this PC yet ({why}): run {'START-HERE.bat' if WINDOWS else './setup.sh'} "
                 "in this folder first, then run this again.")
         if not dry:
             sys.exit(f"strata-net-join: {said}")
         step(dry, f"stop here: {said}")
-    step(dry, f"join the pool at {addr}", lambda: stage_join.join_command(line, node, None, address, hint=False))
+    if not stage_join.stage_node.gpu_info():
+        print("strata-net-join: no graphics card here that the engine can use: this PC can join, but it cannot serve.")
+    plan = node_plan(node, settings, exe) if dry else []
+    for said in plan[:1]:
+        step(dry, said)
+    step(dry, f"join the pool at {addr}",
+         lambda: stage_join.join_command(line, node, exe, address, hint=False, settings=settings))
+    for said in plan[1:]:
+        step(dry, said)
     if WINDOWS:
         print(f"\nWindows firewall: once, in PowerShell as administrator, let the pool reach this PC:\n"
               f"    {firewall_line(node)}\n")
@@ -173,19 +269,26 @@ def leave(dry: bool, node: Path) -> None:
             for q in (p, d / "peers" / p.name):
                 step(dry, f"remove {q}", lambda q=q: q.unlink(missing_ok=True))
     print(f"\nLeaving the pool keeps on this PC: its key and node.json in {node.parent}, the agent's logs there, and "
-          f"any model it downloaded in {(cfg or {}).get('data_dir') or node.parent / 'shipped'}. Delete {node.parent} "
+          f"any model it downloaded in {(cfg or {}).get('data_dir') or node.parent / 'shipped'}. Delete those folders "
           "to remove them. The pool's owner removes this PC on their side.")
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(prog=tool(), description=__doc__.split("\n\n")[0])
-    ap.add_argument("what", help="the line from the pool's owner (strata-net:...), or pause, resume or leave")
+    ap.add_argument("what", help="the line from the pool's owner (strata-net:...), or limit, pause, resume or leave")
     ap.add_argument("--address", help="HOST the other PCs reach this one at (stage_join.py join --address)")
+    ap.add_argument("--data-dir", type=Path, help="DIR this PC keeps its models in (node.json data_dir)")
+    ap.add_argument("--no-download", action="store_true",
+                    help="never download a model onto this PC (node.json allow_fetch false)")
+    ap.add_argument("--max-vram", type=gb, metavar="GB", help="the most VRAM this PC lends (node.json max_vram_gb)")
+    ap.add_argument("--max-ram", type=gb, metavar="GB", help="the most RAM this PC lends (node.json max_ram_gb)")
     ap.add_argument("--dry-run", action="store_true", help="print each step instead of doing it")
     a = ap.parse_args()
     node = node_json()
     try:
-        if a.what == "pause":
+        if a.what == "limit":
+            limit(a.dry_run, node, a.max_vram, a.max_ram)
+        elif a.what == "pause":
             pause(a.dry_run, node)
             print(f"\nPaused: the agent is stopped and does not start at login. To come back: {tool()} resume")
         elif a.what == "resume":
@@ -195,7 +298,8 @@ def main() -> None:
         elif a.what == "leave":
             leave(a.dry_run, node)
         else:
-            join(a.what, a.address, a.dry_run, node)
+            join(a.what, a.address, a.dry_run, node,
+                 stage_join.node_settings(a.data_dir, not a.no_download, a.max_vram, a.max_ram))
     except (OSError, ValueError) as e:
         sys.exit(f"strata-net-join: {e}")
 

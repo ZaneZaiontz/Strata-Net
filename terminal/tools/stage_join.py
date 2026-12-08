@@ -30,10 +30,11 @@ certificate that is this PC's own, in peers/, waiting, removed or in FILE alread
 --address HOST (what the other PCs reach it at, behind NAT), and prints the short code for the admin to check (the
 long id when the inviting PC is too old to send its random value).  Only
 once the inviting PC said yes, its certificate goes into peers/ (its engine may link with this PC's) and overseers/
-(it drives this PC's agent), and NODE_JSON is written if there is none: the engine and its library folders
-(engine_libs), the address the join went out on as "bind", port AGENT_PORT and a data_dir.  An existing NODE_JSON
-gets that address as its "bind" and "agent_bind" where they named another one (not an empty one or 0.0.0.0), the
-rest kept.  A join over loopback (a tunnel) changes
+(it drives this PC's agent), and NODE_JSON is written if there is none (new_node): the engine and its library folders
+(engine_libs), the address the join went out on as "bind", port AGENT_PORT, a data_dir and downloads on.  An existing
+NODE_JSON gets that address as its "bind" and "agent_bind" where they named another one (not an empty one or
+0.0.0.0), the rest kept.  The join tool's --data-dir and --no-download go into it either way.  A join over loopback
+(a tunnel) changes
 nothing there without --address; with it, "bind" is that address when this PC can bind it, else 0.0.0.0.
 
 `remove` refuses a member that serves: one in RUN_CONFIG's "pool_members" (a run config without that list says
@@ -177,8 +178,8 @@ def ensure_key(d: Path, exe: Path, cfg: dict | None, env: dict | None = None) ->
         sys.exit(f"stage_join: {exe} --stage-keygen {d} did not end within {KEYGEN_S} s")
     said = (r.stderr or r.stdout or "").strip()
     if r.returncode in NO_LIBRARY or (r.returncode != 0 and not said):
-        sys.exit(f"stage_join: {exe} could not start (exit {r.returncode}): its libraries (cuBLAS and the CUDA "
-                 f"runtime) are missing from {os.pathsep.join(dirs) if dirs else 'its library path'}. Run setup on "
+        sys.exit(f"stage_join: {exe} could not start (exit {r.returncode}): the libraries it was built "
+                 f"with (CUDA's or AMD's) are missing from {os.pathsep.join(dirs) if dirs else 'its library path'}. Run setup on "
                  f"this PC, or add their folder to node.json's \"lib_dirs\"" + (f" ({said})" if said else ""))
     if r.returncode != 0:
         sys.exit(f"stage_join: {exe} --stage-keygen {d}: {said}")
@@ -543,10 +544,38 @@ def invite_command(address: str | None, node_json: Path, cluster: Path, exe: Pat
         srv.server_close()
 
 
+def node_settings(data_dir: Path | None, download: bool, max_vram: float | None = None,
+                  max_ram: float | None = None) -> dict:
+    """The node.json fields a join sets from the join tool's options: "data_dir" when given, "allow_fetch" false when
+    downloads are off, and the most VRAM and RAM this PC lends in GB, "max_vram_gb" and "max_ram_gb", when given."""
+    return {**({"data_dir": str(Path(data_dir).resolve())} if data_dir else {}),
+            **({} if download else {"allow_fetch": False}),
+            **({"max_vram_gb": max_vram} if max_vram else {}), **({"max_ram_gb": max_ram} if max_ram else {})}
+
+
+def new_node(node_json: Path, d: Path, exe: Path, bind: str, settings: dict) -> dict:
+    """The node.json a join writes when there is none: the engine and its library folders (engine_libs), an empty "env"
+    for what the engine needs in its environment on this PC, `bind`, port AGENT_PORT, the logs beside it, the key
+    folder `d`, a data_dir and downloads on, then `settings` (node_settings)."""
+    return {"exe": str(exe), "lib_dirs": engine_libs(exe), "env": {}, "bind": bind, "agent_port": AGENT_PORT,
+            "log_dir": str(node_json.parent), "tls_dir": str(d), "data_dir": str(node_json.parent / "shipped"),
+            "allow_fetch": True, **settings}
+
+
+def timed_out(port: int, me: str) -> str:
+    """Why a join most likely got no answer at all: the main PC's firewall drops `port`.  With the line its owner runs
+    once to let this PC (at `me`) in, on Linux (ufw) and on Windows."""
+    return (f"stage_join: the main PC did not answer on port {port}. Most likely its firewall drops that port. Its "
+            f"owner lets this PC in once with one of these lines, then you run this again:\n"
+            f"    Linux:    sudo ufw allow proto tcp from {me} to any port {port}\n"
+            f"    Windows (PowerShell as administrator):  New-NetFirewallRule -DisplayName \"Strata-Net join\" "
+            f"-Direction Inbound -Protocol TCP -LocalPort {port} -RemoteAddress {me} -Action Allow")
+
+
 def join_command(text: str, node_json: Path, exe: Path | None = None, address: str | None = None,
-                 hint: bool = True) -> None:
+                 hint: bool = True, settings: dict | None = None) -> None:
     """Joins the pool of the invite `text`; `hint` False leaves out the last line, how to start the agent by hand (the
-    join tool, tools/strata_net_join.py, starts it)."""
+    join tool, tools/strata_net_join.py, starts it).  `settings` (node_settings) go into node.json, new or not."""
     inv, node_json = parse_invite(text), node_json.resolve()
     reach = split_address(address)[0] if address else None
     cfg, d, exe = node_paths(node_json, exe)
@@ -577,6 +606,8 @@ def join_command(text: str, node_json: Path, exe: Path | None = None, address: s
         if isinstance(e, (ssl.SSLError, ConnectionResetError)):
             sys.exit(f"stage_join: {inv['addr']} did not answer as an invite does (the invite may be used, cancelled "
                      f"or run out, or something else listens there), no certificate was added here ({e})")
+        if isinstance(e, TimeoutError):
+            sys.exit(timed_out(split_address(inv["addr"])[1], default_address()))
         sys.exit(f"stage_join: cannot reach {inv['addr']} ({e}). Either no invite waits there now (it was used, ran "
                  f"out or was cancelled: ask for a new one), or a firewall drops TCP port "
                  f"{split_address(inv['addr'])[1]} on the way (open it on the inviting PC, or tunnel it with ssh: "
@@ -590,24 +621,23 @@ def join_command(text: str, node_json: Path, exe: Path | None = None, address: s
         sys.exit("stage_join: the pool has too many PCs waiting for approval: ask its owner to approve or refuse some, "
                  "then join again")
     if status != 200:
-        sys.exit("stage_join: the invite was refused (used, expired or cancelled): ask for a new one")
+        sys.exit(f"stage_join: the invite was refused (used, expired or cancelled): ask for a new one. A PC removed "
+                 f"from this pool joins again only with a new key: delete {d}, then join again")
     make_overseers(d, "the PC that sent the invite")
     for folder in ("peers", "overseers"):
         write_cert(d / folder, admin, "overseer")
-    bind = bind_address(local, reach)
+    bind, settings = bind_address(local, reach), settings or {}
     if cfg is None:
         node_json.parent.mkdir(parents=True, exist_ok=True)
-        write_json(node_json, {
-            "exe": str(exe), "lib_dirs": engine_libs(exe), "bind": bind, "agent_port": AGENT_PORT,
-            "log_dir": str(node_json.parent), "tls_dir": str(d), "data_dir": str(node_json.parent / "shipped")})
-    elif rebind(cfg, bind):
-        write_json(node_json, cfg)
-        print("stage_join: restart this PC's agent to listen there: it reads node.json only when it starts")
+        write_json(node_json, new_node(node_json, d, exe, bind, settings))
+    elif rebind(cfg, bind) | any(cfg.get(k) != v for k, v in settings.items()):
+        write_json(node_json, {**cfg, **settings})
+        print("stage_join: restart this PC's agent: it reads node.json only when it starts")
     if value is None:
-        print(f"stage_join: joined. The inviting PC's admin must approve this PC before it is trusted there; this "
-              f"PC's id, for the admin to check: {stage_node.own_id(d)}")
+        print(f"stage_join: joined. The pool's owner must approve this PC before it is trusted there; this "
+              f"PC's id, for the owner to check: {stage_node.own_id(d)}")
     else:
-        print(f"stage_join: joined. The inviting PC's admin must approve this PC before it is trusted there.\n\n"
+        print(f"stage_join: joined. The pool's owner must approve this PC before it is trusted there.\n\n"
               f"    {short_code(value, fingerprint(canonical_pem(body['cert'])), inv['fp'])}\n\n"
               f"Tell the pool's owner this code.\n"
               f"stage_join: this PC's long id, if the owner asks for it: {stage_node.own_id(d)}")
