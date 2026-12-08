@@ -400,11 +400,11 @@ function fastRows(p, s = p.fastest && p.fastest.setup) {
 
 /**
  * Returns the layout the Map showed when the test started, as [id, layers] pairs, or null when it no longer fits the
- * pool or is one PC, which no apply can bring back.
+ * pool.
  */
 function mapKept(p) {
   const rows = store.get("poolMapKept", null), total = servingOf(p).model.layers;
-  const fits = Array.isArray(rows) && rows.length > 1 && rows.every(([id, n]) => Number.isInteger(n) && p.pcs.some((pc) => pc.id === id && pc.approved));
+  const fits = Array.isArray(rows) && rows.length > 0 && rows.every(([id, n]) => Number.isInteger(n) && p.pcs.some((pc) => pc.id === id && pc.approved));
   return fits && draftLeft(rows, total) === 0 ? rows : null;
 }
 
@@ -613,17 +613,15 @@ function mapPcSet(p) {
 
 /**
  * Returns the quiet lines under the strip: while the test runs, that editing is off; else, when the layout shown
- * differs from the fastest setup, both figures with "Back to the fastest setup" (for the main PC alone, which no
- * apply can bring back, that it cannot be applied here), and once the PCs differ from the set the test chose from, that
- * the fastest setup may differ, with Test again and Not now (kept until the set changes).
+ * differs from the fastest setup, both figures with "Back to the fastest setup", and once the PCs differ from the set
+ * the test chose from, that the fastest setup may differ, with Test again and Not now (kept until the set changes).
  */
 function fastLinesHtml(p) {
   if (fastRunning(p)) return `<p class="quiet">${icon("info")}<span>Editing is off meanwhile.</span></p>`;
   const f = p.fastest, rows = fastRows(p), set = mapPcSet(p), stat = !mapDraft && servingOf(p).pool && proseStat(servingOf(p).pool);
-  const one = rows && rows.length === 1 ? `, ${esc(pcOf(p.pcs, rows[0][0]).name)} alone. One PC cannot be applied here.` : "";
   const back = rows && mapEditable(p) && JSON.stringify(rows) !== JSON.stringify(mapPairs(p)) ? `<p class="quiet">${icon("gauge")}<span>${stat
-    ? `Your layout <b>${stat[0]}</b>${stat[1].endsWith("estimated") ? " estimated" : ""} · fastest` : "Fastest"} <b>${fmt(f.measured.prose_tok_s, 1)}</b> tok/s${one}</span>
-    ${one ? "" : `<button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-fast="back">Back to the fastest setup</button>`}</p>` : "";
+    ? `Your layout <b>${stat[0]}</b>${stat[1].endsWith("estimated") ? " estimated" : ""} · fastest` : "Fastest"} <b>${fmt(f.measured.prose_tok_s, 1)}</b> tok/s</span>
+    <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-fast="back">Back to the fastest setup</button></p>` : "";
   const nag = f && set !== [...f.pcs].sort().join() && store.get("poolMapNag", "") !== set ? `<p class="quiet">${icon("info")}<span>PCs changed, so the fastest setup may differ.</span>
     <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-fast="again" title="Test and find the fastest setup">Test again</button>
     <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-fast="later">Not now</button></p>` : "";
@@ -1478,20 +1476,21 @@ function mapUse(id, at) {
 }
 
 /**
- * Returns why the draft cannot be applied as it is, in a few words: one PC alone, a PC out of use, a PC over its room
- * (its RAM limit included), or layers left to place; else "".
+ * Returns why the draft cannot be applied as it is, in a few words: the main PC alone short of memory with its drive
+ * switch off, a PC out of use, a PC over its room (its RAM limit included), or layers left to place; else "".
  */
 function mapBlock(p) {
   const rows = mapPairs(p), [over] = draftOvers(rows, mapRooms(p)), left = draftLeft(rows, servingOf(p).model.layers);
   const out = rows.map(([id]) => pcOf(p.pcs, id)).find((pc) => pc.off);
-  if (rows.length < 2) return "One PC cannot be applied here.";
+  if (rows.length < 2) return pcOf(p.pcs, p.self).drive_read === false ? driveLine(p, [rows[0][0]], servingOf(p).model, true) : "";
   if (out) return `${esc(out.name)} is out of use.`;
   return over ? `${esc(pcOf(p.pcs, over[0]).name)} is ${over[1]} over its room.` : left > 0 ? "Place every layer first." : "";
 }
 
 /**
  * Draws the draft bar while there is a draft: the PC over its room and by how much, else the layers left to place with
- * "Share out the rest", else a PC out of use, else the draft's estimate beside the figure of the layout that serves; a line when that layout
+ * "Share out the rest", else a PC out of use, else for the main PC alone short of memory what it reads from its drive
+ * (driveLine, no figure), else the draft's estimate beside the figure of the layout that serves; a line when that layout
  * changed since the draft started; Undo, Discard and Apply (off with its reason in a title). Apply's confirm step says
  * what loading costs, with "Apply now" and "Not now", until the draft is stopped (mapBlock). Under it the lines on the fastest setup (fastLinesHtml).
  */
@@ -1502,6 +1501,7 @@ function drawDraft(p) {
 /** Returns the draft bar for the draft d (drawDraft). */
 function draftBarHtml(p, d) {
   const {pool} = servingOf(p), rows = d.rows, rooms = mapRooms(p), [over] = draftOvers(rows, rooms), left = draftLeft(rows, servingOf(p).model.layers);
+  const drive = driveLine(p, rows.map(([id]) => id), servingOf(p).model);
   const block = mapBlock(p), button = (act, text, primary, off = false, title = "") => `<button class="st-btn st-btn--${primary ? "primary" : "secondary"} pool-btn-sm"
     type="button" data-edit="${act}:" aria-disabled="${off}"${title ? ` title="${title}"` : ""}>${text}</button>`;
   if (d.confirm && !block) {
@@ -1518,6 +1518,8 @@ function draftBarHtml(p, d) {
     text = `<span class="why" data-left="${left}">${left} layer${left > 1 ? "s" : ""} left to place</span>`;
   } else if (block) {
     text = `<span class="why">${block}</span>`;
+  } else if (drive) {
+    text = `<span>${drive}</span>`;
   } else {
     const f = mapFigures.get(JSON.stringify(draftAsk(p, rows)[0])), stat = pool && proseStat(pool), names = Object.fromEntries(p.pcs.map((pc) => [pc.id, pc.name]));
     const mine = !f ? "Draft …" : f.ok ? `Draft <b>${rangeText(f.prose_tok_s, 1)}</b> estimated` : `<span title="${f.line || whyText(f.why, names)}">Draft: no estimate</span>`;

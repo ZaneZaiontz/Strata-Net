@@ -236,7 +236,9 @@ chain, take it out. Drag a card, or drag a border on the strip (or move it with 
 puts a PC on standby into the chain with half the layers of the PC before it, and shows what that costs. Every change
 is a draft with its estimate beside the speed now, **Undo** and **Discard**. **Apply** saves it as the serving pool
 and loads it, after a confirm step; clients get "try again" for a minute or two. Apply stays off while a PC holds
-more than its room, layers are left to place, a PC is out of use, or the draft is the main PC alone. A pool holds 8
+more than its room, layers are left to place, or a PC is out of use. The main PC alone can be applied too: when the
+model does not fit its memory, it reads the rest from its drive, which is slower. Its panel's "Read from the drive
+when memory is short" turns that off. Members and pools of more PCs do not read from the drive yet. A pool holds 8
 PCs at most.
 
 **Layers are copied by themselves.** When a layout gives a PC layers it does not hold, the apply copies them there
@@ -266,7 +268,7 @@ button never leaves the pool slower than it found it, as far as the benchmark te
 results and the same starting point give the same setup. Count on about 6 minutes for each PC step 2 measures and a
 few minutes for each benchmark; clients get "try again" until it ends. Afterwards "Why this setup?" says in a few
 words why each PC is where it is, or left out, and the line under the strip offers **Back to the fastest setup**
-whenever the Map shows something else (not when it is the main PC alone, which no apply can bring back). When PCs were
+whenever the Map shows something else. When PCs were
 added or removed since, it says once that the fastest setup may differ.
 
 What it cannot reach: the planner learns speeds only from chains of two PCs, so a chain of three or more is planned

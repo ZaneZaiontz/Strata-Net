@@ -912,7 +912,8 @@ function workerGone(p) {
 /**
  * Returns the Overview's card of one pool: its name (the layout's name in the comparison while a comparison benchmarks
  * it; marked when it is a draft, or when it is the applied saved pool while nothing serves or a worker of it is gone) and model, the chain / ring switch for three or more PCs, the
- * server's line about the workers of what serves (unless an apply's line says it already), why a draft can never be
+ * server's line about the workers of what serves (unless an apply's line says it already), that the main PC alone reads
+ * from its drive (driveLine), why a draft can never be
  * applied in the Layout page's words, its map, and where to add a PC when it is only this PC.
  */
 function poolCardHtml(p, pool, i) {
@@ -924,10 +925,11 @@ function poolCardHtml(p, pool, i) {
   const saved = (p.pools || []).includes(pool);
   const mark = !pool.applied ? "Draft, not applied" : servesNothing(p) && saved ? POOL_OFF : workerGone(p) && saved ? POOL_NOT_SERVING : "";
   const line = pool.applied && !servesNothing(p) && p.serving && p.serving.line;
+  const drive = pool.applied && !servesNothing(p) ? driveLine(p, poolLinks(pool, p.pcs, "chain").ok, model || {}) : "";
   const b = p.bench || {}, title = pool.applied && b.running && b.kind === "compare" && b.step === "bench" ? b.pool : pool.name;
   return `<div class="st-card wk-card" data-pool="${i}">
     <div class="req-head"><div><span class="card-title">${esc(title)}</span>${mark ? ` <span class="pool-ex">${mark}</span>` : ""} <span class="muted small">${about}</span></div>${pick}</div>
-    ${line ? `<p class="pool-est-note">${esc(line)}</p>` : ""}
+    ${line ? `<p class="pool-est-note">${esc(line)}</p>` : ""}${drive ? `<p class="muted small wk-note">${drive}</p>` : ""}
     ${never.map((x) => `<p class="muted small wk-note">${x}</p>`).join("")}
     <div class="pool-cols2" data-draw>${poolDrawHtml(p, pool, path)}</div>${pool.applied && p.pcs.length < 2 ? `<p class="muted small wk-note">${POOL_ALONE}</p>` : ""}</div>`;
 }
@@ -974,7 +976,7 @@ function showPc(id) {
     ${pc.approved ? `<div>${checkButtonHtml("Test system", {pcs: [id]}, `Test ${pc.name} and its links`)}</div>` : ""}
     <div class="pool-panel__part"><b>Hardware</b><dl class="pool-specs">${specsHtml(pc)}</dl></div>
     <div class="pool-panel__part"><b>Storage</b><dl class="pool-specs">${storage}</dl>
-      <p class="muted small">A pool does not use the drive. It counts only when this PC runs a model alone and the model does not fit in its memory, which is usually slower.</p></div>
+      <p class="muted small">A pool of more PCs does not use the drive yet. It counts when the main PC serves alone and the model does not fit in its memory, which is slower.</p></div>
     <div class="pool-panel__part"><b>This PC alone</b>
       <table class="st-table pool-solo"><thead><tr><th>Model</th><th>In memory / from drive</th><th>Prose</th></tr></thead><tbody>${solo}</tbody></table></div>
     <div class="pool-panel__part"><b>Links to the other PCs</b><table class="st-table"><tbody>${links}</tbody></table></div></div>`;
@@ -996,6 +998,17 @@ function servingOf(p) {
   const pool = (p.pools || []).find((x) => x.applied) || p.serving;
   const models = p.models || [];
   return {pool, model: models.find((m) => pool && m.name === pool.model) || models[0] || {}};
+}
+
+/**
+ * Returns the line for the main PC alone (ids) when its memory cannot hold the whole model: the layers it holds, then
+ * that the rest is read from its drive, which is slower, or when off how to apply it all the same; else "".
+ */
+function driveLine(p, ids, model, off = false) {
+  const pc = ids.length === 1 && ids[0] === p.self && pcOf(p.pcs, p.self);
+  if (!pc || !Number.isInteger(pc.room) || !(model.layers > pc.room)) return "";
+  return `${esc(pc.name)}'s memory holds ${pc.room} of the ${model.layers} layers. ${off
+    ? `Turn on &quot;${MAP_DRIVE}&quot; in its panel to apply it alone.` : "The rest is read from its drive, which is slower."}`;
 }
 
 /** Returns the cuts a layout of n PCs starts with: the serving layout's when it has n PCs, else an even split of the model's layers. */

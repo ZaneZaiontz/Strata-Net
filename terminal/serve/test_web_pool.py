@@ -1711,19 +1711,39 @@ class PoolTab(unittest.TestCase):
         self.assertIn('class="pool-banner back"', run)
         self.assertIn(f": {no_room}</p>", run)
 
-    def test_no_way_back_to_one_pc(self):
-        """A fastest setup of the main PC alone gets its figure and one line in place of the button, a kept layout of one PC
-        no "Bring back", and a draft of one PC an Apply that is off with why."""
+    def test_the_main_pc_alone_is_applied_as_any_layout(self):
+        """A fastest setup of the main PC alone gets its way back, a kept layout of one PC "Bring back", and a draft of
+        one PC an Apply that saves and applies it."""
         p = fastest_state()
         p["fastest"]["setup"] = {"pcs": [S1], "cuts": [], "path": "chain"}
-        els = self.fast_page(f"seen('one'); press('[data-edit]', {{edit: 'out:{S2}'}}); seen('out');", p,
+        els = self.fast_page(f"seen('one'); press('[data-edit]', {{edit: 'out:{S2}'}}); seen('out');"
+                             "press('[data-edit]', {edit: 'apply:'}); press('[data-edit]', {edit: 'go:'}); await settle();", p,
                              kept={"strata.poolMapKept": json.dumps([[S1, 48]])})
-        lines = " ".join(els["one"]["innerHTML"].split())
-        self.assertIn("Fastest <b>52.3</b> tok/s, Server 1 alone. One PC cannot be applied here.</span>", lines)
-        self.assertNotIn('data-fast="back"', lines)
-        self.assertNotIn("Bring back", els["one"]["side"])
-        self.assertIn('data-edit="apply:" aria-disabled="true" title="One PC cannot be applied here."', els["out"]["innerHTML"])
-        self.assertIn('<span class="why">One PC cannot be applied here.</span>', els["out"]["innerHTML"])
+        self.assertIn('data-fast="back"', els["one"]["innerHTML"])
+        self.assertIn("Bring back", els["one"]["side"])
+        self.assertIn('data-edit="apply:" aria-disabled="false"', els["out"]["innerHTML"])
+        self.assertNotIn('class="why"', els["out"]["innerHTML"])
+        layout, apply = els["sent"]["innerHTML"]
+        mine = next(x for x in layout[1]["pools"] if S1 in x["pcs"])
+        self.assertEqual(apply, ["pool/apply", {"name": mine["name"], "pcs": [S1], "cuts": []}])
+
+    def test_the_main_pc_alone_short_of_memory_reads_from_its_drive(self):
+        """Room for 40 of 48 layers: the draft and the Overview say what is read from the drive, with no figure; with the
+        switch off the draft is stopped with the switch's name."""
+        p = fastest_state()
+        p["pcs"][0]["room"] = 40
+        line = "Server 1's memory holds 40 of the 48 layers. The rest is read from its drive, which is slower."
+        els = self.fast_page(f"press('[data-edit]', {{edit: 'out:{S2}'}}); seen('out');", p)
+        self.assertIn(f"<span>{line}</span>", els["out"]["innerHTML"])
+        self.assertNotIn("estimated", els["out"]["innerHTML"])
+        p["pcs"][0]["drive_read"] = False
+        els = self.fast_page(f"press('[data-edit]', {{edit: 'out:{S2}'}}); seen('out');", p)
+        self.assertIn('aria-disabled="true" title="Server 1\'s memory holds 40 of the 48 layers. Turn on &quot;Read from the drive '
+                      'when memory is short&quot; in its panel to apply it alone.">Apply', els["out"]["innerHTML"])
+        p["pcs"][0]["drive_read"] = True
+        p["serving"] = {**p["serving"], "pcs": [S1], "cuts": []}
+        p["pools"] = [{**p["pools"][0], "pcs": [S1], "cuts": [], "applied": True}]
+        self.assertIn(line, self.render_state(p)["pool-maps"]["innerHTML"])
 
     def test_the_test_buttons_sit_where_they_test(self):
         p = pool_state()

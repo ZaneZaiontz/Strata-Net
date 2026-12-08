@@ -1638,6 +1638,15 @@ way back ended `down`) leaves `apply.json`: the next start says "A first layout 
 alone, as its run config says. A worker of that layout may still run on PC 3: the next apply stops it.", and the next
 apply counts those workers as the pool's own and stops each one that still runs where no new worker takes its port.
 
+**Main PC alone.** A saved pool of Main PC alone (`"pcs": [MAIN], "cuts": []`) is applied while a pool of more PCs
+serves: the requests are waited for, the workers stop, `nodes.json` is removed, and the engine starts on the run config
+without `"pool_cuts"`, `"pool_members"` and the layout flags. When the model does not fit Main PC's memory the engine
+reads the rest from its drive by itself, which is slower. The cluster file's `"main"` block may turn that off with
+`"drive_read": false` (the switch "Read from the drive when memory is short" in Main PC's panel); the apply is then
+refused with "Main PC's memory holds 27 of the 48 layers. Turn on "Read from the drive when memory is short" in its
+panel to apply it alone.". Members and pools of more PCs do not read from their drives yet. If the engine does not
+start, nothing serves, as after a failed first layout. A later apply of a pool of more PCs is a first layout.
+
 Then the apply, in this order:
 
 1. **Waiting for requests.** From here a new request to `/v1/chat/completions`, `/v1/messages` or `/v1/responses` gets
@@ -1982,8 +1991,8 @@ because the next one could not be written): `{"v": 1, "at", "pcs" (the PCs it ch
 "prose_tok_s"}], "before": {"pcs", "cuts", "prose_tok_s"}, "end", "reasons": {ID: {"code", "figure", "pc"}}}`.
 `"end"` is `new`, `before_faster` or `before_within_2pct`; the reason codes are `head`, `before`, `won`,
 `fastest_link`, `picked`, `within_2pct`, `measured_slower`, `estimated_slower`, `does_not_fit`, `no_figure` and
-`not_answering`. The setup can be the main PC alone (`"pcs": [MAIN], "cuts": []`). No apply brings a layout of one PC
-back, so the Map offers no way back to it.
+`not_answering`. The setup can be the main PC alone (`"pcs": [MAIN], "cuts": []`), which the Map applies as any
+other ([Applying a layout](#applying-a-layout-post-poolapply), "Main PC alone").
 
 ### Members (`POST /pool/members`)
 
