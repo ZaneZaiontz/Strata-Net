@@ -12,7 +12,7 @@ run it too.
     stratanet resume                          start it again, now and at login
     stratanet leave                           pause, and stop taking orders from the pool's main PC
     stratanet status                          show this PC's pool, agent, limits, data folder and engine
-    stratanet update                          get the newest code and engine (git checkouts only)
+    stratanet update                          get the newest engine, and the newest code in a git checkout
     stratanet --version                       show this install's Strata-Net and engine versions
     --dry-run                                 print each step, and what it writes, instead of doing it
 
@@ -600,20 +600,23 @@ def leave(dry: bool, node: Path) -> None:
 
 
 def update(dry: bool, node: Path) -> None:
-    """Updates a git checkout: stops the agent when it runs (Windows keeps a running engine locked), runs setup.py
-    --update (the newest code, the Python packages and the engine), then MEMBER_ENGINE in a new Python, so it runs
-    the new code: setup.py --update skips the engine when no model is installed, and a pool member has none.  An
-    engine with no BUILD.json beside it was not installed by setup and is left as it is, with one line saying so.
-    Starts the agent again when it ran, and exits with setup's code when it fails."""
-    if not (TOP / ".git").exists():
-        sys.exit(f"stratanet: update works only in a git checkout, and {TOP} is not one.")
+    """Updates this install: stops the agent when it runs (Windows keeps a running engine locked), runs setup.py
+    --update in a git checkout (the newest code, the Python packages and the engine), then MEMBER_ENGINE in a new
+    Python, so it runs the new code: setup.py --update skips the engine when no model is installed, and a pool member
+    has none.  An install from the releases page is not a git checkout: its code is not updated (one line says how) and
+    only MEMBER_ENGINE runs.  An engine with no BUILD.json beside it was not installed by setup and is left as it is,
+    with one line saying so.  Starts the agent again when it ran, and exits with setup's code when it fails."""
     running = agent_running(node)
     if running:
         stop(dry, node)
     codes = []
     try:
-        step(dry, "get the newest code, the Python packages and the engine: setup.py --update",
-             lambda: codes.append(subprocess.call([sys.executable, "setup.py", "--update"], cwd=STRATA.parent)))
+        if (TOP / ".git").exists():
+            step(dry, "get the newest code, the Python packages and the engine: setup.py --update",
+                 lambda: codes.append(subprocess.call([sys.executable, "setup.py", "--update"], cwd=STRATA.parent)))
+        else:
+            print(f"stratanet: {TOP} is not a git checkout, so update gets the newest engine only. For the newest "
+                  f"code, run this, then {tool()} update again:\n    {reinstall_line()}")
         if not any(codes):
             step(dry, "update the engine as well when no model is installed here",
                  lambda: codes.append(subprocess.call([sys.executable, "-c", MEMBER_ENGINE], cwd=STRATA.parent)))
@@ -627,6 +630,17 @@ def update(dry: bool, node: Path) -> None:
     on_path(dry)
     if any(codes):
         sys.exit(max(codes))
+
+
+def reinstall_line() -> str:
+    """The line that installs the newest release's code over this folder with that release's install script.  It is
+    printed, not run: the script replaces stratanet.cmd, and Windows reads a running .cmd file as it goes."""
+    import setup
+
+    if WINDOWS:
+        return (f"curl.exe -fLO {setup.PREBUILT_URL}stratanet-install.ps1; powershell -ExecutionPolicy Bypass -File "
+                f'stratanet-install.ps1 -Dir "{TOP}"')
+    return f"curl -fLO {setup.PREBUILT_URL}stratanet-install.sh && sh stratanet-install.sh --dir '{TOP}'"
 
 
 def pass_on(argv: list[str]) -> None:

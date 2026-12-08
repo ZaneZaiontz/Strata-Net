@@ -633,13 +633,19 @@ class UpdateTest(ToolCase):
                                        "leaves it as it is. To rebuild it by hand, see Build in docs/AMD_HIP.md.\n"),
                              said)
 
-    def test_outside_a_git_checkout_it_says_so_in_one_line(self):
+    def test_outside_a_git_checkout_only_the_engine_is_updated(self):
         (self.root / ".git").rmdir()
-        with mock.patch.object(snj.subprocess, "call") as call, self.assertRaises(SystemExit) as e:
-            self.main("update")
-        self.assertEqual(str(e.exception),
-                         f"stratanet: update works only in a git checkout, and {self.root} is not one.")
-        call.assert_not_called()
+        with self.windows(True), mock.patch.object(snj.subprocess, "call", return_value=0) as call:
+            out = self.main("update")
+        self.assertIn(f"stratanet: {self.root} is not a git checkout, so update gets the newest engine only. For the "
+                      "newest code, run this, then stratanet update again:\n    curl.exe -fLO "
+                      f"{RELEASES}/stratanet-install.ps1; powershell -ExecutionPolicy Bypass -File "
+                      f'stratanet-install.ps1 -Dir "{self.root}"\n', out)
+        self.assertEqual(call.call_args_list, [mock.call([sys.executable, "-c", snj.MEMBER_ENGINE],
+                                                         cwd=snj.STRATA.parent)])
+        with self.windows(False), mock.patch.object(snj.subprocess, "call", return_value=0):
+            self.assertIn(f"\n    curl -fLO {RELEASES}/stratanet-install.sh && sh stratanet-install.sh --dir "
+                          f"'{self.root}'\n", self.main("update"))
 
 
 class PathTest(unittest.TestCase):
