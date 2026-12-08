@@ -11,6 +11,7 @@ while [ -L "$self" ]; do
   esac
 done
 top=$(CDPATH= cd -- "$(dirname -- "$self")" && pwd -P)
+STRATANET_COMMAND=1; export STRATANET_COMMAND
 for py in python/bin/python3 python/python.exe; do
   if [ -x "$top/terminal/$py" ]; then
     PYTHONNOUSERSITE=1; export PYTHONNOUSERSITE

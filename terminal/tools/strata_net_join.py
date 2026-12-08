@@ -483,10 +483,12 @@ def pass_on(argv: list[str]) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Runs one stratanet command; a first word that is none of its own goes on to this install's strata command."""
+    """Runs one stratanet command.  Run through the stratanet launchers (STRATANET_COMMAND=1), a first word that is
+    none of its own goes on to this install's strata command; strata-net-join keeps its own words only."""
     argv = sys.argv[1:] if argv is None else argv
     first = argv[0] if argv else "--help"
-    if not (first.startswith("-") or first in WORDS or first.strip().startswith(stage_join.INVITE_PREFIX)):
+    if os.environ.get("STRATANET_COMMAND") == "1" and not (
+            first.startswith("-") or first in WORDS or first.strip().startswith(stage_join.INVITE_PREFIX)):
         pass_on(argv)
     parts = __doc__.split("\n\n")
     ap = argparse.ArgumentParser(prog=tool(), usage=f"{tool()} COMMAND [options]", description=parts[1],

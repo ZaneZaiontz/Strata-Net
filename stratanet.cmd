@@ -3,6 +3,7 @@ rem The stratanet command (docs/POOLS.md): joins this PC to a pool and runs the 
 rem   stratanet join strata-net:...    stratanet status    stratanet update    stratanet --help
 setlocal
 set "PYTHONUTF8=1"
+set "STRATANET_COMMAND=1"
 set "T=%~dp0terminal"
 if exist "%T%\python\python.exe" goto bundled
 if exist "%T%\.venv\Scripts\python.exe" goto run

@@ -318,6 +318,11 @@ class WordsTest(ToolCase):
         with self.windows(True):
             self.assertEqual(self.main("--dry-run", "join", INVITE), self.main("--dry-run", INVITE))
         command = [sys.executable, str(snj.STRATA), "serve", "--port", "8081"]
+        with mock.patch.object(snj.subprocess, "call") as call, self.assertRaises(SystemExit) as e:
+            self.main("serve")
+        call.assert_not_called()
+        self.assertEqual(str(e.exception), "stratanet: an invite starts with strata-net:")
+        os.environ["STRATANET_COMMAND"] = "1"
         with self.windows(True), mock.patch.object(snj.subprocess, "call", return_value=3) as call, \
                 mock.patch.object(snj.signal, "signal") as handler, self.assertRaises(SystemExit) as e:
             self.main("serve", "--port", "8081")
