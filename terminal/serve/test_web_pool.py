@@ -122,7 +122,6 @@ NO_ANSWER = "No answer from the server. The change may still have been made: the
 OPEN = "It cannot be shown again: if you do not have it, cancel it and make a new one."
 HOST_NAME = ("A PC's certificate holds the PC's host name, or the name given to --stage-keygen when its key was made, so "
              "whoever reaches one of these ports sees that name in the TLS handshake.")
-LOCALHOST = "That is this same address with localhost as its host name, opened on the main PC or through an ssh tunnel to it."
 
 
 def members_state(**kw) -> dict:
@@ -219,6 +218,7 @@ class PoolTab(unittest.TestCase):
                 "globalThis.matchMedia = () => ({matches: false}); globalThis.innerWidth = 1280;\n"
                 "globalThis.ResizeObserver = class { observe() {} };\n"
                 "globalThis.headers = (json) => (json ? {'Content-Type': 'application/json'} : {});\n"
+                "globalThis.location = {protocol: 'http:', hostname: 'localhost', port: '8081'};\n"
                 "globalThis.fetch = () => new Promise(() => {});\n"
                 + block(app, "const store = ", "\n};") + "\n};\n"
                 + block(app, "const esc = ", "\n") + "\n"
@@ -433,6 +433,25 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(els["pool-start-line"]["textContent"], "Only here.")
         self.assertFalse(els["pool-none"]["hidden"])
         self.assertFalse(els["pool-start"]["disabled"])
+
+    def test_the_no_pool_card_from_another_pc_gives_the_tunnel(self):
+        """Opened by a LAN address, the card says the pool is set up on the main PC and gives the tunnel built from that
+        address, with USER to fill, and the local address; Copy copies the command. On localhost it is today's card."""
+        els = self.run_page("""location.hostname = '192.0.2.5'; renderPoolState(null); let copied = '';
+            Object.defineProperty(globalThis, 'navigator', {value: {clipboard: {writeText: async (t) => { copied = t; }}}});
+            const code = {textContent: 'ssh x'}, status = {textContent: ''}, button = {nextElementSibling: status,
+              closest: (s) => (s === '[data-tunnel]' ? button : {querySelector: () => code})};
+            handlers.click({target: button}); await new Promise((r) => setTimeout(r, 5)); els.copied = {innerHTML: [copied, status.textContent]};""")
+        away = els["pool-none-away"]["innerHTML"]
+        self.assertTrue(els["pool-none-here"]["hidden"])
+        self.assertFalse(els["pool-none-away"]["hidden"])
+        self.assertIn("<span>A pool is set up on the main PC itself.</span>", away)
+        self.assertIn('<code class="pool-invite">ssh -N -L 8081:127.0.0.1:8081 USER@192.0.2.5</code>', away)
+        self.assertIn('Then open <a href="http://localhost:8081/#pool">http://localhost:8081/#pool</a>', away)
+        self.assertEqual(els["copied"]["innerHTML"], ["ssh x", "Copied."])
+        els = self.run_page("renderPoolState(null);")
+        self.assertFalse(els["pool-none-here"]["hidden"])
+        self.assertTrue(els["pool-none-away"]["hidden"])
 
     def test_text_from_other_pcs_on_the_pcs_page_is_escaped(self):
         p = pool_state()
@@ -942,6 +961,18 @@ class PoolTab(unittest.TestCase):
         self.assertIn('st-badge--error">Model not downloaded<', els["failed"]["innerHTML"])
         self.assertNotIn("Use it anyway", els["getting"]["innerHTML"])
 
+    def test_a_pc_just_approved_with_nothing_fetched_holds_no_model(self):
+        """Right after Approve the server gives a download with no byte and no total while it looks whether one can
+        start: the PC is on standby with "No model here", and its panel says its layers come when it is used."""
+        p = members_state(waiting=[])
+        p["pcs"][2].update(online=True, has_model=False, fetch={"state": "getting", "done_bytes": 0, "total_bytes": None})
+        els = self.map_page(f"mapChoose('pc:{PC3}');", p)
+        shelf = els["pool-shelf-groups"]["innerHTML"]
+        self.assertNotIn("so far", shelf)
+        self.assertNotIn('data-group="prep"', shelf)
+        self.assertIn('<span class="chip__why">No model here</span>', shelf)
+        self.assertIn("No model here: its layers are copied to it when it is used.", els["pool-map-side"]["innerHTML"])
+
     def test_the_first_steps_show_until_the_pool_serves_on_two_pcs(self):
         """Three marks while the main PC serves alone: Add PCs done once another PC joined, Approve them once none
         waits; none once two PCs serve or a test kept its fastest setup."""
@@ -958,13 +989,16 @@ class PoolTab(unittest.TestCase):
 
     def test_one_pc_can_be_laid_out_by_hand_once_the_layers_are_known(self):
         """From one PC the Map offers Use it anyway once GET pool counts the model's layers, and the PC goes in with
-        half of them; while it does not, the main PC's card names no layers."""
+        half of them, at most its room when GET pool gives one; while it does not, the main PC's card names no layers."""
         p = chain_state(1)
         p["pcs"].append(dict(p["pcs"][0], id=PC3, name="PC 3"))
         els = self.map_page(f"""els.shelf = {{innerHTML: $('pool-shelf-groups').innerHTML}};
             press('[data-edit]', {{edit: 'use:{PC3}'}}); els.strip = {{innerHTML: $('pool-map-strip').innerHTML}};""", p)
         self.assertIn("Use it anyway", els["shelf"]["innerHTML"])
         self.assertEqual(re.findall(r'data-n="(\d+)"', els["strip"]["innerHTML"]), ["24", "24"])
+        p["pcs"][1]["room"] = 18
+        els = self.map_page(f"press('[data-edit]', {{edit: 'use:{PC3}'}}); els.strip = {{innerHTML: $('pool-map-strip').innerHTML}};", p)
+        self.assertEqual(re.findall(r'data-n="(\d+)"', els["strip"]["innerHTML"]), ["30", "18"])
         p["models"][0]["layers"] = None
         els = self.map_page("", p)
         self.assertNotIn("Layers 0 to", els["pool-map-chain"]["innerHTML"])
@@ -1227,9 +1261,10 @@ class PoolTab(unittest.TestCase):
         f = p["fastest"]
         f["search"], f["pcs"] = "shortcut", [S1, S2, PC3, "a", "b", "gone"]
         codes = [("won", 52.3, PC3), ("before", 70.0, None), ("picked", 52.3, None), ("within_2pct", 53.0, None), ("estimated_slower", 48.04, None),
-                 ("does_not_fit", 0, None), ("no_figure", None, None), ("not_answering", None, None)]
+                 ("does_not_fit", 0, None), ("too_small", 5, None), ("no_figure", None, None), ("not_answering", None, None)]
         expected = {"won": "beat PC 3 in step 6", "before": "in the layout from before, 70.0 tok/s", "picked": "placed by the measured figures", "within_2pct": "out, under 2% faster at 53.0 tok/s",
                     "estimated_slower": "out, estimated slower, 48.0 tok/s", "does_not_fit": "out, does not fit, room 0",
+                    "too_small": "out, too small to test alone, room 5",
                     "no_figure": "out, a figure or link test is missing", "not_answering": "out, not answering at the test"}
         side = []
         for code, figure, other in codes:
@@ -1336,7 +1371,27 @@ class PoolTab(unittest.TestCase):
         els = self.fast_page(f"""mapEdit([['{S1}', 32], ['{S2}', 16]]); press('[data-edit]', {{edit: 'apply:'}}); seen('inside');
             mapEdit([['{S1}', 28], ['{S2}', 20]]); press('[data-edit]', {{edit: 'apply:'}}); seen('more');""", p)
         self.assertNotIn("data-copy-note", els["inside"]["innerHTML"])
-        self.assertIn("First copies layers 28 to 29 to Server 2, about 1 min.", els["more"]["innerHTML"])
+        self.assertIn("First copies layers 28 to 29 to Server 2, about 35 s.", els["more"]["innerHTML"])
+
+    def test_the_copy_lines_name_only_the_layers_a_pc_lacks(self):
+        """With "holds" the confirm step names only the PCs that lack layers on their drive, and without it the guess from
+        what each serves; one layer reads "layer 30"; a copy that goes on names the layers still to come."""
+        p = fastest_state()
+        p["pcs"][2].update(online=True, has_model=False)
+        p["links"].append({**p["links"][0], "b": PC3})
+        go = f"mapEdit([['{S1}', 22], ['{S2}', 18], ['{PC3}', 8]]); press('[data-edit]', {{edit: 'apply:'}}); seen('two');"
+        self.assertIn("First copies layers to Server 2 and PC 3, about 4 min.", self.fast_page(go, p)["two"]["innerHTML"])
+        p["pcs"][1]["holds"], p["pcs"][2]["holds"] = [[1, 47]], [[30, 30], [42, 43]]
+        self.assertIn("First copies layers 40 to 41 and 44 to 47 to PC 3, about 2 min.", self.fast_page(go, p)["two"]["innerHTML"])
+        one = f"mapEdit([['{S1}', 30], ['{PC3}', 1], ['{S2}', 17]]); press('[data-edit]', {{edit: 'apply:'}}); seen('one');"
+        p["pcs"][2]["holds"] = []
+        self.assertIn("First copies layer 30 to PC 3, about 15 s.", self.fast_page(one, p)["one"]["innerHTML"])
+        p["pcs"][2]["copy"] = {"state": "copying", "layers": [30, 30], "from": "Server 1", "done_bytes": 0, "total_bytes": 9}
+        shelf = self.fast_page("els.shelf = {innerHTML: $('pool-shelf-groups').innerHTML};", p)["shelf"]["innerHTML"]
+        self.assertIn(">Copying layer 30 from Server 1</span>", shelf)
+        p["pcs"][2].update(holds=[[28, 28]], copy={**p["pcs"][2]["copy"], "layers": [28, 29]})
+        shelf = self.fast_page("els.shelf = {innerHTML: $('pool-shelf-groups').innerHTML};", p)["shelf"]["innerHTML"]
+        self.assertIn(">Copying layer 29 from Server 1</span>", shelf)
 
     def test_a_pc_out_of_use_never_shows_a_copy(self):
         """PC 3 is out of use while GET pool still has a copy to it: its chip, panel and card say "Out of use" only."""
@@ -1354,6 +1409,15 @@ class PoolTab(unittest.TestCase):
         for html in (shelf, panel, chain):
             self.assertNotIn("Copying", html)
             self.assertNotIn("No model here", html)
+
+    def test_a_pc_out_of_use_that_does_not_answer_says_both(self):
+        """PC 3 is out of use and not answering: its chip under Not answering and its panel also say Out of use."""
+        p = fastest_state()
+        p["pcs"][2].update(online=False, off=True, room=0)
+        els = self.fast_page(f"els.shelf = {{innerHTML: $('pool-shelf-groups').innerHTML}}; mapChoose('pc:{PC3}'); seen('panel');", p)
+        down = els["shelf"]["innerHTML"].split('data-group="down"')[1]
+        self.assertIn('<span class="chip__why">Out of use</span>', down)
+        self.assertIn('st-badge--error">Not answering · Out of use<', els["panel"]["side"])
 
     def test_the_room_total_counts_a_pc_without_a_model_by_its_limit_and_no_pc_out_of_use(self):
         """PC 4 holds no model and has a RAM limit (room 10), PC 3 is out of use: the total is 48 + 18 + 10."""
@@ -1408,6 +1472,35 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(els["sent"]["innerHTML"][-1], ["pool/apply", {"name": "Pool A", "pcs": [S1, S2], "cuts": [30]}])
         p["serving"]["workers"] = {S2: "runs"}
         self.assertNotIn("Not serving", self.fast_page("seen('ok');", p)["ok"]["run"])
+
+    def test_a_pc_that_does_not_answer_while_requests_are_refused_is_said_without_a_button(self):
+        """Server 2 does not answer and the server refuses requests: one loud line asks to switch it on, with no button,
+        and no older line says the pool serves; a silent PC alone, while requests go on, says nothing loud."""
+        p = fastest_state(result="failed", line="It could not start. Pool A serves, as before.", at=1764170000)
+        p["serving"].update(workers={S2: "silent"}, not_serving=True)
+        show = "showPoolApply({running: false, result: 'applied', line: 'Pool A serves now.', at: 1}); seen('down'); els.apply = {innerHTML: $('pool-apply-map').hidden};"
+        els = self.fast_page(show, p)
+        self.assertIn("Not serving: Server 2 does not answer. Switch it on.</p>", els["down"]["run"])
+        self.assertNotIn("Start it again", els["down"]["run"])
+        self.assertNotIn("serves, as before", els["down"]["run"])
+        self.assertTrue(els["apply"]["innerHTML"])
+        p["serving"]["not_serving"] = False
+        els = self.fast_page(show, p)
+        self.assertNotIn("Not serving", els["down"]["run"])
+        self.assertIn("serves, as before", els["down"]["run"])
+        self.assertFalse(els["apply"]["innerHTML"])
+
+    def test_a_limit_that_waits_for_the_next_load_has_one_button(self):
+        """Server 2's worker runs with its old limit: its panel says the limit counts from the next load, and Load again
+        saves and applies the layout that serves as it is; nothing without stale_limit."""
+        p = fastest_state()
+        p["pcs"][1]["stale_limit"] = True
+        els = self.fast_page(f"mapChoose('pc:{S2}'); seen('panel'); press('[data-fast]', {{fast: 'reload'}}); await settle(20);", p)
+        self.assertIn('<p class="need">Its new limit counts from the next load. <button', els["panel"]["side"])
+        self.assertIn('data-fast="reload" aria-disabled="false">Load again</button>', els["panel"]["side"])
+        self.assertEqual(els["sent"]["innerHTML"][-1], ["pool/apply", {"name": "Pool A", "pcs": [S1, S2], "cuts": [30]}])
+        del p["pcs"][1]["stale_limit"]
+        self.assertNotIn("next load", self.fast_page(f"mapChoose('pc:{S2}'); seen('panel');", p)["panel"]["side"])
 
     def test_a_first_layout_that_did_not_finish_is_said_on_the_map(self):
         """The line GET /pool's apply gives after a first layout was cut off shows on the Map's banner, as a failure; a
@@ -2652,7 +2745,7 @@ class PoolTab(unittest.TestCase):
 
     def test_each_answer_and_the_buttons_after_it(self):
         """200 shows the message escaped; a removal's still lines are listed under it and stay through a redraw until
-        the next action; the members guard's 403 adds how to open the page on the main PC, and no other 403 does; 409
+        the next action; the members guard's 403 adds the tunnel to the main PC's page, and no other 403 does; 409
         and 400 show the server's line; no answer has a plain line.  Every button waits while a request is out and is
         usable after each answer."""
         bad = 'send one of {"invite": {"address": "HOST[:PORT]"}}'
@@ -2678,10 +2771,11 @@ class PoolTab(unittest.TestCase):
         seen = els["seen"]["innerHTML"]
         lines = [esc(answers[0][1]["message"]),
                  f'{answers[1][1]["message"]}<ul class="pool-list">{"".join(f"<li>{x}</li>" for x in still)}</ul>',
-                 f"{ONLY_HERE} {LOCALHOST}", "That name is taken.", esc(bad), NO_ANSWER,
+                 ONLY_HERE, "That name is taken.", esc(bad), NO_ANSWER,
                  "members can be managed only from Strata&#39;s own page", "Host &#39;pc.example&#39; is not allowed",
                  "The server could not do it (status 403)."]
-        self.assertEqual([s[0] for s in seen], lines)
+        self.assertEqual([s[0].split('<span class="pool-stack">')[0] for s in seen], lines)
+        self.assertEqual(["ssh -N -L" in s[0] for s in seen], [False, False, True] + [False] * 6)
         self.assertEqual([s[1] for s in seen], ["muted small"] + ["pool-est-note"] * 8)
         self.assertEqual({(s[2], s[3]) for s in seen}, {("false", "false")})
         self.assertEqual(els["seen"]["during"], [["true", "true", ""]] * 9)
@@ -2911,6 +3005,28 @@ class PoolTab(unittest.TestCase):
         els = self.results(again, p)
         self.assertIn('data-again aria-disabled="true" title="A second ready PC is needed."', els["pool-res-board"]["innerHTML"])
         self.assertNotIn("tab", els)
+
+    def test_the_scoreboard_says_when_the_last_test_failed_and_the_fastest_does_not_serve(self):
+        """A last test that did not finish has the server's line under the top; a fastest setup that does not serve says
+        so, and its button opens the Map's confirm step of the same layout. Neither line while it serves and the last
+        test ended well."""
+        line = "Step 2 failed: PC 3 could not start. Pool A serves, as before."
+        back = """globalThis.showTab = (t) => { els.tab = {innerHTML: t}; showPoolPage(t.split('/')[1]); };
+            $('pool-res-board').onclick({target: {closest: (s) => (s === '[data-back]' ? {} : null)}});"""
+        els = self.results(back + "els.when = {innerHTML: clock(1764205200)};", fastest_state(result="failed", step=2, line=line, at=1764205200))
+        board = els["pool-res-board"]["innerHTML"]
+        self.assertIn(f'<p class="res-end">The last test did not finish ({els["when"]["innerHTML"]}). {line}</p>', board)
+        self.assertIn("The fastest setup does not serve now. <button", board)
+        self.assertEqual(els["tab"]["innerHTML"], "pool/map")
+        self.assertIn('data-edit="go:"', els["pool-map-draft"]["innerHTML"])
+        self.assertIn('data-n="32"', els["pool-map-strip"]["innerHTML"])
+        board = self.results("", self.board_state())["pool-res-board"]["innerHTML"]
+        self.assertNotIn("res-end", board)
+        p = apply_state()
+        p["fastest_run"] = {**NO_FAST, "result": "cancelled", "line": "Cancelled at step 1."}
+        board = self.results("", p)["pool-res-board"]["innerHTML"]
+        self.assertIn('<p class="muted">No result yet.</p>', board)
+        self.assertIn("The last test did not finish. Cancelled at step 1.</p>", board)
 
     def test_more_holds_compare_and_share_closed(self):
         """Compare in turn and Share a result sit behind one closed More at the bottom of the page."""

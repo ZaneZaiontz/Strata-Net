@@ -81,6 +81,10 @@ WHY_REFUSED = "{pc}'s worker refused {prev}'s link"
 REFUSED = "remote stage: the worker refused:"
 WHY_MEMORY = "{pc}'s card cannot hold the layers this layout gives it (its worker ran out of memory)"
 WHY_MAIN = f"{pool_check.MAIN}'s engine did not start"
+WHY_CANCELLED = "it was cancelled"
+WHY_CHUNK = ("{pc} holds too few layers for this layout: its card then reads prompts in smaller pieces than "
+             f"{pool_check.MAIN} sends")
+CHUNK = "this worker's chunk is"
 WHY_FILES = "its files could not be written"
 LEFT = " A worker of the new layout may still run on {pcs}."
 WHY_BROKEN = "an agent's answer could not be read"
@@ -176,7 +180,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     """Why the saved pool `pool` cannot be applied by the server of `p` (a Pool; `g` its gather()), checked in this
     order, the first that holds: a ring; a first PC that is not this PC; already serving (not while the last apply's
     "down" stands, see shown: its files still name the old layout, which does not serve; nor while a worker of it is
-    gone, Pool.workers, so applying it again starts that worker; never with `serves_ok`, for a
+    gone, Pool.workers, so applying it again starts that worker, nor while one runs with an older limit,
+    Pool.stale_limits, so applying it again starts it with the new one; never with `serves_ok`, for a
     caller that checks the layout it will put back later); a member that is not approved, is out of use (pool.off),
     does not answer /info or runs another release; the new run config and nodes.json entries
     (stage_tune.prepare from the run config as its file holds it) cannot be made; a member whose agent does not take
@@ -216,7 +221,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     if pool["pcs"][:1] != [g["here"]]:
         return HEAD, None
     if not serves_ok and p.applied(pool, g) and shown(p)["result"] != "down" \
-            and "gone" not in p.workers(g)["workers"].values():
+            and "gone" not in p.workers(g)["workers"].values() and not p.stale_limits(g):
         return SERVES, None
     for pid in members:
         if pid not in g["approved"]:
@@ -325,7 +330,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     if not facts and not alone:
         return (NO_FACTS if "pool_members" in p.config else NO_LAYOUT), None
     rooms = {pid: pools.reserve((g["results"]["pcs"].get(pid) or {}).get("info") or {},
-                                g.get("main") if specs[pid] is None else specs[pid], p.node_facts)
+                                g.get("main") if specs[pid] is None else specs[pid], p.node_facts, pid == g["here"])
              for pid in pool["pcs"]}
     no_ram = next((pid for pid in pool["pcs"] if "ram_room" not in rooms[pid]), None)
     if no_ram:
@@ -552,13 +557,15 @@ def respawned(spawn: tuple, cfg: dict, swap: tuple = pools.LAYOUT) -> tuple:
     return (spawn[0], out, spawn[2], spawn[3], env, *spawn[5:])
 
 
-def main_started(svc, spawn: tuple) -> str | None:
+def main_started(svc, spawn: tuple, stop=None, first: str | None = None) -> str | None:
     """The server's engine started on `spawn` with one try, then what follows every load (svc.after_load, holding
     svc.fifo as its callers do: the saved conversation, the VRAM reserve): None when it said READY within
-    MAIN_READY_S, whatever its own engine_ready_s says; else it is ended and WHY_MAIN, or WHY_UNLOAD when that start is
-    still going END_S after it was told to end (the engine must then not be started again).  The caller must not hold
-    svc.fifo."""
-    engine, done = svc.engine, []
+    MAIN_READY_S, whatever its own engine_ready_s says; else it is ended and WHY_MAIN (WHY_CANCELLED when `stop()`
+    said so meanwhile, which ends the wait at once), or WHY_UNLOAD when that start is still going END_S after it was
+    told to end (the engine must then not be started again).  An engine that ended because its first worker, named
+    `first`, reads prompts in smaller chunks than it sends (CHUNK in its error) gives WHY_CHUNK.  The caller must not
+    hold svc.fifo."""
+    engine, done, errors = svc.engine, [], []
     engine.spawn = spawn
 
     def start() -> None:
@@ -569,19 +576,25 @@ def main_started(svc, spawn: tuple) -> str | None:
             done.append(True)
         except Exception as e:
             log(f"the engine did not start: {e}")
+            errors.append(str(e))
 
     t = threading.Thread(target=start, daemon=True, name="pool-apply-main")
     t.start()
-    t.join(MAIN_READY_S)
+    deadline = time.monotonic() + MAIN_READY_S
+    while t.is_alive() and time.monotonic() < deadline and not (stop and stop()):
+        t.join(min(0.5, max(deadline - time.monotonic(), 0)))
     if not t.is_alive():
-        return None if done else WHY_MAIN
-    log(f"the engine did not say READY in {MAIN_READY_S:.0f} s, so it is ended")
+        chunk = first and any(CHUNK in e for e in errors)
+        return None if done else WHY_CHUNK.format(pc=first) if chunk else WHY_MAIN
+    cancelled = bool(stop and stop())
+    log("the load was cancelled, so the engine is ended" if cancelled else
+        f"the engine did not say READY in {MAIN_READY_S:.0f} s, so it is ended")
     try:
         engine.unload()
     except Exception as e:
         log(f"the engine could not be ended: {e}")
     t.join(END_S)
-    return WHY_UNLOAD if t.is_alive() else WHY_MAIN
+    return WHY_UNLOAD if t.is_alive() else WHY_CANCELLED if cancelled else WHY_MAIN
 
 
 def checked_again(p, plan: dict) -> tuple[str | None, dict | None]:
@@ -617,7 +630,8 @@ def run(p, plan: dict) -> tuple[str, str]:
     WAIT_S nothing is changed), the checks asked again (checked_again: a refusal now, or layers still to copy, changes
     nothing either), apply.json written, the engine unloaded, the old workers stopped (one that does not stop
     counts as a failed start), the new ones started through
-    stage_tune.start_workers, the last first, the engine started on the new layout flags (main_started), then
+    stage_tune.start_workers, the last first, the engine started on the new layout flags (main_started, whose load a
+    cancel of the copy or of the job ends, unless that cancel came before: an apply that puts a layout back), then
     nodes.json, the run config (under the Settings' lock) and apply.json deleted, and the pool's cuts, members and run
     config follow, and so do the agents the Workers card asks (svc.stages.agents_cfg).  Any failure takes the way back
     (back); an exception nothing else catches ends it as "down".  svc.applying is cleared and the pool freed at the end,
@@ -633,6 +647,7 @@ def run(p, plan: dict) -> tuple[str, str]:
         got = copied(p, plan)
         if got:
             return got
+        stop = None if pool_copy.stopped(p) else lambda: pool_copy.stopped(p)
         got = probe(p, plan) if plan["probe"] else None
         if got:
             return got
@@ -671,7 +686,7 @@ def run(p, plan: dict) -> tuple[str, str]:
             why = WHY_BROKEN
         if why is None:
             step(p, "main")
-            why = main_started(svc, plan["spawn"])
+            why = main_started(svc, plan["spawn"], stop, reqs[0]["name"] if reqs else None)
         if why is None:
             try:
                 pool_check.write_results(outdir / "nodes.json", reqs)

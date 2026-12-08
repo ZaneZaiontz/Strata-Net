@@ -254,8 +254,8 @@ class PureTest(unittest.TestCase):
         self.assertEqual(pool.reserve({}, None, kv), kv)
 
     def test_room_is_the_most_layers_any_run_of_which_fits_the_ram(self):
-        """1 GiB of experts a layer and a quarter GiB of K/V on every fourth, within RAM less the 6 GiB keep; a Windows
-        member pins half its RAM at most, and room stops at the model's 32 layers."""
+        """1 GiB of experts a layer and a quarter GiB of K/V on every fourth, within RAM less the 6 GiB keep (8.5 GiB
+        on the main PC); a Windows member pins half its RAM at most, and room stops at the model's 32 layers."""
         facts = {"layers": 32, "layer_arena_bytes": 2**30,
                  "layer_kv": ",".join("1" if layer % 4 == 3 else "0" for layer in range(32))}
         kv = {"kv_host_layer": str(2**28)}
@@ -263,7 +263,7 @@ class PureTest(unittest.TestCase):
         self.assertEqual(rooms, [9, 24, 32])
         windows = {"ram_mib": 32768, "system": "Windows-11-10.0.26200-SP0"}
         self.assertEqual((pool.room(windows, None, facts, kv, True), pool.room(windows, None, facts, kv, False)),
-                         (15, 24))
+                         (15, 22))
         self.assertIsNone(pool.room({}, None, facts, kv, True))
 
     def test_a_member_with_no_usable_card_has_no_room(self):
@@ -371,7 +371,7 @@ class AnswerTest(unittest.TestCase):
 
     def test_other_models_this_pc_holds_with_each_pcs_room(self):
         """A model whose headers give its experts' sizes gets each PC's room by the room rule (7 of its 10 layers of 3.2
-        GiB in 31000 MiB less the keep), one with no experts no rooms; a file that does not read or misses a shard is
+        GiB in 31000 MiB less the keep, 6 on the main PC, which keeps more), one with no experts no rooms; a file that does not read or misses a shard is
         left out, and so are the serving model's shards; a file is read once until it changes."""
         model = Path(self.tmp, "model")
         roles = ("gate", "up", "down")
@@ -387,11 +387,66 @@ class AnswerTest(unittest.TestCase):
             got = self.pool(self.agent()).view()["other_models"]
         dense = (model / "dense.gguf").stat().st_size
         self.assertEqual(got, [{"name": "dense", "layers": 2, "bytes": dense, "rooms": None},
-                               {"name": "moe", "layers": 10, "bytes": moe, "rooms": {self.here: 7, self.id: 7}}])
+                               {"name": "moe", "layers": 10, "bytes": moe, "rooms": {self.here: 6, self.id: 7}}])
         with mock.patch.object(pool, "held_model", side_effect=AssertionError):
             self.assertEqual(len(self.svc.pool.held(model / "m-00001-of-00002.gguf")), 2)
         gguf(model / "dense.gguf", {"general.architecture": "llama", "llama.block_count": 3}, [])
         self.assertEqual(self.svc.pool.held(model / "m-00001-of-00002.gguf")[0]["layers"], 3)
+
+    def test_each_pc_says_the_layers_its_drive_holds_and_its_room_before_any_layout(self):
+        """Server 2's agent holds the first shard whole and not the second, so it holds layer 0 only; this PC holds
+        every layer.  With no facts saved yet, each PC's room is counted from the model file's experts."""
+        model = Path(self.tmp, "model")
+        exps = [(f"blk.{b}.ffn_{r}_exps.weight", [4096, 1024, 256], 8) for b in range(2) for r in ("gate", "up", "down")]
+        gguf(model / "m-00001-of-00002.gguf", {"general.architecture": "q", "q.block_count": 2}, exps[:3])
+        gguf(model / "m-00002-of-00002.gguf", {}, exps[3:])
+        gguf(model / "draft.gguf", {}, [])
+        held = Path(self.tmp, "data", "models", "model")
+        held.mkdir(parents=True)
+        shutil.copy(model / "m-00001-of-00002.gguf", held)
+        p = self.pool(self.agent())
+        cluster = json.loads(p.file.read_text())
+        cluster["nodes"][0]["model"] = {"dir": "model", "native": "m-00001-of-00002.gguf", "pack": "p", "profile": "e"}
+        p.file.write_text(json.dumps(cluster))
+        with mock.patch.object(sn, "pc_info", return_value={**SAVED, "gpus": GPUS, "ram": {"total_mib": 31000}}):
+            p.view()
+            wait_idle(p)
+            got = {x["id"]: x for x in p.view()["pcs"]}
+        self.assertEqual((got[self.here]["holds"], got[self.id]["holds"]), ([[0, 1]], [[0, 0]]))
+        self.assertEqual((got[self.here]["room"], got[self.id]["room"]), (2, 2))
+
+    def test_the_room_before_any_layout_counts_the_most_the_kv_copies_can_take(self):
+        """With --kv-resident and no facts saved yet, every layer of a model with full attention throughout carries a
+        bf16 K/V copy of 131072 cells (80 heads of 256: 10 GiB), so each PC holds one layer of experts, not two."""
+        model = Path(self.tmp, "model")
+        exps = [(f"blk.{b}.ffn_{r}_exps.weight", [4096, 1024, 256], 8) for b in range(2) for r in ("gate", "up", "down")]
+        meta = {"general.architecture": "q", "q.block_count": 2, "q.full_attention_interval": 1,
+                "q.attention.head_count_kv": 80, "q.attention.key_length": 256}
+        gguf(model / "m-00001-of-00002.gguf", meta, exps[:3])
+        gguf(model / "m-00002-of-00002.gguf", {}, exps[3:])
+        self.engine.spawn = (self.engine.spawn[0], [*self.engine.spawn[1], "--kv-resident", "32768"],
+                             *self.engine.spawn[2:])
+        p = self.pool(self.agent())
+        with mock.patch.object(sn, "pc_info", return_value={**SAVED, "gpus": GPUS, "ram": {"total_mib": 31000}}):
+            p.view()
+            wait_idle(p)
+            got = {x["id"]: x["room"] for x in p.view()["pcs"]}
+        self.assertEqual((got[self.here], got[self.id]), (1, 1))
+        self.assertEqual(p.room_facts()[1], {"kv_host_layer": 10 * 2**30 + 1024})
+
+    def test_the_layers_a_drive_holds_are_read_from_its_ranges(self):
+        """A shard of another size holds nothing; one shipped from the same copy holds the blocks whose bytes all
+        arrived; a whole one holds every block; a shard of another copy holds nothing."""
+        shard = Path(self.tmp, "s.gguf")
+        shard.write_bytes(b"x" * 100)
+        shards = [(shard, "fp", {0: [[0, 10], [10, 20]], 1: [[0, 10], [40, 20]], 2: [[0, 10], [70, 20]]})]
+        for have, runs in (({"size": 99, "recorded": False}, []),
+                           ({"size": 100, "recorded": True, "fp": "fp", "ranges": [[0, 30], [70, 20]]}, [[0, 0], [2, 2]]),
+                           ({"size": 100, "recorded": False}, [[0, 2]]),
+                           ({"size": 100, "recorded": True, "fp": "other", "ranges": [[0, 100]]}, [])):
+            self.assertEqual(pool.drive_layers(lambda rel: {"ok": True, **have}, shards, "models/m", 3), runs)
+        with self.assertRaises(ValueError):
+            pool.drive_layers(lambda rel: {"ok": False}, shards, "models/m", 3)
 
     def test_the_models_layers_come_from_its_file_until_the_facts_are_read(self):
         """Before a first layout reads the facts, the serving model's layers are counted from its file, as that layout
@@ -456,6 +511,43 @@ class AnswerTest(unittest.TestCase):
         p.read_at = time.time()
         p.apply_state = {**pool.NO_APPLY, "result": "applied", "at": int(time.time()) + 1}
         self.assertEqual((p.view()["serving"]["workers"], p.view()["serving"]["line"]), ({self.id: "unknown"}, None))
+
+    def test_a_silent_agent_refuses_requests_only_when_the_main_engine_lost_its_worker(self):
+        """Server 2's agent does not answer: requests go on while the engine has said nothing; once it says that a
+        request waits for its worker, or its last link error came after its READY, new requests get NO_REACH.  GET
+        /pool's line and "refused" say the same each time."""
+        p = self.pool("https://127.0.0.1:1")
+        p.view()
+        wait_idle(p)
+
+        def same(line):
+            serving = p.view()["serving"]
+            self.assertEqual((p.worker_gone(), serving["line"], serving["not_serving"]),
+                             (line, line or pool.NO_ANSWER.format(pcs="Server 2"), line is not None))
+        same(None)
+        self.engine.stage_wait_at = time.time()
+        same(pool.NO_REACH.format(pcs="Server 2"))
+        self.engine.stage_wait_at = time.time() - pool.LOST_S
+        same(None)
+        self.engine.ready_at, self.engine.stage_err = time.time() - 9, ("lost", time.time(), 0)
+        same(pool.NO_REACH.format(pcs="Server 2"))
+        self.engine.ready_at = time.time()
+        same(None)
+
+    def test_the_workers_that_are_down_are_known_before_the_engine_starts(self):
+        """Server 2's agent runs no worker on its port, PC 3's agent is not in the cluster file: both are down; an
+        agent that runs it, or a folder without nodes.json, gives none."""
+        url = self.agent()
+        self.pool(url)
+        run, cfg = Path(self.tmp, "main.json"), {"pool": "cluster.json"}
+        nodes = [{"name": "Server 2", "agent": url, "port": 7841}, {"name": "PC 3", "agent": "https://pc3:1", "port": 1}]
+        Path(self.tmp, "nodes.json").write_text(json.dumps(nodes))
+        self.assertEqual(pool.workers_down(run, cfg, {}), ["Server 2", "PC 3"])
+        Path(self.tmp, "nodes.json").write_text(json.dumps(nodes[:1]))
+        with mock.patch.object(members, "call", return_value={"ok": True, "workers": [7841]}):
+            self.assertEqual(pool.workers_down(run, cfg, {}), [])
+        Path(self.tmp, "nodes.json").unlink()
+        self.assertEqual(pool.workers_down(run, cfg, {}), [])
 
     def test_the_server_knows_a_gone_worker_without_the_page(self):
         """The server's own look, with no GET /pool: Server 2's agent runs no worker, so worker_gone has the line; the
@@ -795,7 +887,8 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual(got["serving"], {"model": "m", "pcs": [self.here, self.id], "cuts": [30], "path": "chain",
                                           "estimate": named["estimate"], "measured": None,
                                           "workers": {self.id: "gone"},
-                                          "line": pool.NO_WORKER.format(pcs="Server 2", how=pool_apply.RESTART)})
+                                          "line": pool.NO_WORKER.format(pcs="Server 2", how=pool_apply.RESTART),
+                                          "not_serving": True})
         self.assertEqual(len(calls), len(pool_estimate.RUNS))
 
     def test_nothing_measured_reads_needs_test(self):
@@ -883,6 +976,7 @@ class MeasuredTest(unittest.TestCase):
                                               {"STRATA_REMOTE_TIMING": "1"} if env is None else env, False, None),
                                        gen=1, log_path=str(self.log), first_log_start=0, log_start=0, stage_err=None)
         svc = types.SimpleNamespace(engine=engine, model="m", api_key="", status_lock=threading.Lock(), status={},
+                                    loaded=lambda: True,
                                     history=RUN_2["history"] if history is None else history,
                                     stages=stages.StageMonitor())
         results = {"v": 1, "pcs": {p: {"name": p, "at": self.now, "info": i} for p, i in RUN_2_INFO.items()},
@@ -1128,7 +1222,7 @@ class MeasuredTest(unittest.TestCase):
         self.assertEqual((made["untested"], made["assumed"][-2:]),
                          (["new-1", f"{S1}-new-1"], ["same GPU", "typed link"]))
         self.assertEqual(made["prose_tok_s"][0], made["prose_tok_s"][1])
-        for word in ("lan=0", "up_mbit=300", "delay=10.00", f"ram_room={(62162 - 6144) * 2**20} ",
+        for word in ("lan=0", "up_mbit=300", "delay=10.00", f"ram_room={(62162 - 8704) * 2**20} ",
                      f"ram_room={(32768 - 6144) * 2**20} ", "kv_host_layer=7"):
             self.assertIn(word, calls[0])
         self.assertEqual((unknown["ok"], unknown["why"], unknown["assumed"]), (False, "needs test", []))
@@ -1679,7 +1773,7 @@ class WhatIfRun3Test(unittest.TestCase):
         self.assertEqual((made["assumed"][-2:], made["working"][2]["ms"]), (["same GPU", "typed link"], 13.09))
         self.assertEqual((relayed["prose_tok_s"], relayed["code_tok_s"]), ([37.71, 56.57], [48.82, 73.23]))
         self.assertEqual((one["ok"], one["why"]), (False, "Server 1's RAM cannot hold the experts and the K/V copies of "
-                                                          "layers 0-47 (56.2 + 3.1 GiB, 54.7 GiB free)"))
+                                                          "layers 0-47 (56.2 + 3.1 GiB, 52.2 GiB free)"))
         self.assertEqual((two["ok"], two["why"]), (False, "Server 2's RAM cannot hold the experts and the K/V copies of "
                                                           "layers 0-47 (56.2 + 3.1 GiB, 23.9 GiB free)"))
         self.assertEqual((unknown["ok"], unknown["why"]), (False, "needs test"))

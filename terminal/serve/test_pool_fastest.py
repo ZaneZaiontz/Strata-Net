@@ -7,6 +7,7 @@ import io
 import json
 import shutil
 import tempfile
+import threading
 import time
 import types
 from pathlib import Path
@@ -169,6 +170,34 @@ class StepsTest(Job):
                 self.free()
                 self.doCleanups()
 
+    def test_a_cancel_while_the_main_engine_loads_ends_the_load_at_once(self):
+        """The fastest setup's main engine never says READY; a cancel half a second in ends that load, the old layout
+        serves again and the job ends "cancelled", long before the load's own time runs out."""
+        def hang():
+            self.engine.hang = 1
+            threading.Timer(0.5, pool_fastest.cancel, (self.p,)).start()
+        self.hooks[("apply", "Fastest setup")] = hang
+        with mock.patch.object(pool_apply, "MAIN_READY_S", 20.0):
+            t0 = time.monotonic()
+            got = self.found()
+        self.assertLess(time.monotonic() - t0, 15)
+        self.assertEqual((got["result"], got["line"]), ("cancelled", "Cancelled at step 4. Pool A serves, as before."))
+        self.assertEqual((self.applies(), self.p.gather()["serving"]["pcs"]), ([PICKED, BACK], [HERE, S2]))
+        self.free()
+
+    def test_a_cancel_while_setup_2_loads_still_puts_the_old_layout_back(self):
+        """Setup 2's load is cancelled, the fastest setup serves again, and the way back to Pool A is not cut by that
+        same cancel."""
+        def hang():
+            self.engine.hang = 1
+            threading.Timer(0.5, pool_fastest.cancel, (self.p,)).start()
+        self.hooks[("apply", "Setup 2 of 2")] = hang
+        with mock.patch.object(pool_apply, "MAIN_READY_S", 20.0):
+            got = self.found()
+        self.assertEqual((got["result"], got["line"]), ("cancelled", "Cancelled at step 6. Pool A serves, as before."))
+        self.assertEqual((self.applies(), self.p.gather()["serving"]["pcs"]), ([PICKED, BACK, PICKED, BACK], [HERE, S2]))
+        self.free()
+
     def test_a_failure_in_the_middle_puts_the_old_layout_back_and_names_the_step(self):
         def no_setup():
             self.pick = {"ok": False, "why": "needs test"}
@@ -181,17 +210,12 @@ class StepsTest(Job):
             patch.start()
             self.addCleanup(patch.stop)
 
-        def no_pair():
-            self.figured = {HERE, S2}
-            no_worker()
-
         def gone():
             patch = mock.patch.object(pool.Pool, "read_pc", lambda p, pid, spec, g: p.live.__setitem__(pid, None))
             patch.start()
             self.addCleanup(patch.stop)
 
         rows = [
-            (no_pair, 2, "Main PC and PC 3 could not start: PC 3's worker did not start.", [BACK]),
             (gone, 1, pool_fastest.FEW, []),
             (no_setup, 3, "No setup could be worked out: needs test.", []),
             (no_worker, 4, "Fastest setup could not start: PC 3's worker did not start.", [BACK]),
@@ -209,6 +233,13 @@ class StepsTest(Job):
                 self.assertEqual(self.applies(), applies)
                 self.free()
                 self.doCleanups()
+
+    def test_a_failed_run_keeps_its_result_and_line_at_the_next_start(self):
+        """Step 3 finds no setup: the next start shows that end, as GET /pool did before the stop."""
+        self.pick = {"ok": False, "why": "needs test"}
+        got = self.found()
+        self.assertEqual({k: self.next_start()[k] for k in ("running", "result", "line", "at")},
+                         {"running": False, "result": "failed", "line": got["line"], "at": got["at"]})
 
     def test_a_put_back_that_fails_says_so(self):
         real = pool_apply.checked_again
@@ -232,7 +263,7 @@ class StepsTest(Job):
         self.assertEqual((seen[0]["result"], seen[0]["line"], seen[0]["from"]),
                          ("cut off", line, {"pcs": [HERE, S2], "cuts": [30]}))
         self.assertEqual((got["result"], pool_fastest.RECORD in self.files(), self.next_start()),
-                         ("ok", False, pool_fastest.NO_RUN))
+                         ("ok", False, {**pool_fastest.NO_RUN, "result": "ok", "line": got["line"], "at": got["at"]}))
 
     def test_while_it_runs_everything_else_waits_then_a_cancel_by_the_route(self):
         self.requests.hang = {PER_BENCH + 2}
@@ -334,6 +365,36 @@ class EachTest(Job):
         self.assertEqual(self.p.gather()["serving"]["pcs"], [HERE, S2])
         self.free()
 
+    def test_a_pc_whose_run_fails_is_left_out_and_the_job_goes_on(self):
+        """PC 3's worker does not start in its run with the main PC: the old layout serves again, PC 3 is left out
+        with "no_figure", and the job ends on a setup of the PCs that have a figure."""
+        self.figured = {HERE, S2}
+        self.agents.say[("PC 3", "/start")] = {"ok": False, "error": "no model"}
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            got = self.found()
+        self.assertEqual((got["result"], got["setup"]), ("ok", {"pcs": [HERE, S2], "cuts": [30]}))
+        self.assertIn(("estimate", [[HERE, S2]], [None], int), self.order)
+        self.assertEqual(self.call("/pool")[1]["fastest"]["reasons"][S3], {"code": "no_figure", "figure": None,
+                                                                         "pc": None})
+        self.assertIn("PC 3 is left out, its run failed: Main PC and PC 3 could not start", out.getvalue())
+        self.free()
+
+    def test_a_pc_too_small_to_pair_with_the_main_pc_gets_no_run(self):
+        """The main PC's room holds 45 layers and PC 3's RAM 2: a run of the two would give the main PC 46, so PC 3
+        gets no run, is left out with "too_small" and its room, and the job ends on the two PCs with figures."""
+        self.figured = {HERE, S2}
+        self.p.facts = {**FACTS, "layer_arena_bytes": str(2**30)}
+        self.p.live[HERE] = {"ram_mib": 55296}
+        self.facts[S3] = {"info": {"ram_mib": 8192}}
+        (self.tmp / "check.json").write_text(json.dumps({"v": 1, "pcs": self.facts, "links": self.links}))
+        got = self.found()
+        self.assertEqual((got["result"], got["setup"], got["measuring"]),
+                         ("ok", {"pcs": [HERE, S2], "cuts": [30]}, {"pc": None, "n": 0, "of": 0, "skipped": 2}))
+        self.assertEqual([x[1] for x in self.order if x[0] == "apply"], ["Fastest setup"])
+        self.assertEqual(self.call("/pool")[1]["fastest"]["reasons"][S3], {"code": "too_small", "figure": 2,
+                                                                         "pc": None})
+        self.free()
+
     def test_the_pc_gets_what_its_ram_holds_but_at_most_half(self):
         g = self.p.gather()
         for arena, layers in (("1", 24), (str(2**31), 24), (str(2**32), 14), (str(2**36), 0), (None, 24)):
@@ -341,6 +402,9 @@ class EachTest(Job):
                 self.p.facts = {**FACTS, "layer_arena_bytes": arena} if arena else {}
                 self.assertEqual(pool_fastest.given(self.p, g, S3, 48), layers)
         self.assertEqual(pool_fastest.given(self.p, g, S3, 47), 23)
+        self.p.facts, self.p.live[HERE] = {**FACTS, "layer_arena_bytes": str(2**30)}, {"ram_mib": 32768}
+        self.assertEqual((pool_fastest.main_room(self.p, g), pool_fastest.given(self.p, g, S3, 48)), (23, 25))
+        self.assertTrue(pool_fastest.paired(self.p, g, S3, 48))
 
 
 class NearTest(Job):
@@ -680,6 +744,7 @@ class AloneTest(Job, First):
     def test_a_first_layout_that_does_not_fit_is_loaded_again_with_what_the_pc_holds(self):
         """The facts read by the first layout's probe say Server 2's RAM holds 14 layers, so half (24) is refused."""
         self.figured, self.read = {HERE}, ({**FACTS, "layer_arena_bytes": str(2**32)}, {"kv_host_layer": "1024"})
+        self.p.live[HERE] = {"ram_mib": 262144}
         unfit = f"{S2}'s RAM cannot hold its layers"
         with mock.patch.object(pool, "probed", side_effect=lambda exe, facts, layout, *a: {
                 "why": unfit if layout["cuts"] == [24] else "needs test"}):
@@ -759,14 +824,9 @@ class AloneTest(Job, First):
         def no_worker(pc):
             return lambda: self.agents.say.__setitem__((pc, "/start"), {"ok": False, "error": "no model"})
 
-        def each_pc():
-            self.figured = {HERE}
-            no_worker("PC 3")()
-
         rows = [
             (no_worker("Server 2"), 2, "Main PC and Server 2 could not start: Server 2's worker did not start. Main "
                                        "PC alone serves, as before."),
-            (each_pc, 2, "Main PC and PC 3 could not start: PC 3's worker did not start."),
             (lambda: setattr(self, "pick", {"ok": False, "why": "needs test"}), 3,
              "No setup could be worked out: needs test."),
             (no_worker("PC 3"), 4, "Fastest setup could not start: PC 3's worker did not start."),
@@ -841,9 +901,9 @@ class AloneTest(Job, First):
         self.cancel_at = 6
         self.hooks[("measure",)] = lambda: self.p.fastest_state["step"] == 5 and seen.setdefault("step 5",
                                                                                                 self.stop_now())
-        with mock.patch.object(pool_apply, "main_started", lambda svc, spawn: (
+        with mock.patch.object(pool_apply, "main_started", lambda svc, spawn, stop=None, first=None: (
                 "--remote-stage" in spawn[1] and "pool_members" not in self.p.written and
-                seen.setdefault("first layout", self.stop_now()), real(svc, spawn))[1]), \
+                seen.setdefault("first layout", self.stop_now()), real(svc, spawn, stop, first))[1]), \
                 mock.patch.object(pool_apply, "back", lambda p, plan, *a, **kw: (
                     plan.get("undo") and seen.setdefault("way back", self.stop_now()), back(p, plan, *a, **kw))[1]):
             got = self.found()

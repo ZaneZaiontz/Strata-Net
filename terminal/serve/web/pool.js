@@ -251,7 +251,8 @@ function focusedPoolButton() {
  * for approval, with a link to the Members page. While the Layout is shown, an answer whose estimates changed (the
  * server worked them out again from new measurements) makes it ask for its own estimate again, so its figures and the
  * server's come from the same measurements. The first pool data asks for the history once, so the serving card has its
- * benchmark on any page (Tests and results asks for it itself when it is shown).
+ * benchmark on any page (Tests and results asks for it itself when it is shown). Opened from another PC, the card
+ * without a pool gives the tunnel to the main PC (tunnelHtml) in place of what only works there.
  */
 function renderPoolState(p) {
   const focused = focusedPoolButton(), first = Boolean(p) && !poolState;
@@ -264,8 +265,12 @@ function renderPoolState(p) {
     ${models.map((m) => `<th>${esc(m.name)}: in memory / from drive</th>`).join("")}<th>Speed alone, prose</th><th>Last tested</th><th></th></tr></thead>
     <tbody>${p.pcs.map((pc) => pcRowHtml(pc, models)).join("")}</tbody>` : "";
   const matrix = p ? matrixHtml(p.pcs, p.links || []) : "";
+  const away = !MEM_HERE.test(location.hostname);
   poolState = p;
   $("pool-none").hidden = Boolean(p);
+  $("pool-none-here").hidden = away;
+  $("pool-none-away").hidden = !away;
+  $("pool-none-away").innerHTML = away ? tunnelHtml("A pool is set up on the main PC itself.") : "";
   $("pool-start").onclick = startPool;
   $("pool-pages").hidden = !p;
   $("pool-maps").innerHTML = maps;
@@ -786,9 +791,13 @@ function servesNothing(p) {
   return a.running ? Boolean(a.step) && a.step !== "waiting" : a.result === "down";
 }
 
-/** Returns whether GET pool's serving knows a worker of what serves to be gone (its agent answers and runs none on its port) while no apply says so already. */
+/**
+ * Returns whether what serves cannot answer while no apply says so already: GET pool's serving knows a worker of it to be
+ * gone (its agent answers and runs none on its port), or says requests are refused (a PC of it does not answer).
+ */
 function workerGone(p) {
-  return !servesNothing(p) && Object.values((p.serving || {}).workers || {}).includes("gone");
+  const s = p.serving || {};
+  return !servesNothing(p) && (s.not_serving === true || Object.values(s.workers || {}).includes("gone"));
 }
 
 /**
@@ -1879,10 +1888,11 @@ function applyText(a, p) {
  * Shows an apply's progress or result on the Layout page and as the Overview's and the Map's banner, coloured by its
  * result, and marks the buttons. The line is a live region written only when it changes, so a screen reader reads each
  * step once; the seconds tick beside it, outside the region. A running apply closes the Apply dialog unless its own
- * request is still out. The apply of a comparison's or the fastest setup's turn shows nothing (applyOfCompare).
+ * request is still out. The apply of a comparison's or the fastest setup's turn shows nothing (applyOfCompare), nor
+ * an ended one while what serves cannot answer (workerGone), so no old "serves now" stays beside that.
  */
 function showPoolApply(a) {
-  const shown = applyOfCompare(poolState) ? null : a;
+  const shown = applyOfCompare(poolState) || (a && !a.running && workerGone(poolState)) ? null : a;
   const [line, seconds] = applyText(shown, poolState), tone = shown && !shown.running && shown.result ? ` ${shown.result}` : "", fresh = line !== poolApplyLine;
   poolApplyLine = line;
   for (const id of ["pool-apply-over", "pool-apply-lay", "pool-apply-map"]) {
@@ -1998,17 +2008,28 @@ async function cancelBench() {
 /**
  * Draws the top of Tests and results from GET pool's "fastest": its prose figure with the setup's name and time, Test
  * again or, while the test runs, what it does and the way to the Map, the other figures in one line, then every setup
- * it measured, fastest first. Without a result, one line and the button.
+ * it measured, fastest first. Without a result, one line and the button. Under the top, the server's line when the last
+ * test did not finish, and "Back to the fastest setup" (the Map's own) when that setup does not serve.
  */
 function drawBoard(p) {
-  const f = p.fastest, r = p.fastest_run || {}, ready = fastReady(p), list = f ? setupsTried(p) : [];
+  const f = p.fastest, r = p.fastest_run || {}, ready = fastReady(p), list = f ? setupsTried(p) : [], rows = fastRows(p);
   const act = r.running ? `<p class="res-now" role="status">Finding the fastest setup${r.doing ? `: ${esc(r.doing)}` : ""}. <a href="#pool">Open the Map</a></p>`
     : `<button class="st-btn st-btn--primary" type="button" data-again aria-disabled="${!ready}" title="${ready ? "Test and find the fastest setup" : MAP_FEW}">${f ? "Test again" : "Test and find the fastest setup"}</button>`;
-  $("pool-res-board").innerHTML = !f ? `<div class="res-top"><p class="muted">No test yet.</p>${act}</div>`
+  const end = !r.running && r.result && r.result !== "ok" && r.line
+    ? `<p class="res-end">The last test did not finish${r.at ? ` (${esc(clock(r.at))})` : ""}. ${esc(r.line)}</p>` : "";
+  const back = !r.running && rows && rows.length > 1 && mapEditable(p) && JSON.stringify(rows) !== JSON.stringify(mapLive(p))
+    ? `<p class="res-end">The fastest setup does not serve now. <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-back>Back to the fastest setup</button></p>` : "";
+  $("pool-res-board").innerHTML = !f ? `<div class="res-top"><p class="muted">${end ? "No result yet." : "No test yet."}</p>${act}</div>${end}`
     : `<div class="res-top"><span class="stat"><strong>${fmt(f.measured.prose_tok_s, 1)}</strong><span class="muted">tok/s · ${esc(setupName(p, f.setup))} · ${esc(clock(f.at))}</span></span>${act}</div>
-      ${figsHtml(f.measured, POOL_FIGURES.slice(1))}
+      ${end}${back}${figsHtml(f.measured, POOL_FIGURES.slice(1))}
       ${list.length ? `<h2 class="card-title">Setups tried</h2><ol class="res-board">${list.map((x, i) => triedHtml(p, x, i, list[0].prose_tok_s || 1)).join("")}</ol>` : ""}`;
-  $("pool-res-board").onclick = (e) => e.target.closest("[data-again]") && testAgain();
+  $("pool-res-board").onclick = (e) => (e.target.closest("[data-again]") ? testAgain() : e.target.closest("[data-back]") && backToFastest());
+}
+
+/** Opens the Map with "Back to the fastest setup" pressed there: its confirm step, with Apply now in focus. */
+function backToFastest() {
+  showTab("pool/map");
+  mapFastClick("back");
 }
 
 /** Returns the setups the last test measured, the layout from before first, each once, fastest first, marked when it serves now. */
@@ -2547,9 +2568,26 @@ function compareRunHtml(p) {
 const MEM_TESTING = "A link test is running. Try again when it ends.";
 const MEM_ONLY_HERE = "Members are managed on the main PC itself: open this page there (localhost) or through an ssh tunnel.";
 const MEM_NO_ANSWER = "No answer from the server. The change may still have been made: the lists below show what is true now.";
-const MEM_LOCAL = "That is this same address with localhost as its host name, opened on the main PC or through an ssh tunnel to it.";
+const MEM_HERE = /^(localhost|127\.0\.0\.1|\[::1\])$/;
 let poolInvite = null, poolMemSending = false, poolMemAt = 0;
 addEventListener("pagehide", forgetInvite);
+addEventListener("click", (e) => {
+  const copy = e.target.closest?.("[data-tunnel]");
+  if (copy) copyPoolText(copy.closest(".pool-stack").querySelector("code").textContent, copy.nextElementSibling);
+});
+
+/**
+ * Returns how to reach the main PC's own page from another PC, after the line first when given: the ssh tunnel to copy,
+ * with the port and host of this page's address and USER for the person to fill, then the local address to open.
+ */
+function tunnelHtml(first = "") {
+  const port = location.port || (location.protocol === "https:" ? "443" : "80"), host = location.hostname.replace(/^\[|\]$/g, "");
+  const local = `${location.protocol}//localhost:8081/#pool`;
+  return `<span class="pool-stack">${first && `<span>${first}</span>`}<span>To reach it from this PC, run this, with your user name on the main PC for USER:</span>
+    <code class="pool-invite">ssh -N -L 8081:127.0.0.1:${esc(port)} USER@${esc(host)}</code>
+    <span class="pool-lay-head"><button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-tunnel>Copy</button><span class="muted small" role="status"></span></span>
+    <span>Then open <a href="${local}">${local}</a></span></span>`;
+}
 
 /** Forgets the invite the Members page shows, and takes it off the page: on leaving the page or the Pools tab, and when the browser hides the page. */
 function forgetInvite() {
@@ -2769,12 +2807,12 @@ async function pollAgain() {
 
 /**
  * Returns the line for a POST pool/members that failed: the server's line, else one with the status. The members
- * guard's 403 is followed by how to open the page on the main PC; it is told by its type and its fixed line, since
- * the Host check's 403 has the same type.
+ * guard's 403 is followed by the tunnel that opens the page on the main PC (tunnelHtml); it is told by its type and
+ * its fixed line, since the Host check's 403 has the same type.
  */
 function membersError(status, answer) {
   const e = (answer && answer.error) || {}, line = esc(e.message || `The server could not do it (status ${status}).`);
-  return status === 403 && e.type === "forbidden" && e.message === MEM_ONLY_HERE ? `${line} ${MEM_LOCAL}` : line;
+  return status === 403 && e.type === "forbidden" && e.message === MEM_ONLY_HERE ? `${line}${tunnelHtml()}` : line;
 }
 
 /**

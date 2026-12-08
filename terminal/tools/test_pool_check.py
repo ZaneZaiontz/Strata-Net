@@ -337,6 +337,10 @@ class ResultsTest(unittest.TestCase):
         self.assertIsNone(pc.stale({"at": now - 86400, "kind": "lan"}, now, {"kind": "lan"}))
         self.assertEqual(pc.stale({"at": now, "error": "no ping answered"}, now), "never")
         self.assertEqual(pc.stale({"at": now + 3600}, now), "age")
+        card = {"name": "A", "vram_mib": 8192}
+        self.assertIsNone(pc.stale({"at": now, "info": {"gpus": [card]}}, now, {"gpus": [{**card, "shared": True}]}))
+        self.assertEqual(pc.stale({"at": now, "info": {"gpus": [card]}}, now, {"gpus": [{**card, "vram_mib": 4096}]}),
+                         "hardware")
 
 
 if __name__ == "__main__":

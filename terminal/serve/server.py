@@ -10964,6 +10964,13 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
             pretty = ", ".join(f"{k}={v}" for k, v in sampling_defaults.items())
             print(f"[strata] sampling defaults from the config: {pretty}", flush=True)
         lazy = a.lazy or cfg.get("lazy_load") is True
+        if not lazy and isinstance(cfg.get("pool"), str) and "--remote-stage" in (cfg.get("args") or []):
+            from serve.pool import workers_down
+            down = workers_down(Path(a.config), cfg, env)
+            if down:
+                print(f"[strata] pool: no worker runs on {', '.join(down)}, so the engine is not started: open the "
+                      "Pools page and press Start it again", flush=True)
+                lazy = True
         for line in card_roles_lines(cfg):             # the card roles: said first; every card Off stops here, before anything touches a card
             print(line, flush=True)
         if cfg.get("vision"):

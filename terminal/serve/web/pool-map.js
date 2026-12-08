@@ -33,6 +33,7 @@ const MAP_WHY = {
   measured_slower: (r) => `out, slower in step 6, ${fmt(r.figure, 1)} tok/s`,
   estimated_slower: (r) => `out, estimated slower, ${fmt(r.figure, 1)} tok/s`,
   does_not_fit: (r) => `out, does not fit${r.figure == null ? "" : `, room ${r.figure}`}`,
+  too_small: (r) => `out, too small to test alone, room ${r.figure}`,
   no_figure: () => "out, a figure or link test is missing",
   no_model: () => "out, holds no model",
   not_answering: () => "out, not answering at the test",
@@ -229,7 +230,7 @@ function drawShelf(p) {
 
 /**
  * Returns one PC on the shelf: its name, which opens its panel, and by group its code to compare with Approve and Refuse
- * (and a tick when ticks), what it does to get ready, Try again, or its room (one short line when it holds no layer)
+ * (and a tick when ticks), what it does to get ready, Try again (under "Out of use" when it is), or its room (one short line when it holds no layer)
  * with "Use it anyway" and what that costs, under a copy that failed or "No model here"; such a PC can also be dragged
  * onto the chain.
  */
@@ -241,7 +242,7 @@ function chipHtml(p, pc, group, ticks) {
   const fact = group === "ready" ? copyHtml(p, pc, false) || (mapBare(pc) && !calm ? `<span class="chip__why">${MAP_BARE}</span>` : "") : "";
   const body = group === "wait" ? `${codeHtml(pc)}<div class="chip__acts">${memberButtonHtml("approve", pc, "Approve", true)}${memberButtonHtml("refuse", pc, "Refuse")}</div>`
     : group === "prep" ? mapPrep(p, pc)[1]
-    : group === "down" ? `<div class="chip__acts">${tryHtml(pc)}</div>` : calm ? `<span class="chip__why">${calm}</span>`
+    : group === "down" ? `${pc.off ? `<span class="chip__why">${MAP_OFF}</span>` : ""}<div class="chip__acts">${tryHtml(pc)}</div>` : calm ? `<span class="chip__why">${calm}</span>`
     : room === 0 ? `<span class="chip__why bad">No room for a layer</span>`
     : fact + (use ? `<div class="chip__acts">${useHtml(p, pc)}</div>` : "");
   return `<div class="chip"${i < 0 ? "" : ` style="--c:${MAP_COLORS[i % MAP_COLORS.length]}"`}${use ? ` draggable="true" data-drag="shelf:${esc(pc.id)}"` : ""}>
@@ -256,14 +257,15 @@ function codeHtml(pc) {
 
 /**
  * Returns what an approved PC still does before it is ready, one thing at a time, as [state, HTML]: layers being copied
- * to it (copyHtml), getting the model
+ * to it (copyHtml), getting the model once a byte or the total is known
  * (a bar from its bytes, or a moving bar while the total is not known), a download that failed (the server's line), or
- * testing its link while a test runs and it has no tested link yet; null once it is ready.
+ * testing its link while a test runs and it has no tested link yet; null once it is ready. Before that the server
+ * only looks whether a download can start, and most often none does (a PC gets its layers when it is used).
  */
 function mapPrep(p, pc) {
   const f = pc.fetch || {}, done = f.done_bytes || 0, total = f.total_bytes, bar = mapBar;
   if (!pc.off && (pc.copy || {}).state === "copying") return ["Copying layers", copyHtml(p, pc, false)];
-  if (f.state === "getting") {
+  if (f.state === "getting" && (done || total)) {
     return ["Getting the model", `<span class="chip__why">${total ? `Model ${gb(done, 0)} of ${gb(total, 0)} GB` : `Model, ${gb(done, 0)} GB so far`}</span>
       ${bar(total ? Math.min(100, Math.round((done / total) * 100)) : null)}`];
   }
@@ -278,7 +280,8 @@ function mapBar(width) {
 }
 
 /**
- * Returns the layers being copied to a PC as the Map shows them: one line ("Copying layers 43 to 45 from Main PC") and a
+ * Returns the layers being copied to a PC as the Map shows them: one line ("Copying layers 43 to 45 from Main PC", only
+ * those still to come when GET pool says which it holds) and a
  * thin bar from its bytes, with Cancel off a card unless the fastest setup's job runs (its own Cancel stops it); a copy
  * that failed is its line (on a card "Copy failed", the line in its title); else "", also for a PC out of use.
  */
@@ -286,7 +289,8 @@ function copyHtml(p, pc, card) {
   const c = pc.copy;
   if (!c || pc.off) return "";
   if (c.state === "failed") return card ? `<span class="pc__st bad" title="${esc(c.line)}">Copy failed</span>` : `<span class="chip__why bad">${esc(c.line)}</span>`;
-  const line = `Copying layers ${c.layers[0]} to ${c.layers[1]} from ${esc(c.from)}`, done = c.total_bytes ? Math.min(100, Math.round((c.done_bytes / c.total_bytes) * 100)) : null;
+  const asked = layerSpan(c.layers), left = mapLacks(pc, asked);
+  const line = `Copying ${layersSaid(left && left.length ? left : asked)} from ${esc(c.from)}`, done = c.total_bytes ? Math.min(100, Math.round((c.done_bytes / c.total_bytes) * 100)) : null;
   const stop = card || fastRunning(p) ? "" : `<button class="linkish" type="button" data-fast="copycancel" aria-disabled="${mapCopyStopping}">${mapCopyStopping ? "Cancelling…" : "Cancel"}</button>`;
   return `<span class="${card ? "pc__st now" : "chip__why"}" data-copy="${done ?? ""}">${line}</span>${mapBar(done)}${stop}`;
 }
@@ -457,7 +461,7 @@ function keptHtml(p) {
  */
 function drawRun(p) {
   const r = p.fastest_run || {}, tone = lookup(MAP_ENDS, r.result), loud = tone === "down", from = r.result === "cut off" && fastRows(p, r.from);
-  const quiet = (r.result === "cancelled" && !mapFast.seen) || (r.result === "ok" && !String((p.fastest || {}).end).startsWith("before"));
+  const quiet = (r.result === "cancelled" && !mapFast.seen) || (r.result === "ok" && !String((p.fastest || {}).end).startsWith("before")) || (!loud && workerGone(p));
   const put = from && from.length > 1 && mapEditable(p) && JSON.stringify(from) !== JSON.stringify(mapPairs(p))
     ? `<button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-fast="before">Put it back</button>` : "";
   mapFast.seen ||= Boolean(r.running);
@@ -474,14 +478,22 @@ function drawRun(p) {
 }
 
 /**
- * Returns the loud line while a worker of the layout that serves is gone, with the PCs that run none and "Start it
- * again", which loads that layout again; nothing while the test runs.
+ * Returns the loud line while the layout that serves cannot answer: with the PCs that run no worker and "Start it
+ * again", which loads that layout again, else with the PCs that do not answer and no button, since a load cannot reach
+ * them; nothing while the test runs.
  */
 function goneHtml(p) {
   if (!workerGone(p) || fastRunning(p)) return "";
-  const names = Object.entries(p.serving.workers).filter(([, s]) => s === "gone").map(([id]) => esc(pcOf(p.pcs, id).name));
-  return `<p class="pool-banner down loud" role="alert">${icon("error")}Not serving: no worker runs on ${andList(names)}.
-    <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-fast="reload" aria-disabled="${Boolean(applyBusy()) || mapSending || !mapEditable(p)}">Start it again</button></p>`;
+  const names = (state) => Object.entries(p.serving.workers || {}).filter(([, s]) => s === state).map(([id]) => esc(pcOf(p.pcs, id).name));
+  const gone = names("gone"), silent = names("silent");
+  const say = gone.length ? `no worker runs on ${andList(gone)}. ${reloadHtml(p, "Start it again")}`
+    : `${andList(silent)} ${silent.length > 1 ? "do not answer. Switch them on." : "does not answer. Switch it on."}`;
+  return `<p class="pool-banner down loud" role="alert">${icon("error")}Not serving: ${say}</p>`;
+}
+
+/** Returns the button that loads the layout that serves again, with its words, off while it cannot. */
+function reloadHtml(p, words) {
+  return `<button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-fast="reload" aria-disabled="${Boolean(applyBusy()) || mapSending || !mapEditable(p)}">${words}</button>`;
 }
 
 /** Handles a button of the fastest setup: open or close its confirm step, start, cancel, go back to a setup or layout, the notice, start again. */
@@ -611,13 +623,14 @@ function proseStat(pool) {
  * layers, its link from the PC before it, or from this PC when it is not in the chain), its controls in the chain or
  * "Use it anyway" on standby, and its actions. A waiting PC shows its code to compare, a PC getting ready what it does,
  * a PC in the chain the layers being copied to it, and a PC that holds no model that its layers come when it is used.
+ * A limit its worker does not run with yet says that it counts from the next load, with Load again.
  */
 function pcSide(p, pc) {
   const {model} = servingOf(p), rows = mapRows(p), i = mapIds.indexOf(pc.id), here = pc.id === p.self;
   const waiting = (p.waiting || []).includes(pc), down = !waiting && mapDown(pc), live = mapLive(p).some(([id]) => id === pc.id);
   const prep = !waiting && !down && i < 0 && pc.approved && mapPrep(p, pc), bare = !waiting && !prep && mapBare(pc);
   const card = !waiting && !down && mapNoCard(pc), copying = !waiting && i >= 0 && copyHtml(p, pc, false);
-  const [tone, state] = waiting ? ["queued", "Waiting for approval"] : down ? ["error", "Not answering"]
+  const [tone, state] = waiting ? ["queued", "Waiting for approval"] : down ? ["error", pc.off ? `Not answering · ${MAP_OFF}` : "Not answering"]
     : i >= 0 ? (live ? ["generating", "Serving"] : ["reading", "New"]) : prep ? [pc.fetch?.state === "failed" ? "error" : "reading", prep[0]]
     : pc.off ? ["", MAP_OFF] : card ? ["", "Cannot serve"] : live ? ["", "Taken out"] : ["", "On standby"];
   const use = !waiting && !down && !prep && !card && i < 0 && pc.approved && pc.room !== 0 && mapEditable(p);
@@ -637,7 +650,8 @@ function pcSide(p, pc) {
     ${waiting ? `<div class="need">Approve if its screen shows${codeHtml(pc)}</div>` : prep ? `<div class="need">${prep[1]}</div>` : copying ? `<div class="need">${copying}</div>` : ""}
     ${card ? `<p class="need">It has no card its engine can use, so it cannot serve.</p>` : bare && i < 0 && !pc.off ? `<p class="need">${MAP_BARE}: its layers are copied to it when it is used.</p>` : pc.room === 0 && !pc.off ? `<p class="need bad">Its RAM holds no layer of ${esc(model.name)}.</p>` : ""}${edit}
     <dl class="pool-specs">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
-    ${!here && !waiting && pc.approved ? limitHtml(pc) : ""}${acts && `<div class="btns">${acts}</div>`}`;
+    ${!here && !waiting && pc.approved ? limitHtml(pc) : ""}${pc.stale_limit ? `<p class="need">Its new limit counts from the next load. ${reloadHtml(p, "Load again")}</p>` : ""}
+    ${acts && `<div class="btns">${acts}</div>`}`;
 }
 
 /** Returns the most of a PC's cards and RAM the pool may use, [vram, ram] in MiB: their sizes, each at most its limit. */
@@ -1458,26 +1472,48 @@ function draftBarHtml(p, d) {
 }
 
 /**
- * Returns what applying rows copies first, in one line, or "": the layers each PC gets that it does not hold (all it gets
- * when it holds no model, those outside the ones it serves now when it serves), and about how long that takes over each
- * one's link from the main PC, when every such link has a figure. A PC that holds the model and does not serve is taken
- * to hold every layer; when it does not, the apply copies them all the same and its card shows it.
+ * Returns what applying rows copies first, in one line, or "": the layers each PC gets that it does not hold on its
+ * drive (GET pool's "holds"; where that is not known, all it gets when it holds no model and those outside the ones it
+ * serves now when it serves), and about how long that takes over each one's link from the main PC at its measured
+ * speed, when every such link has a figure. Without "holds", a PC that holds the model and does not serve is taken to
+ * hold every layer; when it does not, the apply copies them all the same and its card shows it.
  */
 function copyNote(p, rows) {
   const {model} = servingOf(p), live = mapLive(p), was = draftRanges(live), now = draftRanges(rows);
   const old = Object.fromEntries(live.map(([id], i) => [id, was[i]])), per = model.bytes && model.layers ? model.bytes / model.layers : 0;
   const copies = rows.map(([id], i) => {
-    const pc = pcOf(p.pcs, id), bare = mapBare(pc), r = now[i], o = old[id];
-    if (id === p.self || !r || (!bare && !o)) return null;
-    const need = Array.from({length: r[1] - r[0] + 1}, (_, k) => r[0] + k).filter((l) => bare || l < o[0] || l > o[1]);
+    const pc = pcOf(p.pcs, id), r = now[i], o = old[id];
+    if (id === p.self || !r) return null;
+    const gets = layerSpan(r), need = mapLacks(pc, gets) ?? (mapBare(pc) ? gets : o ? gets.filter((l) => l < o[0] || l > o[1]) : []);
     const mbit = (linkBetween(p.links || [], p.self, id) || {}).mbit || [], slow = mbit.length && mbit.every(Number.isFinite) ? Math.min(...mbit) : 0;
     return need.length ? {pc, need, s: slow && per ? (need.length * per * 8) / (slow * 1e6) : null} : null;
   }).filter(Boolean);
   if (!copies.length) return "";
-  const s = copies.every((c) => c.s != null) ? copies.reduce((sum, c) => sum + c.s, 0) : null, time = s == null ? "" : `, about ${Math.max(1, Math.round(s / 60))} min`;
+  const s = copies.every((c) => c.s != null) ? copies.reduce((sum, c) => sum + c.s, 0) : null;
+  const time = s == null ? "" : s < 55 ? `, about ${Math.max(5, Math.round(s / 5) * 5)} s` : `, about ${Math.round(s / 60)} min`;
   const [one] = copies;
-  return copies.length === 1 ? `First copies layers ${one.need[0]} to ${one.need.at(-1)} to ${esc(one.pc.name)}${time}.`
+  return copies.length === 1 ? `First copies ${layersSaid(one.need)} to ${esc(one.pc.name)}${time}.`
     : `First copies layers to ${andList(copies.map((c) => esc(c.pc.name)))}${time}.`;
+}
+
+/** Returns the layers from first to last, both in, as a list. */
+function layerSpan([first, last]) {
+  return Array.from({length: last - first + 1}, (_, k) => first + k);
+}
+
+/** Returns the layers of a list that a PC does not hold on its drive, by GET pool's "holds", or null while that is not known. */
+function mapLacks(pc, layers) {
+  return Array.isArray(pc.holds) ? layers.filter((l) => !pc.holds.some(([a, b]) => l >= a && l <= b)) : null;
+}
+
+/** Returns layers in order as words: "layer 30", "layers 30 to 47", or "layers 28 and 31 to 33" with gaps. */
+function layersSaid(layers) {
+  const runs = [];
+  for (const l of layers) {
+    if (runs.length && runs.at(-1)[1] === l - 1) runs.at(-1)[1] = l;
+    else runs.push([l, l]);
+  }
+  return `${layers.length > 1 ? "layers" : "layer"} ${andList(runs.map(([a, b]) => (a === b ? `${a}` : `${a} to ${b}`)))}`;
 }
 
 /**

@@ -527,6 +527,24 @@ class ApplyTest(Setup):
         self.assertEqual(self.after_checks(), [(pool_check.MAIN, "unload", None), ("Server 2", "/stop", 7841),
                                                start("Server 2"), (pool_check.MAIN, "restart", "192.0.2.12:7841")])
 
+    def test_a_changed_limit_is_seen_and_the_layout_that_serves_is_applied_again(self):
+        """The owner gives Server 2 a VRAM limit after its worker started: GET /pool marks it "stale_limit", the layout
+        that serves is not refused as serving, and applying it starts the worker with the reserve of that limit."""
+        card = [{"name": "GPU", "vram_mib": 12288}]
+        self.agents.info["Server 2"], self.p.live[S2] = {"gpus": card}, {"ram_mib": 65536, "gpus": card}
+
+        def stale() -> bool:
+            return next(x["stale_limit"] for x in self.p.view()["pcs"] if x["id"] == S2)
+        self.assertFalse(stale())
+        cluster = json.loads((self.tmp / "cluster.json").read_text())
+        cluster["nodes"][0]["max_vram_mib"] = 8192
+        (self.tmp / "cluster.json").write_text(json.dumps(cluster))
+        self.assertTrue(stale())
+        self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30]), ("applied", "Pool A serves now."))
+        self.assertEqual(pool.flags(json.loads((self.tmp / "nodes.json").read_text())[0]["extra"])["--vram-reserve-mib"],
+                         "4096")
+        self.assertFalse(stale())
+
     def test_a_remote_stage_swaps_dflash2_for_the_run_configs_mtp(self):
         """DFlash2 does not run beside a remote stage: a first layout from a main PC that runs it starts the MTP of the
         run config instead, with its --spec; without a remote stage the drafter stays."""
@@ -925,6 +943,18 @@ class ApplyTest(Setup):
         self.assertEqual(self.applied("Pool C"),
                          ("back", "Pool C could not start: Main PC's engine did not start. The old layout serves "
                                   "again. A worker of the new layout may still run on PC 3."))
+
+    def test_a_first_worker_with_a_smaller_prompt_chunk_is_named(self):
+        """The main engine ends because PC 3 reads prompts in smaller chunks than it sends: the line names PC 3."""
+        restart = self.engine.restart
+
+        def refused(tries: int = 3) -> None:
+            self.engine.restart = restart
+            raise RuntimeError("remote stage: the worker refused: the main process reads prompts in chunks of 2944 "
+                               "tokens, this worker's chunk is 1472 (start it with --prefill 2944)")
+        self.engine.restart = refused
+        self.assertEqual(self.applied("Pool C"), ("back", "Pool C could not start: " + pool_apply.WHY_CHUNK.format(
+            pc="PC 3") + ". The old layout serves again."))
 
     def test_a_members_start_and_stop_text_cannot_write_log_lines(self):
         self.agents.say[("PC 3", "/start")] = {"ok": False, "error": "no\n[strata] fake", "log": ["a\x1b[2J", "b"]}
