@@ -47,7 +47,8 @@ const MAP_END_WHY = {
 let mapFast = {confirm: false, sending: false, stopping: false, seen: false, say: "", stopSay: ""}, mapRunHtml = "", mapWhyOpen = false, mapNaming = null;
 
 /**
- * Draws the Map from one GET pool answer: the fastest setup's run card, the head with the model and Add PCs, the totals,
+ * Draws the Map from one GET pool answer: the fastest setup's run card, the head with the model and Add PCs, the totals
+ * (with driveLine's line while the main PC serves alone short of memory or not known),
  * the first steps, the invite, the chain with its network outlines, the delay line and the layer strip, the draft bar and the lines on
  * the fastest setup, the shelf and the panel, lit up again for the
  * PC or link under the pointer or chosen. Rows or Stops is the one chosen last. A draft is drawn in place of the layout
@@ -70,7 +71,8 @@ function drawMap(p) {
       `<button type="button" role="radio" data-view="${k}" aria-checked="${k === mapView}">${text}</button>`).join("")}</div>
     ${p.invite ? "" : `<button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-act="invite" aria-disabled="${memberBlocked("invite")}"
       title="Opens the pool for new PCs for 30 minutes. The pool keeps serving.">+ Add PCs</button>`}`;
-  $("pool-map-totals").innerHTML = totalsHtml(p, model);
+  const drive = pool && !servesNothing(p) ? driveLine(p, poolLinks(pool, p.pcs, "chain").ok) : "";
+  $("pool-map-totals").innerHTML = totalsHtml(p, model) + (drive && `<span class="wk-sub">${drive}</span>`);
   $("pool-map-firsts").innerHTML = firstsHtml(p);
   $("pool-sheet-fast").hidden = !$("pool-map-firsts").innerHTML;
   $("pool-sheet-fast").setAttribute("aria-disabled", String(!fastReady(p)));

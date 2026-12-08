@@ -1561,6 +1561,20 @@ class PoolTab(unittest.TestCase):
         self.assertIn("Server 1's RAM is not known yet. If the model does not fit, the rest is read from its drive, which is slower.",
                       els["out"]["innerHTML"])
 
+    def test_the_map_says_the_main_pc_alone_reads_from_its_drive(self):
+        """Under the totals: the main PC serving alone short of RAM, or with its RAM not known, gets driveLine's line;
+        two PCs or a model that fits get none."""
+        short = "Server 1's RAM holds about 47 of the 54 GiB the model needs there. The rest is read from its drive, which is slower."
+        unknown = "Server 1's RAM is not known yet. If the model does not fit, the rest is read from its drive, which is slower."
+        seen = []
+        for pcs, memory in (([S1], [int(47.5 * 2**30), 54 * 2**30]), ([S1], None), ([S1, S2], [int(47.5 * 2**30), 54 * 2**30]),
+                            ([S1], [60 * 2**30, 54 * 2**30])):
+            p = apply_state()
+            p["serving"].update(pcs=pcs, cuts=[30] if len(pcs) > 1 else [])
+            p["pcs"][0]["memory"] = memory
+            seen.append(self.map_page("", p)["pool-map-totals"]["innerHTML"].split("</span>", 1)[1])
+        self.assertEqual(seen, [f'<span class="wk-sub">{short}</span>', f'<span class="wk-sub">{unknown}</span>', "", ""])
+
     def test_a_running_check_shows_its_round_and_disables_the_buttons(self):
         els = self.run_page(
             "const line = (c) => { showPoolCheck(c); return $('pool-map-check').textContent; };\n"
