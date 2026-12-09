@@ -622,6 +622,8 @@ print("fake worker", os.getpid(), flush=True)
 print("keys", os.environ.get("STRATA_STAGE_TLS"), "token", os.environ.get("STRATA_STAGE_TOKEN"), flush=True)
 if mode == "fail":       # ends before it listens
     sys.exit(2)
+if os.environ.get("FAKE_CACHE_GIB"):
+    print(f"strata generate: expert cache 900 slots, {os.environ['FAKE_CACHE_GIB']} GiB of VRAM; policy is", flush=True)
 print("strata stage worker: listening on 127.0.0.1:7899 (TLS 1.3)", flush=True)
 if mode == "exit":       # ends by itself (a stall report, a crash)
     time.sleep(float(os.environ.get("FAKE_LIFE", "0.1")))
@@ -696,6 +698,19 @@ class SupervisionTest(unittest.TestCase):
         self.assertEqual((self.d / f"stage-worker-{self.PORT}.prev.log").read_text(), first)
         self.assertNotEqual((self.d / f"stage-worker-{self.PORT}.log").read_text().split("\n")[0],
                             first.split("\n")[0])   # another process
+
+    def test_ports_give_the_running_workers_expert_cache(self):
+        """Read from the log once it listens, again after a restart of its own, kept through the late exit of a worker
+        the port replaced, gone after a stop."""
+        os.environ.update(FAKE_CACHE_GIB="7.00", FAKE_LIFE="1.0")
+        self.assertTrue(self.w.start({"begin": 40, "port": self.PORT})["ok"])
+        self.assertEqual(self.port()["expert_cache_mib"], 7168)
+        os.environ.update(FAKE_WORKER="sleep", FAKE_CACHE_GIB="6.50")
+        self.until(lambda: self.port().get("restarts") == 1 and self.port().get("expert_cache_mib") == 6656)
+        self.w.exited(self.PORT, self.w.gens[self.PORT] - 1, 0, 1.0)
+        self.assertEqual(self.port()["expert_cache_mib"], 6656)
+        self.w.stop(self.PORT)
+        self.assertIsNone(self.port()["expert_cache_mib"])
 
     def test_worker_gets_the_key_folder(self):
         # the agent's own folder, so the worker accepts the main processes the agent does; an old token is not passed
