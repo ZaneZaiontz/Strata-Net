@@ -7531,7 +7531,7 @@ class OnDemandVision(unittest.TestCase):
                 vision=resident)
         self.assertIsNone(resident.lend)
 
-    def test_start_vision_makes_the_encoder_and_says_when_the_cache_cannot_lend(self):
+    def test_vision_config_makes_the_encoder_and_says_when_the_cache_cannot_lend(self):
         import serve.server as server
         started = []
 
@@ -7548,14 +7548,14 @@ class OnDemandVision(unittest.TestCase):
                 with self.subTest(cfg=cfg):
                     out = io.StringIO()
                     with contextlib.redirect_stdout(out):
-                        v = server.start_vision(cfg, {}, lazy=False)
+                        v = server.Vision(server.vision_config(cfg, lazy=False), log=None, env={}, lazy=False)
                     self.addCleanup(lambda d=v.dir: shutil.rmtree(d, ignore_errors=True))
                     self.assertTrue(v.on_demand)
                     self.assertEqual(v.vram_mib, 1600)
                     self.assertEqual("cannot make room" in out.getvalue(), note)
             self.assertEqual(started, [])               # on demand: nothing runs before a picture
             with contextlib.redirect_stdout(io.StringIO()):
-                v = server.start_vision({"vision": base}, {}, lazy=False)
+                v = server.Vision(server.vision_config({"vision": base}, lazy=False), log=None, env={}, lazy=False)
             self.addCleanup(lambda: shutil.rmtree(v.dir, ignore_errors=True))
             self.assertFalse(v.on_demand)
             self.assertEqual(len(started), 1)           # resident: started now, as before

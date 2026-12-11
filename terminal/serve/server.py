@@ -4723,10 +4723,10 @@ def vision_env(cfg: dict, env: dict, archs: dict[int, str] | None = None) -> dic
     return env
 
 
-def start_vision(cfg: dict, env: dict, lazy: bool) -> Vision:
-    """The config's "vision" section's encoder (relative paths are the config's cwd's, as for the engine): started now,
-    or with the model (lazy), with the first picture until it idles ("elastic"), or for each request's new pictures
-    ("on_demand", which wins over "elastic")."""
+def vision_config(cfg: dict, lazy: bool) -> dict:
+    """The encoder's settings from the config's "vision" section (relative paths are the config's cwd's, as for the
+    engine), with the start-up lines: the encoder starts now, with the model (lazy), with the first picture until it
+    idles ("elastic"), or for each request's new pictures ("on_demand", which wins over "elastic")."""
     on_demand = cfg["vision"].get("on_demand") is True
     elastic = cfg["vision"].get("elastic") is True and not on_demand
     if on_demand and cfg["vision"].get("elastic") is True:
@@ -4759,8 +4759,7 @@ def start_vision(cfg: dict, env: dict, lazy: bool) -> Vision:
         print('[strata] images: on a layer split the expert cache cannot make room for the image encoder (the '
               'engine turns --vram-elastic off); keep its VRAM free with "--vram-reserve-mib" on the '
               "encoder's GPU, or the first picture may not get it", flush=True)
-    return Vision(vcfg, log=appendlog.open_append(cfg["log"]) if cfg.get("log") else None,
-                  env=vision_env(cfg, env), lazy=lazy)
+    return vcfg
 
 
 # ------------------------------------------------------------------------------------------------ end tokens
@@ -10515,7 +10514,7 @@ def vision_on_demand_by_default(cfg: dict) -> bool:
     vis = cfg.get("vision")
     if not VISION_ON_DEMAND_BY_DEFAULT or not isinstance(vis, dict) or vis.get("gpu") is not True or "elastic" in vis:
         return False
-    if vis.get("on_demand") is True:      # Strata Link's per-request encoder wins over elastic (start_vision): no reserve for it
+    if vis.get("on_demand") is True:      # Strata Link's per-request encoder wins over elastic (vision_config): no reserve for it
         return False
     if vis.get("cuda_device") is not None or sys.platform == "darwin":
         return False
@@ -11010,8 +11009,10 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         for line in card_roles_lines(cfg):             # the card roles: said first; every card Off stops here, before anything touches a card
             print(line, flush=True)
         if cfg.get("vision"):
+            vcfg = vision_config(cfg, lazy)
             try:
-                vision = start_vision(cfg, env, lazy)
+                vision = Vision(vcfg, log=appendlog.open_append(cfg["log"]) if cfg.get("log") else None,
+                                env=vision_env(cfg, env), lazy=lazy)
             except (RuntimeError, OSError) as e:             # #5266: a reader that does not start (GPU, then CPU) never stops the engine: text only, one plain line
                 cfg = text_only_after_reader_failure(cfg, e)
                 vision = None
