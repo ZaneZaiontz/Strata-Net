@@ -41,6 +41,16 @@ bool sync(std::string& error) {
     return false;
 }
 
+// Running-state copies use a private nonblocking stream. Drain the producing streams, materialize/reset on the
+// current device, and complete those operations before that stream can read or overwrite the state.
+bool prepare_deferred(const SessionState* from, const SessionState* to, std::string& error) {
+    if ((!from || !from->gdn_defer) && (!to || !to->gdn_defer)) return true;
+    if (!sync(error)) return false;
+    if (from) from->flush_gdn_deferred(nullptr);
+    if (to && !to->reset_gdn_deferred(nullptr)) return fail(error, "deferred GDN reset failed");
+    return sync(error);
+}
+
 bool copy(void* dst, const void* src, size_t bytes, std::string& error, bool queued = false) {
     if (!bytes) return true;
     if (!dst || !src) return fail(error, "missing running-state buffer");
@@ -128,6 +138,7 @@ bool checkpoint_put_back(const ConversationCheckpoint& c, SessionState& ss, cons
     ConversationStateSizes z;
     if (!conversation_session_sizes(g, ss, z, error)) return false;
     if (!sync(error)) return false;   // the copies below no longer ride the legacy stream's implicit ordering
+    if (!prepare_deferred(nullptr, &ss, error)) return false;
     if (!checkpoint_gdn_restore(c, ss, error) ||
         !copy(ss.ple_hist, c.ple.data(), c.ple.size(), error)) return false;
     for (size_t j = 0; j < owned_qsa(ss); ++j) {
@@ -361,6 +372,7 @@ bool checkpoint_save_n(ConversationCheckpoint& c, const SessionState& ss, const 
     if (staged_out != nullptr) *staged_out = false;
     ConversationStateSizes z;
     if (!checkpoint_targets(ss, g, tokens, z, error)) return false;
+    if (!prepare_deferred(&ss, nullptr, error)) return false;
     const size_t layers = owned_qsa(ss);
     static const bool atr = std::getenv("STRATA_PARK_TRACE") != nullptr;
     const bool ready = c.gdn.size() == z.gdn;   // (a pooled checkpoint's pages are in; a fresh vector faults them all)
@@ -641,6 +653,7 @@ bool conversation_checkpoint_copy(const SessionState& from, SessionState& to, co
     if (zf.gdn != zt.gdn || zf.tail != zt.tail || zf.dead != zt.dead || zf.block_pos != zt.block_pos ||
         owned_qsa(from) != owned_qsa(to) || (from.ple_hist != nullptr) != (to.ple_hist != nullptr))
         return fail(error, "direct copy between differently carved sessions");
+    if (!prepare_deferred(&from, &to, error)) return false;
     auto acopy = [&](void* dst, const void* src, size_t bytes) { return copy(dst, src, bytes, error, queued); };
     if (!acopy(to.gdn_state, from.gdn_state, zf.gdn) ||
         !acopy(to.ple_hist, from.ple_hist, from.ple_hist ? zf.ple : 0)) return false;
