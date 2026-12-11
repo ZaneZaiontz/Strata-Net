@@ -10325,7 +10325,8 @@ int main(int argc, char** argv) {
             // per-layer switch below then fires).  A partial fit without a profile opens a uniform cache at the largest blob, so pricing it at the
             // mean asked for about budget x max/avg (1.5-2.5x): on WDDM that allocation spilled into shared memory and the start was slow.
             bool use_avg = !profile.empty() || o.expert_cache_per_layer;
-            if (!use_avg && g_nv8211_main && min_b < max_blob && avg_blob > 0 && avg_blob < max_blob) {   // M3: HIP / Metal / SYCL keep 0.1.75.1
+            if (!use_avg && g_nv8211_main && !remote_main && !stage_worker && min_b < max_blob && avg_blob > 0 &&
+                avg_blob < max_blob) {   // M3: HIP / Metal / SYCL keep 0.1.75.1
                 const int64_t late_fit = strata::core::wddm_late_alloc_mib(wddm_discrete, strata::qwen_defaults_026(), strata::core::kLateAllocMib);
                 use_avg = strata::core::auto_cache_slots((int64_t) free_b, reserve, avg_blob, 1, late_fit).slots >= g.n_layers * g.n_expert;
             }
@@ -10361,7 +10362,8 @@ int main(int argc, char** argv) {
         }
 #endif
         o.expert_cache = (int) std::max<int64_t>(slots, 0);
-        if (native_pack && g_nv8211_main && !o.expert_cache_per_layer && g.n_layers > 0 && min_b < max_blob &&
+        if (native_pack && g_nv8211_main && !remote_main && !stage_worker && !o.expert_cache_per_layer && g.n_layers > 0 &&
+            min_b < max_blob &&
             o.expert_cache >= g.n_layers * g.n_expert) {   // REVIEW-NV M3: the automatic per-layer slots only where the #8211 defaults apply
             o.expert_cache_per_layer = true;
             std::fprintf(stderr, "strata generate: heterogeneous native pack (%.2f GiB per-layer vs %.2f GiB uniform): "
@@ -10572,7 +10574,8 @@ int main(int argc, char** argv) {
     // blobs, and the quota is however many copies of every layer fit in it.
     std::vector<int64_t> sized_slots;
     uint64_t per_layer_bytes = 0;
-    if (native_pack && g_nv8211_main && !o.expert_cache_per_layer && o.expert_cache >= g.n_layers * g.n_expert && g.n_layers > 0) {   // M3
+    if (native_pack && g_nv8211_main && !remote_main && !stage_worker && !o.expert_cache_per_layer &&
+        o.expert_cache >= g.n_layers * g.n_expert && g.n_layers > 0) {   // M3
         const size_t free_b = strata::core::device_free_bytes();
         const size_t free_room = free_b > ((size_t) o.vram_reserve_mib << 20) ? free_b - ((size_t) o.vram_reserve_mib << 20) : 0;
         const uint64_t max_b = (uint64_t) nibble_max_slot_bytes();
@@ -10903,7 +10906,7 @@ int main(int argc, char** argv) {
     NibbleCache nib_x;
     std::vector<NibbleCache> nib_st;
     nib_st.reserve(stages.size());
-    if (profile.empty() && native_pack &&
+    if (profile.empty() && native_pack && !remote_main && !stage_worker &&
         xcache.slots() >= g.n_layers * g.n_expert && srcp != nullptr && !o.no_pool) {
         profile.reserve((size_t) (g.n_layers * g.n_expert));
         for (int64_t l = 0; l < g.n_layers; ++l)
