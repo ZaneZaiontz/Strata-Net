@@ -90,7 +90,7 @@ class FetchCase(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.out = Path(self.tmp.name)
         self.patches = [mock.patch.object(M, "SHA256", HASHES), mock.patch.object(M.time, "sleep", lambda s: None),
-                        mock.patch.object(M, "REPO", M.PINNED)]
+                        mock.patch.object(M, "REPO", M.PINNED), mock.patch.object(M.Watchdog, "start")]
         for p in self.patches:
             p.start()
 
