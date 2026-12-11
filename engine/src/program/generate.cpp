@@ -5463,6 +5463,8 @@ int main(int argc, char** argv) {
             why = "it does not carry --control-vector (or a speed projection) to the worker's layers";
         else if (o.expert_cache_remote[0] > 0 || o.expert_cache_remote[1] > 0 || o.expert_cache_remote[2] > 0)
             why = "it does not support --expert-cache-remote";
+        else if (remote_main && o.draft == "dflash2")
+            why = "it does not support --draft dflash2 or auto (the drafter reads taps of every layer): use --mtp";
 #if defined(STRATA_GPU_METAL)
         // 0.1.44: the Metal window runs init/run/commit itself (verify.cpp), past the remote stage's hooks
         if (why == nullptr) why = "not on the Metal backend";
