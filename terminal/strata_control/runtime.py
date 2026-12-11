@@ -1250,13 +1250,15 @@ class Host:
     def _port_let_go(self, wait: float) -> bool:
         """True once nothing answers on the server's port (checked for up to `wait` seconds); False while something still listens, or when the port is not known."""
         try:
-            host = self.args[self.args.index("--host") + 1]
+            bound = self.args[self.args.index("--host") + 1]
             port = int(self.args[self.args.index("--port") + 1])
-            host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
+            host = "127.0.0.1" if bound in ("0.0.0.0", "::", "") else bound
         except (ValueError, IndexError, TypeError):
             return False
         end = time.monotonic() + wait
         while True:
+            if WINDOWS and self._port_bindable(bound, port):
+                return True
             try:
                 with socket.create_connection((host, port), timeout=1.0):
                     pass
@@ -1267,6 +1269,20 @@ class Host:
             if time.monotonic() >= end:
                 return False
             time.sleep(0.25)
+
+    @staticmethod
+    def _port_bindable(host: str, port: int) -> bool:
+        """True when the server's own address and port can be bound again, so nothing listens there.
+
+        Windows refuses a connect to a closed loopback port only after about two seconds, past the
+        probe's one-second timeout, so on Windows a connect alone never sees the port go free.
+        """
+        with socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET) as probe:
+            try:
+                probe.bind((host, port))
+            except OSError:
+                return False
+        return True
 
     def _close_owner_pipe(self) -> None:
         if self.owner_write_fd is not None:
