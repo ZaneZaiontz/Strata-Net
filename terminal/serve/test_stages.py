@@ -118,8 +118,11 @@ class FakeAgent:
         self.workers.reap = lambda: None
         self.set_log(log)
         self.gpus = GPU if gpus is None else gpus
+        self.live = True
         # each agent its own GPUs: the module's gpu_info answers what the request's own handler set (one thread each)
-        self.patch = mock.patch.object(sn, "gpu_info", lambda: _gpus.value)
+        self.patch = mock.patch.multiple(sn, gpu_info=lambda: _gpus.value, meters=lambda: (
+            mock.Mock(cpu=lambda: 12.5), [mock.Mock(read=lambda g=g: g) for g in _gpus.value],
+            [False] * len(_gpus.value)))
         self.patch.start()
         agent = self
 
@@ -129,6 +132,9 @@ class FakeAgent:
 
             def do_GET(self):
                 _gpus.value = agent.gpus
+                if self.path == "/live" and not agent.live:
+                    self.reply(404, {"ok": False, "error": "unknown path"})
+                    return
                 super().do_GET()
         self.httpd = sn.TlsServer(("127.0.0.1", 0), Handler, cfg["_server_ctx"])
         self.url = f"https://127.0.0.1:{self.httpd.server_address[1]}"
@@ -627,7 +633,8 @@ class MonitorTest(LogCase):
         self.assertEqual((w["state"], w["since"], w["reconnects"], w["error"]), ("connected", 1_000_000.0, 0, None))
         self.assertEqual((w["address"], w["layers"], w["relay_to"]), ("10.10.10.2:7841", [26, 47], None))
         self.assertEqual((w["round_trip_ms"], w["worker_ms"], w["link_ms"], w["own_ms"]), (23.04, 21.87, 1.17, 11.08))
-        self.assertEqual(w["gpu"], {"name": "NVIDIA GeForce RTX 2080 Ti", "vram_mib": 11264, "used_mib": 10164})
+        self.assertEqual(w["gpu"], {"name": "NVIDIA GeForce RTX 2080 Ti", "vram_mib": 11264, "used_mib": 10164,
+                                    "util": None, "temp": None, "power": None})
         self.assertEqual((w["version"], w["cache_slots"], w["cache_gib"]), ("0.1.44.1", 2345, 9.14))
         self.assertTrue(w["agent"]["ok"])
         self.assertNotIn("PRIVATE KEY", json.dumps(v))
@@ -639,6 +646,25 @@ class MonitorTest(LogCase):
         self.assertEqual(w["state"], "down")
         self.assertIn("the worker process ended", w["error"]["text"])
         self.assertIn("illegal memory access", w["error"]["text"])
+
+    def test_live_figures(self):
+        """A worker row shows /live's GPU load, temperature, power, CPU load and RAM; an agent without /live keeps
+        its row."""
+        ag = self.agent(WORKER_LOG, gpus=[{**GPU[0], "util": 87, "temp": 64, "power": 182.5}])
+        self.append(STARTED + MAIN_RUN)
+        mon = stages.StageMonitor()
+        mon.agents_cfg = {"10.10.10.2:7841": ag.url}
+        e = RemoteEngine(self.tok, self.log)
+        w = view_now(mon, e)["workers"][0]
+        self.assertEqual({k: w["gpu"][k] for k in ("util", "temp", "power", "used_mib")},
+                         {"util": 87, "temp": 64, "power": 182.5, "used_mib": 10164})
+        self.assertEqual(w["cpu_load"], 12.5)
+        self.assertGreater(w["ram"]["total_mib"], 0)
+        ag.live = False
+        w = view_now(mon, e)["workers"][0]
+        self.assertEqual((w["state"], w["error"], w["agent"]["ok"], w["cpu_load"]), ("connected", None, True, None))
+        self.assertEqual(w["gpu"], {"name": "NVIDIA GeForce RTX 2080 Ti", "vram_mib": 11264, "used_mib": 10164})
+        self.assertGreater(w["ram"]["total_mib"], 0)
 
     def test_agent_tail_and_restart(self):
         ag = self.agent(WORKER_LOG)
@@ -1233,15 +1259,42 @@ class MonitorTest(LogCase):
         mon = stages.StageMonitor()
         mon.agents_cfg = {"10.10.10.2:7841": ag.url}
         e = RemoteEngine(self.tok, self.log)
-        calls = []
+        calls, live = [], []
         real = stages.Agent.refresh
-        with mock.patch.object(stages.Agent, "refresh", lambda self, t: (calls.append(t), real(self, t))):
+        with mock.patch.object(stages.Agent, "refresh", lambda self, t: (calls.append(t), real(self, t))), \
+                mock.patch.object(stages.Agent, "refresh_live", lambda self, t: live.append(t)):
             mon.view(e)                                             # without the Monitor open: not asked
             self.assertEqual(calls, [])
             for _ in range(5):
                 mon.view(e, ask=True)
                 wait_agents(mon)
+            mon.live_at = 0.0
+            mon.view(e, ask=True, live=True)
+            wait_agents(mon)
+            self.assertEqual(live, [main_keys()])
+            mon.agents["10.10.10.2:7841"].live = {"gpu": {}}
+            mon.live_at = 0.0
+            mon.view(e, ask=True)
+            wait_agents(mon)
+            self.assertEqual(live, [main_keys()])
+            mon.view(e, ask=True, live=True)
+            wait_agents(mon)
         self.assertEqual(calls, [main_keys()])                      # once in AGENT_EVERY_S
+        self.assertEqual(live, [main_keys()] * 2)
+
+    def test_a_bad_live_answer_does_not_stop_the_next_agent(self):
+        mon = stages.StageMonitor()
+        mon.agents_cfg = {"10.10.10.2:7841": "https://10.10.10.2:7840", "10.10.10.3:7841": "https://10.10.10.3:7840"}
+        for bad in ({"gpus": {"0": {}}}, {"gpus": 5}):
+            def get(agent, path, keys, bad=bad):
+                return bad if "10.10.10.2" in agent.url else {"gpus": [{"util": 50}], "cpu_load": 3.5}
+            mon.asked_at = 0.0
+            with mock.patch.object(stages.Agent, "refresh", lambda self, keys: setattr(self, "ok", True)), \
+                    mock.patch.object(stages.Agent, "get", get):
+                mon.ask_agents(list(mon.agents_cfg), main_keys())
+                wait_agents(mon)
+            a, b = (mon.agents[x] for x in mon.agents_cfg)
+            self.assertEqual((a.live, b.live["gpu"]["util"], b.live["cpu_load"]), (None, 50, 3.5), bad)
 
     def test_metrics_endpoint(self):
         ag = self.agent(WORKER_LOG)
@@ -1269,6 +1322,14 @@ class MonitorTest(LogCase):
             httpd.server_close()
         svc = Service(MockEngine(self.tok, "x"), self.tok, ChatTemplate(Path(__file__).parent / "chat_template.jinja"))
         self.assertNotIn("stages", svc.metrics(workers=True))      # the payload as before: no key
+
+    def test_metrics_asks_live_only_for_the_monitor(self):
+        """GET /metrics?workers=1 alone (the Pools tab) does not ask the agents' /live at the 2 s pace; with live=1 it does."""
+        svc = Service(MockEngine(self.tok, "x"), self.tok, ChatTemplate(Path(__file__).parent / "chat_template.jinja"))
+        with mock.patch.object(svc.stages, "view", return_value=None) as view:
+            svc.metrics(workers=True)
+            svc.metrics(workers=True, agents_live=True)
+        self.assertEqual([c.kwargs["live"] for c in view.call_args_list], [False, True])
 
 
 FAKE_MAIN = r'''

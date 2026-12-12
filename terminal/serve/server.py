@@ -6388,11 +6388,12 @@ class Service:
                     | {"wallclock_s": r.get("wallclock_s", round(time.perf_counter() - r["_clock"], 3))}
                     for r in reversed(records)]
 
-    def metrics(self, all_requests=False, workers=False) -> dict:
+    def metrics(self, all_requests=False, workers=False, agents_live=False) -> dict:
         """GET /metrics: what the Monitor tab shows - the engine's facts, what it is doing, the last requests, and
         the hardware (with a minute of history per series).  `workers`: the Monitor tab is open: a remote stage's
         Pools card ("stages"), from the engine's log and its node agents (on a thread, now and then:
-        serve/stages.py)."""
+        serve/stages.py).  `agents_live`: sent by the Monitor tab, not the Pools tab: the agents' /live
+        figures too, at most every 2 s."""
         with self.status_lock:
             s = dict(self.status)
             if self.live_reqs:                          # parallel requests: the newest one's status
@@ -6457,7 +6458,7 @@ class Service:
                "hardware_static":
                tel["static"], "history": tel["history"], "time": now}
         # the Pools card (a remote stage only): with the Monitor open only - it reads the engine's log
-        stages = self.stages.view(self.engine, ask=True) if workers else None
+        stages = self.stages.view(self.engine, ask=True, live=agents_live) if workers else None
         if stages is not None:
             out["stages"] = stages
         return out
@@ -8779,7 +8780,8 @@ def make_handler(svc: Service):
                     # the last 12 requests; `?requests=all` every one kept (the Monitor's "Show all", issue #35)
                     q = urlsplit(self.path).query
                     self._json(200, svc.metrics(all_requests="requests=all" in q,
-                                                workers="1" in parse_qs(q).get("workers", [])))
+                                                workers="1" in parse_qs(q).get("workers", []),
+                                                agents_live="1" in parse_qs(q).get("live", [])))
                 return
             if path == "/pool":
                 if self._authorized():
