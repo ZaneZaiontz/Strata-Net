@@ -1,21 +1,25 @@
 const HERE_STATE = {generating: ["st-badge--generating", "Generating"], reading: ["st-badge--reading", "Reading prompt"],
                     idle: ["", "Idle"], unloaded: ["", "Unloaded"]};
 
-// Each PC of the pool as a row: name, GPU memory in bytes, layers, state badge, its link to the next PC, and the
-// Monitor's figures: own layers' ms a window, since when the link has its state, reconnects, expert cache and
-// last error. A worker goes by its PC's name from GET /pool, never by its host name or address; `label` is what the
-// Monitor names it by when no pool holds it (GPU, else host, else address).
+// Each PC of the pool as a row: name, GPU memory in bytes, GPU load, temperature and power, CPU load, RAM in bytes,
+// layers, state badge, its link to the next PC, and the Monitor's figures: own layers' ms a window, since when the
+// link has its state, reconnects, expert cache and last error. This PC's figures come from the tiles. A worker goes by
+// its PC's name from GET /pool, never by its host name or address; `label` is what the Monitor names it by when no
+// pool holds it (GPU, else host, else address).
 function poolPCs(m) {
   const s = m.stages, ws = (s && s.workers) || [], hw = m.hardware || {};
   const [cls, text] = HERE_STATE[(m.live || {}).state] || HERE_STATE.idle;
   const here = {name: "Main PC", label: "This PC", sub: "", used: hw.gpu_mem_used, total: hw.gpu_mem_total,
-                layers: s ? s.local_layers : null, own: s ? s.gap_ms : null, cls, text};
+                util: hw.gpu_util, temp: hw.gpu_temp, power: hw.gpu_power, cpu: hw.cpu, ramUsed: hw.ram_used,
+                ramTotal: hw.ram_total, layers: s ? s.local_layers : null, own: s ? s.gap_ms : null, cls, text};
   const stages = ws.map((w, i) => {
-    const g = w.gpu || {};
+    const g = w.gpu || {}, ram = w.ram || {};
     const [c, t, tip] = WK_STATE[w.state] || WK_STATE.unknown;
     return {name: stageName(i + 1, ws.length), label: g.name || w.host || w.address, sub: w.version ? `v${w.version}` : "",
-            used: g.used_mib == null ? null : g.used_mib * 1048576, total: g.vram_mib ? g.vram_mib * 1048576 : null,
-            layers: w.layers, cls: c, text: t, tip,
+            used: g.used_mib == null ? null : g.used_mib * MIB, total: g.vram_mib ? g.vram_mib * MIB : null,
+            util: g.util, temp: g.temp, power: g.power, cpu: w.cpu_load,
+            ramUsed: ram.total_mib && ram.available_mib != null ? (ram.total_mib - ram.available_mib) * MIB : null,
+            ramTotal: ram.total_mib ? ram.total_mib * MIB : null, layers: w.layers, cls: c, text: t, tip,
             own: w.state === "connected" ? w.own_ms : null, since: w.since, reconnects: w.reconnects,
             provisional: s.provisional, slots: w.cache_slots, cache_gib: w.cache_gib, error: w.error};
   });
@@ -112,23 +116,28 @@ function monitorTable(rows) {
     const again = pc.reconnects > 0 ? sub(`${pc.provisional ? "≥ " : ""}${fmt(pc.reconnects)} reconnect${pc.reconnects === 1 ? "" : "s"}`,
       pc.provisional ? "Still counting: the log is read on at each look" : "Links made again since this server started (an engine restart makes one too)") : "";
     const catching = pc.provisional ? sub("catching up", "The log is still being read: this state is as of the part read so far") : "";
-    const err = pc.error ? `<tr class="wk-err"><td colspan="7"><div class="wk-err__text">${icon("error", "st-icon st-icon--sm")}<span>${esc(clock(pc.error.at))}${pc.error.at ? " · " : ""}${esc(pc.error.text || "")}</span></div></td></tr>` : "";
+    const heat = [pc.temp != null && `${fmt(pc.temp)} °C`, pc.power != null && `${fmt(pc.power)} W`].filter(Boolean).join(" · ");
+    const err = pc.error ? `<tr class="wk-err"><td colspan="9"><div class="wk-err__text">${icon("error", "st-icon st-icon--sm")}<span>${esc(clock(pc.error.at))}${pc.error.at ? " · " : ""}${esc(pc.error.text || "")}</span></div></td></tr>` : "";
     return `<tr${err ? ' class="wk-has-err"' : ""}><td><span class="wk-name">${esc(name)}</span>${pc.sub ? sub(esc(pc.sub)) : ""}</td><td>${layers}</td>
       <td><span class="st-badge ${cls}"${tip ? ` title="${esc(tip)}"` : ""}>${text}</span>${since}${again}${catching}</td>
       <td class="num">${pc.own == null ? "–" : `${fmt(pc.own, 1)} ms`}</td>
       <td class="num">${prev.link == null ? "–" : `<span title="${split ? `${fmt(prev.work, 1)} ms on this PC + ${fmt(prev.net, 1)} ms network` : `${fmt(prev.link, 1)} ms a window, this PC's work included`}">${fmt(split ? prev.net : prev.link, 1)} ms</span>`}</td>
+      <td class="num">${pc.util == null ? "–" : `${fmt(pc.util)}%`}${heat ? sub(heat) : ""}</td>
       <td>${pc.total ? `${gb(pc.used)} / ${gb(pc.total, 0)} GB<div class="st-progress"${pct > 95 ? ' data-tone="danger"' : ""}><div class="st-progress__bar" style="width:${pct}%"></div></div>` : "–"}</td>
+      <td class="num">${pc.cpu == null ? "–" : `${fmt(pc.cpu)}%`}${pc.ramTotal ? sub(`${gb(pc.ramUsed)} / ${gb(pc.ramTotal, 0)} GB`) : ""}</td>
       <td class="num">${fmt(pc.slots)}${pc.cache_gib ? sub(`${fmt(pc.cache_gib, 1)} GB`) : ""}</td></tr>${err}`;
   }).join("");
   return `<div class="table-wrap"><table class="st-table"><thead><tr><th>PC</th><th>Layers</th><th>State</th>
     <th class="num" title="Time per verify window of this PC's layers and the head, or of a worker's own layers from its log (mean of the last 64 windows)">Own layers</th>
-    <th class="num" title="Network time per window to this PC, or the whole round trip when the split is not known">Link</th><th>VRAM</th>
+    <th class="num" title="Network time per window to this PC, or the whole round trip when the split is not known">Link</th>
+    <th class="num" title="GPU load, with temperature and power under it. For this PC with several cards: the mean load, the hottest card and the total power, as on the tiles above. For a worker with several cards: its first card, as in VRAM">GPU</th><th>VRAM</th>
+    <th class="num" title="CPU load, with the RAM in use under it">CPU, RAM</th>
     <th class="num" title="Expert cache slots on the worker's GPU, and their size">Expert cache</th></tr></thead><tbody>${body}</tbody></table></div>`;
 }
 
 /** Returns a remote stage's two note lines (the settings it lacks, the node agents' note) under the Monitor's table, each only when it says something. */
 function monitorNotes(s) {
-  return stageNotes(s, "Own layers, VRAM, Expert cache and engine version").filter(Boolean)
+  return stageNotes(s, "Own layers, GPU, VRAM, CPU, RAM, Expert cache and engine version").filter(Boolean)
     .map((line) => `<p class="muted small wk-note">${esc(line)}</p>`).join("");
 }
 

@@ -277,9 +277,28 @@ class PoolTab(unittest.TestCase):
         for text in ("2 PCs · 46.2 tok/s prose · hand-off rows bf16", ">Own layers<", ">Expert cache<",
                      ">v0.1.74<", ">≥ 3 reconnects<", ">catching up<", ">11.1 ms<", ">20.5 ms<", ">96<", ">4.5 GB<",
                      'title="21.9 ms on this PC + 1.2 ms network">1.2 ms<', 'class="wk-err"', "remote stage: timed out",
-                     "No node agent answered at https://192.0.2.10:7840 (timed out): the Own layers, VRAM, Expert cache and engine version come"):
+                     "No node agent answered at https://192.0.2.10:7840 (timed out): the Own layers, GPU, VRAM, CPU, RAM, Expert cache and engine version come"):
             self.assertIn(text, html)
         self.assertNotIn("Workers set in the run config", html)
+
+    def test_the_monitor_rows_show_gpu_cpu_and_ram(self):
+        """This PC's row uses the tiles' figures, a worker's come from its agent, and an agent without /live shows "–"."""
+        p = apply_state()
+        p["serving"].update(measured=dict(SEEN), workers={S2: "runs"}, line=None, not_serving=False)
+        m = metrics(two_pc(gpu={"name": "GPU B", "vram_mib": 10240, "used_mib": 9216, "util": 87, "temp": 64, "power": 182.5},
+                           cpu_load=12.4, ram={"total_mib": 32768, "available_mib": 14336}))
+        m["hardware"].update(gpu_util=91.5, gpu_temp=71, gpu_power=301.2, cpu=8.6, ram_used=40 << 30, ram_total=64 << 30)
+        html = self.run_page(f"renderPoolState({json.dumps(p)}); renderMonitorPools({json.dumps(m)});")["mon-pool-body"]["innerHTML"]
+        here, there = row(html, "Server 1"), row(html, "Server 2")
+        for text in (">92%<", ">71 °C · 301 W<", ">9%<", ">40.0 / 64 GB<"):
+            self.assertIn(text, here)
+        for text in (">87%<", ">64 °C · 183 W<", ">12%<", ">18.0 / 32 GB<"):
+            self.assertIn(text, there)
+        old = metrics(two_pc())
+        html = self.run_page(f"renderPoolState({json.dumps(p)}); renderMonitorPools({json.dumps(old)});")["mon-pool-body"]["innerHTML"]
+        cells = re.findall(r"<td[^>]*>(.*?)</td>", row(html, "Server 2"), re.S)
+        self.assertEqual((cells[5], cells[7]), ("–", "–"))
+        self.assertNotIn("°C", html)
 
     def test_the_monitor_shows_a_remote_stage_without_a_pool_in_a_plain_block(self):
         m = json.dumps(metrics(two_pc(worker_ms=None, link_ms=None)))
