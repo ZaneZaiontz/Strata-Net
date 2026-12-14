@@ -1715,6 +1715,16 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(re.findall(r'data-k="seg:(\w+)" data-n="(\d+)"', x["strip"]), [(S1, "24"), (PC3, "24")])
         self.assertIn("1 to 2: not tested yet", x["delay"])
 
+    def test_the_pc_left_alone_by_an_apply_is_alone(self):
+        """Server 2 taken out leaves Server 1 alone: no "over by" on its card though its room is short of the model,
+        and the panel's totals count it alone."""
+        p = apply_state()
+        p["pcs"][0]["room"] = 42
+        x = self.applying(p, step="stopping", pcs=[S1], cuts=[])
+        self.assertEqual(re.findall(r'data-id="(\w+)"[^>]*data-move="(\w+)"', x["chain"]), [(S2, "out")])
+        self.assertNotIn("over by", x["chain"])
+        self.assertIn('data-pcs="1"', x["side"])
+
     def test_a_drag_that_ends_after_an_apply_started_changes_nothing(self):
         """A card dropped, or Share out the rest pressed, once an apply runs builds no draft from the layout it loads."""
         p = apply_state()

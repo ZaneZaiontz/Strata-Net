@@ -381,7 +381,7 @@ function poolSide(p) {
   return `${title}
     ${stat ? `<div class="stat"><strong>${stat[0]}</strong><span class="muted">${stat[1]}</span></div>` : ""}
     <details class="more"><summary>All figures</summary>${poolFiguresHtml(serving, noEstimateText(p, serving), names, benchOf(p, serving))}
-      <p class="small muted">This layout: ${totalsHtml({...p, pcs: mapRows(p).map((r) => r.pc)}, model)}</p></details>
+      <p class="small muted">This layout: ${totalsHtml({...p, pcs: mapRows(p).filter((r) => !r.out).map((r) => r.pc)}, model)}</p></details>
     <div class="btns">${checkButtonHtml("Test links", {}, "Test every link that needs a test")}${benchRefusal(p, pool) ? "" : `<button
       class="st-btn st-btn--secondary pool-btn-sm" type="button" data-bench aria-disabled="${poolBenching() || poolBenchSending}">Benchmark</button>`}</div>
     ${whyHtml(p)}${keptHtml(p)}${autoHtml(p)}`;
@@ -1180,7 +1180,7 @@ function perRow(count, width) {
  * top part is the button, so the drop-down is a control of its own.
  */
 function pcCard(row, i, rows, dir, stop) {
-  const {pc, a, b, n} = row, alone = rows.length === 1, room = Number.isInteger(pc.room) ? pc.room : null, down = mapDown(pc);
+  const {pc, a, b, n} = row, alone = rows.filter((r) => !r.out).length === 1, room = Number.isInteger(pc.room) ? pc.room : null, down = mapDown(pc);
   const edit = !alone && mapEditable(poolState), ctl = edit && mapChosen === `pc:${row.id}`, fresh = !mapLive(poolState).some(([id]) => id === row.id);
   const draft = Boolean(mapDraft) && !fastRunning(poolState), isNew = draft && fresh, busy = mapBusy(poolState)[pc.name];
   const move = row.out ? "out" : fresh && mapLoads(poolState) ? "in" : "";
