@@ -725,7 +725,8 @@ def run(p, plan: dict) -> tuple[str, str]:
     outdir, old_spawn = plan["outdir"], engine.spawn
     if p.worker_gone():
         svc.cancel_owned_requests()
-    p.apply_state, p.step_at = {**pools.NO_APPLY, "running": True, "pool": name, "step": "waiting",
+    p.apply_state, p.step_at = {**pools.NO_APPLY, "running": True, "pool": name, "pcs": plan["pool"]["pcs"],
+                                "cuts": plan["pool"]["cuts"], "step": "waiting",
                                 "steps": 3 + len(reqs) + plan["probe"] + len(plan["copies"])}, time.time()
     started, why = [], None
     try:
@@ -952,8 +953,8 @@ def undone(p, cfg: dict, spawn: tuple) -> tuple[str, str]:
     back does, or "unchanged" with NODES_UNREAD, DRAINED, NOT_RECORDED or NOT_WRITTEN when nothing was changed."""
     svc, outdir, g = p.svc, p.run_config.parent, p.gather()
     new = {**cfg, **{k: p.written[k] for k in FACT_KEYS if k in p.written}}
-    p.apply_state, p.step_at = {**pools.NO_APPLY, "running": True, "pool": ALONE_POOL, "step": "waiting",
-                                "steps": 3}, time.time()
+    p.apply_state, p.step_at = {**pools.NO_APPLY, "running": True, "pool": ALONE_POOL, "pcs": [g["here"]] if g else [],
+                                "step": "waiting", "steps": 3}, time.time()
     try:
         nodes = json.loads((outdir / "nodes.json").read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:

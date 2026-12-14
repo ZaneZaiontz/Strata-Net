@@ -94,8 +94,8 @@ def chain_state(n: int) -> dict:
                        "estimate": None, "measured": None}], "standby": [], "protection": []}
 
 
-NO_APPLY = {"running": False, "pool": None, "step": None, "pc": None, "step_s": None, "done": 0, "steps": 0, "result": None,
-            "line": None, "at": None}
+NO_APPLY = {"running": False, "pool": None, "pcs": [], "cuts": [], "step": None, "pc": None, "step_s": None, "done": 0, "steps": 0,
+            "result": None, "line": None, "at": None}
 
 
 def apply_state() -> dict:
@@ -739,7 +739,7 @@ class PoolTab(unittest.TestCase):
         """An unknown expert cache is one part with the rest of the used VRAM; without used VRAM or available RAM only the
         parts worked out, with a line that says so under each list; a small expert cache is blamed on other use only when
         that is larger; a PC without a "use" says so while the other has one, nothing when neither has one or a draft
-        is drawn."""
+        or the layout an apply loads is drawn."""
         def figs(p) -> tuple:
             chain = self.render_state(p, f"mapMem.add('{S2}'); drawMap(poolState);")["pool-map-chain"]["innerHTML"]
             mine = chain.split(f'<details class="mem" data-mem="{S2}"')[1]
@@ -759,6 +759,11 @@ class PoolTab(unittest.TestCase):
         del p["pcs"][0]["use"]
         self.assertNotIn("Memory", self.map(p)["chain"])
         els = self.render_state(self.memory_state(), f"mapDraft = {{rows: [['{S1}', 29], ['{S2}', 19]], base: '', undo: [], confirm: false}}; drawMap(poolState);")
+        self.assertNotIn("Memory", els["pool-map-chain"]["innerHTML"])
+        self.assertIn('id="pool-map-mem" hidden>', els["pool-map-strip"]["innerHTML"])
+        p = self.memory_state()
+        p["apply"] = {**NO_APPLY, "running": True, "pool": "Pool B", "pcs": [S1, S2, PC3], "cuts": [24, 36], "step": "waiting"}
+        els = self.render_state(p, f"mapMem.add('{S1}'); drawMap(poolState);")
         self.assertNotIn("Memory", els["pool-map-chain"]["innerHTML"])
         self.assertIn('id="pool-map-mem" hidden>', els["pool-map-strip"]["innerHTML"])
 
@@ -1673,6 +1678,60 @@ class PoolTab(unittest.TestCase):
         self.assertNotIn("data-copy-note", els["inside"]["innerHTML"])
         self.assertIn("First copies layers 28 to 29 to Server 2, about 35 s.", els["more"]["innerHTML"])
 
+    def applying(self, p: dict, **apply) -> dict:
+        """The Map of `p` while an apply of Pool B runs as `apply` gives it, with the shelf beside the chain and strip."""
+        p["apply"] = {**NO_APPLY, "running": True, "pool": "Pool B", "steps": 5, **apply}
+        return self.fast_page("seen('x'); els.x.shelf = $('pool-shelf-groups').innerHTML; els.x.delay = $('pool-map-delay').innerHTML;", p)["x"]
+
+    def test_a_pc_being_added_stays_in_the_chain_while_the_apply_runs(self):
+        """PC 3 is in the chain at its new place, marked, with "Adding" until a step names it, then "Starting" or its
+        copy; it is not on the shelf, the strip shows the new layers, and nothing can be edited meanwhile."""
+        add = {"pcs": [S1, S2, PC3], "cuts": [24, 36]}
+        x = self.applying(apply_state(), step="waiting", **add)
+        self.assertEqual(re.findall(r'class="pc" [^>]*data-id="(\w+)"', x["chain"]), [S1, S2, PC3])
+        self.assertEqual(re.findall(r'data-id="(\w+)"[^>]*data-move="(\w+)"', x["chain"]), [(PC3, "in")])
+        self.assertIn('<span class="pc__st now">Adding</span>', x["chain"])
+        self.assertEqual(re.findall(r'data-n="(\d+)"', x["strip"]), ["24", "12", "12"])
+        self.assertNotIn(f"pc:{PC3}", x["shelf"])
+        for mark in ("draggable", "data-edge"):
+            self.assertNotIn(mark, x["chain"] + x["strip"])
+        self.assertIn('<span class="pc__st now">Starting</span>', self.applying(apply_state(), step="worker", pc="PC 3", **add)["chain"])
+        p = apply_state()
+        p["pcs"][2]["copy"] = {"state": "copying", "layers": [36, 47], "from": "Server 1", "done_bytes": 50, "total_bytes": 200}
+        self.assertIn('<span class="pc__st now" data-copy="25">Copying layers 36 to 47 from Server 1</span>',
+                      self.applying(p, step="copying", pc="PC 3", **add)["chain"])
+
+    def test_a_pc_being_taken_out_stays_in_the_chain_while_the_apply_runs(self):
+        """Server 2 keeps its old place, dimmed, with "Taking out" and no layers; the strip shows only the new layout."""
+        p = apply_state()
+        p["serving"].update(pcs=[S1, S2, PC3], cuts=[20, 36])
+        x = self.applying(p, step="stopping", pcs=[S1, PC3], cuts=[24])
+        self.assertEqual(re.findall(r'class="pc" [^>]*data-id="(\w+)"', x["chain"]), [S1, S2, PC3])
+        card = x["chain"].split(f'data-id="{S2}"')[1].split('class="cell"')[0]
+        self.assertIn('<span class="pc__st now">Taking out</span>', card)
+        self.assertNotIn("Layers", card)
+        self.assertEqual(re.findall(r'data-id="(\w+)"[^>]*data-move="(\w+)"', x["chain"]), [(S2, "out")])
+        self.assertEqual(re.findall(r'class="ord" aria-hidden="true">(\d+)<', x["chain"]), ["1", "2"])
+        self.assertEqual(re.findall(r'data-k="seg:(\w+)" data-n="(\d+)"', x["strip"]), [(S1, "24"), (PC3, "24")])
+        self.assertIn("1 to 2: not tested yet", x["delay"])
+
+    def test_a_drag_that_ends_after_an_apply_started_changes_nothing(self):
+        """A card dropped, or Share out the rest pressed, once an apply runs builds no draft from the layout it loads."""
+        p = apply_state()
+        p["apply"] = {**NO_APPLY, "running": True, "pool": "Pool B", "pcs": [S1, S2, PC3], "cuts": [24, 36], "step": "waiting"}
+        els = self.fast_page(f"""$('pool-map-chain').classList.remove = () => {{}}; mapDragging = 'row:{S2}';
+            mapDrop({{preventDefault() {{}}, clientX: 0, clientY: 0}}); mapEditClick('share'); els.draft = {{innerHTML: mapDraft}};""", p)
+        self.assertIsNone(els["draft"]["innerHTML"])
+
+    def test_the_chain_is_plain_again_once_the_apply_ends(self):
+        """Putting the old layout back, and after the apply ended, the chain is the layout that serves with no marks."""
+        p = apply_state()
+        for apply in ({"step": "back"}, {"running": False, "result": "back", "line": "Pool B could not start.", "at": UNTIL}):
+            x = self.applying(p, pcs=[S1, S2, PC3], cuts=[24, 36], **apply)
+            self.assertEqual(re.findall(r'class="pc" [^>]*data-id="(\w+)"', x["chain"]), [S1, S2])
+            self.assertNotIn("data-move", x["chain"])
+            self.assertIn(f"pc:{PC3}", x["shelf"])
+
     def test_the_copy_lines_name_only_the_layers_a_pc_lacks(self):
         """With "holds" the confirm step names only the PCs that lack layers on their drive, and without it the guess from
         what each serves; one layer reads "layer 30"; a copy that goes on names the layers still to come."""
@@ -2112,7 +2171,7 @@ class PoolTab(unittest.TestCase):
               await out; return {{ok: true, text: async () => {json.dumps(json.dumps(apply_state()))}}}; }};
             poolAskedAt = 0; const poll = loadPoolState(); await sendApply(poolState.pools[0], () => {{}}); release(); await poll;
             els.after = {{innerHTML: poolState.apply}};""")
-        self.assertEqual(els["after"]["innerHTML"], {"running": True, "pool": "Pool B", "step": None})
+        self.assertEqual(els["after"]["innerHTML"], {"running": True, "pool": "Pool B", "pcs": [S1, PC3], "cuts": [24], "step": None})
         self.assertEqual(banner(els), "Applying Pool B…")
 
     def test_each_step_in_words(self):

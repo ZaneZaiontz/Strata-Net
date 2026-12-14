@@ -623,17 +623,19 @@ class ApplyTest(Setup):
 
     def test_what_serving_holds_during_an_apply(self):
         """GET /pool's serving is the old layout until Main PC's engine is started on the new flags, then the new cut,
-        while "apply" still runs at step "main", which the page reads as not serving; after it, the new cut serves."""
+        while "apply" still runs at step "main", which the page reads as not serving; after it, the new cut serves.
+        "apply" names the layout it loads throughout."""
         seen, step, restart = [], pool_apply.step, self.engine.restart
 
         def look() -> None:
             got = self.p.view()
-            seen.append((got["apply"]["step"], got["serving"]["cuts"]))
+            seen.append((got["apply"]["step"], got["serving"]["cuts"], got["apply"]["pcs"], got["apply"]["cuts"]))
         self.engine.restart = lambda tries=3: (look(), restart(tries))
         with mock.patch.object(pool_apply, "step", lambda *a, **kw: (step(*a, **kw), look())):
             self.assertEqual(self.applied("Pool B")[0], "applied")
         look()
-        self.assertEqual(seen, [("stopping", [30]), ("worker", [30]), ("main", [30]), ("main", [32]), (None, [32])])
+        self.assertEqual(seen, [(s, cuts, [HERE, S2], [32]) for s, cuts in
+                                (("stopping", [30]), ("worker", [30]), ("main", [30]), ("main", [32]), (None, [32]))])
 
     def test_every_failure_goes_back(self):
         """Each failure point: the way back's calls, the files as they were, no apply.json, the result "back", and the

@@ -52,8 +52,9 @@ let mapFast = {confirm: false, sending: false, stopping: false, seen: false, say
  * (with driveLine's line while the main PC serves alone short of memory or not known),
  * the first steps, the invite, the chain with its network outlines, the delay line, the layer strip with the memory notes, the draft bar and the lines on
  * the fastest setup, the shelf and the panel, lit up again for the
- * PC or link under the pointer or chosen. Rows or Stops is the one chosen last. A draft is drawn in place of the layout
- * that serves, and the element in focus keeps it in its new copy. Estimates kept from earlier answers are dropped when
+ * PC or link under the pointer or chosen. Rows or Stops is the one chosen last. A draft, or the layout an apply loads,
+ * is drawn in place of the layout that serves, and the element in focus keeps it in its new copy. The delay line,
+ * legend and strip leave out a PC the apply takes out. Estimates kept from earlier answers are dropped when
  * the server worked its own out again, and the ones the Map lacks are asked for.
  */
 function drawMap(p) {
@@ -79,8 +80,9 @@ function drawMap(p) {
   $("pool-sheet-fast").setAttribute("aria-disabled", String(!fastReady(p)));
   drawMapInvite(p);
   el.innerHTML = mapView === "stops" ? stopsHtml(p, rows) : rowsHtml(p, rows, perRow(rows.length, el.clientWidth || 0));
-  $("pool-map-delay").innerHTML = delayHtml(p, rows) + legendHtml(p, rows);
-  $("pool-map-strip").innerHTML = stripHtml(rows, model.layers, mapEditable(p)) + memSaysHtml(rows);
+  const stay = rows.filter((r) => !r.out);
+  $("pool-map-delay").innerHTML = delayHtml(p, stay) + legendHtml(p, stay);
+  $("pool-map-strip").innerHTML = stripHtml(stay, model.layers, mapEditable(p)) + memSaysHtml(stay);
   drawNets(el.querySelector(".chain"), mapNets(p.links || [], mapIds).map((run) => ({...run, name: mapNetName(p, run)})));
   drawRun(p);
   drawDraft(p);
@@ -1040,14 +1042,17 @@ addEventListener("mouseover", mapPoint);
 addEventListener("focusin", mapPoint);
 
 /**
- * Returns the PCs the Map shows in chain order, the draft's while there is one, else the serving pool's approved PCs,
- * each with its colour and its layers (first, last, count), the layers null when the cuts do not match the PCs.
+ * Returns the PCs the Map shows in chain order (mapPairs), each with its colour, its layers (first, last, count), the
+ * layers null when the cuts do not match the PCs, and its number in the chain; a PC an apply takes out is marked out
+ * and has no number.
  */
 function mapRows(p) {
-  const pairs = mapPairs(p), ranges = draftRanges(pairs);
+  const pairs = mapPairs(p), ranges = draftRanges(pairs), stays = mapLoads(p) ? p.apply.pcs : pairs.map(([id]) => id);
+  let ord = 0;
   return pairs.map(([id], i) => {
-    const r = ranges[i];
-    return {id, pc: pcOf(p.pcs, id), c: mapColor(p, id), a: r ? r[0] : null, b: r ? r[1] : null, n: r ? r[1] - r[0] + 1 : null};
+    const r = ranges[i], out = !stays.includes(id);
+    return {id, pc: pcOf(p.pcs, id), c: mapColor(p, id), a: r ? r[0] : null, b: r ? r[1] : null, n: r ? r[1] - r[0] + 1 : null,
+            out, ord: out ? null : ++ord};
   });
 }
 
@@ -1057,34 +1062,51 @@ function mapColor(p, id) {
 }
 
 /**
- * Returns the layout that serves as [id, layers] pairs: its approved PCs in chain order, the layers null when the cuts
- * do not match the PCs.
+ * Returns the layout that serves, or the given pool's, as [id, layers] pairs: its approved PCs in chain order, the
+ * layers null when the cuts do not match the PCs.
  */
-function mapLive(p) {
-  const {pool} = servingOf(p), ids = pool ? poolLinks(pool, p.pcs, "chain").ok : [], ranges = pool ? layerRanges(pool, p.models || [], ids) : [];
+function mapLive(p, pool = servingOf(p).pool) {
+  const ids = pool ? poolLinks(pool, p.pcs, "chain").ok : [], ranges = pool ? layerRanges(pool, p.models || [], ids) : [];
   return ids.map((id, i) => [id, ranges[i] ? ranges[i][1] - ranges[i][0] + 1 : null]);
 }
 
-/** Returns the layout the Map shows as [id, layers] pairs: the draft's while there is one and no test runs, else the one that serves. */
-function mapPairs(p) {
-  return mapDraft && !fastRunning(p) ? mapDraft.rows : mapLive(p);
+/**
+ * Returns the layout an apply loads while it runs, from GET pool's apply, as [id, layers] pairs, each PC it takes out
+ * kept in its old place without layers; null without an apply or its layout, and while it puts the old one back.
+ */
+function mapLoads(p) {
+  const a = p.apply || {};
+  if (!a.running || a.step === "back" || !(a.pcs || []).length) return null;
+  const now = mapLive(p, {model: servingOf(p).model.name, pcs: a.pcs, cuts: a.cuts});
+  mapLive(p).forEach(([id], i) => now.some(([x]) => x === id) || now.splice(i, 0, [id, null]));
+  return now;
 }
 
 /**
- * Returns whether the layout can be changed by hand: no test runs, it has PCs with known layer counts, and the model's
- * layers are known.
+ * Returns the layout the Map shows as [id, layers] pairs: the one an apply loads while it runs (mapLoads), else the
+ * draft's while there is one and no test runs, else the one that serves.
+ */
+function mapPairs(p) {
+  return mapLoads(p) || (mapDraft && !fastRunning(p) ? mapDraft.rows : mapLive(p));
+}
+
+/**
+ * Returns whether the layout can be changed by hand: no test or apply runs, it has PCs with known layer counts, and the
+ * model's layers are known.
  */
 function mapEditable(p) {
   const live = mapLive(p);
-  return !fastRunning(p) && live.length > 0 && Number.isInteger(servingOf(p).model.layers) && live.every(([, n]) => Number.isInteger(n));
+  return !fastRunning(p) && !(p.apply || {}).running && live.length > 0 && Number.isInteger(servingOf(p).model.layers) && live.every(([, n]) => Number.isInteger(n));
 }
 
-/** Returns the PC the test works on now as {name: word}: the one measured in step 2, else the one an apply starts; else {}. */
+/**
+ * Returns the PC the test or an apply works on now as {name: word}: the one measured in step 2 of the test, else the
+ * one an apply starts ("Loading" in the test, else "Starting"); else {}.
+ */
 function mapBusy(p) {
   const r = p.fastest_run || {}, a = p.apply || {};
-  if (!r.running) return {};
-  if (r.step === 2 && r.measuring && r.measuring.pc) return {[r.measuring.pc]: "Measuring"};
-  return a.running && ["worker", "main"].includes(a.step) ? {[a.step === "main" ? pcOf(p.pcs, p.self).name : a.pc]: "Loading"} : {};
+  if (r.running && r.step === 2 && r.measuring && r.measuring.pc) return {[r.measuring.pc]: "Measuring"};
+  return a.running && ["worker", "main"].includes(a.step) ? {[a.step === "main" ? pcOf(p.pcs, p.self).name : a.pc]: r.running ? "Loading" : "Starting"} : {};
 }
 
 /** Returns each PC's room in layers by id, null where GET pool gives none. */
@@ -1151,15 +1173,17 @@ function perRow(count, width) {
 
 /**
  * Returns one PC in the chain: its order, name, layers, how full it is ("N of ROOM" when GET pool gives its room, else
- * the layer count), and a status only when it is not answering, is out of use, gets layers copied (copyHtml), runs no worker, is measured or loaded by the test, or is new in a draft. In Stops the layers are also a bar.
+ * the layer count), and a status only when it is not answering, is out of use, gets layers copied (copyHtml), runs no worker, is measured or loaded by the test, is started by an apply,
+ * is added or taken out by one (with a dashed outline, dimmed when taken out), or is new in a draft. In Stops the layers are also a bar.
  * A card can be dragged along the chain; the chosen one shows its controls in place of being a button itself. Under
- * them is its Memory drop-down (memHtml), left out while a draft is drawn. Only the card's top part is the button, so
- * the drop-down is a control of its own.
+ * them is its Memory drop-down (memHtml), left out while a draft or the layout an apply loads is drawn. Only the card's
+ * top part is the button, so the drop-down is a control of its own.
  */
 function pcCard(row, i, rows, dir, stop) {
   const {pc, a, b, n} = row, alone = rows.length === 1, room = Number.isInteger(pc.room) ? pc.room : null, down = mapDown(pc);
-  const edit = !alone && mapEditable(poolState), ctl = edit && mapChosen === `pc:${row.id}`, draft = Boolean(mapDraft) && !fastRunning(poolState);
-  const isNew = draft && !mapLive(poolState).some(([id]) => id === row.id), busy = mapBusy(poolState)[pc.name];
+  const edit = !alone && mapEditable(poolState), ctl = edit && mapChosen === `pc:${row.id}`, fresh = !mapLive(poolState).some(([id]) => id === row.id);
+  const draft = Boolean(mapDraft) && !fastRunning(poolState), isNew = draft && fresh, busy = mapBusy(poolState)[pc.name];
+  const move = row.out ? "out" : fresh && mapLoads(poolState) ? "in" : "";
   const gone = workerGone(poolState) && poolState.serving.workers[row.id] === "gone", copy = copyHtml(poolState, pc, true);
   const over = !alone && room != null && n > room;
   const full = Math.min(100, Math.round((n / Math.max(room || 1, 1)) * 100));
@@ -1168,12 +1192,12 @@ function pcCard(row, i, rows, dir, stop) {
   const total = rows.reduce((sum, r) => sum + (r.n || 0), 0);
   const gantt = stop && n != null ? `<span class="gantt" aria-hidden="true"><i style="left:${(a / total) * 100}%;width:${(n / total) * 100}%"></i></span>` : "";
   return `<div class="pc${stop ? " pc--stop" : ""}" style="--c:${row.c}" data-k="pc:${esc(row.id)}" data-id="${esc(row.id)}" data-i="${i}" data-dir="${dir}"
-      data-n="${n ?? ""}" data-over="${over}" data-down="${down}"${edit ? ` draggable="true" data-drag="row:${esc(row.id)}"` : ""}>
+      data-n="${n ?? ""}" data-over="${over}" data-down="${down}"${move ? ` data-move="${move}"` : ""}${edit ? ` draggable="true" data-drag="row:${esc(row.id)}"` : ""}>
     <div class="pc__main"${ctl ? "" : ` tabindex="0" role="button"`} data-k="pc:${esc(row.id)}">
-    <div class="pc__top">${stop ? "" : `<span class="ord" aria-hidden="true">${i + 1}</span>`}<span class="pc__name">${esc(pc.name)}</span></div>
+    <div class="pc__top">${stop || row.out ? "" : `<span class="ord" aria-hidden="true">${row.ord}</span>`}<span class="pc__name">${esc(pc.name)}</span></div>
     ${n == null ? "" : `<span class="pc__layers">Layers ${a} to ${b}</span>`}${gantt}${hold}
-    ${down ? `<span class="pc__st bad">Not answering</span>` : pc.off ? `<span class="pc__st bad">${MAP_OFF}</span>` : copy || (gone ? `<span class="pc__st bad">No worker</span>` : busy ? `<span class="pc__st now">${busy}</span>` : isNew ? `<span class="pc__st new">New</span>` : "")}</div>
-    ${ctl ? `<div class="ctl" role="group" aria-label="${esc(pc.name)}">${editHtml(row, i, rows, false)}</div>` : ""}${draft ? "" : memHtml(row, rows)}</div>`;
+    ${down ? `<span class="pc__st bad">Not answering</span>` : pc.off ? `<span class="pc__st bad">${MAP_OFF}</span>` : copy || (gone ? `<span class="pc__st bad">No worker</span>` : busy || move ? `<span class="pc__st now">${busy || (move === "in" ? "Adding" : "Taking out")}</span>` : isNew ? `<span class="pc__st new">New</span>` : "")}</div>
+    ${ctl ? `<div class="ctl" role="group" aria-label="${esc(pc.name)}">${editHtml(row, i, rows, false)}</div>` : ""}${draft || mapLoads(poolState) ? "" : memHtml(row, rows)}</div>`;
 }
 
 /**
@@ -1234,10 +1258,10 @@ function memFigs(cap, parts, unread) {
 
 /**
  * Returns the notes under the strip on what the Memory drop-downs show, hidden while none is open (none shows while a
- * draft is drawn), or nothing when no PC of the chain gives its memory.
+ * draft or the layout an apply loads is drawn), or nothing when no PC of the chain gives its memory.
  */
 function memSaysHtml(rows) {
-  const use = rows.map((r) => r.pc.use).find(Boolean), open = !(mapDraft && !fastRunning(poolState)) && rows.some((r) => r.pc.use && mapMem.has(r.id));
+  const use = rows.map((r) => r.pc.use).find(Boolean), open = !(mapDraft && !fastRunning(poolState) || mapLoads(poolState)) && rows.some((r) => r.pc.use && mapMem.has(r.id));
   return use ? `<div class="mem-says" id="pool-map-mem"${open ? "" : " hidden"}>
       <p><b>Cache:</b> what the model keeps of the conversation. It is set aside for ${ctxfmt(use.context)} tokens, the context length, when the model loads.</p>
       <p><b>Expert cache:</b> a copy of model parts kept on the card for speed. It takes what the card has left, so a serving card is nearly full.</p>
@@ -1309,7 +1333,7 @@ function stopsHtml(p, rows) {
     const rail = (into ? `--iw:${into.w}px;--is:${into.ls};--ic:${into.lc};` : "") + (out ? `--ow:${out.w}px;--os:${out.ls};--oc:${out.lc};` : "");
     const link = i ? linkEl(p, rows[i - 1], row, i, "v", "right", "", true) : "";
     return `${link}<div class="stop" data-k="pc:${esc(row.id)}" data-stop="${esc(row.id)}" style="--c:${row.c};${rail}">
-      <span class="dot" aria-hidden="true">${i + 1}</span>${pcCard(row, i, rows, "d", true)}</div>`;
+      <span class="dot" aria-hidden="true">${row.ord ?? ""}</span>${pcCard(row, i, rows, "d", true)}</div>`;
   }).join("")}</div>`;
 }
 
@@ -1486,10 +1510,11 @@ function draftAsk(p, rows) {
 /**
  * Makes rows the Map's draft, the first change starting it from the layout that serves, and draws the Map. The change
  * can be undone, unless record is false (the later steps of one drag), and the draft is dropped once it is the layout
- * that serves again. A change that changes nothing does nothing.
+ * that serves again. A change that changes nothing does nothing, nor does any change while the layout cannot be edited
+ * (mapEditable), such as a drag still going when an apply started.
  */
 function mapEdit(rows, record = true) {
-  if (JSON.stringify(rows) === JSON.stringify(mapPairs(poolState))) return;
+  if (!mapEditable(poolState) || JSON.stringify(rows) === JSON.stringify(mapPairs(poolState))) return;
   const live = mapLive(poolState);
   mapDraft ||= {rows: live, base: JSON.stringify(live), undo: [], confirm: false};
   mapDraft = {...(record ? draftWith(mapDraft, rows) : {...mapDraft, rows}), confirm: false};
