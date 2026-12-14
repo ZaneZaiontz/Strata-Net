@@ -205,7 +205,8 @@ function renderMonitorPools(m) {
 
 /**
  * Returns the Monitor's sections: the pool that serves (one PC alone included, with its PCs on standby), a remote
- * stage that no pool holds (its stages do not match the serving pool's PCs one to one, or there is no pool), or else
+ * stage that no pool holds (its stages do not match the serving pool's PCs one to one, or there is no pool; left out
+ * while an apply runs, as GET metrics can see its new engine before GET pool names its layout), or else
  * this PC alone. Each has its rows in chain order, with `at` the PC's place in poolPCs (null without live figures), `id` its id in the
  * pool, the server's problems for it (by id, else by place) and its status, then the PCs on standby. While the
  * server's own check is late (monCheckStale) no row has problems and none counts as fine. Null while GET pool has not
@@ -217,7 +218,7 @@ function monitorSections(m) {
   const s = m.stages, live = poolPCs(m);
   const fits = Boolean(s) && pools.length > 0 && poolLinks(pools[0], p.pcs, "chain").ok.length === live.length;
   const out = pools.slice(0, 1).map((pool) => poolSection(p, pool, live, fits ? s : null, m));
-  if (s && !fits && (p || poolText === null)) out.push(stageSection(s, live, m));
+  if (s && !fits && (p || poolText === null) && !poolApplying()) out.push(stageSection(s, live, m));
   if (!out.length && !(poolFailed && !p) && (s || (!p && poolText !== null))) return null;
   if (!out.length) out.push({...stageSection(null, live.slice(0, 1), m), notes: poolFailed && !p ? `<p class="muted small wk-note">${MON_POOL_UNREAD}</p>` : ""});
   const stale = monCheckStale(m);

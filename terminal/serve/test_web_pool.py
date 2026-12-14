@@ -337,6 +337,9 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(len(blocks), 2)
         self.assertNotIn("9.0 / 10 GB", blocks[0])
         self.assertIn(">GPU C<", blocks[1])
+        p["apply"] = {**NO_APPLY, "running": True, "pool": "Pool B", "step": "main"}
+        html = self.monitor(p, metrics(s))["mon-pool-body"]["innerHTML"]
+        self.assertEqual(html.count('<div class="table-wrap">'), 1)
 
     def test_the_monitor_shows_the_servers_problems_on_top_and_on_their_rows(self):
         p = apply_state()
