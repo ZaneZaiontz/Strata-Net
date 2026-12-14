@@ -1072,14 +1072,20 @@ function mapLive(p, pool = servingOf(p).pool) {
 
 /**
  * Returns the layout an apply loads while it runs, from GET pool's apply, as [id, layers] pairs, each PC it takes out
- * kept in its old place without layers; null without an apply or its layout, and while it puts the old one back.
+ * kept in its old place (mapFrom) without layers; null without an apply or its layout, and while it puts the old one back.
  */
 function mapLoads(p) {
   const a = p.apply || {};
   if (!a.running || a.step === "back" || !(a.pcs || []).length) return null;
   const now = mapLive(p, {model: servingOf(p).model.name, pcs: a.pcs, cuts: a.cuts});
-  mapLive(p).forEach(([id], i) => now.some(([x]) => x === id) || now.splice(i, 0, [id, null]));
+  mapFrom(p).forEach((id, i) => now.some(([x]) => x === id) || now.splice(i, 0, [id, null]));
   return now;
+}
+
+/** Returns the approved PCs an apply started from in chain order: GET pool's apply.from, else (an older server) the layout that serves. */
+function mapFrom(p) {
+  const from = (p.apply || {}).from || [];
+  return (from.length ? mapLive(p, {model: servingOf(p).model.name, pcs: from, cuts: []}) : mapLive(p)).map(([id]) => id);
 }
 
 /**
@@ -1183,7 +1189,7 @@ function pcCard(row, i, rows, dir, stop) {
   const {pc, a, b, n} = row, alone = rows.filter((r) => !r.out).length === 1, room = Number.isInteger(pc.room) ? pc.room : null, down = mapDown(pc);
   const edit = !alone && mapEditable(poolState), ctl = edit && mapChosen === `pc:${row.id}`, fresh = !mapLive(poolState).some(([id]) => id === row.id);
   const draft = Boolean(mapDraft) && !fastRunning(poolState), isNew = draft && fresh, busy = mapBusy(poolState)[pc.name];
-  const move = row.out ? "out" : fresh && mapLoads(poolState) ? "in" : "";
+  const move = row.out ? "out" : mapLoads(poolState) && !mapFrom(poolState).includes(row.id) ? "in" : "";
   const gone = workerGone(poolState) && poolState.serving.workers[row.id] === "gone", copy = copyHtml(poolState, pc, true);
   const over = !alone && room != null && n > room;
   const full = Math.min(100, Math.round((n / Math.max(room || 1, 1)) * 100));

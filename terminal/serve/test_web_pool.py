@@ -1700,6 +1700,11 @@ class PoolTab(unittest.TestCase):
         p["pcs"][2]["copy"] = {"state": "copying", "layers": [36, 47], "from": "Server 1", "done_bytes": 50, "total_bytes": 200}
         self.assertIn('<span class="pc__st now" data-copy="25">Copying layers 36 to 47 from Server 1</span>',
                       self.applying(p, step="copying", pc="PC 3", **add)["chain"])
+        p = apply_state()
+        p["serving"].update(pcs=[S1, S2, PC3], cuts=[24, 36])
+        main = self.applying(p, step="main", **add, **{"from": [S1, S2]})["chain"]
+        self.assertEqual(re.findall(r'data-id="(\w+)"[^>]*data-move="(\w+)"', main), [(PC3, "in")])
+        self.assertEqual(re.findall(r'<span class="pc__st now">(\w+)</span>', main), ["Starting", "Adding"])
 
     def test_a_pc_being_taken_out_stays_in_the_chain_while_the_apply_runs(self):
         """Server 2 keeps its old place, dimmed, with "Taking out" and no layers; the strip shows only the new layout."""
@@ -1714,6 +1719,10 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(re.findall(r'class="ord" aria-hidden="true">(\d+)<', x["chain"]), ["1", "2"])
         self.assertEqual(re.findall(r'data-k="seg:(\w+)" data-n="(\d+)"', x["strip"]), [(S1, "24"), (PC3, "24")])
         self.assertIn("1 to 2: not tested yet", x["delay"])
+        p["serving"].update(pcs=[S1, PC3], cuts=[24])
+        main = self.applying(p, step="main", pcs=[S1, PC3], cuts=[24], **{"from": [S1, S2, PC3]})["chain"]
+        self.assertEqual(re.findall(r'data-id="(\w+)"[^>]*data-move="(\w+)"', main), [(S2, "out")])
+        self.assertIn('<span class="pc__st now">Taking out</span>', main)
 
     def test_the_pc_left_alone_by_an_apply_is_alone(self):
         """Server 2 taken out leaves Server 1 alone: no "over by" on its card though its room is short of the model,
@@ -2181,7 +2190,8 @@ class PoolTab(unittest.TestCase):
               await out; return {{ok: true, text: async () => {json.dumps(json.dumps(apply_state()))}}}; }};
             poolAskedAt = 0; const poll = loadPoolState(); await sendApply(poolState.pools[0], () => {{}}); release(); await poll;
             els.after = {{innerHTML: poolState.apply}};""")
-        self.assertEqual(els["after"]["innerHTML"], {"running": True, "pool": "Pool B", "pcs": [S1, PC3], "cuts": [24], "step": None})
+        self.assertEqual(els["after"]["innerHTML"],
+                         {"running": True, "pool": "Pool B", "pcs": [S1, PC3], "cuts": [24], "from": [S1, S2], "step": None})
         self.assertEqual(banner(els), "Applying Pool B…")
 
     def test_each_step_in_words(self):

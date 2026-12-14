@@ -104,8 +104,8 @@ FASTEST_RUNNING = "The fastest setup is being looked for. Try again when that en
 BUSY = {"check": ("check_running", RUNNING), "apply": ("apply_running", APPLY_RUNNING),
         "members": ("members_running", MEMBERS_RUNNING), "bench": ("bench_running", BENCH_RUNNING),
         "compare": ("bench_running", BENCH_RUNNING), "fastest": ("fastest_running", FASTEST_RUNNING)}
-NO_APPLY = {"running": False, "pool": None, "pcs": [], "cuts": [], "step": None, "pc": None, "done": 0, "steps": 0,
-            "result": None, "line": None, "at": None}
+NO_APPLY = {"running": False, "pool": None, "pcs": [], "cuts": [], "from": [], "step": None, "pc": None, "done": 0,
+            "steps": 0, "result": None, "line": None, "at": None}
 APPLY_FILE = "apply.json"
 CUT_OFF = ("An apply was cut off when the server stopped: the old layout's files are whole, but its workers may be "
            "down. Start the agent of every worker that does not answer, then start the old workers with stage_tune.py "

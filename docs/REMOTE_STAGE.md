@@ -1669,8 +1669,9 @@ What is on disk:
 | After a way back | old | old | deleted |
 | After a way back that failed | old | old | kept |
 
-`GET /pool`'s `"apply"` says how it goes: `{"running", "pool", "pcs", "cuts", "step", "pc", "step_s", "done", "steps",
-"result", "line", "at"}`. `pcs` and `cuts` are the layout it loads, which the Map shows while it runs. `step` is
+`GET /pool`'s `"apply"` says how it goes: `{"running", "pool", "pcs", "cuts", "from", "step", "pc", "step_s", "done",
+"steps", "result", "line", "at"}`. `pcs` and `cuts` are the layout it loads and `from` the PCs that served when it
+started, in chain order, so the Map shows the PCs it adds and takes out until it ends. `step` is
 `waiting`, `stopping`, `worker` (with the PC's name in `pc`), `main` or `back`, and `step_s`
 the seconds spent in it; `done` and `steps` count the steps (on a way back `steps` becomes the steps up to the one
 that failed plus one for the way back, so a two-PC apply whose worker does not start reads "step 4 of 4" while the
