@@ -13,12 +13,17 @@ check's problems as "problems", one entry per PC and kind, in chain order, and w
  "value": the link's state, "silent" or "gone", the hottest card's °C, the least VRAM free on a card in MiB, or the
  RAM available in MiB, "since": when the server first saw it}.
 Anything a member sends that is not a number is not known, and what is not known is not judged.
+
+It keeps each problem's start and end in LOG_NAME beside the cluster file (Health.note), served as GET /pool/log.
 """
 from __future__ import annotations
 
+import json
 import math
+import os
 import threading
 import time
+from pathlib import Path
 
 LIMITS = {"hot": (85.0, 82.0), "vram": (256.0, 512.0), "ram": (512.0, 1024.0)}
 """Each kind's limit and where it ends again, a little past the limit so a figure sitting on it does not start and
@@ -38,6 +43,13 @@ DOWN = ("down", "connecting", "reconnecting", "idle")
 GONE = False
 """A figure of a PC known to be offline: its problem ends at once, where a figure that is only missing keeps it for
 MISSING_S."""
+KINDS = ("link", "agent", "worker", "hot", "vram", "ram")
+LOG_NAME = "health-log.json"
+LOG_KEPT_S = 7 * 86400
+LOG_MAX = 5000
+LOG_PAGE = 10
+"""The problem log: its file beside the cluster file, how long an ended entry is kept, at most how many entries are
+kept (all of them GET /pool/log can give), and how many it gives by default."""
 
 
 def num(x) -> float | None:
@@ -173,17 +185,32 @@ def over(kind: str, value: float, ongoing: bool) -> bool:
     return value >= limit if kind == "hot" else value < limit
 
 
+def valid(e) -> bool:
+    """Whether `e` is a log entry as note writes it, every field of its own type."""
+    return (isinstance(e, dict) and type(e.get("key")) is str and e.get("kind") in KINDS
+            and num(e.get("start")) is not None and (e.get("end") is None or num(e["end"]) is not None)
+            and type(e.get("down")) is bool and (e.get("id") is None or type(e["id"]) is str)
+            and (e.get("pc") is None or type(e["pc"]) is int) and (e.get("name") is None or type(e["name"]) is str)
+            and (e.get("value") is None or type(e["value"]) is str or num(e["value"]) is not None))
+
 
 class Health:
     """The problems of the last check and when it ran (last_at), each with when the server first saw it (kept in memory
-    while it lasts) and the states that have not lasted their grace yet."""
+    while it lasts), the states that have not lasted their grace yet, and the problem log, with whether the last write
+    of it failed (dirty, so the next check writes it again).  `started`: when the server started (the log's restart)."""
 
     def __init__(self):
         self.seen: dict[tuple, dict] = {}
         self.lock = threading.Lock()
+        self.log: list[dict] | None = None
+        self.log_path: Path | None = None
+        self.opened_at = 0.0
+        self.restored: dict[tuple, dict] = {}
         self.current: dict[tuple, dict] = {}
         self.last: list[dict] = []
         self.last_at: float | None = None
+        self.started = time.time()
+        self.dirty = False
         self.said: set[str] = set()
 
     def problems(self) -> list[dict]:
@@ -192,8 +219,9 @@ class Health:
 
     def judge(self, m: dict, pool=None, now: float | None = None, figures_only: bool = False) -> list[dict]:
         """The problems of `m`, the server's own check, with what `pool` read; kept as the last check's.  With
-        `figures_only` (the pool runs a job of its own) only the cards and the RAM are judged: the link and worker
-        problems stay as they were, and an agent problem until that PC's /live answers."""
+        `figures_only` (during a pool job) only the cards and the RAM are judged: the link and worker problems stay as
+        they were, and an agent problem until that PC's /live answers.  A problem the log restored after a restart
+        (open_log) goes on with its old start once its figure is seen again."""
         now = time.time() if now is None else now
         out, current = [], {}
         with self.lock:
@@ -208,10 +236,11 @@ class Health:
                         if kind not in LIMITS or old is None or now - old["at"] > MISSING_S:
                             continue
                         new = old
-                    elif kind in LIMITS and not over(kind, value, old is not None):
+                    elif kind in LIMITS and not over(kind, value, old is not None or key in self.restored):
                         continue
                     else:
-                        new = {"since": old["since"] if old else now, "at": pc.get("at", now), "value": value}
+                        start = old["since"] if old else self.restored[key]["start"] if key in self.restored else now
+                        new = {"since": start, "at": pc.get("at", now), "value": value}
                     kept[key] = new
                     grace = start_grace() if new["value"] == "connecting" else GRACE_S.get(kind, 0.0)
                     if now - new["since"] >= grace:
@@ -235,3 +264,92 @@ class Health:
             self.said.add(msg)
             print(f"[strata] health: {msg}", flush=True)
 
+    def open_log(self, path: Path, now: float) -> None:
+        """Reads the log at `path` once.  Entries that are not valid are dropped; a file that is not a version 1 log
+        (broken, or half written) is moved aside as .bad (.bad.2 and on when that is taken) and a new log starts; a
+        read that fails for a passing reason (the file in use) leaves the log unread, to be read at the next check.
+        The problems that were on when the server stopped are kept aside (restored) for the first check (note)."""
+        if self.log is not None and self.log_path == path:
+            return
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or data.get("v") != 1 or not isinstance(data.get("entries"), list):
+                raise ValueError("not a version 1 log")
+        except FileNotFoundError:
+            data = {"entries": []}
+        except OSError as e:
+            self.say(f"the problem log {path.name} cannot be read now ({e.strerror or e}); trying again")
+            return
+        except (ValueError, RecursionError):
+            bad, n = path.with_name(path.name + ".bad"), 1
+            while bad.exists():
+                n += 1
+                bad = path.with_name(f"{path.name}.bad.{n}")
+            try:
+                os.replace(path, bad)
+            except OSError:
+                pass
+            self.say(f"the problem log {path.name} could not be read: kept as {bad.name}, a new log starts")
+            data = {"entries": []}
+        with self.lock:
+            self.log_path, self.opened_at = path, now
+            self.log = [e for e in data["entries"] if valid(e)]
+            self.restored = {(e["key"], e["kind"]): e for e in self.log if e["end"] is None}
+
+    def note(self, pool, now: float | None = None) -> None:
+        """Updates the log from the server's own check: a problem that started gets an entry, one that is over gets its
+        end, entries that ended more than LOG_KEPT_S ago are dropped.  At the first check after a start, a restored
+        problem not seen again is closed at the restart and marked "down" (it ended while the server was down).  The
+        file is written when something changed, and again at each check while its last write failed."""
+        now = time.time() if now is None else now
+        with self.lock:
+            if self.log is None:
+                return
+            current = dict(self.current)
+            changed = False
+            for e in self.log:
+                if e["end"] is None and (e["key"], e["kind"]) not in current:
+                    restored = (e["key"], e["kind"]) in self.restored
+                    e.update(end=int(self.opened_at if restored else now), down=restored)
+                    changed = True
+            open_keys = {(e["key"], e["kind"]) for e in self.log if e["end"] is None}
+            for key, p in current.items():
+                if key not in open_keys:
+                    self.log.append({"key": key[0], "kind": p["kind"], "id": p["id"], "pc": p["pc"],
+                                     "name": p["name"], "value": p["value"], "start": p["since"], "end": None,
+                                     "down": False})
+                    changed = True
+            kept = [e for e in self.log if e["end"] is None or now - e["end"] <= LOG_KEPT_S][-LOG_MAX:]
+            changed = changed or len(kept) != len(self.log)
+            self.log, self.restored = kept, {}
+            if (changed or self.dirty) and self.log_path is not None:
+                self.write()
+
+    def write(self) -> None:
+        """The log written whole through a temporary file beside it, flushed to the disk before it takes the log's
+        place, so it is never left half written; dirty while it could not be written."""
+        tmp = self.log_path.with_name(f"{self.log_path.name}.{os.urandom(4).hex()}.tmp")
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"v": 1, "entries": self.log}))
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.log_path)
+            self.dirty = False
+        except OSError as e:
+            self.dirty = True
+            self.say(f"the problem log could not be written ({e})")
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    def log_view(self, n=None) -> dict:
+        """GET /pool/log?n=N: the N newest entries (LOG_PAGE without N), newest first, and whether older ones are
+        kept."""
+        try:
+            n = max(1, min(LOG_MAX, int(n)))
+        except (TypeError, ValueError):
+            n = LOG_PAGE
+        with self.lock:
+            rows = sorted(self.log or [], key=lambda e: -e["start"])
+        return {"entries": [{k: e[k] for k in ("id", "pc", "name", "kind", "value", "start", "end", "down")}
+                            for e in rows[:n]], "older": len(rows) > n}

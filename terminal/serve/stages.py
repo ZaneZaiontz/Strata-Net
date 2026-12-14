@@ -31,7 +31,7 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from serve.health import FRESH_S, Health
+from serve.health import FRESH_S, LOG_NAME, Health
 
 AGENT_PORT = 7840          # tools/stage_node.py's default "agent_port"
 AGENT_EVERY_S = 15.0       # an agent's /info runs nvidia-smi on the worker PC: not more often than this
@@ -732,11 +732,14 @@ class StageMonitor:
         self.thread: threading.Thread | None = None
 
     def watch(self, svc) -> None:
-        """Starts the server's own check (watched) on a thread that ends with the server; a second call does nothing."""
+        """Opens the problem log beside the pool's files and starts the server's own check (watched) on a thread that
+        ends with the server; a second call does nothing."""
         with self.lock:
             if self.thread is not None:
                 return
             self.thread = threading.Thread(target=self.watched, args=(svc,), daemon=True, name="health-round")
+        if svc.pool is not None:
+            self.health.open_log(svc.pool.file.parent / LOG_NAME, self.health.started)
         self.thread.start()
 
     def watched(self, svc) -> None:
@@ -752,7 +755,8 @@ class StageMonitor:
         """One check, the one judge (serve/health.py): every PC of the pool in use asked for /live at once through its
         gate (Pool.read_lives), then the agents of the chain at the same time (view with wait: /live, which the gate
         gives again when the pool's read just got it, and /info through its gate; no worker's log), this PC's tiles
-        and the links from the engine's log, then the judge, which counts freshness from the check's start.  The model counts as loaded unless it was unloaded on purpose, so a
+        and the links from the engine's log, then the judge, which counts freshness from the check's start, and the
+        problem log beside the pool's other files.  The model counts as loaded unless it was unloaded on purpose, so a
         start that never makes its link is judged too.  During a pool job (pool.doing: an apply, a benchmark, a link
         test, the members' actions; Pool.watched skips its read then) the check still asks every PC for /live and
         judges the cards and the RAM, but asks no /info and judges no link, agent or worker."""
@@ -761,12 +765,14 @@ class StageMonitor:
         g = pool.gather() if pool is not None else None
         if g is not None:
             pool.read_lives(g)
+            self.health.open_log(pool.file.parent / LOG_NAME, self.health.started)
         s = self.view(svc.engine, ask=not busy, wait=True, log=False)
         tel = svc.telemetry.snapshot() if getattr(svc, "telemetry", None) else {}
         m = {"live": {"state": "unloaded" if getattr(svc.engine, "unloaded", False) else "idle"},
              "hardware": tel.get("now") or {},
              "hardware_static": tel.get("static") or {}, **({"stages": s} if s is not None else {})}
         self.health.judge(m, pool, now=started, figures_only=busy)
+        self.health.note(pool, now=started)
 
     def agents_on(self) -> bool:
         return self.agents_cfg is True or isinstance(self.agents_cfg, dict)

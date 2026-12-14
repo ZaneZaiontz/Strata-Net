@@ -1192,6 +1192,7 @@ The web app's Monitor tab is built around the pool:
   the network time to it (the round trip per verify window when that is not split, or the link's state when it is
   not connected: Connecting, Reconnecting, Idle: the link closed with the engine kept, the next request connects
   again; Down). A line opens into that PC's cards, with graphs of the last 5 minutes the page was open.
+- The Log card: the problems of the last 7 days, newest first, ten at a time with Show older.
 
 On a narrow screen each PC is a short row with its mark and one figure. A remote stage that no pool holds gets a
 section of its own. A server with no pool, or whose `GET /pool` fails, shows this PC alone.
@@ -1242,6 +1243,12 @@ One check costs each PC in use one `GET /live`, which starts no process and writ
 also gets a `GET /info` (one `nvidia-smi` run and one log line) when nothing else asked in the last 15 s. On this PC
 the check reads the cluster file, `pools.json`, `check.json` and the engine's new log lines. It reads no worker's log,
 so links past the first are known only while the Monitor or the Pools tab is open.
+
+Each problem's start and end go into `health-log.json` beside the cluster file, kept 7 days. The file is written
+through a temporary file when a problem starts or ends, and again at the next check when a write fails. After a
+restart a problem keeps its old start only if the first check sees it again; otherwise it ends at the restart and the
+Log card says the server was down. A file that cannot be read as a log is kept aside as `health-log.json.bad` and a
+new log starts. `GET /pool/log?n=N` gives the N newest entries (10 by default).
 
 Link states and round trips come from the main engine's log, so the run config needs `"log"`; the round trips also
 need `STRATA_REMOTE_TIMING=1` in its `"env"`. The server reads the log while a Monitor tab is open and at each check;

@@ -56,14 +56,65 @@ const MON_KEEP_S = 300;
 const MON_COLS = 13;
 const MON_STALE_MS = 10000;
 const MON_COMPACT = 24;
+const MON_LOG_EVERY_MS = 15000;
+const MON_LOG_STEP = 10;
 const MON_CHECK_STALE_S = 45;
+let monLog = null, monLogN = MON_LOG_STEP, monLogAt = 0;
 let monOpen = null, monScreen = false, monSeen = new Map(), monSeenAt = null, monSparks = [], monLastAt = 0, monTimer = null;
 
-/** Asks for GET pool (with live=1: its PCs on standby asked) from the Monitor tab, unless the server already answered that it has no pool (a 404 leaves poolText null). */
+/** Asks for GET pool (with live=1: its PCs on standby asked) and the problem log from the Monitor tab, unless the server already answered that it has no pool (a 404 leaves poolText null). */
 function loadMonitorPool() {
   if (poolText !== null) loadPoolState(true);
+  if (poolText !== null) loadMonitorLog();
 }
 
+/**
+ * Asks for the newest monLogN entries of GET pool/log at most every MON_LOG_EVERY_MS, or at once with `more`, which
+ * shows MON_LOG_STEP more. An answer for another N than the page's by the time it comes is dropped, so a slow timed
+ * one cannot undo Show older. A 404 (no pool) hides the Log card; any other failure keeps it.
+ */
+async function loadMonitorLog(more = false) {
+  if (!more && Date.now() - monLogAt < MON_LOG_EVERY_MS) return;
+  monLogAt = Date.now();
+  if (more) monLogN += MON_LOG_STEP;
+  const n = monLogN;
+  try {
+    const r = await fetch(`pool/log?n=${n}`, {headers: headers()});
+    if (n !== monLogN) return;
+    if (r.status === 404) monLog = null;
+    else if (r.ok) monLog = await r.json();
+  } catch (e) {
+    console.error(e);
+  }
+  drawMonitorLog(typeof lastMetrics === "undefined" ? null : lastMetrics);
+}
+
+/**
+ * Draws the Log card by the server's clock (m.time, as the card on top): newest first, each problem's mark (Over once
+ * it ended), PC, what, when it started and ended ("now" while it lasts; a note when it ended while the server was down)
+ * and how long, then Show older while older entries are kept.
+ */
+function drawMonitorLog(m) {
+  $("mon-log").hidden = !monLog;
+  if (!monLog) return;
+  const now = (m && m.time) || Date.now() / 1000, more = monLog.older;
+  const name = (e) => (poolState && e.id && poolState.pcs.some((pc) => pc.id === e.id) ? pcOf(poolState.pcs, e.id).name : e.name || (e.pc === 0 ? "Main PC" : "Unknown PC"));
+  const body = monLog.entries.map((e) => {
+    const over = e.end != null, [tone, word, what] = MON_KINDS[e.kind] || ["warn", e.kind, () => ""];
+    return `<tr class="mon-log__row${over ? " mon-log__row--over" : ""}"><td>${over ? markHtml("off", "Over") : markHtml(tone, word)}</td>
+      <td><span class="wk-name mon-clip" title="${esc(name(e))}">${esc(name(e))}</span></td><td class="mon-log__what">${esc(what(e))}</td>
+      <td class="mon-log__when">${esc(clock(e.start))}</td>
+      <td class="mon-log__when">${over ? `${esc(clock(e.end))}${e.down ? ' <span class="muted small">server was down</span>' : ""}` : "now"}</td>
+      <td class="num mon-log__when">${ageText({since: e.start}, {time: over ? e.end : now})}</td></tr>`;
+  }).join("");
+  setHtml($("mon-log"), `<div class="req-head"><span class="card-title">Log</span><span class="muted small">Problems in the last 7 days, newest first</span></div>
+    ${monLog.entries.length ? `<div class="table-wrap"><table class="st-table mon-log__table"><thead><tr><th></th><th>PC</th><th>What</th><th>Started</th><th>Ended</th>
+      <th class="num">How long</th></tr></thead><tbody>${body}</tbody></table></div>` : `<p class="muted small wk-note">No problems in the last 7 days.</p>`}
+    ${more ? `<div><button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-older>Show older</button></div>` : ""}`);
+  $("mon-log").onclick = (e) => {
+    if (e.target.closest?.("[data-older]")) loadMonitorLog(true);
+  };
+}
 /**
  * Turns the screen view on or off. Adds or removes "screen" in the page's address and keeps the rest, so a display
  * can bookmark it. While on, checks every second whether the server has not answered for MON_STALE_MS.
@@ -99,7 +150,7 @@ function monStale() {
  */
 function setHtml(el, html) {
   if (el.monHtml === html) return;
-  const a = document.activeElement, name = a && el.contains(a) ? ["data-open", "data-screen", "data-map"].find((n) => a.hasAttribute(n)) : null;
+  const a = document.activeElement, name = a && el.contains(a) ? ["data-open", "data-screen", "data-map", "data-older"].find((n) => a.hasAttribute(n)) : null;
   const scrolls = [...el.querySelectorAll(".table-wrap")].map((w) => w.scrollLeft);
   el.innerHTML = html;
   el.monHtml = html;
@@ -140,6 +191,7 @@ function renderMonitorPools(m) {
     renderMonitorPools(lastMetrics);
   };
   setHtml($("mon-health"), healthHtml(sections, m));
+  drawMonitorLog(m);
   $("mon-health").onclick = (e) => {
     if (!e.target.closest?.("[data-screen]")) return;
     screenView(true);

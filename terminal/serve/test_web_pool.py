@@ -461,6 +461,38 @@ class PoolTab(unittest.TestCase):
         self.assertIn("Not checked yet", self.monitor(p, {**m, "checked_at": None})["mon-health"]["innerHTML"])
         self.assertIn("Card at 91", self.monitor(p, {**m, "checked_at": 1764201950})["mon-health"]["innerHTML"])
 
+    def test_the_log_card_shows_more_on_show_older(self):
+        p = apply_state()
+        newest = {"entries": [{"id": S2, "pc": 1, "name": "Server 2", "kind": "hot", "value": 91, "start": 1764201600, "end": None, "down": False},
+                              {"id": S2, "pc": 1, "name": "Server 2", "kind": "agent", "value": "silent", "start": 1764100000, "end": 1764100050, "down": True}],
+                  "older": True}
+        more = {"entries": newest["entries"] + [{"id": "gone0000000000aa", "pc": None, "name": "PC 9", "kind": "ram", "value": 400, "start": 1764000000,
+                                                 "end": 1764000600, "down": False}], "older": False}
+        els = self.run_page(f"renderPoolState({json.dumps(p)}); globalThis.asked = [];"
+                            f"globalThis.fetch = async (u) => {{ asked.push(u); return {{ok: true, status: 200, json: async () => (asked.length > 1 ? {json.dumps(more)} : {json.dumps(newest)})}}; }};"
+                            "await loadMonitorLog(); els.first = {innerHTML: $('mon-log').innerHTML};"
+                            "await loadMonitorLog(true); els.asked = {innerHTML: asked}; els.second = {innerHTML: $('mon-log').innerHTML};"
+                            "globalThis.fetch = async () => ({ok: false, status: 500}); await loadMonitorLog(true); els.failed = {hidden: $('mon-log').hidden};"
+                            "globalThis.fetch = async () => ({ok: false, status: 404}); await loadMonitorLog(true);"
+                            "monLog = null; monLogN = 200; monLogAt = 0; let late;"
+                            f"globalThis.fetch = (u) => new Promise((ok) => {{ if (!late) late = ok; else ok({{ok: true, status: 200, json: async () => ({json.dumps(more)})}}); }});"
+                            "const timed = loadMonitorLog(); const older = loadMonitorLog(true); await older;"
+                            f"late({{ok: true, status: 200, json: async () => ({{...{json.dumps(newest)}, entries: []}})}}); await timed;"
+                            "els.kept = {innerHTML: [monLogN, monLog.entries.length]};"
+                            f"monLog = {{...{json.dumps(newest)}}}; drawMonitorLog(null); els.past = {{innerHTML: $('mon-log').innerHTML}};")
+        first, second = els["first"]["innerHTML"], els["second"]["innerHTML"]
+        for text in (">Log<", ">Hot<", "Card at 91 °C", ">now<", ">Over<", "Agent not answering", "server was down", "data-older", ">Server 2<"):
+            self.assertIn(text, first)
+        self.assertIn("mon-log__row--over", first)
+        self.assertEqual(els["asked"]["innerHTML"], ["pool/log?n=10", "pool/log?n=20"])
+        for text in (">PC 9<", "Only 400 MiB of RAM available", ">10 min<"):
+            self.assertIn(text, second)
+        self.assertEqual(second.count('<tr class="mon-log__row'), 3)
+        self.assertNotIn("data-older", second)
+        self.assertFalse(els["failed"]["hidden"])
+        self.assertEqual(els["kept"]["innerHTML"], [210, 3])
+        self.assertIn("data-older", els["past"]["innerHTML"])
+
     def test_the_screen_view_says_when_the_server_stopped_answering(self):
         p = apply_state()
         p["serving"].update(measured=dict(SEEN), workers={S2: "runs"}, line=None, not_serving=False)

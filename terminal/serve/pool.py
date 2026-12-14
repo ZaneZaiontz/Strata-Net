@@ -1548,6 +1548,10 @@ class Pool:
                 self.lives_busy = False
         threading.Thread(target=run, daemon=True, name="pool-lives").start()
 
+    def health_log(self, n) -> tuple[int, dict]:
+        """GET /pool/log?n=N (serve/health.py's log_view)."""
+        return 200, self.svc.stages.health.log_view(n)
+
     def watch(self) -> None:
         """The server's own look at the agents (watched) started on a thread that ends with the server."""
         threading.Thread(target=self.watched, daemon=True, name="pool-watch").start()

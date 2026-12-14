@@ -1,6 +1,6 @@
 """serve/test_health.py - the Monitor's problems (serve/health.py): each kind, the margin before one ends, "since"
 kept, a healthy pool under load, PCs that drop out, what a member may send, the server's own check as the one judge,
-the one /live gate per agent, what the pool asks and of whom, and the route that asks it.
+the one /live gate per agent, what the pool asks and of whom, the problem log, and the routes that serve them.
 
     python -m unittest serve.test_health
 """
@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from serve.frontend import ChatTemplate
-from serve.health import Health
+from serve.health import LOG_KEPT_S, Health
 from serve.server import ByteTokenizer, MockEngine, Service, serve
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -446,6 +446,108 @@ class Gate(unittest.TestCase):
         self.assertEqual([(a.ok, a.log_at) for a in mon.agents.values()], [(True, None), (True, None)])
 
 
+class Log(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = Path(self.dir.name) / "health-log.json"
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def look(self, h: Health, temp, now) -> None:
+        h.open_log(self.path, now)
+        h.judge(metrics(gpu_temp=temp), None, now=now)
+        h.note(None, now=now)
+
+    def entries(self) -> list:
+        return json.loads(self.path.read_text(encoding="utf-8"))["entries"]
+
+    def test_start_end_and_written_only_on_a_change(self):
+        h = Health()
+        self.look(h, 90, 100)
+        with mock.patch.object(Health, "write") as write:
+            self.look(h, 90, 115)
+        write.assert_not_called()
+        self.assertEqual([(e["kind"], e["start"], e["end"]) for e in self.entries()], [("hot", 100, None)])
+        self.look(h, 70, 130)
+        self.assertEqual([(e["start"], e["end"], e["down"]) for e in self.entries()], [(100, 130, False)])
+        self.assertEqual(h.log_view()["entries"][0]["kind"], "hot")
+        self.look(h, 70, 130 + LOG_KEPT_S + 1)
+        self.assertEqual(self.entries(), [])
+
+    def test_a_restart_goes_on_only_with_a_problem_seen_again(self):
+        self.look(Health(), 90, 100)
+        self.look(Health(), 90, 400)
+        self.assertEqual([(e["start"], e["end"]) for e in self.entries()], [(100, None)])
+        self.look(Health(), 70, 700)
+        self.assertEqual([(e["start"], e["end"], e["down"]) for e in self.entries()], [(100, 700, True)])
+        self.path.unlink()
+        self.look(Health(), 90, 100)
+        h = Health()
+        for t in (7300, 7315):
+            h.open_log(self.path, 7300)
+            h.judge(metrics(gpu_temp=None), None, now=t)
+            h.note(None, now=t)
+        self.assertEqual([(e["start"], e["end"], e["down"]) for e in self.entries()], [(100, 7300, True)])
+
+    def test_a_file_that_cannot_be_read(self):
+        """A broken, half-written or other-version file is kept aside (a second one beside the first), an invalid entry
+        is dropped and writing goes on, and a read that fails for a passing reason moves nothing."""
+        for text in ("{", '{"v": 1, "entries": [{"start": 1, "kind": "ho', "[]", '{"entries": 5}', '{"v": 2, "entries": []}',
+                     "[" * 100000):
+            self.path.write_text(text, encoding="utf-8")
+            self.look(Health(), 90, 100)
+            self.assertEqual([e["kind"] for e in self.entries()], ["hot"], text)
+            self.path.unlink()
+        self.assertEqual(sorted(p.name for p in self.path.parent.glob("*.bad*")),
+                         ["health-log.json.bad"] + [f"health-log.json.bad.{n}" for n in range(2, 7)])
+        self.assertEqual(self.path.with_name("health-log.json.bad").read_text(encoding="utf-8"), "{")
+        bad = {"key": "here", "kind": "hot", "id": None, "pc": 0, "name": None, "value": 90, "start": 1, "end": "x", "down": False}
+        self.path.write_text(json.dumps({"v": 1, "entries": [bad]}), encoding="utf-8")
+        self.look(Health(), 90, 100)
+        self.assertEqual([(e["start"], e["end"]) for e in self.entries()], [(100, None)])
+        h = Health()
+        with mock.patch.object(Path, "read_text", side_effect=PermissionError(13, "in use")):
+            h.open_log(self.path, 100)
+        self.assertIsNone(h.log)
+        self.assertTrue(self.path.exists())
+        h.open_log(self.path, 115)
+        self.assertEqual(len(h.log), 1)
+
+    def test_the_page_asks_for_the_newest_n(self):
+        h = Health()
+        h.open_log(self.path, 0)
+        h.log = [{"key": "here", "kind": "hot", "id": None, "pc": 0, "name": None, "value": 90, "start": 1000 + (i // 2) * 10,
+                  "end": None, "down": False} for i in range(250)]
+        first = h.log_view()
+        self.assertEqual((len(first["entries"]), first["older"], first["entries"][0]["start"]), (10, True, 2240))
+        self.assertEqual((len(h.log_view("240")["entries"]), h.log_view("240")["older"]), (240, True))
+        self.assertEqual([len(h.log_view(n)["entries"]) for n in ("x", None, "-3", "9999")], [10, 10, 1, 250])
+
+    def test_a_failed_write_is_tried_again_at_the_next_check(self):
+        h = Health()
+        with mock.patch("os.replace", side_effect=PermissionError(13, "in use")):
+            self.look(h, 90, 100)
+        self.assertFalse(self.path.exists())
+        self.look(h, 90, 115)
+        self.assertEqual([(e["start"], e["end"]) for e in self.entries()], [(100, None)])
+
+    def test_a_restart_while_the_chain_is_found_keeps_one_entry(self):
+        """The server restarts while PC 2 is hot; the first check sees one worker of the chain, the next both: the
+        entry goes on under PC 2's id with its old start."""
+        self.path.write_text(json.dumps({"v": 1, "entries": [{"key": B, "kind": "hot", "id": B, "pc": 1, "name": "PC 2",
+                                                              "value": 90.0, "start": 1000, "end": None, "down": False}]}))
+        p = pool_with({B: (2015.0, live(temp=90)), C: (2015.0, live())}, serving=(A, B, C))
+        p.addresses = {"192.0.2.10:7841": B, "192.0.2.11:7841": C}
+        h = Health()
+        h.open_log(self.path, 2000)
+        for now, ws in ((2015, [worker()]), (2030, [worker(), worker(address="192.0.2.11:7841")])):
+            p.lives = {pid: (now, v) for pid, (_, v) in p.lives.items()}
+            self.assertEqual([(x["id"], x["kind"], x["since"]) for x in h.judge(metrics(*ws), p, now=now)], [(B, "hot", 1000)])
+            h.note(p, now=now)
+        self.assertEqual([(e["key"], e["name"], e["start"], e["end"]) for e in self.entries()], [(B, "PC 2", 1000, None)])
+
+
 class Routes(unittest.TestCase):
     def get(self, base: str, path: str, key: str | None = None):
         req = urllib.request.Request(base + path, headers={"Authorization": f"Bearer {key}"} if key else {})
@@ -456,15 +558,16 @@ class Routes(unittest.TestCase):
             with e:
                 return e.code, None
 
-    def test_pool_live(self):
+    def test_pool_log_and_pool_live(self):
         svc = service()
         svc.api_key = "k"
         httpd = serve(svc, port=0)
         self.addCleanup(lambda: (httpd.shutdown(), httpd.server_close()))
         base = f"http://127.0.0.1:{httpd.server_address[1]}"
-        self.assertEqual(self.get(base, "/pool")[0], 401)
-        self.assertEqual(self.get(base, "/pool", "k")[0], 404)
-        svc.pool = SimpleNamespace(view=lambda live: {"live": live})
+        self.assertEqual(self.get(base, "/pool/log")[0], 401)
+        self.assertEqual(self.get(base, "/pool/log", "k")[0], 404)
+        svc.pool = SimpleNamespace(health_log=lambda n: (200, {"n": n}), view=lambda live: {"live": live})
+        self.assertEqual(self.get(base, "/pool/log?n=20", "k"), (200, {"n": "20"}))
         self.assertEqual([self.get(base, x, "k")[1] for x in ("/pool", "/pool?live=1")], [{"live": False}, {"live": True}])
 
 

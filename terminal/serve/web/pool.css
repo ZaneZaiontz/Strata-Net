@@ -462,7 +462,11 @@
 /* The Monitor, pool first: the count and problems on top, the pool's line, its table with one line per PC, the screen view */
 #view-monitor .state-card, .monitor > .metrics { display: none; }
 .mon-health, .mon-pool { display: flex; flex-direction: column; gap: var(--st-s-3); }
-.mon-health[hidden], .mon-pool[hidden], .mon-now[hidden], .mon-tiles[hidden] { display: none; }
+.mon-health[hidden], .mon-pool[hidden], .mon-now[hidden], .mon-tiles[hidden], .mon-log[hidden] { display: none; }
+.mon-log { display: flex; flex-direction: column; gap: var(--st-s-3); }
+.mon-log__table th, .mon-log__table td { padding: 8px 10px; white-space: nowrap; vertical-align: middle; }
+.mon-log__table .mon-log__what { white-space: normal; color: var(--st-ink); }
+.mon-log__row--over td, .mon-log__row--over .mon-log__what, .mon-log__row--over .wk-name { color: var(--st-ink-muted); }
 .mon-health__head, .mon-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px var(--st-s-3); }
 .mon-count { font-size: var(--st-fs-lg); font-weight: var(--st-fw-bold); color: var(--st-ink); }
 .mon-screen-btn { margin-inline-start: auto; }
@@ -517,7 +521,7 @@
 .mon-pc { display: inline-flex; align-items: center; gap: 6px; max-width: 16em; padding: 0; border: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
 .mon-pc .st-icon { flex: none; transform: rotate(-90deg); color: var(--st-ink-muted); transition: transform var(--st-dur); }
 [dir="rtl"] .mon-pc .st-icon { transform: rotate(90deg); }
-[dir="rtl"] :is(.mon-health, .mon-pool, .mon-tiles, .mon-gone) :is(td, th, span, b, a, li, p) { unicode-bidi: plaintext; }
+[dir="rtl"] :is(.mon-health, .mon-pool, .mon-tiles, .mon-gone, .mon-log) :is(td, th, span, b, a, li, p) { unicode-bidi: plaintext; }
 [dir="rtl"] .mon-prob > * { text-align: right; }
 .mon-pc[aria-expanded="true"] .st-icon { transform: none; color: var(--st-ink); }
 .mon-vram { display: inline-flex; align-items: center; gap: 8px; }
@@ -581,4 +585,14 @@
   .mon-cards.metrics { grid-template-columns: 1fr 1fr; gap: 8px; }
   .mon-cards .st-metric__value { font-size: 22px; }
   .mon-rate { margin-inline-start: 0; }
+  .mon-log__table thead { display: none; }
+  .mon-log__table, .mon-log__table tbody { display: block; }
+  .mon-log__table tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 8px 0; border-bottom: 1px solid var(--st-line-soft); }
+  .mon-log__table td { display: block; padding: 0; border: 0; }
+  .mon-log__table tr::before { content: ""; flex-basis: 100%; order: 1; }
+  .mon-log__table td:first-child { display: none; }
+  .mon-log__table td.mon-log__when { order: 2; font-size: var(--st-fs-xs); color: var(--st-ink-muted); }
+  .mon-log__table tr { column-gap: 4px; }
+  .mon-log__table td.mon-log__when:nth-child(5)::before { content: "– "; }
+  .mon-log__table td.mon-log__when:nth-child(6)::before { content: "· "; }
 }
