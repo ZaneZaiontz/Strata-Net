@@ -5,17 +5,21 @@ const HERE_STATE = {generating: ["st-badge--generating", "Generating"], reading:
 // layers, state badge, its link to the next PC, and the Monitor's figures: own layers' ms a window, since when the
 // link has its state, reconnects, expert cache and last error. This PC's figures come from the tiles. A worker goes by
 // its PC's name from GET /pool, never by its host name or address; `label` is what the Monitor names it by when no
-// pool holds it (GPU, else host, else address).
+// pool holds it (GPU, else host, else address). `key` stays with the PC while the page is open.
 function poolPCs(m) {
-  const s = m.stages, ws = (s && s.workers) || [], hw = m.hardware || {};
+  const s = m.stages, ws = (s && s.workers) || [], hw = m.hardware || {}, eng = m.engine || {};
   const [cls, text] = HERE_STATE[(m.live || {}).state] || HERE_STATE.idle;
-  const here = {name: "Main PC", label: "This PC", sub: "", used: hw.gpu_mem_used, total: hw.gpu_mem_total,
+  const here = {key: "here", name: "Main PC", label: "This PC", sub: "", card: (m.hardware_static || {}).gpu_name,
+                used: hw.gpu_mem_used, total: hw.gpu_mem_total,
                 util: hw.gpu_util, temp: hw.gpu_temp, power: hw.gpu_power, cpu: hw.cpu, ramUsed: hw.ram_used,
-                ramTotal: hw.ram_total, layers: s ? s.local_layers : null, own: s ? s.gap_ms : null, cls, text};
+                ramTotal: hw.ram_total, layers: s ? s.local_layers : null, own: s ? s.gap_ms : null, cls, text,
+                slots: eng.expert_slots, cache_gib: eng.expert_cache_mib ? eng.expert_cache_mib / 1024 : null};
   const stages = ws.map((w, i) => {
     const g = w.gpu || {}, ram = w.ram || {};
     const [c, t, tip] = WK_STATE[w.state] || WK_STATE.unknown;
-    return {name: stageName(i + 1, ws.length), label: g.name || w.host || w.address, sub: w.version ? `v${w.version}` : "",
+    return {key: w.address, name: stageName(i + 1, ws.length), label: g.name || w.host || w.address, card: g.name,
+            state: w.state, agentOk: w.agent ? w.agent.ok : null,
+            sub: w.version ? `v${w.version}` : "",
             used: g.used_mib == null ? null : g.used_mib * MIB, total: g.vram_mib ? g.vram_mib * MIB : null,
             util: g.util, temp: g.temp, power: g.power, cpu: w.cpu_load,
             ramUsed: ram.total_mib && ram.available_mib != null ? (ram.total_mib - ram.available_mib) * MIB : null,
@@ -38,7 +42,19 @@ function stageName(i, n) {
   return id ? pcOf(poolState.pcs, id).name : "Worker PC";
 }
 
+const MON_POOL_UNREAD = "Could not read the pool, so only this PC is shown.";
 const MON_WORKER = {gone: "No worker", silent: "Not answering"};
+const MON_KINDS = {
+  link: ["bad", "Link down", (p) => (p.value === "down" ? "Link down" : p.value === "idle" ? "Link closed and not back yet"
+    : "Link not connected yet")],
+  agent: ["bad", "Not answering", () => "Agent not answering"],
+  worker: ["bad", "No worker", () => "No worker running"],
+  hot: ["warn", "Hot", (p) => `Card at ${fmt(p.value)} °C`],
+  vram: ["warn", "VRAM nearly full", (p) => `Only ${fmt(p.value)} MiB of VRAM free`],
+  ram: ["warn", "RAM nearly full", (p) => `Only ${fmt(p.value)} MiB of RAM available`]};
+const MON_KEEP_S = 300;
+const MON_COLS = 13;
+let monOpen = null, monSeen = new Map(), monSeenAt = null, monSparks = [];
 
 /** Asks for GET pool from the Monitor tab, unless the server already answered that it has no pool (a 404 leaves poolText null). */
 function loadMonitorPool() {
@@ -46,93 +62,323 @@ function loadMonitorPool() {
 }
 
 /**
- * Fills the Monitor's Pools card from the last GET pool answer and m, GET metrics?workers=1: one block for each pool that
- * serves with more than this PC in it, and a plain block for a remote stage that no pool's block took (its stages do
- * not match the serving pool's PCs one to one, or there is no pool). The plain block waits until GET pool has answered
- * (a 404 leaves poolText null), so a pool still being asked for is not called missing. With neither the card is hidden.
+ * Sets el's markup only when it changed, keeping the focus on a control the person is on and the sideways scroll of
+ * its tables.
+ */
+function setHtml(el, html) {
+  if (el.monHtml === html) return;
+  const a = document.activeElement, name = a && el.contains(a) ? ["data-open", "data-map"].find((n) => a.hasAttribute(n)) : null;
+  const scrolls = [...el.querySelectorAll(".table-wrap")].map((w) => w.scrollLeft);
+  el.innerHTML = html;
+  el.monHtml = html;
+  el.querySelectorAll(".table-wrap").forEach((w, i) => { w.scrollLeft = scrolls[i] || 0; });
+  if (name) el.querySelector(`[${name}="${CSS.escape(a.getAttribute(name))}"]`)?.focus();
+}
+
+/**
+ * Fills the Monitor from the last GET pool answer and m, GET metrics?workers=1: the count and the problems the server
+ * found on top, the pool's line, what it does now (app.js's Model state row, moved here) and where a step's time goes,
+ * then its table, with a row the person opened showing that PC's cards (this PC's are app.js's metric cards, moved in). Hidden while GET pool has not answered for a remote stage.
  */
 function renderMonitorPools(m) {
-  const p = poolState, pools = p ? shownPools(p).filter((x) => x.applied && x.pcs.length > 1) : [];
+  const sections = monitorSections(m), card = $("mon-pool-card"), body = $("mon-pool-body"), cards = $("metrics");
+  card.hidden = $("mon-health").hidden = !sections;
+  if (!sections) return;
+  keepSeen(m, sections);
+  monOpen ||= new Set(sections[0].rows.length === 1 && !sections[0].standby.length ? ["here"] : []);
+  const row = $("state-label").parentNode;
+  if (row && row.parentNode !== $("mon-now")) $("mon-now").append(row, $("state-progress"));
+  setHtml($("mon-pool-head"), poolLineHtml(sections[0], m));
+  $("mon-now").hidden = Boolean(sections[0].line);
+  setHtml($("mon-steps"), stepsHtml(sections[0].rows));
+  monSparks = [];
+  const html = sections.map((x, i) => `${i ? `<span class="wk-name">${esc(x.name)}</span>` : ""}${monitorTable(x, m)}${x.notes}`).join("");
+  if (body.monHtml !== html && body.contains(cards)) card.parentNode.append(cards);
+  setHtml(body, html);
+  const slot = body.querySelector("[data-cards]");
+  if (slot && !slot.contains(cards)) slot.append(cards);
+  for (const [id, values, max] of monSparks) spark(id, values, max);
+  body.onclick = (e) => {
+    const b = e.target.closest?.("[data-open]");
+    if (!b) return;
+    if (!monOpen.delete(b.dataset.open)) monOpen.add(b.dataset.open);
+    renderMonitorPools(lastMetrics);
+  };
+  setHtml($("mon-health"), healthHtml(sections, m));
+}
+
+/**
+ * Returns the Monitor's sections: the pool that serves (one PC alone included, with its PCs on standby), a remote
+ * stage that no pool holds (its stages do not match the serving pool's PCs one to one, or there is no pool), or else
+ * this PC alone. Each has its rows in chain order, with `at` the PC's place in poolPCs (null without live figures), `id` its id in the
+ * pool, the server's problems for it (by id, else by place) and its status, then the PCs on standby. Null while GET
+ * pool has not answered (a 404 leaves poolText null), so a pool still being asked for is neither called missing nor
+ * drawn as this PC alone; after a failed answer (not a 404) with no pool known, this PC alone with a line that says so.
+ */
+function monitorSections(m) {
+  const p = poolState, pools = p ? shownPools(p).filter((x) => x.applied) : [];
   const s = m.stages, live = poolPCs(m);
   const fits = Boolean(s) && pools.length > 0 && poolLinks(pools[0], p.pcs, "chain").ok.length === live.length;
-  const plain = s && !fits && (p || poolText === null) ? monitorStageHtml(s, live) : "";
-  $("mon-pool-card").hidden = !pools.length && !plain;
-  $("mon-pool-body").innerHTML = pools.map((pool, i) => monitorPoolHtml(p, pool, live, i === 0 && fits ? s : null)).join("") + plain;
+  const out = pools.slice(0, 1).map((pool) => poolSection(p, pool, live, fits ? s : null, m));
+  if (s && !fits && (p || poolText === null)) out.push(stageSection(s, live, m));
+  if (!out.length && !(poolFailed && !p) && (s || (!p && poolText !== null))) return null;
+  if (!out.length) out.push({...stageSection(null, live.slice(0, 1), m), notes: poolFailed && !p ? `<p class="muted small wk-note">${MON_POOL_UNREAD}</p>` : ""});
+  for (const r of out.flatMap((x) => x.rows)) {
+    r.probs = (m.problems || []).filter((x) => (r.id != null && x.id === r.id) || (r.at != null && x.pc === r.at && (x.id == null || r.id == null)));
+    const kinds = r.probs.map((x) => MON_KINDS[x.kind]?.[0]);
+    r.status = kinds.includes("bad") ? "bad" : kinds.length ? "warn"
+      : r.at !== 0 && (r.at == null || r.gone || r.pc.state === "unknown" || r.pc.agentOk === false) ? "unknown" : "ok";
+  }
+  return out;
 }
 
 /**
- * Returns one pool's block on the Monitor: its name, state badge, model and a link to the Map, the server's line while it
- * does not serve, its PCs, rate and hand-off rows, one row per PC in chain order, the stage's notes, and the PCs on
- * standby or out of use. s is GET metrics' stages when they match this pool's PCs one to one, else null: then only this
- * PC's row has live figures.
+ * Returns the badge of what serves, as the line under it says: loading, testing or not serving while the Pools tab
+ * says so, loading or unloading the model (app.js's modelOp and busy), queued, else the model's state now.
  */
-function monitorPoolHtml(p, pool, live, s) {
-  const [tone, word] = poolApplying() ? ["reading", "Loading"] : poolBenching() || fastRunning(p) ? ["queued", "Testing"]
-    : servesNothing(p) || workerGone(p) ? ["error", "Not serving"] : ["generating", "Serving"];
+function poolBadge(p, live) {
+  const op = typeof modelOp === "undefined" ? null : modelOp, waiting = typeof busy !== "undefined" && busy != null;
+  if ((p && poolApplying()) || op === "load" || (live.state === "unloaded" && waiting)) return ["st-badge--reading", "Loading"];
+  if (p && (poolBenching() || fastRunning(p))) return ["st-badge--queued", "Testing"];
+  if (p && (servesNothing(p) || workerGone(p))) return ["st-badge--error", "Not serving"];
+  if (op === "unload") return ["", "Unloading"];
+  if (live.queued > 0) return ["st-badge--queued", "Queued"];
+  return HERE_STATE[live.state] || HERE_STATE.idle;
+}
+
+/**
+ * Returns a pool's section: its PCs in chain order, each with its live figures when s (GET metrics' stages) matches
+ * them one to one, else only this PC's; its PCs on standby (none of their live figures are read); its rate, measured
+ * else estimated; and its notes.
+ */
+function poolSection(p, pool, live, s, m) {
   const sv = p.serving || {}, {ok} = poolLinks(pool, p.pcs, "chain"), ranges = layerRanges(pool, p.models || [], ok);
-  const seen = (pool.measured || {}).prose_tok_s, est = pool.estimate && pool.estimate.ok && pool.estimate.prose_tok_s;
-  const rate = seen != null ? ` · ${fmt(seen, 1)} tok/s prose` : est ? ` · ${rangeText(est, 1)} tok/s prose, estimated` : "";
   const rows = ok.map((id, i) => {
-    const pc = (i === 0 || s ? live[i] : null) || {}, gone = MON_WORKER[(sv.workers || {})[id]];
-    const badge = i === 0 ? ["", "This PC"] : gone ? ["st-badge--error", gone] : [pc.cls || "", pc.text || "Unknown", pc.tip];
-    return [pcOf(p.pcs, id).name, ranges[i] ? `${ranges[i][0]}–${ranges[i][1]}` : "–", badge, pc, (s && live[i - 1]) || {}];
+    const at = i === 0 || s ? i : null, pc = at == null ? {} : live[at];
+    return {key: i ? id : "here", id, at, name: pcOf(p.pcs, id).name, layers: ranges[i], pc, prev: (s && live[i - 1]) || {},
+            gone: MON_WORKER[(sv.workers || {})[id]], link: i ? pc.text || "Unknown" : ""};
   });
-  const others = p.pcs.filter((pc) => !pool.pcs.includes(pc.id));
-  const names = (off) => andList(others.filter((pc) => Boolean(pc.off) === off).map((pc) => esc(pc.name)));
-  const foot = [names(false) && `On standby: ${names(false)}.`, names(true) && `Out of use: ${names(true)}.`].filter(Boolean).join(" ");
-  return `<div class="wk-card">
-    <div class="req-head"><div><span class="wk-name">${esc(pool.name)}</span> <span class="st-badge st-badge--${tone}">${word}</span>
-      <span class="muted small">${esc(pool.model || "")}</span></div><a class="small" href="#pool/map">Open the Map</a></div>
-    ${word === "Not serving" && sv.line ? `<p class="pool-banner down">${esc(sv.line)}</p>` : ""}
-    <p class="muted small wk-note">${ok.length} PCs${rate}${s && s.rows ? ` · hand-off rows ${esc(s.rows)}` : ""}</p>
-    ${monitorTable(rows)}${s ? monitorNotes(s) : ""}
-    ${foot ? `<p class="muted small wk-note">${foot}</p>` : ""}</div>`;
+  const others = p.pcs.filter((pc) => !pool.pcs.includes(pc.id)), g = (pc) => (pc.gpus || [])[0] || {};
+  const standby = others.filter((pc) => !pc.off).map((pc) => ({key: pc.id, id: pc.id, at: null, name: pc.name, status: "off",
+    off: pc.online ? "On standby" : "Offline", probs: [], prev: {},
+    pc: {card: g(pc).name, total: g(pc).vram_mib ? g(pc).vram_mib * MIB : null, ramTotal: pc.ram_mib ? pc.ram_mib * MIB : null}}));
+  const out = andList(others.filter((pc) => pc.off).map((pc) => esc(pc.name)));
+  const seen = (pool.measured || {}).prose_tok_s, est = pool.estimate && pool.estimate.ok && pool.estimate.prose_tok_s;
+  return {name: pool.name, model: pool.model, badge: poolBadge(p, m.live || {}), rows, standby, map: true,
+          line: servesNothing(p) || workerGone(p) ? sv.line : null,
+          rate: seen != null ? [fmt(seen, 1), "tok/s prose"] : est ? [rangeText(est, 1), "tok/s prose, estimated"] : null,
+          sub: [`${ok.length} PC${ok.length === 1 ? "" : "s"}`, standby.length && `${standby.length} on standby`, s && s.rows && `hand-off rows ${esc(s.rows)}`],
+          notes: (s ? monitorNotes(s) : "") + (out ? `<p class="muted small wk-note">Out of use: ${out}.</p>` : "")};
+}
+
+/** Returns the section of a remote stage that no pool holds (s, its PCs named by GPU, else host, else address), or of this PC alone (s null). */
+function stageSection(s, live, m) {
+  return {name: s ? "Workers set in the run config, not in a pool" : "This PC", model: (m.engine || {}).model,
+          badge: poolBadge(null, m.live || {}), standby: [], line: null, rate: null,
+          rows: live.map((pc, i) => ({key: pc.key, id: null, at: i, name: pc.label, layers: pc.layers, pc, prev: live[i - 1] || {}, link: i ? pc.text : ""})),
+          sub: [s && (live.length > 1 ? `${live.length} PCs` : "No worker yet"), s && s.rows && `hand-off rows ${esc(s.rows)}`],
+          notes: s ? monitorNotes(s) : ""};
+}
+
+/** Keeps each PC's figures of m for the graphs of an opened row, once per answer, for the last MON_KEEP_S seconds. */
+function keepSeen(m, sections) {
+  if (m.time == null || m.time === monSeenAt) return;
+  monSeenAt = m.time;
+  for (const r of sections.flatMap((x) => x.rows).filter((x) => x.at != null)) {
+    const {pc, prev} = r, kept = (monSeen.get(r.key) || []).filter((x) => m.time - x.t < MON_KEEP_S && x.t !== m.time);
+    kept.push({t: m.time, util: pc.util, used: pc.used, temp: pc.temp, power: pc.power, cpu: pc.cpu, ram: pc.ramUsed,
+               own: pc.own, link: prev.net ?? prev.link});
+    monSeen.set(r.key, kept);
+  }
+}
+
+/** Returns how long a problem has lasted by the server's clock (m.time), such as "40 s", "6 min" or "2 h 5 min". */
+function ageText(p, m) {
+  const s = Math.max(0, (m.time || Date.now() / 1000) - p.since);
+  return s < 60 ? `${fmt(s)} s` : s < 3600 ? `${Math.floor(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+}
+
+/** Returns a mark: a shape and a word, never colour alone. */
+function markHtml(tone, word) {
+  return `<span class="mon-mk mon-mk--${tone}">${esc(word)}</span>`;
+}
+
+/** Returns a row's worst problem: one of a PC that does not answer first. */
+function worstOf(r) {
+  return (r.probs || []).find((x) => MON_KINDS[x.kind]?.[0] === "bad") || (r.probs || [])[0];
+}
+
+/** Returns a row's mark: its worst problem's, Unknown, On standby or Offline, else OK. */
+function markOf(r) {
+  const p = worstOf(r), k = p && (MON_KINDS[p.kind] || ["warn", p.kind]);
+  return k ? markHtml(k[0], k[1]) : r.status === "unknown" ? markHtml("unknown", "Unknown") : r.off ? markHtml("off", r.off) : markHtml("ok", "OK");
+}
+
+/** Returns a row's mark with, for a problem, how long it has lasted. */
+function rowMark(r, m) {
+  const p = worstOf(r);
+  return markOf(r) + (p ? ` <span class="mon-for">for ${ageText(p, m)}</span>` : "");
+}
+
+/** Returns the figure of a row's worst problem in a few words, its time for a PC that does not answer; "" without one. */
+function problemFigure(r, m) {
+  const p = worstOf(r);
+  if (!p) return "";
+  return {hot: () => `${fmt(p.value)} °C`, vram: () => `${fmt(p.value)} MiB free`, ram: () => `${fmt(p.value)} MiB free`}[p.kind]?.() || ageText(p, m);
 }
 
 /**
- * Returns the Monitor's block for a remote stage that no pool holds (a server started with --remote-stage by hand):
- * this PC, then each worker named by its GPU, else its host, else its address, in the pool block's table.
+ * Returns the card on top: how many PCs of the chain are fine and how many need a look or are unknown, then the PCs
+ * on standby and offline (nothing is read from them), then the server's problems, or
+ * one line when there is none.
  */
-function monitorStageHtml(s, live) {
-  const span = (l) => (l ? `${l[0]}–${l[1]}` : "–");
-  const rows = live.map((pc, i) => [pc.label, span(pc.layers), [pc.cls, pc.text, pc.tip], pc, live[i - 1] || {}]);
-  return `<div class="wk-card">
-    <span class="wk-name">Workers set in the run config, not in a pool</span>
-    <p class="muted small wk-note">${live.length > 1 ? `${live.length} PCs` : "No worker yet"}${s.rows ? ` · hand-off rows ${esc(s.rows)}` : ""}</p>
-    ${monitorTable(rows)}${monitorNotes(s)}</div>`;
-}
-
-/**
- * Returns the Monitor's table of PCs from rows of [name, layers, [badge class, word, title], pc, prev]: pc holds the
- * PC's live figures from poolPCs (empty without them) and prev the PC before it, whose round trip holds the link to
- * this PC and this PC's work. A worker's last error gets a row of its own under it.
- */
-function monitorTable(rows) {
-  const sub = (text, title = "") => `<span class="muted small wk-sub"${title ? ` title="${esc(title)}"` : ""}>${text}</span>`;
-  const body = rows.map(([name, layers, [cls, text, tip], pc, prev]) => {
-    const pct = pc.total ? Math.min(100, (100 * pc.used) / pc.total) : 0;
-    const split = prev.work != null && prev.net != null;
-    const since = pc.since ? sub(esc(clock(pc.since)), `${pc.text} since ${new Date(pc.since * 1000).toLocaleString()}`) : "";
-    const again = pc.reconnects > 0 ? sub(`${pc.provisional ? "≥ " : ""}${fmt(pc.reconnects)} reconnect${pc.reconnects === 1 ? "" : "s"}`,
-      pc.provisional ? "Still counting: the log is read on at each look" : "Links made again since this server started (an engine restart makes one too)") : "";
-    const catching = pc.provisional ? sub("catching up", "The log is still being read: this state is as of the part read so far") : "";
-    const heat = [pc.temp != null && `${fmt(pc.temp)} °C`, pc.power != null && `${fmt(pc.power)} W`].filter(Boolean).join(" · ");
-    const err = pc.error ? `<tr class="wk-err"><td colspan="9"><div class="wk-err__text">${icon("error", "st-icon st-icon--sm")}<span>${esc(clock(pc.error.at))}${pc.error.at ? " · " : ""}${esc(pc.error.text || "")}</span></div></td></tr>` : "";
-    return `<tr${err ? ' class="wk-has-err"' : ""}><td><span class="wk-name">${esc(name)}</span>${pc.sub ? sub(esc(pc.sub)) : ""}</td><td>${layers}</td>
-      <td><span class="st-badge ${cls}"${tip ? ` title="${esc(tip)}"` : ""}>${text}</span>${since}${again}${catching}</td>
-      <td class="num">${pc.own == null ? "–" : `${fmt(pc.own, 1)} ms`}</td>
-      <td class="num">${prev.link == null ? "–" : `<span title="${split ? `${fmt(prev.work, 1)} ms on this PC + ${fmt(prev.net, 1)} ms network` : `${fmt(prev.link, 1)} ms a window, this PC's work included`}">${fmt(split ? prev.net : prev.link, 1)} ms</span>`}</td>
-      <td class="num">${pc.util == null ? "–" : `${fmt(pc.util)}%`}${heat ? sub(heat) : ""}</td>
-      <td>${pc.total ? `${gb(pc.used)} / ${gb(pc.total, 0)} GB<div class="st-progress"${pct > 95 ? ' data-tone="danger"' : ""}><div class="st-progress__bar" style="width:${pct}%"></div></div>` : "–"}</td>
-      <td class="num">${pc.cpu == null ? "–" : `${fmt(pc.cpu)}%`}${pc.ramTotal ? sub(`${gb(pc.ramUsed)} / ${gb(pc.ramTotal, 0)} GB`) : ""}</td>
-      <td class="num">${fmt(pc.slots)}${pc.cache_gib ? sub(`${fmt(pc.cache_gib, 1)} GB`) : ""}</td></tr>${err}`;
+function healthHtml(sections, m) {
+  const chain = sections[0].rows, standby = sections[0].standby, probs = m.problems || [];
+  const n = (status) => chain.filter((r) => r.status === status).length, look = n("bad") + n("warn"), unknown = chain.filter((r) => r.status === "unknown");
+  const offline = standby.filter((r) => r.off === "Offline").length;
+  const rows = sections.flatMap((x) => x.rows);
+  const name = (p) => (rows.find((r) => r.probs.includes(p)) || poolPCs(m)[p.pc] || {name: "Unknown PC"}).name;
+  const count = [`${n("ok")} of ${chain.length} PC${chain.length === 1 ? "" : "s"} fine`, look && `<span class="mon-t--${n("bad") ? "bad" : "warn"}">${look} need${look === 1 ? "s" : ""} a look</span>`,
+                 unknown.length && `${unknown.length} unknown`, standby.length - offline && `${standby.length - offline} on standby`,
+                 offline && `${offline} offline`].filter(Boolean).join(" · ");
+  const list = probs.map((p) => {
+    const [tone, word, what] = MON_KINDS[p.kind] || ["warn", p.kind, () => ""];
+    return `<li class="mon-prob mon-prob--${tone}">${markHtml(tone, word)}<b class="mon-clip" title="${esc(name(p))}">${esc(name(p))}</b>
+      <span>${esc(what(p))}</span><span class="mon-since">since ${esc(clock(p.since))} · ${ageText(p, m)}</span></li>`;
   }).join("");
-  return `<div class="table-wrap"><table class="st-table"><thead><tr><th>PC</th><th>Layers</th><th>State</th>
-    <th class="num" title="Time per verify window of this PC's layers and the head, or of a worker's own layers from its log (mean of the last 64 windows)">Own layers</th>
-    <th class="num" title="Network time per window to this PC, or the whole round trip when the split is not known">Link</th>
-    <th class="num" title="GPU load, with temperature and power under it. For this PC with several cards: the mean load, the hottest card and the total power, as on the tiles above. For a worker with several cards: its first card, as in VRAM">GPU</th><th>VRAM</th>
-    <th class="num" title="CPU load, with the RAM in use under it">CPU, RAM</th>
-    <th class="num" title="Expert cache slots on the worker's GPU, and their size">Expert cache</th></tr></thead><tbody>${body}</tbody></table></div>`;
+  const calm = unknown.length ? `<p class="mon-unknown">No problems found. Unknown: ${andList(unknown.map((r) => esc(r.name)))}.</p>`
+    : `<p class="mon-fine">${chain.length > 1 ? "Every PC in the chain is fine." : "This PC is fine."}</p>`;
+  return `<div class="mon-health__head"><span class="mon-count">${count}</span></div>
+    ${list ? `<ul class="mon-probs">${list}</ul>` : calm}`;
+}
+
+/** Returns a section's line: its name, the model's state, model and PCs, its problems, its speed, and the server's line while it does not serve. */
+function poolLineHtml(x, m) {
+  const live = m.live || {}, n = x.rows.reduce((a, r) => a + r.probs.length, 0);
+  const rate = live.state === "generating" && live.tok_s != null ? [fmt(live.tok_s, 1), "tok/s"] : x.rate;
+  const health = n ? markHtml(x.rows.some((r) => r.status === "bad") ? "bad" : "warn", `${n} problem${n === 1 ? "" : "s"}`)
+    : x.rows.some((r) => r.status === "unknown") ? markHtml("unknown", "Some unknown") : markHtml("ok", "All fine");
+  return `<div class="mon-line"><span class="mon-name">${esc(x.name)}</span><span class="st-badge ${x.badge[0]}">${x.badge[1]}</span>
+      <span class="muted small">${[x.model && esc(x.model), ...x.sub].filter(Boolean).join(" · ")}</span>${health}
+      <span class="mon-rate">${rate ? `<b>${rate[0]}</b> ${rate[1]}` : ""}</span>
+      ${x.map ? `<a class="small" href="#pool/map" data-map>Open the Map</a>` : ""}</div>
+    ${x.line ? `<p class="pool-banner down">${esc(x.line)}</p>` : ""}`;
+}
+
+/**
+ * Returns where a step's time goes: one block per PC in chain order by its own layers' ms, the slowest marked, and the
+ * link to the second PC when there are only two (past it, the page has only round trips that hold the next PC's own
+ * work, so with three or more PCs the links are left out). A PC whose own time is not known gets no block and is named.
+ */
+function stepsHtml(rows) {
+  const chain = rows.filter((r) => r.at != null), known = chain.filter((r) => r.pc.own != null);
+  if (chain.length < 2 || known.length < 2) return "";
+  const slow = known.reduce((a, b) => (b.pc.own > a.pc.own ? b : a)), net = chain.length === 2 ? chain[1].prev.net : null;
+  const block = (cls, ms, title) => `<span class="mon-step${cls}" style="flex:${ms}" title="${esc(title)}"></span>`;
+  const key = (cls, text) => `<span class="mon-keyed">${cls == null ? "" : `<span class="mon-key${cls}"></span>`}${text}</span>`;
+  const missing = andList(chain.filter((r) => r.pc.own == null).map((r) => esc(r.name)));
+  return `<div class="mon-steps__head"><span>Where a step's time goes</span><span class="muted small">mean of the last 64 steps</span></div>
+    <div class="mon-steps__bar">${known.map((r) => block(r === slow ? " mon-step--slow" : "", r.pc.own, `${r.name}: ${fmt(r.pc.own, 1)} ms`)).join("")}${net != null ? block(" mon-step--link", net, `Link: ${fmt(net, 1)} ms`) : ""}</div>
+    <div class="mon-steps__keys small">${key(" mon-key--slow", `<b>Slowest: ${esc(slow.name)} ${fmt(slow.pc.own, 1)} ms</b>`)}${key("", "one block per PC, in chain order")}
+      ${net != null ? key(" mon-key--link", `link ${fmt(net, 1)} ms`) : chain.length > 2 ? key(null, "links not shown with 3 or more PCs") : ""}
+      ${missing ? key(null, `no figure from ${missing}`) : ""}</div>`;
+}
+
+/** Returns a row's figure for a narrow screen: its worst problem's figure, nothing for a PC not known, else its card's temperature, else its VRAM in use. */
+function worstText(r, m) {
+  const pc = r.pc;
+  if (r.probs && r.probs.length) return problemFigure(r, m);
+  if (r.status === "unknown") return "–";
+  if (pc.temp != null) return `Temp ${fmt(pc.temp)} °C`;
+  return pc.used != null && pc.total ? `VRAM ${fmt((100 * pc.used) / pc.total)}%` : "–";
+}
+
+/** Returns a layer range as text, such as "26–47", or "–". */
+function monLayers(l) {
+  return l ? `${esc(l[0])}–${esc(l[1])}` : "–";
+}
+
+/**
+ * Returns a section's table: one line per PC in chain order, then its PCs on standby, dimmed, then the totals of the
+ * PCs that report each figure. A row opened shows its PC's cards under it; a worker's last error gets a line of its own.
+ */
+function monitorTable(x, m) {
+  const body = [...x.rows, ...x.standby].map((r, n) => {
+    const pc = r.pc, prev = r.prev, kinds = (r.probs || []).map((p) => p.kind), open = monOpen.has(r.key);
+    const pct = pc.total && pc.used != null ? Math.min(100, (100 * pc.used) / pc.total) : null;
+    const split = prev.work != null && prev.net != null;
+    const link = r.gone ? `<span class="mon-t--bad">${r.gone}</span>` : prev.link != null ? `<span title="${split ? `${fmt(prev.work, 1)} ms on this PC + ${fmt(prev.net, 1)} ms network` : `${fmt(prev.link, 1)} ms a window, this PC's work included`}">${fmt(split ? prev.net : prev.link, 1)} ms</span>`
+      : r.link && r.link !== "Connected" ? `<span class="muted"${pc.tip ? ` title="${esc(pc.tip)}"` : ""}>${esc(r.link)}</span>` : "–";
+    const tone = {bad: " mon-row--bad", warn: " mon-row--warn", off: " mon-row--off", unknown: " mon-row--unknown"}[r.status] || "";
+    const err = pc.error ? `<tr class="wk-err"><td colspan="${MON_COLS}"><div class="wk-err__text">${icon("error", "st-icon st-icon--sm")}<span>${esc(clock(pc.error.at))}${pc.error.at ? " · " : ""}${esc(pc.error.text || "")}</span></div></td></tr>` : "";
+    return `<tr class="mon-row${tone}${open ? " mon-row--open" : ""}">
+      <td><button class="mon-pc" type="button" data-open="${esc(r.key)}" aria-expanded="${open}" title="${esc(r.name)}">${icon("chevron", "st-icon st-icon--sm")}<span class="wk-name mon-clip">${esc(r.name)}</span></button></td>
+      <td class="mon-wide">${monLayers(r.layers)}</td><td>${rowMark(r, m)}</td>
+      <td class="num mon-wide">${pc.own == null ? "–" : `${fmt(pc.own, 1)} ms`}</td><td class="num mon-wide">${link}</td>
+      <td class="num mon-wide">${pc.util == null ? "–" : `${fmt(pc.util)}%`}</td>
+      <td class="mon-wide"><span class="mon-vram${kinds.includes("vram") ? " mon-t--warn" : ""}">${pc.total ? `${pc.used == null ? "–" : gb(pc.used)} / ${gb(pc.total, 0)} GB` : "–"}${pct == null ? "" : `<span class="st-progress"${kinds.includes("vram") ? ' data-tone="warn"' : ""}><span class="st-progress__bar" style="width:${pct}%"></span></span>`}</span></td>
+      <td class="num mon-wide${kinds.includes("hot") ? " mon-t--warn" : ""}">${pc.temp == null ? "–" : `${fmt(pc.temp)} °C`}</td>
+      <td class="num mon-wide">${pc.power == null ? "–" : `${fmt(pc.power)} W`}</td>
+      <td class="num mon-wide">${pc.cpu == null ? "–" : `${fmt(pc.cpu)}%`}</td>
+      <td class="num mon-wide${kinds.includes("ram") ? " mon-t--warn" : ""}">${pc.ramTotal ? `${pc.ramUsed == null ? "–" : gb(pc.ramUsed)} / ${gb(pc.ramTotal, 0)} GB` : "–"}</td>
+      <td class="num mon-wide">${pc.slots == null ? "–" : `${fmt(pc.slots)}${pc.cache_gib ? ` · ${fmt(pc.cache_gib, 1)} GB` : ""}`}</td>
+      <td class="num mon-worst">${esc(worstText(r, m))}</td></tr>${err}${open ? openHtml(r, n, m) : ""}`;
+  }).join("");
+  return `<div class="table-wrap"><table class="st-table mon-table"><thead><tr><th>PC</th><th class="mon-wide">Layers</th><th>State</th>
+    <th class="num mon-wide" title="Time per verify window of this PC's layers and the head, or of a worker's own layers from its log (mean of the last 64 windows)">Own layers</th>
+    <th class="num mon-wide" title="Network time per window to this PC, or the whole round trip when the split is not known">Link</th>
+    <th class="num mon-wide" title="GPU load. For this PC with several cards: the mean load, the hottest card and the total power, as on its cards. For a worker with several cards: its first card, as in VRAM">GPU</th>
+    <th class="mon-wide">VRAM</th><th class="num mon-wide">Temp</th><th class="num mon-wide">Power</th><th class="num mon-wide">CPU</th>
+    <th class="num mon-wide">RAM</th><th class="num mon-wide" title="Expert cache slots on the PC's GPU, and their size">Expert cache</th><th class="mon-worst"></th></tr></thead>
+    <tbody>${body}${monTotalsHtml(x.rows)}</tbody></table></div>`;
+}
+
+/** Returns the totals row of the PCs that report each figure: mean GPU load, VRAM, the hottest card, power, RAM and expert cache. */
+function monTotalsHtml(rows) {
+  const r = rows.filter((x) => x.at != null);
+  if (rows.length < 2) return "";
+  const has = (...k) => r.filter((x) => k.every((key) => x.pc[key] != null));
+  const sum = (list, k) => list.reduce((a, x) => a + x.pc[k], 0), note = (t) => ` <span class="muted small">${t}</span>`;
+  const util = has("util"), vram = has("used", "total"), heat = has("temp"), power = has("power"), ram = has("ramUsed", "ramTotal"), cache = has("slots");
+  const hot = heat.reduce((a, x) => (!a || x.pc.temp > a.pc.temp ? x : a), null);
+  const pct = vram.length ? (100 * sum(vram, "used")) / sum(vram, "total") : null;
+  return `<tr class="mon-total"><td><span class="wk-name">Pool</span></td><td class="mon-wide">${rows.length} PCs</td><td></td><td class="mon-wide"></td><td class="mon-wide"></td>
+    <td class="num mon-wide">${util.length ? `${fmt(sum(util, "util") / util.length)}%${note(`mean of ${util.length}`)}` : "–"}</td>
+    <td class="mon-wide">${vram.length ? `<span class="mon-vram">${gb(sum(vram, "used"))} / ${gb(sum(vram, "total"), 0)} GB<span class="st-progress"><span class="st-progress__bar" style="width:${pct}%"></span></span></span>` : "–"}</td>
+    <td class="num mon-wide">${hot ? `${fmt(hot.pc.temp)} °C${note(`hottest, ${esc(hot.name)}`)}` : "–"}</td>
+    <td class="num mon-wide">${power.length ? `${fmt(sum(power, "power"))} W${note(`${power.length} PC${power.length === 1 ? "" : "s"}`)}` : "–"}</td><td class="mon-wide"></td>
+    <td class="num mon-wide">${ram.length ? `${gb(sum(ram, "ramUsed"))} / ${gb(sum(ram, "ramTotal"), 0)} GB` : "–"}</td>
+    <td class="num mon-wide">${cache.length ? fmt(sum(cache, "slots")) : "–"}</td><td class="mon-worst"></td></tr>`;
+}
+
+/**
+ * Returns an opened row: the PC's name, mark, card and layers, then this PC's own metric cards (app.js moves them into
+ * the slot) or a worker's cards with graphs of the figures this page kept while open. A PC on standby has none.
+ */
+function openHtml(r, n, m) {
+  const pc = r.pc, prev = r.prev, kept = monSeen.get(r.key) || [];
+  const head = `<div class="mon-open__head"><span class="wk-name">${esc(r.name)}</span>${rowMark(r, m)}
+    <span class="muted small">${[pc.card && esc(pc.card), r.layers && `layers ${monLayers(r.layers)}`, pc.sub && esc(pc.sub)].filter(Boolean).join(" · ")}</span></div>`;
+  if (r.at === 0) return `<tr class="mon-open"><td colspan="${MON_COLS}">${head}<div class="mon-cards" data-cards></div></td></tr>`;
+  if (r.at == null) return `<tr class="mon-open"><td colspan="${MON_COLS}">${head}<p class="muted small wk-note">No live figures. They come only from PCs in the chain whose agent answers.</p></td></tr>`;
+  const card = (key, label, ic, value, unit, sub, max, tone = "") => {
+    const id = `msp-${n}-${key}`;
+    monSparks.push([id, kept.map((x) => x[key]).filter((x) => x != null), max]);
+    return `<div class="st-card metric-card"><div class="st-metric"><span class="st-metric__label">${icon(ic, "st-icon st-icon--sm")}${label}</span>
+      <span class="st-metric__value">${value == null ? "–" : `${value}<small>${unit}</small>`}</span><span class="st-metric__sub">${sub}</span>
+      <svg class="st-metric__spark" id="${id}" viewBox="0 0 100 32" preserveAspectRatio="none"${tone}><path class="area" fill="currentColor" opacity=".12"/><path class="line" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg></div></div>`;
+  };
+  const linkMs = prev.net ?? prev.link;
+  return `<tr class="mon-open"><td colspan="${MON_COLS}">${head}<div class="metrics mon-cards">
+    ${card("util", "GPU load", "gpu", pc.util == null ? null : fmt(pc.util), "%", esc(pc.card || ""), 100)}
+    ${card("used", "VRAM", "layers", pc.used == null ? null : gb(pc.used), pc.total ? `/ ${gb(pc.total, 0)} GB` : "GB", pc.slots == null ? "" : `${fmt(pc.slots)} experts cached${pc.cache_gib ? ` · ${fmt(pc.cache_gib, 1)} GB` : ""}`, pc.total)}
+    ${card("temp", "GPU temp", "thermometer", pc.temp == null ? null : fmt(pc.temp), "°C", "", 90, ' data-tone="warn"')}
+    ${card("power", "Power", "bolt", pc.power == null ? null : fmt(pc.power), "W", "")}
+    ${card("cpu", "CPU", "cpu", pc.cpu == null ? null : fmt(pc.cpu), "%", "", 100)}
+    ${card("ram", "RAM", "layers", pc.ramUsed == null ? null : gb(pc.ramUsed), pc.ramTotal ? `/ ${gb(pc.ramTotal, 0)} GB` : "GB", "")}
+    ${card("own", "Own layers", "gauge", pc.own == null ? null : fmt(pc.own, 1), "ms", r.layers ? `layers ${monLayers(r.layers)}` : "")}
+    ${card("link", "Link", "link", linkMs == null ? null : fmt(linkMs, 1), "ms", [esc(r.gone || r.link || ""), pc.since && `since ${esc(clock(pc.since))}`, pc.provisional && "catching up", pc.reconnects > 0 && `${pc.provisional ? "≥ " : ""}${fmt(pc.reconnects)} reconnect${pc.reconnects === 1 ? "" : "s"}`].filter(Boolean).join(" · "), null, ' data-tone="info"')}
+    </div><p class="muted small wk-note">Graphs cover the last 5 minutes this page was open.</p></td></tr>`;
 }
 
 /** Returns a remote stage's two note lines (the settings it lacks, the node agents' note) under the Monitor's table, each only when it says something. */
@@ -175,6 +421,7 @@ const WHAT_NO_POOL = "No pool data: the server has no pool to estimate for.";
 const WHAT_NO_ANSWER = "No answer from the server.";
 const WHAT_NEEDS_TEST = "No estimate: something it needs has not been measured yet.";
 let poolState = null, poolPage = "map", poolAskedAt = 0, poolAsking = false, poolText, poolRunning = false, poolWatched = false;
+let poolFailed = false;
 let poolShown = null;
 
 /**
@@ -197,7 +444,8 @@ async function loadPoolState() {
   try {
     const r = await fetch("pool", {headers: headers(), signal: AbortSignal.timeout(5000)});
     if (asked <= poolMemAt) return;
-    if (!r.ok && r.status !== 404) {
+    poolFailed = !r.ok && r.status !== 404;
+    if (poolFailed) {
       poolRunning = false;
       $("pool-sec-stale").hidden = false;
       showMapLost(true);
@@ -225,6 +473,7 @@ async function loadPoolState() {
     if (poolState) drawRun(poolState);
   } catch (e) {
     poolRunning = false;
+    poolFailed = true;
     $("pool-sec-stale").hidden = false;
     showMapLost(true);
     console.error(e);

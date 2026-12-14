@@ -246,25 +246,34 @@ class PoolTab(unittest.TestCase):
         els = self.render_state(p, f"els.names = {{innerHTML: poolPCs({json.dumps(metrics(s))}).map((pc) => pc.name)}};")
         self.assertEqual(els["names"]["innerHTML"], ["Main PC", "Worker PC", "Worker PC"])
 
+    def monitor(self, p, m, before: str = "") -> dict:
+        """The Monitor drawn from GET /pool p (None for no pool data) and GET /metrics m, after `before` ran."""
+        state = f"renderPoolState({json.dumps(p)});" if p is not None else "poolText = null; renderPoolState(null);"
+        return self.run_page(f"globalThis.sparks = []; globalThis.spark = (id, v) => sparks.push([id, v]); {before} {state} "
+                             f"renderMonitorPools({json.dumps(m)}); els.sparks = {{innerHTML: sparks}};")
+
     def test_monitor_pools_card(self):
         p = apply_state()
         p["serving"].update(measured=dict(SEEN), workers={S2: "runs"}, line=None, not_serving=False)
-        m = json.dumps(metrics(two_pc()))
-        els = self.run_page(f"renderPoolState({json.dumps(p)}); renderMonitorPools({m});")
+        els = self.monitor(p, metrics(two_pc()))
         self.assertFalse(els["mon-pool-card"]["hidden"])
-        html = els["mon-pool-body"]["innerHTML"]
-        for text in ("Serving now", ">Serving<", "2 PCs · 46.2 tok/s prose", ">0–29<", ">30–47<", ">This PC<",
-                     ">Connected<", "18.0 / 24 GB", "9.0 / 10 GB", ">1.2 ms<", "On standby: PC 3.", 'href="#pool/map"'):
+        html = els["mon-pool-head"]["innerHTML"] + els["mon-pool-body"]["innerHTML"]
+        for text in ("Serving now", ">Generating<", "Model A · 2 PCs · 1 on standby", "<b>46.2</b> tok/s prose", ">0–29<",
+                     ">30–47<", "18.0 / 24 GB", "9.0 / 10 GB", ">1.2 ms<", ">PC 3<", ">On standby<", 'href="#pool/map"'):
             self.assertIn(text, html)
         p["serving"].update(workers={S2: "silent"}, line="Server 2 does not answer.", not_serving=True)
         p["pcs"][2]["off"] = True
-        html = self.run_page(f"renderPoolState({json.dumps(p)}); renderMonitorPools({m});")["mon-pool-body"]["innerHTML"]
+        els = self.monitor(p, metrics(two_pc()))
+        html = els["mon-pool-head"]["innerHTML"] + els["mon-pool-body"]["innerHTML"]
         for text in (">Not serving<", '<p class="pool-banner down">Server 2 does not answer.</p>', ">Not answering<",
                      "Out of use: PC 3."):
             self.assertIn(text, html)
-        self.assertNotIn("On standby", html)
-        none = json.dumps(metrics())
-        self.assertTrue(self.run_page(f"renderPoolState(null); renderMonitorPools({none});")["mon-pool-card"]["hidden"])
+        self.assertNotIn("Standby", html)
+        els = self.monitor(None, metrics())
+        self.assertFalse(els["mon-pool-card"]["hidden"])
+        self.assertIn('data-open="here" aria-expanded="true"', els["mon-pool-body"]["innerHTML"])
+        self.assertIn('<div class="mon-cards" data-cards>', els["mon-pool-body"]["innerHTML"])
+        self.assertIn("This PC is fine.", els["mon-health"]["innerHTML"])
 
     def test_the_monitor_pool_block_shows_a_workers_figures_and_error(self):
         p = apply_state()
@@ -273,13 +282,18 @@ class PoolTab(unittest.TestCase):
                    error={"text": "remote stage: timed out", "at": 1764201600},
                    agent={"ok": False, "url": "https://192.0.2.10:7840", "error": "timed out"})
         s["provisional"] = True
-        html = self.run_page(f"renderPoolState({json.dumps(p)}); renderMonitorPools({json.dumps(metrics(s))});")["mon-pool-body"]["innerHTML"]
-        for text in ("2 PCs · 46.2 tok/s prose · hand-off rows bf16", ">Own layers<", ">Expert cache<",
-                     ">v0.1.74<", ">≥ 3 reconnects<", ">catching up<", ">11.1 ms<", ">20.5 ms<", ">96<", ">4.5 GB<",
+        els = self.monitor(p, metrics(s), f"monOpen = new Set(['{S2}']);")
+        html = els["mon-pool-head"]["innerHTML"] + els["mon-pool-body"]["innerHTML"]
+        for text in ("Model A · 2 PCs · 1 on standby · hand-off rows bf16", ">Own layers<", ">Expert cache<",
+                     "v0.1.74", "≥ 3 reconnects", "catching up", ">11.1 ms<", ">20.5 ms<", ">96 · 4.5 GB<",
                      'title="21.9 ms on this PC + 1.2 ms network">1.2 ms<', 'class="wk-err"', "remote stage: timed out",
-                     "No node agent answered at https://192.0.2.10:7840 (timed out): the Own layers, GPU, VRAM, CPU, RAM, Expert cache and engine version come"):
+                     "No node agent answered at https://192.0.2.10:7840 (timed out): the Own layers, GPU, VRAM, CPU, RAM, Expert cache and engine version come",
+                     "Graphs cover the last 5 minutes this page was open."):
             self.assertIn(text, html)
         self.assertNotIn("Workers set in the run config", html)
+        steps = els["mon-steps"]["innerHTML"]
+        for text in ("Where a step's time goes", "Slowest: Server 2 20.5 ms", "link 1.2 ms"):
+            self.assertIn(text, steps)
 
     def test_the_monitor_rows_show_gpu_cpu_and_ram(self):
         """This PC's row uses the tiles' figures, a worker's come from its agent, and an agent without /live shows "–"."""
@@ -288,16 +302,16 @@ class PoolTab(unittest.TestCase):
         m = metrics(two_pc(gpu={"name": "GPU B", "vram_mib": 10240, "used_mib": 9216, "util": 87, "temp": 64, "power": 182.5},
                            cpu_load=12.4, ram={"total_mib": 32768, "available_mib": 14336}))
         m["hardware"].update(gpu_util=91.5, gpu_temp=71, gpu_power=301.2, cpu=8.6, ram_used=40 << 30, ram_total=64 << 30)
-        html = self.run_page(f"renderPoolState({json.dumps(p)}); renderMonitorPools({json.dumps(m)});")["mon-pool-body"]["innerHTML"]
+        html = self.monitor(p, m)["mon-pool-body"]["innerHTML"]
         here, there = row(html, "Server 1"), row(html, "Server 2")
-        for text in (">92%<", ">71 °C · 301 W<", ">9%<", ">40.0 / 64 GB<"):
+        for text in (">92%<", ">71 °C<", ">301 W<", ">9%<", ">40.0 / 64 GB<"):
             self.assertIn(text, here)
-        for text in (">87%<", ">64 °C · 183 W<", ">12%<", ">18.0 / 32 GB<"):
+        for text in (">87%<", ">64 °C<", ">183 W<", ">12%<", ">18.0 / 32 GB<"):
             self.assertIn(text, there)
-        old = metrics(two_pc())
-        html = self.run_page(f"renderPoolState({json.dumps(p)}); renderMonitorPools({json.dumps(old)});")["mon-pool-body"]["innerHTML"]
+        self.assertIn("hottest, Server 1", html)
+        html = self.monitor(p, metrics(two_pc()))["mon-pool-body"]["innerHTML"]
         cells = re.findall(r"<td[^>]*>(.*?)</td>", row(html, "Server 2"), re.S)
-        self.assertEqual((cells[5], cells[7]), ("–", "–"))
+        self.assertEqual((cells[5], cells[7], cells[8], cells[9]), ("–", "–", "–", "–"))
         self.assertNotIn("°C", html)
 
     def test_the_monitor_shows_a_remote_stage_without_a_pool_in_a_plain_block(self):
@@ -305,24 +319,91 @@ class PoolTab(unittest.TestCase):
         self.assertTrue(self.run_page(f"renderMonitorPools({m});")["mon-pool-card"]["hidden"])
         els = self.run_page(f"poolText = null; renderPoolState(null); renderMonitorPools({m});")
         self.assertFalse(els["mon-pool-card"]["hidden"])
-        html = els["mon-pool-body"]["innerHTML"]
+        html = els["mon-pool-head"]["innerHTML"] + els["mon-pool-body"]["innerHTML"]
         for text in ("Workers set in the run config, not in a pool", ">This PC<", ">GPU B<", ">0–25<", ">26–47<",
                      "title=\"23.0 ms a window, this PC's work included\">23.0 ms<", "9.0 / 10 GB"):
             self.assertIn(text, html)
         self.assertNotIn("#pool/map", html)
         alone = json.dumps(metrics({**two_pc(), "workers": []}))
-        html = self.run_page(f"poolText = null; renderMonitorPools({alone});")["mon-pool-body"]["innerHTML"]
-        self.assertIn('wk-note">No worker yet', html)
+        html = self.run_page(f"poolText = null; renderMonitorPools({alone});")["mon-pool-head"]["innerHTML"]
+        self.assertIn('muted small">No worker yet · hand-off rows bf16<', html)
         self.assertNotIn("1 PCs", html)
         p = apply_state()
         p["serving"].update(workers={S2: "runs"}, line=None, not_serving=False)
         s = two_pc()
         s["workers"].append(worker(address="192.0.2.11:7841", gpu={"name": "GPU C", "vram_mib": 8192, "used_mib": 4096}))
-        blocks = self.run_page(f"renderPoolState({json.dumps(p)}); renderMonitorPools({json.dumps(metrics(s))});")[
-            "mon-pool-body"]["innerHTML"].split('<div class="wk-card">')[1:]
+        blocks = self.monitor(p, metrics(s))["mon-pool-body"]["innerHTML"].split('<div class="table-wrap">')[1:]
         self.assertEqual(len(blocks), 2)
         self.assertNotIn("9.0 / 10 GB", blocks[0])
         self.assertIn(">GPU C<", blocks[1])
+
+    def test_the_monitor_shows_the_servers_problems_on_top_and_on_their_rows(self):
+        p = apply_state()
+        p["serving"].update(measured=dict(SEEN), workers={S2: "runs"}, line=None, not_serving=False)
+        m = metrics(two_pc())
+        els = self.monitor(p, {**m, "problems": [], "time": 1764201960})
+        self.assertIn("2 of 2 PCs fine · 1 on standby<", els["mon-health"]["innerHTML"])
+        self.assertIn("Every PC in the chain is fine.", els["mon-health"]["innerHTML"])
+        self.assertIn(">All fine<", els["mon-pool-head"]["innerHTML"])
+        hot = {**m, "time": 1764201960, "problems": [{"pc": 1, "id": S2, "kind": "hot", "value": 91, "since": 1764201600}]}
+        els = self.monitor(p, hot)
+        top = els["mon-health"]["innerHTML"]
+        for text in ('1 of 2 PCs fine · <span class="mon-t--warn">1 needs a look</span> · 1 on standby', ">Hot<", ">Server 2</b>",
+                     "Card at 91 °C", "· 6 min<"):
+            self.assertIn(text, top)
+        self.assertIn(">1 problem<", els["mon-pool-head"]["innerHTML"])
+        there = row(els["mon-pool-body"]["innerHTML"], "Server 2")
+        for text in ("mon-row--warn", ">Hot<", "for 6 min", ">91 °C<"):
+            self.assertIn(text, there)
+        p["pcs"][2]["online"] = False
+        ram = {**m, "time": 1764201640, "problems": [{"pc": 1, "id": None, "kind": "ram", "value": 400, "since": 1764201600}]}
+        els = self.monitor(p, ram)
+        self.assertIn(">RAM nearly full<", els["mon-health"]["innerHTML"])
+        self.assertIn(">400 MiB free<", row(els["mon-pool-body"]["innerHTML"], "Server 2"))
+        down = {**m, "time": 1764201640, "problems": [{"pc": 1, "id": S2, "kind": "link", "value": "down", "since": 1764201600}]}
+        els = self.monitor(p, down)
+        for text in ('1 of 2 PCs fine · <span class="mon-t--bad">1 needs a look</span> · 1 offline', ">Link down<", "<span>Link down</span>", "40 s"):
+            self.assertIn(text, els["mon-health"]["innerHTML"])
+        html = els["mon-pool-body"]["innerHTML"]
+        self.assertIn("mon-row--bad", row(html, "Server 2"))
+        self.assertIn(">Offline<", row(html, "PC 3"))
+
+    def test_a_failed_pool_answer_shows_this_pc_and_says_so(self):
+        m = json.dumps({**metrics(two_pc()), "problems": [], "time": 1764201960})
+        self.assertTrue(self.run_page(f"renderMonitorPools({m});")["mon-pool-card"]["hidden"])
+        els = self.run_page(f"globalThis.fetch = async () => ({{ok: false, status: 500}}); await loadPoolState(true); renderMonitorPools({m});")
+        self.assertFalse(els["mon-pool-card"]["hidden"] or els["mon-health"]["hidden"])
+        for text in (">This PC<", "Could not read the pool, so only this PC is shown."):
+            self.assertIn(text, els["mon-pool-head"]["innerHTML"] + els["mon-pool-body"]["innerHTML"])
+
+    def test_a_pc_the_server_knows_nothing_of_is_unknown_and_counted_once(self):
+        p = apply_state()
+        p["serving"].update(measured=dict(SEEN), workers={S2: "runs"}, line=None, not_serving=False)
+        els = self.monitor(p, {**metrics(), "problems": [], "time": 1764201960})
+        self.assertIn("1 of 2 PCs fine · 1 unknown · 1 on standby<", els["mon-health"]["innerHTML"])
+        self.assertIn("Unknown: Server 2", els["mon-health"]["innerHTML"])
+        self.assertNotIn("is fine", els["mon-health"]["innerHTML"])
+        self.assertIn(">Unknown<", row(els["mon-pool-body"]["innerHTML"], "Server 2"))
+        p["serving"].update(workers={S2: "silent"}, line="Server 2 does not answer.", not_serving=True)
+        els = self.monitor(p, {**metrics(two_pc(agent={"ok": False}, gpu=None)), "problems": [], "time": 1764201960})
+        self.assertIn("1 of 2 PCs fine · 1 unknown", els["mon-health"]["innerHTML"])
+        s = two_pc()
+        s["workers"].append(worker(address="192.0.2.11:7841"))
+        p["serving"].update(workers={S2: "runs"}, line=None, not_serving=False)
+        els = self.monitor(p, {**metrics(s), "problems": [{"pc": 1, "id": None, "kind": "hot", "value": 90, "since": 1764201900}], "time": 1764201960})
+        self.assertIn('1 of 2 PCs fine · 1 unknown · 1 on standby<', els["mon-health"]["innerHTML"])
+        self.assertEqual(els["mon-health"]["innerHTML"].count("mon-prob "), 1)
+
+    def test_an_opened_rows_graphs_are_kept_by_the_page(self):
+        p = apply_state()
+        p["serving"].update(measured=dict(SEEN), workers={S2: "runs"}, line=None, not_serving=False)
+        answers = [metrics(two_pc(gpu={"name": "GPU B", "vram_mib": 10240, "used_mib": 9216, "temp": t})) for t in (60, 61, 62)]
+        for k, a in enumerate(answers):
+            a["time"] = 1764201600 + [0, 2, 400][k]
+        for last, want in ((1, [60, 61]), (2, [62])):
+            before = " ".join(f"renderMonitorPools({json.dumps(a)});" for a in answers[:last])
+            els = self.monitor(p, answers[last], f"monOpen = new Set(['{S2}']); renderPoolState({json.dumps(p)}); {before}")
+            self.assertEqual(dict(els["sparks"]["innerHTML"])["msp-1-temp"], want)
 
     def test_the_workers_card_is_gone(self):
         page = (WEB / "index.html").read_text(encoding="utf-8") + (WEB / "app.js").read_text(encoding="utf-8")

@@ -1181,22 +1181,47 @@ with an error is saved only where nothing measured is.
 
 ### The Monitor's Pools card
 
-With a remote stage the web app's Monitor tab shows one row per PC in its Pools card, this PC first: its layers, the
-link's state (Connected, Connecting, Reconnecting, Idle: the link closed with the engine kept, the next request
-connects again; Down) with since when, the links made again since the server started, and the network time to it
-(the round trip per verify window when that is not split). A remote stage that no pool holds gets a block of its own
-there. These come from the main engine's log, so the run config needs `"log"`; the round trips also need
-`STRATA_REMOTE_TIMING=1` in its `"env"`. The server reads the log only while a Monitor tab is open; a long log
-since the last look is counted at up to 256 MiB per look (the reconnects show as "≥ N" and the state "catching up"
+The web app's Monitor tab is built around the pool:
+
+- On top: how many PCs of the chain are fine, need a look or are unknown, how many are on standby or offline, and the
+  problems the server found, each with its PC and since when.
+- The pool's line (name, model state, model, PCs, problems, tok/s), what it is doing now, and where a step's time goes
+  (each PC's own layers, plus the link when there are only two PCs).
+- A table with one line per PC in chain order, then the PCs on standby, dimmed and without live figures, and a totals
+  line. Each line has the PC's layers, a mark (OK, a problem and how long it has lasted, Unknown, On standby or
+  Offline), its own layers and the network time to it (the round trip per verify window when that is not split, or
+  the link's state when it is not connected: Connecting, Reconnecting, Idle: the link closed with the engine kept, the
+  next request connects again; Down). A line opens into that PC's cards, with graphs of the last 5 minutes the page
+  was open.
+
+On a narrow screen each PC is a short row with its mark and one figure. A remote stage that no pool holds gets a
+section of its own. A server with no pool, or whose `GET /pool` fails, shows this PC alone.
+
+The server finds the problems itself (`serve/health.py`) and `GET /metrics?workers=1` returns them as `"problems"`.
+
+| Problem | Starts | Clears |
+|---|---|---|
+| Link down | not connected (Down, Connecting, Reconnecting, Idle) for 10 s while the model is loaded | when connected |
+| Not answering | the PC's agent does not answer for 20 s | when it answers |
+| No worker | no worker runs there for 20 s | when one runs |
+| Hot | a card at 85 °C or more | under 82 °C |
+| VRAM nearly full | less than 256 MiB free on a card that does not share the system's memory | 512 MiB free |
+| RAM nearly full | less than 512 MiB available | 1 GiB available |
+
+A figure that is missing or not a number is not judged, and a figure missing for up to 30 s clears nothing.
+
+Link states and round trips come from the main engine's log, so the run config needs `"log"`; the round trips also
+need `STRATA_REMOTE_TIMING=1` in its `"env"`. The server reads the log only while a Monitor tab is open; a long log
+since the last read is counted at up to 256 MiB per read (the reconnects show as "≥ N" and the state "catching up"
 until then). A log rotated in place (emptied or cut short, as `copytruncate` does) is followed: what was read keeps
 its order. A rotation is seen by the log being shorter than what was read, or by its first 64 bytes being other ones
-(a rotated log grown past that before the next look); a new log that begins with the old one's first 64 bytes and
+(a rotated log grown past that before the next read); a new log that begins with the old one's first 64 bytes and
 has grown past it is not seen as one.
 
-Each row also shows the PC's GPU load with its temperature and power, its VRAM, and its CPU load with the RAM in use.
-This PC's figures come from the tiles above (with several cards: the mean load, the hottest card and the total
-power). A worker with several cards shows its first card, as for VRAM. A worker's GPU, VRAM, expert cache, engine
-version and own time per window come from that PC's node agent (`GET /info` and `GET /log`), and its GPU load,
+Each row also shows the PC's GPU load, temperature and power, its VRAM, its CPU load, the RAM in use and its expert
+cache. This PC's figures are those of its own metric cards (with several cards: the mean load, the hottest card and
+the total power). A worker with several cards shows its first card, as for VRAM. A worker's GPU, VRAM, expert cache,
+engine version and own time per window come from that PC's node agent (`GET /info` and `GET /log`), and its GPU load,
 temperature, power and CPU load from the agent's `GET /live`. `/live` is asked every 2 s while the Monitor tab (not
 the Pools tab) is open and the agent's last `/live` answered. An agent too old to have `/live` shows "–" for GPU and
 CPU, but its RAM still shows. The server asks the agents only when the run config says so, at most every 15 s and
