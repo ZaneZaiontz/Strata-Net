@@ -805,9 +805,7 @@ class ApplyTest(Setup):
             return mock.patch.object(Path, "unlink", unlink)
 
         def main_step_raises():
-            real = pool_apply.step
-            return mock.patch.object(pool_apply, "step", lambda p, name, *a, **kw: (_ for _ in ()).throw(
-                RuntimeError("boom")) if name == "main" else real(p, name, *a, **kw))
+            return mock.patch.object(pool_apply, "main_started", side_effect=RuntimeError("boom"))
 
         rows = [
             (mock.patch.object(pool_apply, "respawned", side_effect=KeyError("args")), "unchanged",
@@ -831,6 +829,8 @@ class ApplyTest(Setup):
                     self.assertTrue((self.tmp / "apply.json").exists())
                     self.assertEqual(self.p.written["pool_members"], [S3])
                     self.assertEqual(self.applied("Pool B"), ("applied", "Pool B serves now."))
+                if result == "down":
+                    self.assertEqual((self.p.cuts, self.p.config["pool_members"]), ([30], [S2]))
                 self.doCleanups()
 
     def test_a_drain_that_times_out_changes_nothing(self):
@@ -1114,6 +1114,46 @@ class OnePcTest(Setup):
         self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30]), ("applied", "Pool A serves now."))
         self.assertEqual(pool.flags(self.calls[-1][2][0])["--remote-stage"], "192.0.2.12:7841")
         self.assertEqual(self.p.view()["serving"]["pcs"], [HERE, S2])
+
+    def test_serving_is_the_layout_the_engine_starts_on(self):
+        """While Main PC's engine starts, GET /pool's serving is the layout it starts on: alone, the old chain on the
+        way back, alone again, then the chain put back, and never PC 3, which is on standby.  A look that begins
+        before the main step's switch and is held in the key folder's read until after the switch still sees the old
+        layout whole."""
+        seen, across, restart, step, started = [], [], self.engine.restart, pool_apply.step, pool_apply.main_started
+        held, go, looks = threading.Event(), threading.Event(), []
+        self.engine.restart = lambda tries=3: (seen.append(self.p.view()["serving"]["pcs"]), restart(tries))
+
+        def own_id(keys):
+            if threading.current_thread().name == "look":
+                held.set()
+                go.wait(5)
+            return HERE
+
+        def look() -> None:
+            got = self.p.view()["serving"]
+            across.append((got["pcs"], got["cuts"]))
+
+        def main_step(p, name, *a, **kw):
+            step(p, name, *a, **kw)
+            if name == "main":
+                held.clear(), go.clear(), looks.append(threading.Thread(target=look, name="look"))
+                looks[-1].start()
+                held.wait(5)
+
+        def main_started(*a, **kw):
+            if looks and looks[-1].is_alive():
+                go.set()
+                looks[-1].join(5)
+            return started(*a, **kw)
+        with mock.patch.object(sn, "own_id", side_effect=own_id), mock.patch.object(pool_apply, "step", main_step), \
+                mock.patch.object(pool_apply, "main_started", main_started):
+            self.engine.fail = 1
+            self.assertEqual(pool_apply.apply(self.p, "Pool M", [HERE], [])[0], "back")
+            self.assertEqual(pool_apply.apply(self.p, "Pool M", [HERE], [])[0], "applied")
+            self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30])[0], "applied")
+        self.assertEqual(seen, [[HERE], [HERE, S2], [HERE], [HERE, S2]])
+        self.assertEqual(across, [([HERE, S2], [30]), ([HERE, S2], [30]), ([HERE], [])])
 
     def test_a_restart_on_its_run_config_serves_main_pc_alone(self):
         """The run config the apply leaves has no remote stage, so the server starts the engine alone without asking

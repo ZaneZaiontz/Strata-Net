@@ -53,9 +53,10 @@ class First(Setup):
             return pool_apply.apply(self.p, name, list(pcs), [30] if cuts is None else cuts)
 
     def restarted(self) -> str:
-        """The server started again on its files, its engine not loaded yet: its log.  self.p is its new Pool."""
-        self.engine.up = False
+        """The server started again on its files, its engine not loaded yet and its arguments the run config's: its log.
+        self.p is its new Pool."""
         cfg = json.loads(self.run.read_text())
+        self.engine.up, self.engine.spawn = False, (self.engine.spawn[0], list(cfg["args"]), *self.engine.spawn[2:])
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.started_on(cfg, cfg.get("pool_facts"))
         return out.getvalue()

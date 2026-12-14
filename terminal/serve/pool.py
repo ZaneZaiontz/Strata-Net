@@ -1126,8 +1126,11 @@ class Pool:
         and this PC alone while it has none (nothing serves on another PC then); the other PCs are on standby.  A PC's
         saved facts take its lender's limit from its facts read now (self.live), so a changed one counts at once.  None
         when the cluster file or this PC's key folder cannot be read.  A node that is not an object reads as one
-        without a fingerprint."""
-        _, args, env, _ = self.spawn()
+        without a fingerprint.  The engine's arguments, the run config's members and the cuts are read together
+        under self.lock, which an apply holds while it switches them (pool_apply.switch), so a look never mixes two
+        layouts."""
+        with self.lock:
+            (_, args, env, _), members, cuts = self.spawn(), self.config.get("pool_members"), self.cuts
         try:
             cluster = json.loads(self.file.read_text(encoding="utf-8"))
             keys = Path(env.get("STRATA_STAGE_TLS") or cluster.get("tls_dir") or "")
@@ -1148,10 +1151,9 @@ class Pool:
                 self.say(f"{name} is left out: the cluster file gives no fingerprint for it")
             elif fp[:16] not in [p[0] for p in pcs]:
                 pcs.append((fp[:16], name, n, fp in peers))
-        members = self.config.get("pool_members")
         ids = [here, *dict.fromkeys(m.lower() for m in kept(members, str) if m and m.lower() != here)] \
             if isinstance(members, list) else [p[0] for p in pcs] if "--remote-stage" in args else [here]
-        serving = serving_layout(ids, args, self.cuts)
+        serving = serving_layout(ids, args, cuts)
         pools, standby = read_pools(self.file.parent / "pools.json", serving, self.svc.model,
                                     [p[0] for p in pcs if p[0] not in ids])
         results = pool_check.read_results(self.file.parent / "check.json")
