@@ -1197,6 +1197,9 @@ The web app's Monitor tab is built around the pool:
 On a narrow screen each PC is a short row with its mark and one figure. A remote stage that no pool holds gets a
 section of its own. A server with no pool, or whose `GET /pool` fails, shows this PC alone.
 
+Add `screen` to the page's address, or press Screen view on the Monitor, for a display left on: it shows only the
+count, the problems and a tile per PC, and says so when the server has not answered for 10 s. Esc leaves it.
+
 The server finds the problems itself (`serve/health.py`) and `GET /metrics?workers=1` returns them as `"problems"`.
 
 | Problem | Starts | Clears |

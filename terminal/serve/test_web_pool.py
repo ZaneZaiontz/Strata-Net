@@ -346,15 +346,16 @@ class PoolTab(unittest.TestCase):
         self.assertIn("Every PC in the chain is fine.", els["mon-health"]["innerHTML"])
         self.assertIn(">All fine<", els["mon-pool-head"]["innerHTML"])
         hot = {**m, "time": 1764201960, "problems": [{"pc": 1, "id": S2, "kind": "hot", "value": 91, "since": 1764201600}]}
-        els = self.monitor(p, hot)
+        els = self.monitor(p, hot, "monScreen = true; document.documentElement = {classList: {toggle() {}}};")
         top = els["mon-health"]["innerHTML"]
         for text in ('1 of 2 PCs fine · <span class="mon-t--warn">1 needs a look</span> · 1 on standby', ">Hot<", ">Server 2</b>",
-                     "Card at 91 °C", "· 6 min<"):
+                     "Card at 91 °C", "· 6 min<", "data-screen"):
             self.assertIn(text, top)
         self.assertIn(">1 problem<", els["mon-pool-head"]["innerHTML"])
         there = row(els["mon-pool-body"]["innerHTML"], "Server 2")
         for text in ("mon-row--warn", ">Hot<", "for 6 min", ">91 °C<"):
             self.assertIn(text, there)
+        self.assertIn('class="mon-tile mon-tile--warn"', els["mon-tiles"]["innerHTML"])
         p["pcs"][2]["online"] = False
         ram = {**m, "time": 1764201640, "problems": [{"pc": 1, "id": None, "kind": "ram", "value": 400, "since": 1764201600}]}
         els = self.monitor(p, ram)
@@ -393,6 +394,19 @@ class PoolTab(unittest.TestCase):
         els = self.monitor(p, {**metrics(s), "problems": [{"pc": 1, "id": None, "kind": "hot", "value": 90, "since": 1764201900}], "time": 1764201960})
         self.assertIn('1 of 2 PCs fine · 1 unknown · 1 on standby<', els["mon-health"]["innerHTML"])
         self.assertEqual(els["mon-health"]["innerHTML"].count("mon-prob "), 1)
+
+    def test_the_screen_view_says_when_the_server_stopped_answering(self):
+        p = apply_state()
+        p["serving"].update(measured=dict(SEEN), workers={S2: "runs"}, line=None, not_serving=False)
+        m = {**metrics(two_pc()), "problems": [], "time": 1764201960}
+        els = self.monitor(p, m, "monScreen = true; document.documentElement = {classList: {toggle(k, on) { els[k] = {hidden: !on}; }}};")
+        self.assertTrue(els["mon-gone"]["hidden"])
+        els = self.run_page("globalThis.spark = () => {}; monScreen = true; document.documentElement = {classList: {toggle(k, on) { els[k] = {hidden: !on}; }}};"
+                            f"renderPoolState({json.dumps(p)}); renderMonitorPools({json.dumps(m)});"
+                            "const real = Date.now; Date.now = () => real() + 11000; monStale();")
+        self.assertFalse(els["mon-gone"]["hidden"])
+        self.assertIn("No answer from the server since", els["mon-gone"]["textContent"])
+        self.assertFalse(els["mon-stale"]["hidden"])
 
     def test_an_opened_rows_graphs_are_kept_by_the_page(self):
         p = apply_state()

@@ -54,11 +54,42 @@ const MON_KINDS = {
   ram: ["warn", "RAM nearly full", (p) => `Only ${fmt(p.value)} MiB of RAM available`]};
 const MON_KEEP_S = 300;
 const MON_COLS = 13;
-let monOpen = null, monSeen = new Map(), monSeenAt = null, monSparks = [];
+const MON_STALE_MS = 10000;
+const MON_COMPACT = 24;
+let monOpen = null, monScreen = false, monSeen = new Map(), monSeenAt = null, monSparks = [], monLastAt = 0, monTimer = null;
 
 /** Asks for GET pool from the Monitor tab, unless the server already answered that it has no pool (a 404 leaves poolText null). */
 function loadMonitorPool() {
   if (poolText !== null) loadPoolState();
+}
+
+/**
+ * Turns the screen view on or off. Adds or removes "screen" in the page's address and keeps the rest, so a display
+ * can bookmark it. While on, checks every second whether the server has not answered for MON_STALE_MS.
+ */
+function screenView(on) {
+  monScreen = on;
+  document.documentElement.classList.toggle("mon-screen", on);
+  const q = new URLSearchParams(location.search);
+  if (on) q.set("screen", ""); else q.delete("screen");
+  history.replaceState(null, "", `${location.pathname}${q.size ? `?${q}` : ""}#monitor`);
+  clearInterval(monTimer);
+  monTimer = on ? setInterval(monStale, 1000) : null;
+  if (!on) monStale();
+}
+if (new URLSearchParams(location.search).has("screen")) screenView(true);
+addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || !monScreen) return;
+  screenView(false);
+  if (lastMetrics) renderMonitorPools(lastMetrics);
+});
+
+/** In the screen view, shows since when the server has not answered and dims what is shown. */
+function monStale() {
+  const stale = monScreen && monLastAt > 0 && Date.now() - monLastAt > MON_STALE_MS;
+  document.documentElement.classList.toggle("mon-stale", stale);
+  $("mon-gone").hidden = !stale;
+  $("mon-gone").textContent = stale ? `No answer from the server since ${clock(monLastAt / 1000)}. Showing its last figures.` : "";
 }
 
 /**
@@ -67,7 +98,7 @@ function loadMonitorPool() {
  */
 function setHtml(el, html) {
   if (el.monHtml === html) return;
-  const a = document.activeElement, name = a && el.contains(a) ? ["data-open", "data-map"].find((n) => a.hasAttribute(n)) : null;
+  const a = document.activeElement, name = a && el.contains(a) ? ["data-open", "data-screen", "data-map"].find((n) => a.hasAttribute(n)) : null;
   const scrolls = [...el.querySelectorAll(".table-wrap")].map((w) => w.scrollLeft);
   el.innerHTML = html;
   el.monHtml = html;
@@ -78,10 +109,13 @@ function setHtml(el, html) {
 /**
  * Fills the Monitor from the last GET pool answer and m, GET metrics?workers=1: the count and the problems the server
  * found on top, the pool's line, what it does now (app.js's Model state row, moved here) and where a step's time goes,
- * then its table, with a row the person opened showing that PC's cards (this PC's are app.js's metric cards, moved in). Hidden while GET pool has not answered for a remote stage.
+ * then its table, with a row the person opened showing that PC's cards (this PC's are app.js's metric cards, moved in),
+ * and in the screen view a tile per PC. Hidden while GET pool has not answered for a remote stage.
  */
 function renderMonitorPools(m) {
   const sections = monitorSections(m), card = $("mon-pool-card"), body = $("mon-pool-body"), cards = $("metrics");
+  monLastAt = Date.now();
+  if (monScreen) monStale();
   card.hidden = $("mon-health").hidden = !sections;
   if (!sections) return;
   keepSeen(m, sections);
@@ -105,6 +139,15 @@ function renderMonitorPools(m) {
     renderMonitorPools(lastMetrics);
   };
   setHtml($("mon-health"), healthHtml(sections, m));
+  $("mon-health").onclick = (e) => {
+    if (!e.target.closest?.("[data-screen]")) return;
+    screenView(true);
+    renderMonitorPools(lastMetrics);
+  };
+  $("mon-tiles").hidden = !monScreen;
+  const tiles = [...sections[0].rows, ...sections[0].standby];
+  $("mon-tiles").classList.toggle("mon-tiles--compact", tiles.length > MON_COMPACT);
+  if (monScreen) setHtml($("mon-tiles"), tiles.map((r) => tileHtml(r, m)).join(""));
 }
 
 /**
@@ -229,7 +272,7 @@ function problemFigure(r, m) {
 
 /**
  * Returns the card on top: how many PCs of the chain are fine and how many need a look or are unknown, then the PCs
- * on standby and offline (nothing is read from them), then the server's problems, or
+ * on standby and offline (nothing is read from them), the button to the screen view, then the server's problems, or
  * one line when there is none.
  */
 function healthHtml(sections, m) {
@@ -248,7 +291,8 @@ function healthHtml(sections, m) {
   }).join("");
   const calm = unknown.length ? `<p class="mon-unknown">No problems found. Unknown: ${andList(unknown.map((r) => esc(r.name)))}.</p>`
     : `<p class="mon-fine">${chain.length > 1 ? "Every PC in the chain is fine." : "This PC is fine."}</p>`;
-  return `<div class="mon-health__head"><span class="mon-count">${count}</span></div>
+  return `<div class="mon-health__head"><span class="mon-count">${count}</span>
+      <button class="st-btn st-btn--secondary pool-btn-sm mon-screen-btn" type="button" data-screen title="For a display left on. Press Esc to leave.">Screen view</button></div>
     ${list ? `<ul class="mon-probs">${list}</ul>` : calm}`;
 }
 
@@ -379,6 +423,21 @@ function openHtml(r, n, m) {
     ${card("own", "Own layers", "gauge", pc.own == null ? null : fmt(pc.own, 1), "ms", r.layers ? `layers ${monLayers(r.layers)}` : "")}
     ${card("link", "Link", "link", linkMs == null ? null : fmt(linkMs, 1), "ms", [esc(r.gone || r.link || ""), pc.since && `since ${esc(clock(pc.since))}`, pc.provisional && "catching up", pc.reconnects > 0 && `${pc.provisional ? "≥ " : ""}${fmt(pc.reconnects)} reconnect${pc.reconnects === 1 ? "" : "s"}`].filter(Boolean).join(" · "), null, ' data-tone="info"')}
     </div><p class="muted small wk-note">Graphs cover the last 5 minutes this page was open.</p></td></tr>`;
+}
+
+/**
+ * Returns a PC's tile for the screen view: its name and mark, then the figure of its problem, or its temperature and
+ * VRAM. A PC that does not answer, or is unknown, shows no figures.
+ */
+function tileHtml(r, m) {
+  const pc = r.pc, quiet = r.status === "bad" || r.status === "unknown";
+  const pct = !quiet && pc.total && pc.used != null ? (100 * pc.used) / pc.total : null;
+  const fig = problemFigure(r, m);
+  const temp = fig || quiet || pc.temp == null ? "" : `<span class="mon-tile__fig">${fmt(pc.temp)} °C</span>`;
+  return `<div class="mon-tile mon-tile--${r.status}"><span class="mon-tile__name mon-clip" title="${esc(r.name)}">${esc(r.name)}</span>
+    <span class="mon-tile__figs">${markOf(r)}${temp}</span>
+    ${fig ? `<span class="mon-tile__fig mon-t--${r.status} mon-clip">${esc(fig)}</span>`
+      : `<span class="mon-vram mon-tile__vram">${pct == null ? `<span class="st-progress"></span>–` : `<span class="st-progress"><span class="st-progress__bar" style="width:${pct}%"></span></span>${fmt(pct)}%`}</span>`}</div>`;
 }
 
 /** Returns a remote stage's two note lines (the settings it lacks, the node agents' note) under the Monitor's table, each only when it says something. */

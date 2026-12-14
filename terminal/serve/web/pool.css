@@ -459,12 +459,13 @@
   .pmap .ib, .pmap .sizer .ib { width: 36px; height: 36px; }
 }
 
-/* The Monitor, pool first: the count and problems on top, the pool's line, its table with one line per PC */
+/* The Monitor, pool first: the count and problems on top, the pool's line, its table with one line per PC, the screen view */
 #view-monitor .state-card, .monitor > .metrics { display: none; }
 .mon-health, .mon-pool { display: flex; flex-direction: column; gap: var(--st-s-3); }
-.mon-health[hidden], .mon-pool[hidden], .mon-now[hidden] { display: none; }
+.mon-health[hidden], .mon-pool[hidden], .mon-now[hidden], .mon-tiles[hidden] { display: none; }
 .mon-health__head, .mon-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px var(--st-s-3); }
 .mon-count { font-size: var(--st-fs-lg); font-weight: var(--st-fw-bold); color: var(--st-ink); }
+.mon-screen-btn { margin-inline-start: auto; }
 .mon-clip { display: inline-block; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 .mon-t--warn, .mon-table td.mon-t--warn { color: var(--st-warn-text); }
 .mon-t--bad, .mon-table td.mon-t--bad { color: var(--st-danger-text); }
@@ -491,6 +492,9 @@
 .mon-fine, .mon-unknown { margin: 0; padding: 10px 14px; border-radius: var(--st-r-md); background: var(--st-accent-tint); color: var(--st-accent-text);
                           font-size: var(--st-fs-sm); font-weight: var(--st-fw-medium); }
 .mon-unknown { background: var(--st-surface-2); color: var(--st-ink-soft); }
+.mon-gone { margin: 0; padding: 16px 22px; border-radius: var(--st-r-lg); background: var(--st-danger-tint); color: var(--st-danger-text);
+            font-size: 32px; font-weight: var(--st-fw-bold); }
+.mon-stale .mon-count, .mon-stale .mon-probs, .mon-stale .mon-fine, .mon-stale .mon-unknown, .mon-stale #mon-tiles { opacity: .35; }
 .mon-name { font-size: var(--st-fs-lg); font-weight: var(--st-fw-bold); color: var(--st-ink); }
 .mon-rate { margin-inline-start: auto; color: var(--st-ink-muted); font-size: var(--st-fs-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .mon-rate b { color: var(--st-ink); font-size: var(--st-fs-xl); font-weight: var(--st-fw-black); }
@@ -513,11 +517,11 @@
 .mon-pc { display: inline-flex; align-items: center; gap: 6px; max-width: 16em; padding: 0; border: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
 .mon-pc .st-icon { flex: none; transform: rotate(-90deg); color: var(--st-ink-muted); transition: transform var(--st-dur); }
 [dir="rtl"] .mon-pc .st-icon { transform: rotate(90deg); }
-[dir="rtl"] :is(.mon-health, .mon-pool) :is(td, th, span, b, a, li, p) { unicode-bidi: plaintext; }
+[dir="rtl"] :is(.mon-health, .mon-pool, .mon-tiles, .mon-gone) :is(td, th, span, b, a, li, p) { unicode-bidi: plaintext; }
 [dir="rtl"] .mon-prob > * { text-align: right; }
 .mon-pc[aria-expanded="true"] .st-icon { transform: none; color: var(--st-ink); }
 .mon-vram { display: inline-flex; align-items: center; gap: 8px; }
-#mon-pool-body .mon-vram .st-progress { display: block; flex: none; width: 60px; min-width: 0; height: 6px; margin: 0; }
+#mon-pool-body .mon-vram .st-progress, .mon-tile .st-progress { display: block; flex: none; width: 60px; min-width: 0; height: 6px; margin: 0; }
 .mon-vram .st-progress__bar { display: block; }
 .mon-table tr.mon-row--warn td { background: var(--st-warn-tint); }
 .mon-table tr.mon-row--bad td { background: var(--st-danger-tint); }
@@ -531,6 +535,32 @@
 .mon-cards .st-metric__value { font-size: 26px; }
 .mon-open .wk-note { margin-top: var(--st-s-2); }
 .mon-worst { display: none; }
+.mon-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.mon-tile { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 12px 16px; border-radius: var(--st-r-lg); border: 1px solid var(--st-line);
+            background: var(--st-surface-2); font-size: 22px; color: var(--st-ink-soft); font-variant-numeric: tabular-nums; }
+.mon-tile__name { font-size: 26px; font-weight: var(--st-fw-bold); color: var(--st-ink); }
+.mon-tile__figs { display: flex; justify-content: space-between; align-items: center; gap: 8px; white-space: nowrap; }
+.mon-tile .mon-mk { font-size: 22px; gap: 10px; }
+.mon-tile .mon-mk::before { width: 14px; height: 14px; }
+.mon-tile .mon-mk--unknown::before { width: 11px; height: 11px; }
+.mon-tile .mon-vram { justify-content: space-between; }
+.mon-tile .mon-vram .st-progress { flex: 1; width: auto; height: 8px; }
+.mon-tile--warn { border-color: var(--st-warn); background: color-mix(in srgb, var(--st-warn) 12%, var(--st-surface-2)); }
+.mon-tile--bad { border-color: var(--st-danger); background: color-mix(in srgb, var(--st-danger) 12%, var(--st-surface-2)); }
+.mon-tile--off, .mon-tile--unknown { background: transparent; border-style: dashed; color: var(--st-ink-muted); }
+.mon-tiles--compact { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; }
+.mon-tiles--compact .mon-tile { gap: 2px; padding: 6px 12px; }
+.mon-tiles--compact .mon-tile__name { font-size: 20px; }
+.mon-tiles--compact .mon-tile .mon-mk { font-size: 18px; }
+.mon-tiles--compact .mon-tile__fig, .mon-tiles--compact .mon-tile__vram { display: none; }
+.mon-screen .st-header, .mon-screen #view-monitor .monitor > :not(#mon-gone, #mon-health, #mon-tiles), .mon-screen .mon-screen-btn { display: none !important; }
+.mon-screen #view-monitor .monitor { padding: 32px 40px; gap: 24px; }
+.mon-screen .mon-health { padding: 0; border: 0; background: none; box-shadow: none; gap: 14px; }
+.mon-screen .mon-count { font-size: 64px; font-weight: var(--st-fw-black); line-height: 1.1; }
+.mon-screen .mon-prob { grid-template-columns: 280px fit-content(12em) minmax(0, 1fr) auto; padding: 8px 22px; font-size: 28px; }
+.mon-screen .mon-prob .mon-mk { font-size: 26px; gap: 10px; }
+.mon-screen .mon-prob .mon-mk::before { width: 16px; height: 16px; }
+.mon-screen .mon-fine, .mon-screen .mon-unknown { font-size: 28px; padding: 12px 22px; }
 @media (max-width: 640px) {
   .mon-prob { grid-template-columns: auto minmax(0, 1fr); }
   .mon-prob > span:nth-of-type(2), .mon-prob .mon-since { grid-column: 1 / -1; }
