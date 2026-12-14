@@ -1054,6 +1054,7 @@ class Pool:
         self.copy_stop = threading.Event()
         self.reports: dict[str, dict | None] = {}
         self.gone_seen: tuple[str | None, float, list] = (None, 0.0, [])
+        self.workers_seen: tuple[float, list, dict] = (0.0, [], {})
         self.clean: set[str] = set()
         self.removed_seen: tuple | None = None
         self.recovered = False
@@ -1215,6 +1216,7 @@ class Pool:
         lines = [NO_WORKER.format(pcs=", ".join(gone)) if gone else "",
                  (NO_REACH if broken else NO_ANSWER).format(pcs=", ".join(silent)) if silent else ""]
         self.gone_seen = (lines[0] or None, at, silent)
+        self.workers_seen = (time.time(), list(g["serving"]["pcs"]), out)
         return {"workers": out, "line": " ".join(x for x in lines if x) or None, "not_serving": bool(gone) or broken}
 
     def stale_limits(self, g: dict) -> set[str]:

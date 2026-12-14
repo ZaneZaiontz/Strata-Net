@@ -31,6 +31,8 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from serve.health import Health
+
 AGENT_PORT = 7840          # tools/stage_node.py's default "agent_port"
 AGENT_EVERY_S = 15.0       # an agent's /info runs nvidia-smi on the worker PC: not more often than this
 LIVE_EVERY_S = 2.0
@@ -549,7 +551,8 @@ class Agent:
             running = [int(p) for p in info.get("workers") or [] if str(p).lstrip("-").isdigit()]
             run = self.port in running if self.port is not None else None
             self.seen_running = self.seen_running or bool(run)
-            self.info = {"host": info.get("host"), "gpus": [{k: g.get(k) for k in ("name", "vram_mib", "used_mib")}
+            self.info = {"host": info.get("host"), "gpus": [{**{k: g.get(k) for k in ("name", "vram_mib", "used_mib")},
+                                                              **({"shared": True} if g.get("shared") else {})}
                                                              for g in gpus if isinstance(g, dict)], "running": run,
                          "ram": ram_view(info.get("ram"))}
             if self.port is not None:
@@ -616,6 +619,7 @@ class StageMonitor:
         self.busy = False
         self.asked_at = self.live_at = 0.0
         self.tailnet: dict[str, dict] = {}
+        self.health = Health()
 
     def agents_on(self) -> bool:
         return self.agents_cfg is True or isinstance(self.agents_cfg, dict)

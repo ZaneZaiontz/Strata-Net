@@ -6461,6 +6461,8 @@ class Service:
         stages = self.stages.view(self.engine, ask=True, live=agents_live) if workers else None
         if stages is not None:
             out["stages"] = stages
+        if workers:
+            out["problems"] = self.stages.health.judge(out, self.pool)
         return out
 
     def prometheus(self) -> str:
