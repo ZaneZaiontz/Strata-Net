@@ -56,11 +56,12 @@ const MON_KEEP_S = 300;
 const MON_COLS = 13;
 const MON_STALE_MS = 10000;
 const MON_COMPACT = 24;
+const MON_CHECK_STALE_S = 45;
 let monOpen = null, monScreen = false, monSeen = new Map(), monSeenAt = null, monSparks = [], monLastAt = 0, monTimer = null;
 
-/** Asks for GET pool from the Monitor tab, unless the server already answered that it has no pool (a 404 leaves poolText null). */
+/** Asks for GET pool (with live=1: its PCs on standby asked) from the Monitor tab, unless the server already answered that it has no pool (a 404 leaves poolText null). */
 function loadMonitorPool() {
-  if (poolText !== null) loadPoolState();
+  if (poolText !== null) loadPoolState(true);
 }
 
 /**
@@ -154,9 +155,10 @@ function renderMonitorPools(m) {
  * Returns the Monitor's sections: the pool that serves (one PC alone included, with its PCs on standby), a remote
  * stage that no pool holds (its stages do not match the serving pool's PCs one to one, or there is no pool), or else
  * this PC alone. Each has its rows in chain order, with `at` the PC's place in poolPCs (null without live figures), `id` its id in the
- * pool, the server's problems for it (by id, else by place) and its status, then the PCs on standby. Null while GET
- * pool has not answered (a 404 leaves poolText null), so a pool still being asked for is neither called missing nor
- * drawn as this PC alone; after a failed answer (not a 404) with no pool known, this PC alone with a line that says so.
+ * pool, the server's problems for it (by id, else by place) and its status, then the PCs on standby. While the
+ * server's own check is late (monCheckStale) no row has problems and none counts as fine. Null while GET pool has not
+ * answered (a 404 leaves poolText null), so a pool still being asked for is neither called missing nor drawn as this
+ * PC alone; after a failed answer (not a 404) with no pool known, this PC alone with a line that says so.
  */
 function monitorSections(m) {
   const p = poolState, pools = p ? shownPools(p).filter((x) => x.applied) : [];
@@ -166,13 +168,20 @@ function monitorSections(m) {
   if (s && !fits && (p || poolText === null)) out.push(stageSection(s, live, m));
   if (!out.length && !(poolFailed && !p) && (s || (!p && poolText !== null))) return null;
   if (!out.length) out.push({...stageSection(null, live.slice(0, 1), m), notes: poolFailed && !p ? `<p class="muted small wk-note">${MON_POOL_UNREAD}</p>` : ""});
-  for (const r of out.flatMap((x) => x.rows)) {
-    r.probs = (m.problems || []).filter((x) => (r.id != null && x.id === r.id) || (r.at != null && x.pc === r.at && (x.id == null || r.id == null)));
+  const stale = monCheckStale(m);
+  for (const r of out.flatMap((x) => [...x.rows, ...x.standby])) {
+    r.probs = stale ? [] : (m.problems || []).filter((x) => (r.id != null && x.id === r.id) || (r.at != null && x.pc === r.at && (x.id == null || r.id == null)));
     const kinds = r.probs.map((x) => MON_KINDS[x.kind]?.[0]);
-    r.status = kinds.includes("bad") ? "bad" : kinds.length ? "warn"
+    r.status = kinds.includes("bad") ? "bad" : kinds.length ? "warn" : r.standby ? (r.off === "Offline" ? "off" : r.why ? "unknown" : "ok")
       : r.at !== 0 && (r.at == null || r.gone || r.pc.state === "unknown" || r.pc.agentOk === false) ? "unknown" : "ok";
+    if (stale && r.status !== "off") r.status = "unknown";
   }
   return out;
+}
+
+/** Returns whether the server's own check is late: GET metrics names when it last ran (checked_at), and that is null or more than MON_CHECK_STALE_S before its time. */
+function monCheckStale(m) {
+  return m.checked_at !== undefined && (m.checked_at === null || m.time - m.checked_at > MON_CHECK_STALE_S);
 }
 
 /**
@@ -191,8 +200,8 @@ function poolBadge(p, live) {
 
 /**
  * Returns a pool's section: its PCs in chain order, each with its live figures when s (GET metrics' stages) matches
- * them one to one, else only this PC's; its PCs on standby (none of their live figures are read); its rate, measured
- * else estimated; and its notes.
+ * them one to one, else only this PC's; its PCs on standby with the figures GET pool read from their agents ("now"),
+ * offline when neither the pool's read nor its /live answered; its rate, measured else estimated; and its notes.
  */
 function poolSection(p, pool, live, s, m) {
   const sv = p.serving || {}, {ok} = poolLinks(pool, p.pcs, "chain"), ranges = layerRanges(pool, p.models || [], ok);
@@ -202,9 +211,15 @@ function poolSection(p, pool, live, s, m) {
             gone: MON_WORKER[(sv.workers || {})[id]], link: i ? pc.text || "Unknown" : ""};
   });
   const others = p.pcs.filter((pc) => !pool.pcs.includes(pc.id)), g = (pc) => (pc.gpus || [])[0] || {};
-  const standby = others.filter((pc) => !pc.off).map((pc) => ({key: pc.id, id: pc.id, at: null, name: pc.name, status: "off",
-    off: pc.online ? "On standby" : "Offline", probs: [], prev: {},
-    pc: {card: g(pc).name, total: g(pc).vram_mib ? g(pc).vram_mib * MIB : null, ramTotal: pc.ram_mib ? pc.ram_mib * MIB : null}}));
+  const standby = others.filter((pc) => (p.on_standby || []).includes(pc.id)).map((pc) => {
+    const n = pc.now || {}, ram = n.ram || {}, total = ram.total_mib || pc.ram_mib;
+    const why = n.error ? (n.error === "HTTP 404" ? "Its agent is too old to send live figures." : `Its agent sent no live figures (${n.error}).`)
+      : pc.now ? "" : "No live figures from its agent yet.";
+    return {key: pc.id, id: pc.id, at: null, name: pc.name, standby: true, off: pc.online || pc.now ? "On standby" : "Offline", prev: {}, why,
+            pc: {card: g(pc).name, total: g(pc).vram_mib ? g(pc).vram_mib * MIB : null, used: n.used_mib == null ? null : n.used_mib * MIB,
+                 util: n.util, temp: n.temp, power: n.power, cpu: n.cpu_load, ramTotal: total ? total * MIB : null,
+                 ramUsed: ram.total_mib && ram.available_mib != null ? (ram.total_mib - ram.available_mib) * MIB : null}};
+  });
   const out = andList(others.filter((pc) => pc.off).map((pc) => esc(pc.name)));
   const seen = (pool.measured || {}).prose_tok_s, est = pool.estimate && pool.estimate.ok && pool.estimate.prose_tok_s;
   return {name: pool.name, model: pool.model, badge: poolBadge(p, m.live || {}), rows, standby, map: true,
@@ -227,7 +242,7 @@ function stageSection(s, live, m) {
 function keepSeen(m, sections) {
   if (m.time == null || m.time === monSeenAt) return;
   monSeenAt = m.time;
-  for (const r of sections.flatMap((x) => x.rows).filter((x) => x.at != null)) {
+  for (const r of sections.flatMap((x) => [...x.rows, ...x.standby]).filter((x) => x.at != null || x.status !== "off" && x.standby)) {
     const {pc, prev} = r, kept = (monSeen.get(r.key) || []).filter((x) => m.time - x.t < MON_KEEP_S && x.t !== m.time);
     kept.push({t: m.time, util: pc.util, used: pc.used, temp: pc.temp, power: pc.power, cpu: pc.cpu, ram: pc.ramUsed,
                own: pc.own, link: prev.net ?? prev.link});
@@ -271,26 +286,27 @@ function problemFigure(r, m) {
 }
 
 /**
- * Returns the card on top: how many PCs of the chain are fine and how many need a look or are unknown, then the PCs
- * on standby and offline (nothing is read from them), the button to the screen view, then the server's problems, or
- * one line when there is none.
+ * Returns the card on top: how many PCs of the chain and on standby are fine and how many need a look or are unknown,
+ * then the PCs on standby that are offline (not counted), the button to the screen view, then the server's problems,
+ * or one line when there is none.
  */
 function healthHtml(sections, m) {
-  const chain = sections[0].rows, standby = sections[0].standby, probs = m.problems || [];
-  const n = (status) => chain.filter((r) => r.status === status).length, look = n("bad") + n("warn"), unknown = chain.filter((r) => r.status === "unknown");
-  const offline = standby.filter((r) => r.off === "Offline").length;
-  const rows = sections.flatMap((x) => x.rows);
-  const name = (p) => (rows.find((r) => r.probs.includes(p)) || poolPCs(m)[p.pc] || {name: "Unknown PC"}).name;
-  const count = [`${n("ok")} of ${chain.length} PC${chain.length === 1 ? "" : "s"} fine`, look && `<span class="mon-t--${n("bad") ? "bad" : "warn"}">${look} need${look === 1 ? "s" : ""} a look</span>`,
-                 unknown.length && `${unknown.length} unknown`, standby.length - offline && `${standby.length - offline} on standby`,
-                 offline && `${offline} offline`].filter(Boolean).join(" · ");
-  const list = probs.map((p) => {
+  const all = [...sections[0].rows, ...sections[0].standby], counted = all.filter((r) => r.status !== "off"), probs = m.problems || [];
+  const n = (status) => counted.filter((r) => r.status === status).length, look = n("bad") + n("warn"), unknown = counted.filter((r) => r.status === "unknown");
+  const offline = all.length - counted.length;
+  const rows = sections.flatMap((x) => [...x.rows, ...x.standby]);
+  const name = (p) => (rows.find((r) => r.probs.includes(p)) || (p.name && p) || poolPCs(m)[p.pc] || {name: "Unknown PC"}).name;
+  const count = monCheckStale(m) ? (m.checked_at ? `Last checked ${esc(clock(m.checked_at))}` : "Not checked yet")
+    : [`${n("ok")} of ${counted.length} PC${counted.length === 1 ? "" : "s"} fine`, look && `<span class="mon-t--${n("bad") ? "bad" : "warn"}">${look} need${look === 1 ? "s" : ""} a look</span>`,
+       unknown.length && `${unknown.length} unknown`, offline && `${offline} offline`].filter(Boolean).join(" · ");
+  const list = monCheckStale(m) ? "" : probs.map((p) => {
     const [tone, word, what] = MON_KINDS[p.kind] || ["warn", p.kind, () => ""];
     return `<li class="mon-prob mon-prob--${tone}">${markHtml(tone, word)}<b class="mon-clip" title="${esc(name(p))}">${esc(name(p))}</b>
       <span>${esc(what(p))}</span><span class="mon-since">since ${esc(clock(p.since))} · ${ageText(p, m)}</span></li>`;
   }).join("");
-  const calm = unknown.length ? `<p class="mon-unknown">No problems found. Unknown: ${andList(unknown.map((r) => esc(r.name)))}.</p>`
-    : `<p class="mon-fine">${chain.length > 1 ? "Every PC in the chain is fine." : "This PC is fine."}</p>`;
+  const calm = monCheckStale(m) ? `<p class="mon-unknown">No check since then, so no PC counts as fine.</p>`
+    : unknown.length ? `<p class="mon-unknown">No problems found. Unknown: ${andList(unknown.map((r) => esc(r.name)))}.</p>`
+    : `<p class="mon-fine">${counted.length > 1 ? "Every PC is fine." : "This PC is fine."}</p>`;
   return `<div class="mon-health__head"><span class="mon-count">${count}</span>
       <button class="st-btn st-btn--secondary pool-btn-sm mon-screen-btn" type="button" data-screen title="For a display left on. Press Esc to leave.">Screen view</button></div>
     ${list ? `<ul class="mon-probs">${list}</ul>` : calm}`;
@@ -298,10 +314,10 @@ function healthHtml(sections, m) {
 
 /** Returns a section's line: its name, the model's state, model and PCs, its problems, its speed, and the server's line while it does not serve. */
 function poolLineHtml(x, m) {
-  const live = m.live || {}, n = x.rows.reduce((a, r) => a + r.probs.length, 0);
+  const live = m.live || {}, all = [...x.rows, ...x.standby], n = all.reduce((a, r) => a + r.probs.length, 0);
   const rate = live.state === "generating" && live.tok_s != null ? [fmt(live.tok_s, 1), "tok/s"] : x.rate;
-  const health = n ? markHtml(x.rows.some((r) => r.status === "bad") ? "bad" : "warn", `${n} problem${n === 1 ? "" : "s"}`)
-    : x.rows.some((r) => r.status === "unknown") ? markHtml("unknown", "Some unknown") : markHtml("ok", "All fine");
+  const health = n ? markHtml(all.some((r) => r.status === "bad") ? "bad" : "warn", `${n} problem${n === 1 ? "" : "s"}`)
+    : all.some((r) => r.status === "unknown") ? markHtml("unknown", "Some unknown") : markHtml("ok", "All fine");
   return `<div class="mon-line"><span class="mon-name">${esc(x.name)}</span><span class="st-badge ${x.badge[0]}">${x.badge[1]}</span>
       <span class="muted small">${[x.model && esc(x.model), ...x.sub].filter(Boolean).join(" · ")}</span>${health}
       <span class="mon-rate">${rate ? `<b>${rate[0]}</b> ${rate[1]}` : ""}</span>
@@ -353,7 +369,7 @@ function monitorTable(x, m) {
     const split = prev.work != null && prev.net != null;
     const link = r.gone ? `<span class="mon-t--bad">${r.gone}</span>` : prev.link != null ? `<span title="${split ? `${fmt(prev.work, 1)} ms on this PC + ${fmt(prev.net, 1)} ms network` : `${fmt(prev.link, 1)} ms a window, this PC's work included`}">${fmt(split ? prev.net : prev.link, 1)} ms</span>`
       : r.link && r.link !== "Connected" ? `<span class="muted"${pc.tip ? ` title="${esc(pc.tip)}"` : ""}>${esc(r.link)}</span>` : "–";
-    const tone = {bad: " mon-row--bad", warn: " mon-row--warn", off: " mon-row--off", unknown: " mon-row--unknown"}[r.status] || "";
+    const tone = {bad: " mon-row--bad", warn: " mon-row--warn", off: " mon-row--off", unknown: " mon-row--unknown"}[r.status] || (r.standby ? " mon-row--off" : "");
     const err = pc.error ? `<tr class="wk-err"><td colspan="${MON_COLS}"><div class="wk-err__text">${icon("error", "st-icon st-icon--sm")}<span>${esc(clock(pc.error.at))}${pc.error.at ? " · " : ""}${esc(pc.error.text || "")}</span></div></td></tr>` : "";
     return `<tr class="mon-row${tone}${open ? " mon-row--open" : ""}">
       <td><button class="mon-pc" type="button" data-open="${esc(r.key)}" aria-expanded="${open}" title="${esc(r.name)}">${icon("chevron", "st-icon st-icon--sm")}<span class="wk-name mon-clip">${esc(r.name)}</span></button></td>
@@ -404,7 +420,9 @@ function openHtml(r, n, m) {
   const head = `<div class="mon-open__head"><span class="wk-name">${esc(r.name)}</span>${rowMark(r, m)}
     <span class="muted small">${[pc.card && esc(pc.card), r.layers && `layers ${monLayers(r.layers)}`, pc.sub && esc(pc.sub)].filter(Boolean).join(" · ")}</span></div>`;
   if (r.at === 0) return `<tr class="mon-open"><td colspan="${MON_COLS}">${head}<div class="mon-cards" data-cards></div></td></tr>`;
-  if (r.at == null) return `<tr class="mon-open"><td colspan="${MON_COLS}">${head}<p class="muted small wk-note">No live figures. They come only from PCs in the chain whose agent answers.</p></td></tr>`;
+  if (r.status === "off") return `<tr class="mon-open"><td colspan="${MON_COLS}">${head}<p class="muted small wk-note">Offline. Its agent is not answering.</p></td></tr>`;
+  if (r.standby && r.why) return `<tr class="mon-open"><td colspan="${MON_COLS}">${head}<p class="muted small wk-note">${esc(r.why)}</p></td></tr>`;
+  if (r.at == null && !r.standby) return `<tr class="mon-open"><td colspan="${MON_COLS}">${head}<p class="muted small wk-note">No live figures. They come only from PCs in the chain whose agent answers.</p></td></tr>`;
   const card = (key, label, ic, value, unit, sub, max, tone = "") => {
     const id = `msp-${n}-${key}`;
     monSparks.push([id, kept.map((x) => x[key]).filter((x) => x != null), max]);
@@ -484,7 +502,8 @@ let poolFailed = false;
 let poolShown = null;
 
 /**
- * Asks for GET pool at most every 5 s while the Pools tab is open, and every second while a check, an apply or a
+ * Asks for GET pool (with live, from the Monitor: pool?live=1, which also asks its PCs on standby for /live) at most
+ * every 5 s while the Pools tab is open, and every second while a check, an apply or a
  * benchmark runs (a check on a LAN takes about a second), one request at a time. The pages are drawn again only when
  * something other than the check, the apply or the benchmark changed, so focus and selection survive them, which only
  * update their lines. On a 404 the tab stays as it was, and any other failure keeps the last answer on the page, says
@@ -494,14 +513,14 @@ let poolShown = null;
  * benchmark state, so it cannot show the old one again, and an answer to a request sent before the last members answer
  * came is dropped, so it cannot draw the members as they were before that action.
  */
-async function loadPoolState() {
+async function loadPoolState(live = false) {
   const busy = poolRunning || poolApplying() || poolBenching() || Boolean(poolState && fastRunning(poolState));
   if (poolAsking || Date.now() - poolAskedAt < (busy ? 1000 : 5000)) return;
   poolAsking = true;
   const asked = ++poolPolls;
   poolAskedAt = Date.now();
   try {
-    const r = await fetch("pool", {headers: headers(), signal: AbortSignal.timeout(5000)});
+    const r = await fetch(live ? "pool?live=1" : "pool", {headers: headers(), signal: AbortSignal.timeout(5000)});
     if (asked <= poolMemAt) return;
     poolFailed = !r.ok && r.status !== 404;
     if (poolFailed) {

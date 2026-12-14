@@ -52,10 +52,11 @@ import pool_members
 import stage_node
 import stage_ship
 import stage_tune
-from serve import members, oomd_pacer, stages
+from serve import health, members, oomd_pacer, stages
 from strata_control import speed_switches, vram_fit
 
 FIRST_WAIT_S = 2.0
+LIVES_EVERY_S = 5.0
 LOOK_KEPT_S = 3 * stages.AGENT_EVERY_S
 NO_CHECK = {"running": False, "round": 0, "rounds": 0, "error": None, "failed": 0, "pairs": 0}
 BAD_CHECK = 'send {}, {"pcs": [IDS]} or {"pair": [A, B]}, every id an approved PC of the pool'
@@ -778,6 +779,27 @@ def free_view(info: dict, spec, facts: dict, node_facts: dict, member: bool) -> 
                      != room({**info, "idle": None}, spec, facts, node_facts, member)}
 
 
+def in_use(g: dict) -> dict[str, dict]:
+    """The PCs of `g` (Pool.gather's) the pool asks for /live and judges, by id with their cluster entry: approved,
+    with an agent, not taken out of use (off).  Those that do not serve are on standby (Pool.standby_seen)."""
+    return {pid: spec for pid, _, spec, ok in g["pcs"] if ok and spec is not None and not off(spec)}
+
+
+def now_view(p, pid: str, now: float) -> dict | None:
+    """GET /pool's "now" of a PC in use: its first card's load, temperature, power and used VRAM, its CPU load and RAM
+    from its last /live (Pool.read_lives), each None where not known; {"error": "HTTP N"} when its agent answers
+    without live figures; None when it did not answer or was not asked within health.FRESH_S."""
+    at, live = p.lives.get(pid, (0.0, None))
+    if live is None or now - at > health.FRESH_S:
+        return None
+    if "error" in live:
+        return {"error": str(live["error"])}
+    gpus, ram = live.get("gpus"), live.get("ram") if isinstance(live.get("ram"), dict) else {}
+    gpu = gpus[0] if isinstance(gpus, list) and gpus and isinstance(gpus[0], dict) else {}
+    return {**{k: health.num(gpu.get(k)) for k in ("util", "temp", "power", "used_mib")},
+            "cpu_load": health.num(live.get("cpu_load")),
+            "ram": {k: health.num(ram.get(k)) for k in ("total_mib", "available_mib")}}
+
 def network(spec) -> str | None:
     """The name of a PC's network, its cluster file entry's (`spec`) "network" text, else None."""
     name = spec.get("network") if isinstance(spec, dict) else None
@@ -1055,6 +1077,13 @@ class Pool:
         self.reports: dict[str, dict | None] = {}
         self.gone_seen: tuple[str | None, float, list] = (None, 0.0, [])
         self.workers_seen: tuple[float, list, dict] = (0.0, [], {})
+        self.lives: dict[str, tuple[float, dict | None]] = {}
+        self.lives_busy, self.lives_at = False, 0.0
+        self.serving_seen: list[str] = []
+        self.standby_seen: set[str] = set()
+        self.names: dict[str, str] = {}
+        self.addresses: dict[str, str] = {}
+        self.by_members = False
         self.clean: set[str] = set()
         self.removed_seen: tuple | None = None
         self.recovered = False
@@ -1126,6 +1155,11 @@ class Pool:
         pools, standby = read_pools(self.file.parent / "pools.json", serving, self.svc.model,
                                     [p[0] for p in pcs if p[0] not in ids])
         results = pool_check.read_results(self.file.parent / "check.json")
+        self.serving_seen, self.names = list(serving["pcs"]), {p[0]: p[1] for p in pcs}
+        self.standby_seen = {pid for pid in in_use({"pcs": pcs}) if pid not in serving["pcs"]}
+        self.addresses = {f"{spec['host']}:{spec.get('port', 7841)}": pid for pid, _, spec, _ in pcs
+                          if isinstance(spec, dict) and spec.get("host")}
+        self.by_members = isinstance(members, list)
         for pid, entry in results["pcs"].items():
             if not self.live.get(pid) or not isinstance(entry.get("info"), dict):
                 continue
@@ -1216,7 +1250,7 @@ class Pool:
         lines = [NO_WORKER.format(pcs=", ".join(gone)) if gone else "",
                  (NO_REACH if broken else NO_ANSWER).format(pcs=", ".join(silent)) if silent else ""]
         self.gone_seen = (lines[0] or None, at, silent)
-        self.workers_seen = (time.time(), list(g["serving"]["pcs"]), out)
+        self.workers_seen = (at, list(g["serving"]["pcs"]), out)
         return {"workers": out, "line": " ".join(x for x in lines if x) or None, "not_serving": bool(gone) or broken}
 
     def stale_limits(self, g: dict) -> set[str]:
@@ -1266,7 +1300,7 @@ class Pool:
         lost = bool(wait and now - wait < LOST_S) or bool(err and err[1] > (ready or 0))
         return lost or (ready is None and not self.svc.loaded())
 
-    def view(self) -> dict | None:
+    def view(self, live: bool = False) -> dict | None:
         """The answer of GET /pool, None when there is no pool data.  "serving" is the layout that serves now, in a
         pool's shape without a name, also when no saved pool equals it, with what the members' agents say of its
         workers (workers).  Each PC's "room" is room's, from its facts now (its agent's last answer, else its
@@ -1293,6 +1327,8 @@ class Pool:
         if g is None:
             return None
         self.ask(g)
+        if live:
+            self.ask_lives(g)
         if not self.waited:
             self.waited = True
             self.first.wait(FIRST_WAIT_S)
@@ -1316,7 +1352,7 @@ class Pool:
                          "cap": limits({}, spec), "off": off(spec),
                          "network": network(facts[pid][1]), "has_model": spec is None or bool(spec.get("model")),
                          "fetch": members.fetch_view(self, pid), "copy": self.copies.get(pid),
-                         "stale_limit": pid in stale,
+                         "stale_limit": pid in stale, "now": now_view(self, pid, now),
                          **({"drive_read": drive_read(g.get("main")),
                              "memory": memory(*facts[pid], *self.room_facts())} if pid == here else {})}
                         for pid, name, spec, ok in g["pcs"]],
@@ -1326,7 +1362,7 @@ class Pool:
                 "other_models": others,
                 "pools": [{**p, "applied": self.applied(p, g), **self.found(p, g)} for p in g["pools"]],
                 "serving": {**serving, **self.found(serving, g), **self.workers(g)},
-                "standby": g["standby"],
+                "standby": g["standby"], "on_standby": [p[0] for p in g["pcs"] if p[0] in self.standby_seen],
                 "apply": pool_apply.shown(self),
                 "bench": pool_bench.shown(self),
                 "fastest_run": pool_fastest.shown(self),
@@ -1470,6 +1506,48 @@ class Pool:
             self.busy, self.asked_at = True, now
         threading.Thread(target=self.refresh, args=(g,), daemon=True, name="pool-agents").start()
 
+    def read_lives(self, g: dict) -> None:
+        """GET /live of every PC of `g` in use (in_use: serving and on standby), all at once, each through its agent's
+        gate (stages.live_gate: an answer another caller got within stages.LIVE_KEEP_S is given again), kept in
+        self.lives with when it was read: the answer, {"error": "HTTP N"} from an agent that answers without live
+        figures, None when it did not answer.  /live starts no process on the PC and writes no log line there.  A PC
+        out of use is neither asked nor kept."""
+        targets = in_use(g)
+        with self.lock:
+            self.lives = {pid: v for pid, v in self.lives.items() if pid in targets}
+
+        def ask(spec: dict) -> dict | None:
+            got = members.call(g["keys"], spec, "/live")
+            error = re.match(r"HTTP \d+", str(got.get("error")))
+            if got.get("unanswered"):
+                return None
+            return got if got.get("ok", True) else {"error": error[0] if error else "error"}
+
+        def read(pid: str, spec: dict) -> None:
+            got = stages.live_gate(stage_node.agent_url(str(spec.get("agent") or "")), lambda: ask(spec))
+            with self.lock:
+                self.lives[pid] = got
+        threads = [threading.Thread(target=read, args=(pid, spec), daemon=True) for pid, spec in targets.items()]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+    def ask_lives(self, g: dict) -> None:
+        """read_lives on a thread when the last one began LIVES_EVERY_S ago or more and none runs: GET /pool asks it
+        only for the Monitor (live=1), so its PCs on standby show figures a few seconds old."""
+        with self.lock:
+            if self.lives_busy or time.time() - self.lives_at < LIVES_EVERY_S:
+                return
+            self.lives_busy, self.lives_at = True, time.time()
+
+        def run():
+            try:
+                self.read_lives(g)
+            finally:
+                self.lives_busy = False
+        threading.Thread(target=run, daemon=True, name="pool-lives").start()
+
     def watch(self) -> None:
         """The server's own look at the agents (watched) started on a thread that ends with the server."""
         threading.Thread(target=self.watched, daemon=True, name="pool-watch").start()
@@ -1583,9 +1661,9 @@ class Pool:
                 self.untested -= new
 
     def read_all(self, g: dict) -> None:
-        """Every PC of `g` read at once (read_pc)."""
+        """Every PC of `g` in use read at once (read_pc); one taken out of use (off) is not asked."""
         threads = [threading.Thread(target=self.read_pc, args=(pid, spec, g), daemon=True)
-                   for pid, _, spec, _ in g["pcs"]]
+                   for pid, _, spec, _ in g["pcs"] if spec is None or not off(spec)]
         for t in threads:
             t.start()
         for t in threads:
@@ -1595,7 +1673,8 @@ class Pool:
         """One PC's facts now (None when its agent did not answer) and what it reads in use now (self.readings:
         reading's, {} when it did not answer), and for a node the kind of its link from here, its own report of what it
         trusts and runs (self.reports: its /info's "trust" and "workers", None when it did not answer) and its model
-        download (members.read_fetch, when it answered), the calls pinned to its own certificate (members.call)."""
+        download (members.read_fetch, when it answered), the calls pinned to its own certificate (members.call); its
+        /info asked now and kept with its read time (stages.info_gate), for the server's own check to use."""
         now = int(time.time())
         try:
             if spec is None:
@@ -1604,7 +1683,8 @@ class Pool:
             else:
                 if spec.get("host"):
                     self.kinds[pid] = stage_node.link_kind(str(spec["host"]))
-                info = members.call(g["keys"], spec, "/info")
+                info = stages.info_gate(stage_node.agent_url(str(spec.get("agent") or "")),
+                                        lambda: members.call(g["keys"], spec, "/info"))[1]
                 self.reports[pid] = members.report(info) if info.get("ok", True) else None
             self.live[pid] = pool_check.pc_entry(info, now)["info"] if info.get("ok", True) else None
             self.readings[pid] = reading(info, getattr(self.svc, "gpu_index", None),

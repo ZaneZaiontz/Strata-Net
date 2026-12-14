@@ -105,7 +105,8 @@ def apply_state() -> dict:
     p["pools"] = [{"name": "Pool B", "model": "Model A", "pcs": [S1, PC3], "cuts": [24], "path": "chain", "applied": False,
                    "estimate": None, "measured": None}]
     p["serving"] = {"model": "Model A", "pcs": [S1, S2], "cuts": [30], "path": "chain", "estimate": None, "measured": None}
-    p["standby"], p["apply"] = [], dict(NO_APPLY)
+    p["standby"], p["apply"], p["on_standby"] = [], dict(NO_APPLY), [PC3]
+    p["pcs"][2]["now"] = {"util": 1, "temp": 44, "power": 13, "cpu_load": 1, "used_mib": 700, "ram": {"total_mib": 32768, "available_mib": 28000}}
     return p
 
 
@@ -262,7 +263,7 @@ class PoolTab(unittest.TestCase):
                      ">30–47<", "18.0 / 24 GB", "9.0 / 10 GB", ">1.2 ms<", ">PC 3<", ">On standby<", 'href="#pool/map"'):
             self.assertIn(text, html)
         p["serving"].update(workers={S2: "silent"}, line="Server 2 does not answer.", not_serving=True)
-        p["pcs"][2]["off"] = True
+        p["pcs"][2]["off"], p["on_standby"] = True, []
         els = self.monitor(p, metrics(two_pc()))
         html = els["mon-pool-head"]["innerHTML"] + els["mon-pool-body"]["innerHTML"]
         for text in (">Not serving<", '<p class="pool-banner down">Server 2 does not answer.</p>', ">Not answering<",
@@ -312,7 +313,7 @@ class PoolTab(unittest.TestCase):
         html = self.monitor(p, metrics(two_pc()))["mon-pool-body"]["innerHTML"]
         cells = re.findall(r"<td[^>]*>(.*?)</td>", row(html, "Server 2"), re.S)
         self.assertEqual((cells[5], cells[7], cells[8], cells[9]), ("–", "–", "–", "–"))
-        self.assertNotIn("°C", html)
+        self.assertNotIn("°C", row(html, "Server 2"))
 
     def test_the_monitor_shows_a_remote_stage_without_a_pool_in_a_plain_block(self):
         m = json.dumps(metrics(two_pc(worker_ms=None, link_ms=None)))
@@ -342,13 +343,13 @@ class PoolTab(unittest.TestCase):
         p["serving"].update(measured=dict(SEEN), workers={S2: "runs"}, line=None, not_serving=False)
         m = metrics(two_pc())
         els = self.monitor(p, {**m, "problems": [], "time": 1764201960})
-        self.assertIn("2 of 2 PCs fine · 1 on standby<", els["mon-health"]["innerHTML"])
-        self.assertIn("Every PC in the chain is fine.", els["mon-health"]["innerHTML"])
+        self.assertIn("3 of 3 PCs fine<", els["mon-health"]["innerHTML"])
+        self.assertIn("Every PC is fine.", els["mon-health"]["innerHTML"])
         self.assertIn(">All fine<", els["mon-pool-head"]["innerHTML"])
         hot = {**m, "time": 1764201960, "problems": [{"pc": 1, "id": S2, "kind": "hot", "value": 91, "since": 1764201600}]}
         els = self.monitor(p, hot, "monScreen = true; document.documentElement = {classList: {toggle() {}}};")
         top = els["mon-health"]["innerHTML"]
-        for text in ('1 of 2 PCs fine · <span class="mon-t--warn">1 needs a look</span> · 1 on standby', ">Hot<", ">Server 2</b>",
+        for text in ('2 of 3 PCs fine · <span class="mon-t--warn">1 needs a look</span><', ">Hot<", ">Server 2</b>",
                      "Card at 91 °C", "· 6 min<", "data-screen"):
             self.assertIn(text, top)
         self.assertIn(">1 problem<", els["mon-pool-head"]["innerHTML"])
@@ -357,6 +358,7 @@ class PoolTab(unittest.TestCase):
             self.assertIn(text, there)
         self.assertIn('class="mon-tile mon-tile--warn"', els["mon-tiles"]["innerHTML"])
         p["pcs"][2]["online"] = False
+        p["pcs"][2]["now"] = None
         ram = {**m, "time": 1764201640, "problems": [{"pc": 1, "id": None, "kind": "ram", "value": 400, "since": 1764201600}]}
         els = self.monitor(p, ram)
         self.assertIn(">RAM nearly full<", els["mon-health"]["innerHTML"])
@@ -381,19 +383,83 @@ class PoolTab(unittest.TestCase):
         p = apply_state()
         p["serving"].update(measured=dict(SEEN), workers={S2: "runs"}, line=None, not_serving=False)
         els = self.monitor(p, {**metrics(), "problems": [], "time": 1764201960})
-        self.assertIn("1 of 2 PCs fine · 1 unknown · 1 on standby<", els["mon-health"]["innerHTML"])
+        self.assertIn("2 of 3 PCs fine · 1 unknown<", els["mon-health"]["innerHTML"])
         self.assertIn("Unknown: Server 2", els["mon-health"]["innerHTML"])
         self.assertNotIn("is fine", els["mon-health"]["innerHTML"])
         self.assertIn(">Unknown<", row(els["mon-pool-body"]["innerHTML"], "Server 2"))
         p["serving"].update(workers={S2: "silent"}, line="Server 2 does not answer.", not_serving=True)
         els = self.monitor(p, {**metrics(two_pc(agent={"ok": False}, gpu=None)), "problems": [], "time": 1764201960})
-        self.assertIn("1 of 2 PCs fine · 1 unknown", els["mon-health"]["innerHTML"])
+        self.assertIn("2 of 3 PCs fine · 1 unknown", els["mon-health"]["innerHTML"])
         s = two_pc()
         s["workers"].append(worker(address="192.0.2.11:7841"))
         p["serving"].update(workers={S2: "runs"}, line=None, not_serving=False)
         els = self.monitor(p, {**metrics(s), "problems": [{"pc": 1, "id": None, "kind": "hot", "value": 90, "since": 1764201900}], "time": 1764201960})
-        self.assertIn('1 of 2 PCs fine · 1 unknown · 1 on standby<', els["mon-health"]["innerHTML"])
+        self.assertIn('2 of 3 PCs fine · 1 unknown<', els["mon-health"]["innerHTML"])
         self.assertEqual(els["mon-health"]["innerHTML"].count("mon-prob "), 1)
+
+    def test_pcs_on_standby_show_their_figures_dimmed_and_are_judged(self):
+        p = apply_state()
+        p["serving"].update(measured=dict(SEEN), workers={S2: "runs"}, line=None, not_serving=False)
+        p["pcs"][2]["now"] = {"util": 40, "temp": 90, "power": 120, "cpu_load": 3, "used_mib": 4096,
+                              "ram": {"total_mib": 32768, "available_mib": 16384}}
+        hot = {**metrics(two_pc()), "time": 1764201960, "problems": [{"pc": None, "id": PC3, "kind": "hot", "value": 90, "since": 1764201900}]}
+        els = self.monitor(p, hot)
+        self.assertIn('2 of 3 PCs fine · <span class="mon-t--warn">1 needs a look</span><', els["mon-health"]["innerHTML"])
+        standby = row(els["mon-pool-body"]["innerHTML"], "PC 3")
+        for text in ("mon-row--warn", ">Hot<", ">90 °C<", "4.0 / 16 GB", ">40%<", ">16.0 / 32 GB<"):
+            self.assertIn(text, standby)
+        els = self.monitor(p, {**metrics(two_pc()), "time": 1764201960, "problems": []})
+        self.assertIn("mon-row--off", row(els["mon-pool-body"]["innerHTML"], "PC 3"))
+        self.assertIn(">On standby<", row(els["mon-pool-body"]["innerHTML"], "PC 3"))
+        p["pcs"][2].update(online=False, now=None)
+        els = self.monitor(p, {**metrics(two_pc()), "time": 1764201960, "problems": []})
+        self.assertIn("2 of 2 PCs fine · 1 offline<", els["mon-health"]["innerHTML"])
+        self.assertIn(">Offline<", row(els["mon-pool-body"]["innerHTML"], "PC 3"))
+
+    def test_a_pc_on_standby_with_no_live_figures_is_unknown(self):
+        p = apply_state()
+        p["serving"].update(measured=dict(SEEN), workers={S2: "runs"}, line=None, not_serving=False)
+        p["pcs"][2]["now"] = {"error": "HTTP 404"}
+        els = self.monitor(p, {**metrics(two_pc()), "time": 1764201960, "problems": []}, f"monOpen = new Set(['{PC3}']);")
+        self.assertIn("2 of 3 PCs fine · 1 unknown<", els["mon-health"]["innerHTML"])
+        standby = els["mon-pool-body"]["innerHTML"].split(">PC 3<", 1)[1]
+        for text in (">Unknown<", "Its agent is too old to send live figures."):
+            self.assertIn(text, standby)
+
+    def test_a_pool_of_one_pc_shows_its_pcs_on_standby(self):
+        """The main PC serving alone, PC 2 offline, PC 3 with an agent too old for /live, PC 4 on standby with figures
+        and hot."""
+        p = apply_state()
+        p["pcs"][1].update(online=False, now=None)
+        p["pcs"][2]["now"] = {"error": "HTTP 404"}
+        p["pcs"].append({**p["pcs"][2], "id": W4, "name": "PC 4", "now": {"util": 30, "temp": 88, "power": 90, "cpu_load": 2,
+                                                                          "used_mib": 900, "ram": {"total_mib": 32768, "available_mib": 20000}}})
+        p["serving"].update(pcs=[S1], cuts=[], workers={}, line=None, not_serving=False)
+        p["on_standby"] = [S2, PC3, W4]
+        hot = {**metrics(), "time": 1764201960, "checked_at": 1764201950,
+               "problems": [{"pc": None, "id": W4, "name": "PC 4", "kind": "hot", "value": 88, "since": 1764201900}]}
+        els = self.monitor(p, hot)
+        top, body = els["mon-health"]["innerHTML"], els["mon-pool-body"]["innerHTML"]
+        for text in ('1 of 3 PCs fine · <span class="mon-t--warn">1 needs a look</span> · 1 unknown · 1 offline<', ">PC 4</b>"):
+            self.assertIn(text, top)
+        self.assertNotIn("Unknown PC", top)
+        self.assertIn("Model A · 1 PC · 3 on standby", els["mon-pool-head"]["innerHTML"])
+        for name, mark in (("Server 2", ">Offline<"), ("PC 3", ">Unknown<"), ("PC 4", ">Hot<")):
+            self.assertIn(mark, row(body, name))
+
+    def test_a_late_check_counts_nothing_as_fine(self):
+        p = apply_state()
+        p["serving"].update(measured=dict(SEEN), workers={S2: "runs"}, line=None, not_serving=False)
+        m = {**metrics(two_pc()), "time": 1764201960, "checked_at": 1764201900,
+             "problems": [{"pc": 1, "id": S2, "name": "Server 2", "kind": "hot", "value": 91, "since": 1764201600}]}
+        els = self.monitor(p, m)
+        top = els["mon-health"]["innerHTML"]
+        self.assertIn('class="mon-count">Last checked ', top)
+        self.assertIn("no PC counts as fine", top)
+        self.assertNotIn("Card at 91", top)
+        self.assertIn(">Unknown<", row(els["mon-pool-body"]["innerHTML"], "Server 1"))
+        self.assertIn("Not checked yet", self.monitor(p, {**m, "checked_at": None})["mon-health"]["innerHTML"])
+        self.assertIn("Card at 91", self.monitor(p, {**m, "checked_at": 1764201950})["mon-health"]["innerHTML"])
 
     def test_the_screen_view_says_when_the_server_stopped_answering(self):
         p = apply_state()

@@ -6462,7 +6462,7 @@ class Service:
         if stages is not None:
             out["stages"] = stages
         if workers:
-            out["problems"] = self.stages.health.judge(out, self.pool)
+            out["problems"], out["checked_at"] = self.stages.health.problems(), self.stages.health.last_at
         return out
 
     def prometheus(self) -> str:
@@ -8787,7 +8787,8 @@ def make_handler(svc: Service):
                 return
             if path == "/pool":
                 if self._authorized():
-                    view = svc.pool.view() if svc.pool else None
+                    live = "1" in parse_qs(urlsplit(self.path).query).get("live", [])
+                    view = svc.pool.view(live) if svc.pool else None
                     if view is None:
                         self._json(404, {"error": {"message": "no pool data"}})
                     else:
@@ -11246,6 +11247,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     svc.pool_lan = cfg.get("pool_lan") is not False
     if cfg.get("pool") and isinstance(cfg["pool"], str):
         svc.pool = pool_of(svc, cfg, parse_config_text(config_bytes.decode("utf-8-sig"), a.config), a.config)
+    svc.stages.watch(svc)
     if svc.api_monitor:
         print("[strata] API request monitor on (/api-monitor): the last 100 requests' prompts and answers are kept in "
               "memory" + ("" if svc.api_key else "; anyone who can reach this server can read them (no API key)"),

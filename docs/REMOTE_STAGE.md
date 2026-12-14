@@ -1183,16 +1183,15 @@ with an error is saved only where nothing measured is.
 
 The web app's Monitor tab is built around the pool:
 
-- On top: how many PCs of the chain are fine, need a look or are unknown, how many are on standby or offline, and the
-  problems the server found, each with its PC and since when.
+- On top: how many PCs are fine, need a look or are unknown (PCs on standby included, offline ones not counted), and
+  the problems the server found, each with its PC and since when.
 - The pool's line (name, model state, model, PCs, problems, tok/s), what it is doing now, and where a step's time goes
   (each PC's own layers, plus the link when there are only two PCs).
-- A table with one line per PC in chain order, then the PCs on standby, dimmed and without live figures, and a totals
-  line. Each line has the PC's layers, a mark (OK, a problem and how long it has lasted, Unknown, On standby or
-  Offline), its own layers and the network time to it (the round trip per verify window when that is not split, or
-  the link's state when it is not connected: Connecting, Reconnecting, Idle: the link closed with the engine kept, the
-  next request connects again; Down). A line opens into that PC's cards, with graphs of the last 5 minutes the page
-  was open.
+- A table with one line per PC in chain order, then the PCs on standby, dimmed, and a totals line. Each line has the
+  PC's layers, a mark (OK, a problem and how long it has lasted, Unknown, On standby or Offline), its own layers and
+  the network time to it (the round trip per verify window when that is not split, or the link's state when it is
+  not connected: Connecting, Reconnecting, Idle: the link closed with the engine kept, the next request connects
+  again; Down). A line opens into that PC's cards, with graphs of the last 5 minutes the page was open.
 
 On a narrow screen each PC is a short row with its mark and one figure. A remote stage that no pool holds gets a
 section of its own. A server with no pool, or whose `GET /pool` fails, shows this PC alone.
@@ -1200,35 +1199,64 @@ section of its own. A server with no pool, or whose `GET /pool` fails, shows thi
 Add `screen` to the page's address, or press Screen view on the Monitor, for a display left on: it shows only the
 count, the problems and a tile per PC, and says so when the server has not answered for 10 s. Esc leaves it.
 
-The server finds the problems itself (`serve/health.py`) and `GET /metrics?workers=1` returns them as `"problems"`.
+The server finds the problems itself (`serve/health.py`), in its own check every 15 s, with or without a page open.
+`GET /metrics?workers=1` returns the last check's `"problems"` and its time as `"checked_at"`. When the last check is
+more than 45 s old, the page shows "Last checked" with its time and counts no PC as fine.
 
 | Problem | Starts | Clears |
 |---|---|---|
-| Link down | not connected (Down, Connecting, Reconnecting, Idle) for 10 s while the model is loaded | when connected |
+| Link down | Down or Reconnecting for 10 s (not when the model was unloaded on purpose), Idle while the PC's agent or worker is down, or a first link still Connecting after 300 s | when connected |
 | Not answering | the PC's agent does not answer for 20 s | when it answers |
 | No worker | no worker runs there for 20 s | when one runs |
 | Hot | a card at 85 °C or more | under 82 °C |
 | VRAM nearly full | less than 256 MiB free on a card that does not share the system's memory | 512 MiB free |
 | RAM nearly full | less than 512 MiB available | 1 GiB available |
 
-A figure that is missing or not a number is not judged, and a figure missing for up to 30 s clears nothing.
+The checks are 15 s apart, so a wait can run up to 15 s longer. Figures come from each PC's `GET /live` and this PC's
+own tiles. A figure that is missing, not a number, below zero or older than 30 s is not judged. A problem whose
+figure goes missing stays for up to 30 s; on a PC on standby it clears at once when the pool finds that PC offline. A
+worker is matched to its pool PC by its address in the cluster file, or by its place in the run config's
+`"pool_members"`, so its problems keep the PC's id while the chain is still being found.
+
+During a pool job (an apply, a benchmark, a link test, adding or removing a PC, finding the fastest setup) the check
+still reads `/live` and judges the cards and the RAM. Link, agent and worker problems stay as they were, except that a
+Not answering ends when the PC's `/live` answers.
+
+What the server asks for:
+
+| Asked | What | How often |
+|---|---|---|
+| Every PC of the pool in use with an agent, serving or on standby | `GET /live` | each check, and every 5 s while a Monitor tab is open |
+| Each worker's agent in the chain (`"stage_agents"`) | `GET /live` | each check, and every 2 s while a Monitor tab is open |
+| The same agents, and every PC of the pool in use | `GET /info` | at most every 15 s, by the pool's own read while other PCs serve, a page's `GET /pool` or a page's read of the chain; the check asks a chain worker only when none of these did in the last 15 s, and never during a pool job |
+| Each worker's agent in the chain | the worker's `GET /log` | at most every 15 s, only while the Monitor or the Pools tab is open |
+
+Callers share one `/live` answer per agent for 2 s, so no agent is asked twice in that time. An agent too old to have
+`/live` answers 404 once and is not asked again until its `/info` names another release or the server restarts; its
+row says the agent is too old to send live figures. Each call to an agent is cut 8 s after it connects, and the
+chain's agents are asked at the same time, so one slow agent delays a check by two calls at most. The Pools tab asks
+nobody for `/live`. A PC taken out of use is not asked and not judged. An approved PC in use that does not serve is on
+standby; one whose agent does not answer is offline, and is not judged or counted.
+
+One check costs each PC in use one `GET /live`, which starts no process and writes no log line there. A chain worker
+also gets a `GET /info` (one `nvidia-smi` run and one log line) when nothing else asked in the last 15 s. On this PC
+the check reads the cluster file, `pools.json`, `check.json` and the engine's new log lines. It reads no worker's log,
+so links past the first are known only while the Monitor or the Pools tab is open.
 
 Link states and round trips come from the main engine's log, so the run config needs `"log"`; the round trips also
-need `STRATA_REMOTE_TIMING=1` in its `"env"`. The server reads the log only while a Monitor tab is open; a long log
-since the last read is counted at up to 256 MiB per read (the reconnects show as "≥ N" and the state "catching up"
-until then). A log rotated in place (emptied or cut short, as `copytruncate` does) is followed: what was read keeps
-its order. A rotation is seen by the log being shorter than what was read, or by its first 64 bytes being other ones
-(a rotated log grown past that before the next read); a new log that begins with the old one's first 64 bytes and
-has grown past it is not seen as one.
+need `STRATA_REMOTE_TIMING=1` in its `"env"`. The server reads the log while a Monitor tab is open and at each check;
+a long log since the last read is counted at up to 256 MiB per read (the reconnects show as "≥ N" and the state
+"catching up" until then). A log rotated in place (emptied or cut short, as `copytruncate` does) is followed: what was
+read keeps its order. A rotation is seen by the log being shorter than what was read, or by its first 64 bytes being
+other ones (a rotated log grown past that before the next read); a new log that begins with the old one's first 64
+bytes and has grown past it is not seen as one.
 
 Each row also shows the PC's GPU load, temperature and power, its VRAM, its CPU load, the RAM in use and its expert
 cache. This PC's figures are those of its own metric cards (with several cards: the mean load, the hottest card and
 the total power). A worker with several cards shows its first card, as for VRAM. A worker's GPU, VRAM, expert cache,
 engine version and own time per window come from that PC's node agent (`GET /info` and `GET /log`), and its GPU load,
-temperature, power and CPU load from the agent's `GET /live`. `/live` is asked every 2 s while the Monitor tab (not
-the Pools tab) is open and the agent's last `/live` answered. An agent too old to have `/live` shows "–" for GPU and
-CPU, but its RAM still shows. The server asks the agents only when the run config says so, at most every 15 s and
-only while a Monitor tab is open:
+temperature, power, VRAM in use and CPU load from the agent's `GET /live`. An agent too old to have `/live` shows "–"
+for GPU and CPU, but its RAM still shows. The chain's agents are asked only when the run config says so:
 
 - `"stage_agents"` not set, or `false` (the default): no agent is asked.
 - `"stage_agents": true`: each worker's agent at the worker's host, port 7840, a relay's next worker's too.

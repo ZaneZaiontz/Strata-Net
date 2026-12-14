@@ -2031,6 +2031,9 @@ class MembersTest(unittest.TestCase):
     PC in their peers/ and overseers/) and stand-in agents on 127.0.0.1."""
 
     def setUp(self):
+        gates = mock.patch.dict(stages._gates, clear=True)
+        gates.start()
+        self.addCleanup(gates.stop)
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
         t = Path(self.tmp)

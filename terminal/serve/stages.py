@@ -31,11 +31,13 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from serve.health import Health
+from serve.health import FRESH_S, Health
 
 AGENT_PORT = 7840          # tools/stage_node.py's default "agent_port"
 AGENT_EVERY_S = 15.0       # an agent's /info runs nvidia-smi on the worker PC: not more often than this
 LIVE_EVERY_S = 2.0
+LIVE_KEEP_S = 2.0
+INFO_KEEP_S = AGENT_EVERY_S
 AGENT_TIMEOUT_S = 4.0
 LOG_TAIL = 300             # the worker log's lines read each time; the whole log once per worker start
 LOG_OVERLAP = 5            # the last lines of a read that the next tail must hold to be read on from them
@@ -43,6 +45,7 @@ CHAIN_MAX = 8              # relays followed at most (a loop in a broken config 
 READ_MAX = 1 << 20         # at most the last MiB of the main log's new lines per read ...
 HEAD_MAX = 256 << 10       # ... and the first 256 KiB of the engine's current run (its link's start-up lines)
 SCAN_MAX = 256 << 20       # the lines before those: at most this much scanned per look (the rest at the next)
+ROUND_S = AGENT_EVERY_S
 WAIT_STALE_S = 25.0        # a request's wait for its worker says so every 10 s (INFO remote_stage_wait=)
 
 
@@ -451,6 +454,64 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _stage_node = None
 _contexts: dict[str, tuple] = {}
 _contexts_lock = threading.Lock()
+_gates: dict[str, dict] = {}
+_gates_lock = threading.Lock()
+
+
+def gate_of(url: str) -> dict:
+    """The /live and /info gates of the agent at `url` (stage_node.agent_url's form), made at their first use."""
+    with _gates_lock:
+        return _gates.setdefault(url, {"lock": threading.Lock(), "at": 0.0, "answer": None, "engine": None,
+                                       "no_live": False, "info_lock": threading.Lock(), "info_at": 0.0, "info": None})
+
+
+def live_gate(url: str, ask) -> tuple[float, dict | None]:
+    """GET /live of the agent at `url` through its one gate, whoever asks (the chain's read every LIVE_EVERY_S while
+    the Monitor is open, the pool's for the Monitor, the server's own check): an answer younger than LIVE_KEEP_S is
+    given again, and a caller that comes while a call runs waits for that call.  An agent that answered 404 (one from
+    before /live) is not asked again until its /info names another release (info_gate) or the server restarts; its
+    404 is given again with when the agent last answered (the 404, or an /info since), so a PC that went away does not
+    look reachable.  `ask()` makes the call within its own overall deadline and returns the answer, {"error": "HTTP N"}
+    or None when none came.  Returns when the answer was read, and the answer."""
+    gate = gate_of(url)
+    with gate["lock"]:
+        if gate["no_live"]:
+            return gate["at"], {"error": "HTTP 404"}
+        if time.time() - gate["at"] < LIVE_KEEP_S:
+            return gate["at"], gate["answer"]
+        try:
+            answer = ask()
+        except Exception:
+            answer = None
+        gate["at"], gate["answer"] = time.time(), answer
+        gate["no_live"] = isinstance(answer, dict) and answer.get("error") == "HTTP 404"
+        return gate["at"], answer
+
+
+def info_gate(url: str, ask, reuse: bool = False) -> tuple[float, dict]:
+    """GET /info of the agent at `url`, asked now and kept with when it was read; with `reuse` (the server's own check,
+    and only it) an answer kept less than INFO_KEEP_S ago is given instead, so the check adds no /info to a PC the
+    pool's read or a page just asked.  A caller that comes while a call runs waits for that call.  `ask()` returns
+    members.call's shape: the answer, or {"ok": false, "error"} with "unanswered": true when none came.  An answer that
+    names another release ("engine") than a known one forgets a 404 the agent's /live gave; one that names the same
+    release keeps that 404 true now.  Returns when the answer was read, and the answer."""
+    gate = gate_of(url)
+    with gate["info_lock"]:
+        if reuse and time.time() - gate["info_at"] < INFO_KEEP_S:
+            return gate["info_at"], gate["info"]
+        try:
+            info = ask()
+        except Exception as e:
+            info = {"ok": False, "error": f"the agent's request failed ({type(e).__name__})"}
+        gate["info_at"], gate["info"] = time.time(), info
+    if info.get("ok", True):
+        with _gates_lock:
+            known, gate["engine"] = gate["engine"], info.get("engine")
+            if known is not None and known != info.get("engine"):
+                gate["no_live"], gate["at"] = False, 0.0
+            elif gate["no_live"]:
+                gate["at"] = gate["info_at"]
+    return gate["info_at"], info
 
 
 def stage_node():
@@ -484,7 +545,8 @@ def _opener(keys: str):
             except (OSError, ssl.SSLError, ValueError) as e:
                 raise AgentSaid(f"the key folder (STRATA_STAGE_TLS): {e}") from None
     o = urllib.request.OpenerDirector()
-    for h in (urllib.request.ProxyHandler({}), urllib.request.UnknownHandler(), urllib.request.HTTPSHandler(context=ctx),
+    for h in (urllib.request.ProxyHandler({}), urllib.request.UnknownHandler(), sn.CutHandler(context=ctx),
+              urllib.request.HTTPSHandler(context=ctx),
               urllib.request.HTTPDefaultErrorHandler(), _NoRedirect(), urllib.request.HTTPErrorProcessor()):
         o.add_handler(h)
     return o
@@ -497,18 +559,31 @@ class Agent:
         self.url, self.port = stage_node().agent_url(url), port
         self.info = None          # the agent's /info, trimmed to what the card shows
         self.live = None
+        self.live_at = None
         self.facts: dict = {}
         self.read_whole = False   # the worker's log was read since its start (whole, or its tail when that failed)
         self.last_lines: list[str] = []   # the end of the last read: the next tail is read on from them
         self.seen_running = False  # the agent ran this worker at some look (else its port's log may be an old one)
         self.ok = None            # None: not asked yet
         self.error = None
-        self.at = None            # when it last answered (or failed)
+        self.at = None            # when its /info was last read (or failed)
+        self.log_at = None
         self.log_lines = 0
 
     def get(self, path: str, keys: str):
-        with _opener(keys).open(self.url + path, timeout=AGENT_TIMEOUT_S) as r:
-            out = json.loads(r.read().decode("utf-8", "replace"))
+        """The agent's JSON answer to GET `path`, the whole call cut after twice AGENT_TIMEOUT_S, as members.call cuts
+        its own (an agent that sends a byte at a time cannot hold a check longer)."""
+        req = urllib.request.Request(self.url + path)
+        req.deadline, req.timers = time.monotonic() + 2 * AGENT_TIMEOUT_S, []
+        try:
+            with _opener(keys).open(req, timeout=AGENT_TIMEOUT_S) as r:
+                body = r.read()
+        finally:
+            for timer in req.timers:
+                timer.cancel()
+        if time.monotonic() >= req.deadline:
+            raise TimeoutError("timed out: past the deadline")
+        out = json.loads(body.decode("utf-8", "replace"))
         if not isinstance(out, dict):
             raise AgentSaid("not an agent's answer")
         return out
@@ -542,11 +617,18 @@ class Agent:
         user = urlsplit(self.url).netloc.rpartition("@")[0]
         return text.replace(user, "...") if user else text
 
-    def refresh(self, keys: str) -> None:
+    def refresh(self, keys: str, log: bool = True) -> None:
+        """Reads the agent's /info (info_gate: without `log`, the server's own check, an answer kept less than
+        INFO_KEEP_S ago serves), and with `log` the worker's log (log_at: when).  A kept answer older than a failure
+        seen since (a /live that did not answer) changes nothing."""
+        at, info = info_gate(self.url, lambda: self.ask_info(keys), reuse=not log)
+        if self.ok is False and self.at is not None and at < self.at:
+            return
+        self.at = at
+        if not info.get("ok", True):
+            self.ok, self.error = False, self.scrub(str(info.get("error") or "the agent said no"))
+            return
         try:
-            info = self.get("/info", keys)
-            if not info.get("ok", True):
-                raise AgentSaid(str(info.get("error") or "the agent said no"))
             gpus = info.get("gpus") if isinstance(info.get("gpus"), list) else []
             running = [int(p) for p in info.get("workers") or [] if str(p).lstrip("-").isdigit()]
             run = self.port in running if self.port is not None else None
@@ -555,7 +637,7 @@ class Agent:
                                                               **({"shared": True} if g.get("shared") else {})}
                                                              for g in gpus if isinstance(g, dict)], "running": run,
                          "ram": ram_view(info.get("ram"))}
-            if self.port is not None:
+            if self.port is not None and log:
                 # the agent starts each worker's log anew (tools/stage_node.py): a tail that holds the last read's
                 # end goes on from it, any other is a new worker's log (or more than a tail was written since)
                 lines = self.log(keys, whole=False) if self.read_whole else None
@@ -570,6 +652,7 @@ class Agent:
                 self.read_whole = bool(lines)
                 self.last_lines = lines[-LOG_OVERLAP:]
                 self.log_lines = len(lines)
+                self.log_at = time.time()
             self.ok, self.error = True, None
         except urllib.error.HTTPError as e:
             self.ok = False
@@ -583,22 +666,47 @@ class Agent:
             # its type only: a message may quote the request
             self.ok = False
             self.error = f"the agent's request failed ({type(e).__name__})"
-        self.at = time.time()
+
+    def ask_info(self, keys: str) -> dict:
+        """GET /info for info_gate, in members.call's shape."""
+        try:
+            return self.get("/info", keys)
+        except urllib.error.HTTPError as e:
+            e.close()
+            return {"ok": False, "error": f"HTTP {e.code}"}
+        except (AgentSaid, urllib.error.URLError, OSError) as e:
+            return {"ok": False, "error": str(getattr(e, "reason", None) or e) or type(e).__name__,
+                    "unanswered": not isinstance(e, AgentSaid)}
 
     def refresh_live(self, keys: str) -> None:
-        """Reads the agent's /live: its first GPU's load, temperature and power, the CPU load and the RAM.  None when
-        the call fails, the answer can't be read or the agent is too old to have /live: the row's GPU load and CPU
-        cells stay empty and the rest still comes from /info."""
-        try:
-            live = self.get("/live", keys)
-            gpu = (live.get("gpus") or [None])[0]
-            gpu = gpu if isinstance(gpu, dict) else {}
-            self.live = {"gpu": {k: gpu.get(k) for k in ("util", "temp", "power")}, "cpu_load": live.get("cpu_load"),
-                         "ram": ram_view(live.get("ram"))}
-        except Exception as e:
+        """Reads the agent's /live through its gate (live_gate): each GPU's load, temperature, power and VRAM (the
+        first as "gpu"), the CPU load and the RAM, with when it was read (live_at).  None when the agent sends no live
+        figures (too old to have /live): the row's GPU load and CPU cells stay empty and the rest still comes from
+        /info.  When no answer comes at all, the agent does not answer (ok false) until its next /info."""
+        self.live_at, got = live_gate(self.url, lambda: self.ask_live(keys))
+        if got is None:
+            self.live, self.ok, self.at, self.error = None, False, self.live_at, "its /live did not answer"
+        elif "error" in got or not isinstance(got.get("gpus"), list):
             self.live = None
-            if isinstance(e, urllib.error.HTTPError):
-                e.close()
+        else:
+            cards = [{**{k: g.get(k) for k in ("util", "temp", "power")},
+                      **{k: g[k] for k in ("used_mib", "vram_mib") if g.get(k) is not None},
+                      **({"shared": True} if g.get("shared") else {})} for g in got["gpus"] if isinstance(g, dict)]
+            self.live = {"gpu": cards[0] if cards else {}, "gpus": cards, "cpu_load": got.get("cpu_load"),
+                         "ram": ram_view(got.get("ram"))}
+
+    def ask_live(self, keys: str) -> dict | None:
+        """GET /live for live_gate: the answer, {"error": "HTTP N"} or {"error"} for an answer that is not an agent's,
+        None when none came."""
+        try:
+            return self.get("/live", keys)
+        except urllib.error.HTTPError as e:
+            e.close()
+            return {"error": f"HTTP {e.code}"}
+        except (AgentSaid, ValueError):
+            return {"error": "not an agent's answer"}
+        except (urllib.error.URLError, OSError, http.client.HTTPException):
+            return None
 
     def view(self) -> dict:
         u = urlsplit(self.url)
@@ -620,6 +728,45 @@ class StageMonitor:
         self.asked_at = self.live_at = 0.0
         self.tailnet: dict[str, dict] = {}
         self.health = Health()
+        self.stop = threading.Event()
+        self.thread: threading.Thread | None = None
+
+    def watch(self, svc) -> None:
+        """Starts the server's own check (watched) on a thread that ends with the server; a second call does nothing."""
+        with self.lock:
+            if self.thread is not None:
+                return
+            self.thread = threading.Thread(target=self.watched, args=(svc,), daemon=True, name="health-round")
+        self.thread.start()
+
+    def watched(self, svc) -> None:
+        """Every ROUND_S until the server drains or stop is set, page or no page: one check (look).  A check that
+        fails is said once and the next one runs: a failure must never stop the server's own checks."""
+        while not self.stop.wait(ROUND_S) and not svc.draining:
+            try:
+                self.look(svc)
+            except Exception as e:
+                self.health.say(f"the server's own check failed: {e!r}")
+
+    def look(self, svc) -> None:
+        """One check, the one judge (serve/health.py): every PC of the pool in use asked for /live at once through its
+        gate (Pool.read_lives), then the agents of the chain at the same time (view with wait: /live, which the gate
+        gives again when the pool's read just got it, and /info through its gate; no worker's log), this PC's tiles
+        and the links from the engine's log, then the judge, which counts freshness from the check's start.  The model counts as loaded unless it was unloaded on purpose, so a
+        start that never makes its link is judged too.  During a pool job (pool.doing: an apply, a benchmark, a link
+        test, the members' actions; Pool.watched skips its read then) the check still asks every PC for /live and
+        judges the cards and the RAM, but asks no /info and judges no link, agent or worker."""
+        started, pool = time.time(), svc.pool
+        busy = pool is not None and pool.doing is not None
+        g = pool.gather() if pool is not None else None
+        if g is not None:
+            pool.read_lives(g)
+        s = self.view(svc.engine, ask=not busy, wait=True, log=False)
+        tel = svc.telemetry.snapshot() if getattr(svc, "telemetry", None) else {}
+        m = {"live": {"state": "unloaded" if getattr(svc.engine, "unloaded", False) else "idle"},
+             "hardware": tel.get("now") or {},
+             "hardware_static": tel.get("static") or {}, **({"stages": s} if s is not None else {})}
+        self.health.judge(m, pool, now=started, figures_only=busy)
 
     def agents_on(self) -> bool:
         return self.agents_cfg is True or isinstance(self.agents_cfg, dict)
@@ -644,34 +791,47 @@ class StageMonitor:
                 a = self.agents[addr] = Agent(url, port_of(addr))
             return a
 
-    def ask_agents(self, chain: list[str], keys: str, live: bool = False) -> None:
-        """Asks every agent of the chain, on a thread.  At most every AGENT_EVERY_S: each agent's /info, log and
-        /live, and Tailscale when the first worker is on the tailnet.  With `live` (the Monitor tab is open): /live
-        again at most every LIVE_EVERY_S, from each agent whose last /live answered.  /live is asked only while the
-        agent's /info answers.  A call while one runs does nothing."""
+    def ask_agents(self, chain: list[str], keys: str, live: bool = False, wait: bool = False, log: bool = True) -> None:
+        """Asks every agent of the chain at the same time, on a thread, or with wait on this one.  Each agent's /live
+        (through its gate: an answer the pool's read just got is used) and /info (through its own gate, shared with
+        the pool's read: the check may take one kept less than INFO_KEEP_S ago), and Tailscale when the first worker is
+        on the tailnet: at most every AGENT_EVERY_S with `log` (a page's read, which reads each worker's log too), at
+        each call without it (the server's own check, which reads no log).  With `live` (the Monitor tab is open): /live
+        again at most every LIVE_EVERY_S, from each agent whose last /live answered.  /live is not asked of an agent
+        whose /info did not answer.  A call while one runs does nothing."""
         now = time.time()
         with self.lock:
-            full = now - self.asked_at >= AGENT_EVERY_S
+            full = not log or now - self.asked_at >= AGENT_EVERY_S
             if self.busy or not full and (not live or now - self.live_at < LIVE_EVERY_S):
                 return
             self.busy, self.live_at = True, now
-            if full:
+            if full and log:
                 self.asked_at = now
+
+        def one(a: Agent) -> None:
+            if a.ok is not False and (full or a.live is not None):
+                a.refresh_live(keys)
+            if full:
+                a.refresh(keys, log)
 
         def run():
             try:
-                for a in [a for a in (self.agent_for(x) for x in chain) if a is not None]:
-                    if full:
-                        a.refresh(keys)
-                    if a.ok and (full or a.live is not None):
-                        a.refresh_live(keys)
+                threads = [threading.Thread(target=one, args=(a,), daemon=True)
+                           for a in (self.agent_for(x) for x in chain) if a is not None]
+                for th in threads:
+                    th.start()
+                for th in threads:
+                    th.join()
                 sn = stage_node()
                 if full and sn.on_tailnet(host_of(chain[0])):
                     self.tailnet = sn.tailnet_links(sn.read_tailnet())
             finally:
                 with self.lock:
                     self.busy = False
-        threading.Thread(target=run, daemon=True, name="stage-agents").start()
+        if wait:
+            run()
+        else:
+            threading.Thread(target=run, daemon=True, name="stage-agents").start()
 
     def poll(self, engine) -> dict:
         """The main log's state after its new lines, read from the engine's log as its starts place them.  Only the
@@ -684,7 +844,7 @@ class StageMonitor:
         return self.main_log.poll(getattr(engine, "log_path", None), getattr(engine, "first_log_start", None),
                                   getattr(engine, "log_start", None), getattr(engine, "stage_err", None))
 
-    def view(self, engine, ask: bool = False, live: bool = False) -> dict | None:
+    def view(self, engine, ask: bool = False, live: bool = False, wait: bool = False, log: bool = True) -> dict | None:
         spawn = getattr(engine, "spawn", None)
         args = spawn[1] if isinstance(spawn, tuple) and len(spawn) > 1 else []
         first, k = remote_args(args)
@@ -703,7 +863,7 @@ class StageMonitor:
             chain.append(nxt)
         on = self.agents_on()
         if ask and (on or stage_node().on_tailnet(host_of(first))):
-            self.ask_agents(chain, keys, live)
+            self.ask_agents(chain, keys, live, wait, log)
         workers = [self.worker_view(i, addr, chain, engine, log, on) for i, addr in enumerate(chain)]
         c = log["connect"]
         rows = c.get("rows") if c else None
@@ -714,15 +874,23 @@ class StageMonitor:
                 "provisional": log["behind"] > 0, "workers": workers}
 
     def worker_view(self, i: int, addr: str, chain: list[str], engine, log: dict, on: bool) -> dict:
+        """One worker of the chain, with "live" its agent's last /live as the judge reads it (and when it was read).
+        What its agent (and the one before it, for the link) said more than FRESH_S ago is not known any more: no
+        figures, a link state of "unknown" past the first, and the agent's "ok" None.  The facts of a worker's log
+        count only while the log was read within FRESH_S (a page's read does; the server's own check does not)."""
+        now = time.time()
         a = self.agents.get(addr) if on else None
-        f = a.facts if a is not None and a.ok else {}
-        info = a.info if a is not None and a.ok else None
-        live = (a.live if a is not None and a.ok else None) or {}
+        fresh = a is not None and a.at is not None and now - a.at <= FRESH_S
+        f = a.facts if fresh and a.ok and a.log_at and now - a.log_at <= FRESH_S else {}
+        info = a.info if fresh and a.ok else None
+        live = (a.live if fresh and a.ok and a.live_at and now - a.live_at <= FRESH_S else None) or {}
         gpu = (info.get("gpus") or [None])[0] if info else None
         if live:
             gpu = {**(gpu or {}), **live["gpu"]}
-        w = {"address": addr, "host": info.get("host") if info else None, "agent": a.view() if a else None,
+        w = {"address": addr, "host": info.get("host") if info else None,
+             "agent": {**a.view(), **({} if fresh else {"ok": None})} if a else None,
              "gpu": gpu, "cpu_load": live.get("cpu_load"), "ram": live.get("ram") or (info or {}).get("ram"),
+             "live": {**live, "at": a.live_at} if live else None,
              "version": f.get("version"), "cache_slots": f.get("cache_slots"),
              "cache_gib": f.get("cache_gib"), "own_ms": f.get("own_ms"), "relay_to": f.get("next"),
              "layers": f.get("layers"), "link_kind": None, "round_trip_ms": None, "worker_ms": None, "link_ms": None,
@@ -739,7 +907,8 @@ class StageMonitor:
             w["link_kind"] = self.tailnet.get(host_of(addr))
         else:
             prev = self.agents.get(chain[i - 1]) if on else None
-            pf = prev.facts if prev is not None and prev.ok else {}
+            heard = prev is not None and prev.at is not None and now - prev.at <= FRESH_S
+            pf = prev.facts if heard and prev.ok and prev.log_at and now - prev.log_at <= FRESH_S else {}
             since, err = None, None
             if not w["layers"] and pf.get("next_layers"):
                 w["layers"] = pf["next_layers"]

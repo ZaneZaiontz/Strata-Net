@@ -1,27 +1,40 @@
 """serve/test_health.py - the Monitor's problems (serve/health.py): each kind, the margin before one ends, "since"
-kept, a healthy pool under load, PCs that drop out, what a member may send, and GET /metrics carrying the list.
+kept, a healthy pool under load, PCs that drop out, what a member may send, the server's own check as the one judge,
+the one /live gate per agent, what the pool asks and of whom, and the route that asks it.
 
     python -m unittest serve.test_health
 """
 from __future__ import annotations
 
+import json
+import sys
+import tempfile
+import threading
+import time
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from serve.frontend import ChatTemplate
 from serve.health import Health
-from serve.server import ByteTokenizer, MockEngine, Service
+from serve.server import ByteTokenizer, MockEngine, Service, serve
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from serve import members, pool as pools, stages  # noqa: E402
 
 GIB = 1 << 30
+A, B, C, D, E = ("a" * 16, "b" * 16, "c" * 16, "d" * 16, "e" * 16)
 
 
 def worker(**kw) -> dict:
-    """A worker under load: VRAM 10.8 / 12 GB, RAM 26.4 / 30 GB used, 64 °C, its link up."""
+    """A worker under load: VRAM 10.8 / 12 GB, RAM 26.4 / 30 GB used, 64 °C, its link up, its figures from its /live."""
     w = {"address": "192.0.2.10:7841", "state": "connected", "since": 1764201600, "agent": {"ok": True},
          "gpu": {"name": "GPU B", "vram_mib": 12288, "used_mib": 11059, "temp": 64},
-         "ram": {"total_mib": 30720, "available_mib": 3686}}
-    return {**w, **kw}
+         "ram": {"total_mib": 30720, "available_mib": 3686}, **kw}
+    return {**w, "live": {"gpu": w["gpu"], "ram": w["ram"]}}
 
 
 def metrics(*workers, state="generating", **hw) -> dict:
@@ -33,6 +46,11 @@ def metrics(*workers, state="generating", **hw) -> dict:
 
 def kinds(problems) -> list:
     return [(p["pc"], p["kind"], p["value"]) for p in problems]
+
+
+def service() -> Service:
+    tok = ByteTokenizer()
+    return Service(MockEngine(tok, "x"), tok, ChatTemplate(Path(__file__).parent / "chat_template.jinja"))
 
 
 class Judge(unittest.TestCase):
@@ -83,43 +101,80 @@ class Judge(unittest.TestCase):
         self.assertEqual(kinds(h.judge(metrics(worker(gpu={"vram_mib": 32768, "used_mib": 32300})), now=2)), [(1, "vram", 468)])
         self.assertEqual(h.judge(metrics(worker(gpu={"vram_mib": 32768, "used_mib": 32256})), now=4), [])
         self.assertEqual(Health().judge(metrics(worker(gpu={"vram_mib": 32768, "used_mib": 32068}))), [])
-
-    def test_a_shared_memory_pc_under_load_is_fine(self):
-        """An APU sharing its 14435 MiB of RAM, serving with 4 GiB kept for the desktop: about 3.8 GiB available at
-        the least, its card's memory all in use."""
-        apu = worker(gpu={"vram_mib": 10339, "used_mib": 10339, "temp": 70, "shared": True},
-                     ram={"total_mib": 14435, "available_mib": 3891})
+        apu = worker(gpu={"vram_mib": 10339, "used_mib": 10339, "temp": 70, "shared": True}, ram={"total_mib": 14435, "available_mib": 3891})
         self.assertEqual(Health().judge(metrics(apu)), [])
 
     def test_a_pc_that_drops_out(self):
         """Switched off while idle (the link says connected, its agent stops answering), after a failed request (the
         link went back to idle), a link down or waiting, each only after its grace; links not while unloaded."""
         cases = [(worker(agent={"ok": False}), "idle", "agent", "silent", 20),
-                 (worker(state="idle"), "idle", "link", "idle", 10),
+                 (worker(state="idle", agent={"ok": False}), "idle", "link", "idle", 10),
                  (worker(state="reconnecting", since=None), "idle", "link", "reconnecting", 10),
                  (worker(state="down"), "generating", "link", "down", 10)]
         for w, state, kind, value, grace in cases:
             h = Health()
             self.assertEqual(h.judge(metrics(w, state=state), now=100), [], kind)
             self.assertEqual(h.judge(metrics(w, state=state), now=100 + grace - 1), [], kind)
-            self.assertEqual(h.judge(metrics(w, state=state), now=100 + grace), [{"pc": 1, "id": None, "kind": kind, "value": value, "since": 100}])
+            self.assertEqual(h.judge(metrics(w, state=state), now=100 + grace),
+                             [{"pc": 1, "id": None, "name": "GPU B", "kind": kind, "value": value, "since": 100}])
         h = Health()
         for t in (0, 30):
             got = h.judge(metrics(worker(state="down", agent={"ok": False}), state="unloaded"), now=t)
         self.assertEqual(kinds(got), [(1, "agent", "silent")])
 
+    def test_an_idle_link_to_a_pc_that_answers_is_no_problem(self):
+        """A link closed after a request is a problem only while its PC's agent does not answer or no worker runs."""
+        p = SimpleNamespace(workers_seen=(100.0, [A, B], {B: "runs"}), serving_seen=[A, B], addresses={"192.0.2.10:7841": B})
+        h = Health()
+        for now in (100, 130):
+            self.assertEqual(h.judge(metrics(worker(state="idle"), state="idle"), p, now=now), [])
+        p.workers_seen = (130.0, [A, B], {B: "gone"})
+        h.judge(metrics(worker(state="idle"), state="idle"), p, now=130)
+        self.assertEqual(sorted(x["kind"] for x in h.judge(metrics(worker(state="idle"), state="idle"), p, now=150)),
+                         ["link", "worker"])
+
+    def test_a_link_stuck_at_start(self):
+        """A first link still being made is a problem once it took as long as an apply gives the engine to start."""
+        from serve.pool_apply import MAIN_READY_S
+        h, w = Health(), worker(state="connecting", since=None)
+        self.assertEqual(h.judge(metrics(w, state="idle"), now=0), [])
+        self.assertEqual(h.judge(metrics(w, state="idle"), now=MAIN_READY_S - 1), [])
+        self.assertEqual(kinds(h.judge(metrics(w, state="idle"), now=MAIN_READY_S)), [(1, "link", "connecting")])
+
     def test_the_pools_own_read_of_its_workers(self):
-        ids = ["a" * 16, "b" * 16, "c" * 16]
-        pool = SimpleNamespace(workers_seen=(100.0, ids, {ids[1]: "silent", ids[2]: "gone"}))
+        pool = SimpleNamespace(workers_seen=(100.0, [A, B, C], {B: "silent", C: "gone"}), serving_seen=[A, B, C],
+                               addresses={"192.0.2.10:7841": B, "192.0.2.11:7841": C})
         h = Health()
         m = metrics(worker(), worker(address="192.0.2.11:7841"))
         h.judge(m, pool, now=100)
         got = h.judge(m, pool, now=120)
-        self.assertEqual([(p["pc"], p["id"], p["kind"], p["value"]) for p in got],
-                         [(1, ids[1], "agent", "silent"), (2, ids[2], "worker", "gone")])
+        self.assertEqual([(p["pc"], p["id"], p["kind"], p["value"]) for p in got], [(1, B, "agent", "silent"), (2, C, "worker", "gone")])
         self.assertEqual(h.judge(m, pool, now=131), [])
         h.judge(metrics(), pool, now=100)
-        self.assertEqual([(p["pc"], p["id"]) for p in h.judge(metrics(), pool, now=120)], [(None, ids[1]), (None, ids[2])])
+        self.assertEqual([(p["pc"], p["id"]) for p in h.judge(metrics(), pool, now=120)], [(None, B), (None, C)])
+
+    def test_one_key_per_pc_while_the_chain_is_found(self):
+        """A worker goes by its pool id, matched by its address in the cluster file, from the first check on (the chain
+        shows one worker, then both), with its figures from the pool's /live alone: one problem, one "since".  A
+        worker in no pool goes by its address, else its place as text."""
+        p = pool_with({B: (100.0, live(temp=90)), C: (100.0, live())}, serving=(A, B, C))
+        p.addresses = {"192.0.2.10:7841": B, "192.0.2.11:7841": C}
+        h = Health()
+        for now, ws in ((100, [worker()]), (115, [worker(), worker(address="192.0.2.11:7841", gpu={"temp": 95})])):
+            got = h.judge(metrics(*ws), p, now=now)
+            self.assertEqual([(x["pc"], x["id"], x["name"], x["kind"], x["since"]) for x in got], [(1, B, "PC 2", "hot", 100)])
+        h.judge(metrics(worker(address="192.0.2.99:7841", gpu={"temp": 90}), worker(address=None, gpu={"temp": 90})), now=0)
+        self.assertEqual(sorted(h.current), [("#2", "hot"), ("192.0.2.99:7841", "hot")])
+
+    def test_a_worker_is_matched_by_place_only_in_a_pool_members_chain(self):
+        p = pool_with({}, serving=(A, B))
+        p.addresses = {"pc2.example:7841": B}
+        for by_members, key in ((False, "192.0.2.10:7841"), (True, B)):
+            p.by_members, h = by_members, Health()
+            h.judge(metrics(worker(gpu={"temp": 90})), p, now=100)
+            self.assertEqual(sorted(h.current), [(key, "hot")] if not by_members else [], by_members)
+            h.judge(metrics(worker(state="down")), p, now=100)
+            self.assertEqual([k for k, kind in h.seen], [key])
 
     def test_what_a_member_may_send(self):
         odd = [worker(gpu={"used_mib": 100, "vram_mib": None}), worker(gpu={"used_mib": 100}), worker(gpu={"used_mib": 100, "vram_mib": 0}),
@@ -134,12 +189,283 @@ class Judge(unittest.TestCase):
         self.assertEqual(kinds(two), [(1, "hot", 90)])
 
 
-class Endpoint(unittest.TestCase):
-    def test_metrics_returns_problems_only_with_workers(self):
-        tok = ByteTokenizer()
-        svc = Service(MockEngine(tok, "x"), tok, ChatTemplate(Path(__file__).parent / "chat_template.jinja"))
-        self.assertNotIn("problems", svc.metrics())
-        self.assertIsInstance(svc.metrics(workers=True)["problems"], list)
+def pool_with(lives: dict, standby=(), serving=(A, B)) -> SimpleNamespace:
+    """A pool as the judge reads it: its serving PCs, those on standby, and each PC's last /live (Pool.read_lives)."""
+    return SimpleNamespace(serving_seen=list(serving), standby_seen=set(standby), lives=lives, live={}, readings={},
+                           read_at=0.0, workers_seen=(0.0, [], {}), names={A: "Main PC", B: "PC 2", C: "PC 3"})
+
+
+def live(temp=60, available=8000, used=700) -> dict:
+    return {"ok": True, "gpus": [{"util": 50, "temp": temp, "power": 100, "used_mib": used, "vram_mib": 12288}], "cpu_load": 5,
+            "ram": {"total_mib": 32768, "available_mib": available}}
+
+
+class Pool(unittest.TestCase):
+    def test_pcs_on_standby_are_judged_and_offline_or_unknown_is_no_problem(self):
+        p = pool_with({B: (100.0, live()), C: (100.0, live(temp=90)), D: (100.0, None), E: (100.0, {"error": "HTTP 403"})}, standby=(C, D, E))
+        self.assertEqual([(x["id"], x["pc"], x["kind"], x["value"]) for x in Health().judge(metrics(), p, now=100)], [(C, None, "hot", 90)])
+        p.lives[B] = (100.0, None)
+        h = Health()
+        h.judge(metrics(), p, now=100)
+        self.assertEqual([(x["id"], x["kind"]) for x in h.judge(metrics(), p, now=120)], [(B, "agent"), (C, "hot")])
+        self.assertEqual(Health().judge(metrics(), p, now=131), [])
+        p.lives[C], p.live, p.read_at = (125.0, None), {C: None}, 125.0
+        self.assertEqual([(x["id"], x["kind"]) for x in h.judge(metrics(), p, now=125)], [(B, "agent")])
+
+    def test_every_card_is_judged_and_a_negative_figure_is_not_known(self):
+        two = {"ok": True, "gpus": [{"temp": 60, "used_mib": 100, "vram_mib": 12288}, {"temp": 91, "used_mib": 8100, "vram_mib": 8192}],
+               "ram": {"available_mib": -5}}
+        p = pool_with({B: (100.0, two)}, standby=(B,))
+        self.assertEqual([(x["kind"], x["value"]) for x in Health().judge(metrics(), p, now=100)], [("hot", 91), ("vram", 92)])
+
+    def test_during_a_pool_job_an_agent_problem_ends_when_its_live_answers(self):
+        """A PC that stopped answering comes back during a long pool job: its "not answering" ends at its first fresh
+        /live, not when the job ends."""
+        h, seen = Health(), []
+        for now, answer, state, busy in ((100, None, "silent", False), (130, None, "silent", False), (145, live(), "runs", True)):
+            p = pool_with({B: (now, answer)})
+            p.workers_seen = (now, [A, B], {B: state})
+            seen.append([x["kind"] for x in h.judge(metrics(), p, now=now, figures_only=busy)])
+        self.assertEqual(seen, [[], ["agent"], []])
+
+    def test_a_failed_live_on_standby_keeps_the_problem_until_the_pool_finds_the_pc_offline(self):
+        """One /live that fails on a PC on standby is a missing figure: its problem keeps its since; only the pool's
+        own read of its agent finding it offline ends it at once."""
+        p = pool_with({C: (100.0, live(temp=90))}, standby=(C,))
+        h = Health()
+        h.judge(metrics(), p, now=100)
+        p.lives[C] = (115.0, None)
+        self.assertEqual([(x["kind"], x["since"]) for x in h.judge(metrics(), p, now=115)], [("hot", 100)])
+        p.live, p.read_at = {C: None}, 115.0
+        self.assertEqual(h.judge(metrics(), p, now=116), [])
+
+    def test_a_problem_is_held_from_its_figures_last_read(self):
+        p = pool_with({C: (100.0, live(temp=90))}, standby=(C,))
+        h = Health()
+        h.judge(metrics(), p, now=110)
+        p.lives[C] = (131.0, {"ok": True, "gpus": [{}], "ram": {}})
+        self.assertEqual(h.judge(metrics(), p, now=131), [])
+
+    def test_vram_comes_from_live_alone(self):
+        """A PC's VRAM is judged from its /live, on a card of its own; an agent whose /live has no VRAM is not judged."""
+        p = pool_with({B: (100.0, live(used=12200)), C: (100.0, {"ok": True, "gpus": [{"temp": 60}], "ram": {}})}, standby=(B, C))
+        self.assertEqual([(x["id"], x["kind"], x["value"]) for x in Health().judge(metrics(), p, now=100)], [(B, "vram", 88)])
+        p.lives[B][1]["gpus"][0]["shared"] = True
+        self.assertEqual(Health().judge(metrics(), p, now=100), [])
+
+    def test_the_pool_asks_the_pcs_in_use_through_their_gates(self):
+        """Every approved PC in use with an agent is asked once; one taken out of use, or not approved, is neither asked
+        nor kept; a PC whose /live the chain's read just got through its gate is not asked again."""
+        g = {"keys": "k", "pcs": [(A, "Main PC", None, True), (B, "PC 2", {"n": 2, "agent": "https://b:7840"}, True),
+                                  (C, "PC 3", {"n": 3, "agent": "https://c:7840"}, True), (D, "PC 4", {"n": 4, "agent": "https://d:7840"}, True),
+                                  (E, "PC 5", {"n": 5, "agent": "https://e:7840", "off": True}, True), ("f" * 16, "PC 6", {"n": 6}, False)]}
+        self.assertEqual(sorted(pools.in_use(g)), [B, C, D])
+        asked = []
+        answers = {3: {"ok": False, "error": "HTTP 404: unknown path"}, 4: {"ok": False, "error": "x", "unanswered": True}}
+        p = SimpleNamespace(lives={E: (0.0, live())}, lock=threading.Lock())
+        with mock.patch.dict(stages._gates, clear=True), \
+                mock.patch.object(members, "call", lambda keys, spec, path: asked.append(spec["n"]) or answers[spec["n"]]):
+            stages.live_gate("https://b:7840", live)
+            pools.Pool.read_lives(p, g)
+        self.assertEqual(sorted(asked), [3, 4])
+        self.assertEqual({k: v[1] for k, v in p.lives.items()}, {B: live(), C: {"error": "HTTP 404"}, D: None})
+
+    def test_a_page_between_checks_changes_nothing_the_judge_sees(self):
+        """GET /pool keeps its read of the serving workers stamped with when that read began, so a page that asks 40 s
+        after it does not make an old "silent" new for the judge."""
+        p = SimpleNamespace(read_at=100.0, fresh=lambda: True, config={"pool_members": [A, B]}, reports={B: None},
+                            run_config=None, chain_broken=lambda: False, serving_seen=[A, B], addresses={})
+        g = {"pcs": [(A, "Main PC", None, True), (B, "PC 2", {"port": 7841}, True)], "serving": {"pcs": [A, B], "cuts": [26]}}
+        with mock.patch.object(time, "time", return_value=140.0):
+            self.assertEqual(pools.Pool.workers(p, g)["workers"], {B: "silent"})
+        self.assertEqual(p.workers_seen[0], 100.0)
+        h = Health()
+        self.assertEqual([h.judge(metrics(), p, now=now) for now in (110, 140)][1], [])
+
+    def test_now_view(self):
+        p = SimpleNamespace(lives={B: (100.0, live()), C: (100.0, {"error": "HTTP 404"}), D: (100.0, None), E: (10.0, live())})
+        self.assertEqual(pools.now_view(p, B, 110), {"util": 50, "temp": 60, "power": 100, "used_mib": 700, "cpu_load": 5,
+                                                     "ram": {"total_mib": 32768, "available_mib": 8000}})
+        self.assertEqual([pools.now_view(p, x, 110) for x in (C, D, E, "x")], [{"error": "HTTP 404"}, None, None, None])
+
+
+class OwnLook(unittest.TestCase):
+    def svc(self, **hw) -> SimpleNamespace:
+        tel = SimpleNamespace(snapshot=lambda: {"now": {"gpu_temp": 78, **hw}, "static": {}})
+        return SimpleNamespace(draining=False, pool=None, telemetry=tel, engine=SimpleNamespace(unloaded=False), loaded=lambda: False)
+
+    def test_it_runs_with_no_page_once_and_stops_with_the_server(self):
+        mon, svc, looked = stages.StageMonitor(), self.svc(gpu_temp=91), threading.Event()
+        real = mon.look
+        mon.look = lambda s: (real(s), looked.set())
+        self.addCleanup(lambda: (mon.stop.set(), mon.thread and mon.thread.join(5)))
+        with mock.patch.object(stages, "ROUND_S", 0.01):
+            mon.watch(svc)
+            first = mon.thread
+            mon.watch(svc)
+            self.assertIs(mon.thread, first)
+            self.assertTrue(looked.wait(5))
+            self.assertEqual([(x["kind"], x["value"]) for x in mon.health.current.values()], [("hot", 91)])
+            svc.draining = True
+            first.join(5)
+        self.assertFalse(first.is_alive())
+
+    def test_the_check_asks_for_what_it_judges_and_metrics_judges_nothing(self):
+        mon, svc = stages.StageMonitor(), self.svc()
+        svc.pool = SimpleNamespace(gather=lambda: {"pcs": []}, read_lives=mock.Mock(), file=Path(tempfile.mkdtemp()) / "c.json",
+                                   names={}, serving_seen=[], lives={}, doing=None)
+        with mock.patch.object(mon, "view", return_value={"workers": [worker(state="connecting", since=None)]}) as view, \
+                mock.patch.object(mon.health, "judge") as judge, mock.patch.object(stages.time, "time", side_effect=[1000.0] + [1060.0] * 9):
+            mon.look(svc)
+        self.assertEqual(view.call_args.kwargs, {"ask": True, "wait": True, "log": False})
+        svc.pool.read_lives.assert_called_once()
+        self.assertEqual((judge.call_args.args[0]["live"], judge.call_args.kwargs["now"]), ({"state": "idle"}, 1000.0))
+
+
+    def test_during_a_pool_job_the_check_judges_the_cards_alone(self):
+        """While the pool runs a job: /live is still asked and a hot card judged, no agent is asked for /info, and a
+        link problem stays as it was."""
+        mon, svc = stages.StageMonitor(), self.svc(gpu_temp=91)
+        svc.pool = SimpleNamespace(gather=lambda: {"pcs": []}, read_lives=mock.Mock(), file=Path(tempfile.mkdtemp()) / "c.json",
+                                   names={}, serving_seen=[], lives={}, doing=None)
+        down = {"workers": [worker(state="down")]}
+        with mock.patch.object(mon, "view", return_value=down), mock.patch.object(stages.time, "time", return_value=1000.0):
+            mon.look(svc)
+        with mock.patch.object(mon, "view", return_value=down), mock.patch.object(stages.time, "time", return_value=1015.0):
+            mon.look(svc)
+        svc.pool.doing = {"what": "apply"}
+        with mock.patch.object(mon, "view", return_value={"workers": [worker(state="connected")]}) as view, \
+                mock.patch.object(stages.time, "time", return_value=1030.0):
+            mon.look(svc)
+        self.assertEqual(view.call_args.kwargs["ask"], False)
+        self.assertEqual(svc.pool.read_lives.call_count, 3)
+        self.assertEqual(sorted(p["kind"] for p in mon.health.last), ["hot", "link"])
+        s = service()
+        s.stages.health.last, s.stages.health.last_at = [{"pc": 0, "id": None, "kind": "hot", "value": 90, "since": 1}], 5.0
+        with mock.patch.object(Health, "judge", side_effect=AssertionError("metrics judged")):
+            m = s.metrics(workers=True)
+        self.assertEqual((m["problems"], m["checked_at"]), (s.stages.health.last, 5.0))
+        self.assertNotIn("problems", s.metrics())
+
+    def test_old_facts_are_not_known(self):
+        """A worker's state past the first and its agent's answer count only while they are FRESH_S old at most."""
+        mon = stages.StageMonitor()
+        mon.agents_cfg = True
+        for addr in ("192.0.2.10:7841", "192.0.2.11:7841"):
+            mon.agent_for(addr)
+        first, second = (mon.agents[x] for x in ("192.0.2.10:7841", "192.0.2.11:7841"))
+        first.ok, first.facts, second.ok = True, {"next": "192.0.2.11:7841", "next_ok": False, "next_error": "down"}, False
+        chain = ["192.0.2.10:7841", "192.0.2.11:7841"]
+        for at, state, ok in ((time.time(), "down", False), (time.time() - 100, "unknown", None)):
+            first.at = second.at = first.log_at = at
+            w = mon.worker_view(1, chain[1], chain, None, {}, True)
+            self.assertEqual((w["state"], w["agent"]["ok"]), (state, ok))
+
+
+class Gate(unittest.TestCase):
+    """One /live gate per agent: a kept answer inside LIVE_KEEP_S, one call for callers at once, and an agent without
+    /live not asked again until its release changes."""
+    URL = "https://192.0.2.20:7840"
+
+    def setUp(self):
+        gates = mock.patch.dict(stages._gates, clear=True)
+        gates.start()
+        self.addCleanup(gates.stop)
+
+    def test_an_answer_is_kept_inside_the_window(self):
+        ask = mock.Mock(return_value=live())
+        first = stages.live_gate(self.URL, ask)
+        self.assertEqual(stages.live_gate(self.URL, ask), first)
+        stages.gate_of(self.URL)["at"] -= stages.LIVE_KEEP_S
+        stages.live_gate(self.URL, ask)
+        self.assertEqual(ask.call_count, 2)
+
+    def test_two_callers_at_once_get_one_call(self):
+        go, asked, got = threading.Event(), [], []
+        self.addCleanup(go.set)
+
+        def ask():
+            asked.append(1)
+            go.wait(5)
+            return live()
+        threads = [threading.Thread(target=lambda: got.append(stages.live_gate(self.URL, ask))) for _ in range(2)]
+        for th in threads:
+            th.start()
+        go.set()
+        for th in threads:
+            th.join(5)
+        self.assertEqual((len(asked), len(got), got[0] == got[1]), (1, 2, True))
+
+    def info(self, release):
+        """A new /info answer naming `release`, past the /info gate's window."""
+        stages.gate_of(self.URL)["info_at"] = 0.0
+        return stages.info_gate(self.URL, lambda: {"ok": True, "engine": release})
+
+    def test_an_agent_without_live_is_asked_again_only_after_another_release(self):
+        """A remembered 404 is given with when the agent last answered, never as new; the same release keeps it, and
+        another one asks again."""
+        ask = mock.Mock(return_value={"error": "HTTP 404"})
+        self.info("0.1.74-net.1")
+        first = stages.live_gate(self.URL, ask)
+        stages.gate_of(self.URL)["at"] -= 60
+        self.assertEqual(stages.live_gate(self.URL, ask), (first[0] - 60, {"error": "HTTP 404"}))
+        at = self.info("0.1.74-net.1")[0]
+        self.assertEqual(stages.live_gate(self.URL, ask), (at, {"error": "HTTP 404"}))
+        self.assertEqual(ask.call_count, 1)
+        self.info("0.1.78-net.1")
+        ask.return_value = live()
+        self.assertEqual(stages.live_gate(self.URL, ask)[1], live())
+        self.assertEqual(ask.call_count, 2)
+
+    def test_only_the_check_takes_a_kept_info(self):
+        """The pool's reads always ask; the check takes an answer kept less than INFO_KEEP_S ago and asks past it."""
+        ask = mock.Mock(return_value={"ok": True, "engine": "x"})
+        stages.info_gate(self.URL, ask)
+        stages.info_gate(self.URL, ask)
+        self.assertEqual(ask.call_count, 2)
+        self.assertEqual(stages.info_gate(self.URL, ask, reuse=True)[0], stages.gate_of(self.URL)["info_at"])
+        self.assertEqual(ask.call_count, 2)
+        stages.gate_of(self.URL)["info_at"] -= stages.INFO_KEEP_S
+        stages.info_gate(self.URL, ask, reuse=True)
+        self.assertEqual(ask.call_count, 3)
+
+    def test_the_check_asks_the_chain_at_once_and_reads_no_log(self):
+        """Two agents of the chain are asked at the same time (each waits for the other), and without `log` no
+        worker's log is read."""
+        mon = stages.StageMonitor()
+        mon.agents_cfg = {"192.0.2.10:7841": "https://192.0.2.10:7840", "192.0.2.11:7841": "https://192.0.2.11:7840"}
+        both = threading.Barrier(2, timeout=5)
+
+        def get(agent, path, keys):
+            if path == "/info":
+                both.wait()
+            return {"ok": True, "engine": "x", "workers": [7841]} if path == "/info" else live()
+        with mock.patch.object(stages.Agent, "get", get), \
+                mock.patch.object(stages.Agent, "log", side_effect=AssertionError("read a log")):
+            mon.ask_agents(list(mon.agents_cfg), "k", wait=True, log=False)
+        self.assertEqual([(a.ok, a.log_at) for a in mon.agents.values()], [(True, None), (True, None)])
+
+
+class Routes(unittest.TestCase):
+    def get(self, base: str, path: str, key: str | None = None):
+        req = urllib.request.Request(base + path, headers={"Authorization": f"Bearer {key}"} if key else {})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, None
+
+    def test_pool_live(self):
+        svc = service()
+        svc.api_key = "k"
+        httpd = serve(svc, port=0)
+        self.addCleanup(lambda: (httpd.shutdown(), httpd.server_close()))
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+        self.assertEqual(self.get(base, "/pool")[0], 401)
+        self.assertEqual(self.get(base, "/pool", "k")[0], 404)
+        svc.pool = SimpleNamespace(view=lambda live: {"live": live})
+        self.assertEqual([self.get(base, x, "k")[1] for x in ("/pool", "/pool?live=1")], [{"live": False}, {"live": True}])
 
 
 if __name__ == "__main__":
