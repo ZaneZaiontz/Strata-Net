@@ -5661,6 +5661,8 @@ int main(int argc, char** argv) {
             why = "it does not support --expert-cache-remote";
         else if (remote_main && o.draft == "dflash2")
             why = "it does not support --draft dflash2 or auto (the drafter reads taps of every layer): use --mtp";
+        else if (const char* lz = std::getenv("STRATA_KV_HOST_LAZY"); lz != nullptr && lz[0] == '1')
+            why = "it does not support STRATA_KV_HOST_LAZY=1 (the worker never pins the host K/V it writes): unset it";
 #if defined(STRATA_GPU_METAL)
         // 0.1.44: the Metal window runs init/run/commit itself (verify.cpp), past the remote stage's hooks
         if (why == nullptr) why = "not on the Metal backend";
@@ -9101,7 +9103,7 @@ int main(int argc, char** argv) {
         // per GPU stage across main_ss and all --batch slots (0-ULP paged indirection + CoW prefix sharing).
         const bool shared_kv_want = strata::core::shared_kv_pool_enabled() && o.serve && o.batch >= 2 &&
                                     o.kv_resident <= 0 && !strata::core::qsa_kv_elastic() && !split_same &&
-                                    g.n_qsa_layers() > 0;
+                                    g.n_qsa_layers() > 0 && !remote_main && !stage_worker;
         int64_t shared_kv_cells = 0;
         if (shared_kv_want) {
             const int64_t env_cells = strata::core::shared_kv_pool_cells_env();
