@@ -63,6 +63,7 @@ class ToolCase(unittest.TestCase):
         self.addCleanup(on_path.stop)
         for patch in (mock.patch.object(sj.stage_node, "gpu_info", return_value=[{"name": "GPU", "vram_mib": 8192}]),
                       mock.patch.object(snj, "LINGER_DIR", self.root / "linger"),
+                      mock.patch.object(snj, "MAC", False),
                       mock.patch.object(snj.getpass, "getuser", return_value="someone")):
             patch.start()
             self.addCleanup(patch.stop)
@@ -259,7 +260,7 @@ class DryRunTest(ToolCase):
         self.assertFalse(self.node.exists())
 
     def test_a_mac_is_refused_before_anything_is_sent(self):
-        with mock.patch.object(snj.sys, "platform", "darwin"), self.assertRaises(SystemExit) as e:
+        with mock.patch.object(snj, "MAC", True), self.assertRaises(SystemExit) as e:
             self.main(INVITE)
         self.assertEqual(str(e.exception), "stratanet: a Mac cannot be a pool member yet: its engine cannot "
                                            "serve layers for a pool.")
@@ -791,7 +792,7 @@ class LauncherTest(unittest.TestCase):
     @unittest.skipIf(os.name == "nt" or not shutil.which("sh"), "needs a POSIX sh")
     def test_the_sh_launcher_hands_a_first_join_to_setup_and_stops_on_a_mac(self):
         (self.top / "setup.sh").write_text('echo "./setup.sh $*"\nexit 4\n', newline="")
-        self.without_python(["sh", (self.top / "stratanet").as_posix()], "./setup.sh")
+        self.without_python(["sh", (self.top / "stratanet").as_posix()], "./setup.sh", fake_uname(self.root, "Linux"))
         r = subprocess.run(["sh", (self.top / "stratanet").as_posix(), "join", INVITE], capture_output=True, text=True,
                            env=fake_uname(self.root, "Darwin"))
         self.assertEqual((r.returncode, r.stdout, r.stderr), (1, "", "stratanet: a Mac cannot be a pool member yet: "

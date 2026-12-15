@@ -49,6 +49,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import stage_join  # noqa: E402
 
 WINDOWS = os.name == "nt"
+MAC = sys.platform == "darwin"
 UNIT = "strata-net-agent.service"
 LAUNCHER = "Strata-Net agent.cmd"
 WORKER_PORT = 7841
@@ -543,7 +544,7 @@ def join(line: str, address: str | None, dry: bool, node: Path, settings: dict) 
     rule on Windows, starts the agent and says how to pause or leave.  A PC without a card the engine can use (the
     agent's /info would list none) still joins: it is said once, plainly.  A Mac stops first, before anything is
     sent: its engine runs no remote stage."""
-    if sys.platform == "darwin":
+    if MAC:
         sys.exit("stratanet: a Mac cannot be a pool member yet: its engine cannot serve layers for a pool.")
     addr, exe = stage_join.parse_invite(line)["addr"], engine_for(node)
     why = missing(node, exe)
