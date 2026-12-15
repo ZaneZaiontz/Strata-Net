@@ -1669,7 +1669,7 @@ class TrustListsTest(unittest.TestCase):
                 self.link(self.boss)
             for path, body in (("/ping", None), ("/source?mib=1", None), ("/sink", b"x" * 1000)):
                 self.assertEqual(self.call(self.stranger, path, body), 200, (path, overseers))
-            for path in ("/info", "/log", "/ranges?path=a", "/sha256?path=a", "/fetch"):
+            for path in ("/info", "/live", "/log", "/ranges?path=a", "/sha256?path=a", "/fetch"):
                 self.assertEqual(self.call(self.stranger, path), 403, (path, overseers))
             for path in ("/send", "/start", "/stop", "/put?path=a&offset=0&total=1", "/trust", "/service", "/fetch",
                          "/drive"):
@@ -2021,6 +2021,28 @@ class GpuInfoTest(unittest.TestCase):
         self.assertEqual(("cuda" in a, a["max_clock_mhz"]), (False, None))
         self.assertEqual((b["name"], b["cuda"], b["sms"], b["max_clock_mhz"], b["free_mib"]),
                          ("RTX B", 0, 68, 2100, 9800))
+
+    def test_live_reads_the_monitor_readers(self):
+        """/live uses the readers meters() made once: it runs no nvidia-smi and does not list the cards again."""
+        card = mock.Mock(read=lambda: {"util": 55, "temp": 61.0, "power": 120.0, "mem_used": 1 << 30, "mem_total": 12 << 30})
+        cpu = mock.Mock(cpu=lambda: 12.5)
+        with mock.patch.object(sn, "meters", return_value=(cpu, [card], [False])), \
+                mock.patch.object(sn.subprocess, "run", side_effect=AssertionError("ran a program")), \
+                mock.patch.object(sn, "amd_gpu_info", side_effect=AssertionError("listed again")):
+            live = sn.live_info()
+        self.assertEqual((live["gpus"], live["cpu_load"]), ([{"util": 55, "temp": 61.0, "power": 120.0, "used_mib": 1024,
+                                                               "vram_mib": 12288, "shared": False}], 12.5))
+        self.assertGreater(live["ram"]["total_mib"], 0)
+
+    def test_live_answers_write_no_log_line(self):
+        handler = sn.make_handler({"bind": "x"}, sn.Workers({"bind": "x"}), sn.Store({}))
+        h = handler.__new__(handler)
+        h.requestline, h.log_message = "GET /live HTTP/1.1", mock.Mock()
+        h.log_request(400)
+        for path, code in (("/live", 200), ("/live", 403), ("/info", 200)):
+            h.path = path
+            h.log_request(code)
+        self.assertEqual([c.args[2] for c in h.log_message.call_args_list], ["400", "403", "200"])
 
     def test_amd_cards_without_nvidia_smi(self):
         """An AMD PC lists its cards; a chip that shares the RAM gets the engine's room for its cache: the RAM less the

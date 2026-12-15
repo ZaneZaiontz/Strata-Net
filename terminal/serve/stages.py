@@ -8,7 +8,9 @@ HTTPS, with this PC's stage key - the engine's STRATA_STAGE_TLS folder - and the
 folder's peers/, as the engine's link pins its worker's).  The agents are asked only when the run
 config says so ("stage_agents": true, or a map of worker address to agent URL: those only), on a thread of their
 own, at most every AGENT_EVERY_S and only while a Monitor tab asks for them (GET /metrics?workers=1), so neither a
-slow agent nor the agent's nvidia-smi is ever on a request's path.
+slow agent nor the agent's nvidia-smi is ever on a request's path.  Their GET /live (GPU load, temperature and
+power, CPU load and RAM) is asked along with /info, and up to every LIVE_EVERY_S while the Monitor tab, not the
+Pools tab, is open (GET /metrics?workers=1&live=1).
 
 The lines read are the engine's (a reconnect within a run: "waiting for the worker", "connected again", with
 INFO remote_stage_wait= on stdout while a request waits; the hand-off rows' format, ", rows bf16"), and the older
@@ -31,6 +33,7 @@ from urllib.parse import urlsplit
 
 AGENT_PORT = 7840          # tools/stage_node.py's default "agent_port"
 AGENT_EVERY_S = 15.0       # an agent's /info runs nvidia-smi on the worker PC: not more often than this
+LIVE_EVERY_S = 2.0
 AGENT_TIMEOUT_S = 4.0
 LOG_TAIL = 300             # the worker log's lines read each time; the whole log once per worker start
 LOG_OVERLAP = 5            # the last lines of a read that the next tail must hold to be read on from them
@@ -433,6 +436,11 @@ class AgentSaid(Exception):
     """An agent's own error answer ({"ok": false, "error": ...})."""
 
 
+def ram_view(ram) -> dict | None:
+    """An agent's RAM as it sends it ({"total_mib", "available_mib"}), or None when it sent none."""
+    return {k: ram.get(k) for k in ("total_mib", "available_mib")} if isinstance(ram, dict) else None
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *a, **kw):   # the agent named, never on to another address
         return None
@@ -486,6 +494,7 @@ class Agent:
     def __init__(self, url: str, port: int | None):
         self.url, self.port = stage_node().agent_url(url), port
         self.info = None          # the agent's /info, trimmed to what the card shows
+        self.live = None
         self.facts: dict = {}
         self.read_whole = False   # the worker's log was read since its start (whole, or its tail when that failed)
         self.last_lines: list[str] = []   # the end of the last read: the next tail is read on from them
@@ -541,7 +550,8 @@ class Agent:
             run = self.port in running if self.port is not None else None
             self.seen_running = self.seen_running or bool(run)
             self.info = {"host": info.get("host"), "gpus": [{k: g.get(k) for k in ("name", "vram_mib", "used_mib")}
-                                                             for g in gpus if isinstance(g, dict)], "running": run}
+                                                             for g in gpus if isinstance(g, dict)], "running": run,
+                         "ram": ram_view(info.get("ram"))}
             if self.port is not None:
                 # the agent starts each worker's log anew (tools/stage_node.py): a tail that holds the last read's
                 # end goes on from it, any other is a new worker's log (or more than a tail was written since)
@@ -572,6 +582,21 @@ class Agent:
             self.error = f"the agent's request failed ({type(e).__name__})"
         self.at = time.time()
 
+    def refresh_live(self, keys: str) -> None:
+        """Reads the agent's /live: its first GPU's load, temperature and power, the CPU load and the RAM.  None when
+        the call fails, the answer can't be read or the agent is too old to have /live: the row's GPU load and CPU
+        cells stay empty and the rest still comes from /info."""
+        try:
+            live = self.get("/live", keys)
+            gpu = (live.get("gpus") or [None])[0]
+            gpu = gpu if isinstance(gpu, dict) else {}
+            self.live = {"gpu": {k: gpu.get(k) for k in ("util", "temp", "power")}, "cpu_load": live.get("cpu_load"),
+                         "ram": ram_view(live.get("ram"))}
+        except Exception as e:
+            self.live = None
+            if isinstance(e, urllib.error.HTTPError):
+                e.close()
+
     def view(self) -> dict:
         u = urlsplit(self.url)
         shown = u._replace(netloc=u.netloc.rsplit("@", 1)[-1]).geturl()   # no user:password of the URL
@@ -589,7 +614,7 @@ class StageMonitor:
         self.agents: dict[str, Agent] = {}
         self.lock = threading.Lock()
         self.busy = False
-        self.asked_at = 0.0
+        self.asked_at = self.live_at = 0.0
         self.tailnet: dict[str, dict] = {}
 
     def agents_on(self) -> bool:
@@ -615,21 +640,29 @@ class StageMonitor:
                 a = self.agents[addr] = Agent(url, port_of(addr))
             return a
 
-    def ask_agents(self, chain: list[str], keys: str) -> None:
-        """Every agent of the chain, and Tailscale for a first worker on the tailnet, on a thread, at most every
-        AGENT_EVERY_S; a call while one runs does nothing."""
+    def ask_agents(self, chain: list[str], keys: str, live: bool = False) -> None:
+        """Asks every agent of the chain, on a thread.  At most every AGENT_EVERY_S: each agent's /info, log and
+        /live, and Tailscale when the first worker is on the tailnet.  With `live` (the Monitor tab is open): /live
+        again at most every LIVE_EVERY_S, from each agent whose last /live answered.  /live is asked only while the
+        agent's /info answers.  A call while one runs does nothing."""
         now = time.time()
         with self.lock:
-            if self.busy or now - self.asked_at < AGENT_EVERY_S:
+            full = now - self.asked_at >= AGENT_EVERY_S
+            if self.busy or not full and (not live or now - self.live_at < LIVE_EVERY_S):
                 return
-            self.busy, self.asked_at = True, now
+            self.busy, self.live_at = True, now
+            if full:
+                self.asked_at = now
 
         def run():
             try:
                 for a in [a for a in (self.agent_for(x) for x in chain) if a is not None]:
-                    a.refresh(keys)
+                    if full:
+                        a.refresh(keys)
+                    if a.ok and (full or a.live is not None):
+                        a.refresh_live(keys)
                 sn = stage_node()
-                if sn.on_tailnet(host_of(chain[0])):
+                if full and sn.on_tailnet(host_of(chain[0])):
                     self.tailnet = sn.tailnet_links(sn.read_tailnet())
             finally:
                 with self.lock:
@@ -647,7 +680,7 @@ class StageMonitor:
         return self.main_log.poll(getattr(engine, "log_path", None), getattr(engine, "first_log_start", None),
                                   getattr(engine, "log_start", None), getattr(engine, "stage_err", None))
 
-    def view(self, engine, ask: bool = False) -> dict | None:
+    def view(self, engine, ask: bool = False, live: bool = False) -> dict | None:
         spawn = getattr(engine, "spawn", None)
         args = spawn[1] if isinstance(spawn, tuple) and len(spawn) > 1 else []
         first, k = remote_args(args)
@@ -666,7 +699,7 @@ class StageMonitor:
             chain.append(nxt)
         on = self.agents_on()
         if ask and (on or stage_node().on_tailnet(host_of(first))):
-            self.ask_agents(chain, keys)
+            self.ask_agents(chain, keys, live)
         workers = [self.worker_view(i, addr, chain, engine, log, on) for i, addr in enumerate(chain)]
         c = log["connect"]
         rows = c.get("rows") if c else None
@@ -680,9 +713,13 @@ class StageMonitor:
         a = self.agents.get(addr) if on else None
         f = a.facts if a is not None and a.ok else {}
         info = a.info if a is not None and a.ok else None
+        live = (a.live if a is not None and a.ok else None) or {}
         gpu = (info.get("gpus") or [None])[0] if info else None
+        if live:
+            gpu = {**(gpu or {}), **live["gpu"]}
         w = {"address": addr, "host": info.get("host") if info else None, "agent": a.view() if a else None,
-             "gpu": gpu, "version": f.get("version"), "cache_slots": f.get("cache_slots"),
+             "gpu": gpu, "cpu_load": live.get("cpu_load"), "ram": live.get("ram") or (info or {}).get("ram"),
+             "version": f.get("version"), "cache_slots": f.get("cache_slots"),
              "cache_gib": f.get("cache_gib"), "own_ms": f.get("own_ms"), "relay_to": f.get("next"),
              "layers": f.get("layers"), "link_kind": None, "round_trip_ms": None, "worker_ms": None, "link_ms": None,
              "reconnects": None, "since": None, "error": None}

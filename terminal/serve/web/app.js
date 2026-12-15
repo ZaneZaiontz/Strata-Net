@@ -225,7 +225,8 @@ async function poll() {
   try {
     // workers=1: the Monitor is open, so the server reads the engine's log for a remote stage's link and may ask its
     // node agents (now and then)
-    const q = [reqShowAll ? "requests=all" : "", (tab === "monitor" || tab === "pool") ? "workers=1" : ""].filter(Boolean).join("&");
+    const q = [reqShowAll ? "requests=all" : "", (tab === "monitor" || tab === "pool") ? "workers=1" : "",
+               tab === "monitor" ? "live=1" : ""].filter(Boolean).join("&");
     const r = await fetch(q ? `metrics?${q}` : "metrics", {headers: headers()});
     if (r.status === 401) {
       setPill("error", tr("pill.keyNeeded", "API key needed"));

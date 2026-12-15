@@ -70,6 +70,8 @@ out, https://):
                                the next start's time and its layers ("begin", "end"); "trust": the ids in peers/
                                and link-test/ and of the drivers (trust_ids); "extra_allow": the engine flags a
                                /start may add (allowed_flags); "limit": the most VRAM and RAM this PC lends (lent)
+    GET  /live                 each GPU's load, temperature, power and VRAM, CPU load and RAM (live_info): cheap, the
+                               server asks for it every few seconds
     POST /drive                {"seconds": 2}? (at most 10) - drive_probe on data_dir's model file, one at a time
                                (another meanwhile: 409); /info's "drive" then carries its rates as "read"
     POST /start                {"begin": K, "end": K2?, "next": "host:port"?, "port": 7841, "prefill": 5888,
@@ -1004,6 +1006,48 @@ def gpu_info() -> list[dict]:
                      "pcie_gen": f[4], "pcie_width": f[5], "pcie_width_max": f[6],
                      "max_clock_mhz": int(f[8]) if f[8].isdigit() else None, **cuda_gpus().get(bus_key(f[7]), {})})
     return gpus or amd_gpu_info()
+
+
+@functools.lru_cache(maxsize=1)
+def meters() -> tuple:
+    """The server Monitor's own readers (serve/telemetry.py): a CPU load meter, one monitor_reader per card (AMD
+    cards only when no other card is found) and whether each card shares the system's memory (a Mac's, or an AMD chip
+    amd_gpu_info calls shared).  Made once when the agent starts, so the first CPU load covers more than an instant.
+    (None, [], []) when this install has no serve/ or the readers fail: /live then sends no figures, and the agent
+    starts all the same."""
+    root = str(Path(__file__).resolve().parents[1])
+    if root not in sys.path:
+        sys.path.append(root)
+    try:
+        from serve import telemetry
+
+        def cards(amd: bool) -> list:
+            out = []
+            while len(out) < 16 and (r := telemetry.monitor_reader(len(out), amd)).ok():
+                out.append(r)
+            return out
+        found = cards(False)
+        if found:
+            return telemetry._CpuRamFallback(), found, [isinstance(r, telemetry._Metal) for r in found]
+        amd = cards(True)
+        shared = [bool(g.get("shared")) for g in amd_gpu_info()] if amd else []
+        return telemetry._CpuRamFallback(), amd, [i < len(shared) and shared[i] for i in range(len(amd))]
+    except Exception:
+        return None, [], []
+
+
+def live_info() -> dict:
+    """/live: each card's load %, temperature (C), power (W), VRAM used and in all (MiB) and whether it shares the
+    system's memory, from meters(), the CPU load % since the last call and the RAM.  None for a figure that cannot be
+    read."""
+    cpu, cards, shared = meters()
+    gpus = []
+    for r, s in zip(cards, shared):
+        g = r.read()
+        used, total = g.get("mem_used"), g.get("mem_total")
+        gpus.append({**{k: g.get(k) for k in ("util", "temp", "power")}, "used_mib": None if used is None else int(used) >> 20,
+                     "vram_mib": int(total) >> 20 if total else None, "shared": s})
+    return {"gpus": gpus, "cpu_load": cpu.cpu() if cpu else None, "ram": ram_info()}
 
 
 def idle_reading(gpus: list[dict], ram: dict) -> dict:
@@ -2021,6 +2065,11 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
                 return
             super().handle()
 
+        def log_request(self, code="-", size="-"):
+            """Logs every request except a /live answered with 200, which the server asks for every few seconds."""
+            if not (getattr(self, "path", None) == "/live" and code == 200):
+                super().log_request(code, size)
+
         def log_message(self, fmt, *args):   # one line per request on stderr
             text = (fmt % args).encode("unicode_escape").decode("ascii")
             sys.stderr.write("stage_node: %s %s %s\n" % (self.address_string(), self.peer, text))
@@ -2078,6 +2127,8 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
                 if info["drive"] and "_drive_read" in cfg:
                     info["drive"]["read"] = cfg["_drive_read"]
                 self.reply(200, info)
+            elif u.path == "/live":
+                self.reply(200, {"ok": True, **live_info()})
             elif u.path == "/source":
                 try:
                     size = burst_size(q["bytes"][0]) if "bytes" in q else mib_size(q.get("mib", ["64"])[0]) << 20
@@ -2451,6 +2502,7 @@ def main() -> None:
     srv = TlsServer((addr, int(cfg.get("agent_port", 7840))), make_handler(cfg, workers, Store(cfg), fetcher=fetcher),
                     cfg["_server_ctx"], cfg)
     workers.note_idle(gpu_info(), ram_info())
+    meters()
     cert = ssl.PEM_cert_to_DER_cert((cfg["_tls"] / "cert.pem").read_text(encoding="ascii"))
     sys.stderr.write(f"stage_node: listening on https://{addr}:{cfg.get('agent_port', 7840)} (TLS 1.3: this PC is "
                      f"SHA256:{hashlib.sha256(cert).hexdigest()[:16]}; {trust_note(cfg['_server_ctx'])})\n")

@@ -1005,7 +1005,9 @@ python3 terminal/tools/stage_node.py node.json
   port, whether it runs, the restarts so far, the last exit
   (code, time), the next start's time while one is pending (epoch seconds), and `"begin"` and `"end"`, the layers of
   the last `/start` that listened there (null when none is remembered; `"end"` null for the last worker).
-- Other endpoints: `GET /ping`, `GET /info` (GPU with its SMs and highest clock, RAM, `"cpu"` with the CPU's model and
+- Other endpoints: `GET /ping`, `GET /live` (each GPU's load, temperature, power, `"used_mib"`, `"vram_mib"` and `"shared"`,
+  `"cpu_load"` and RAM),
+  `GET /info` (GPU with its SMs and highest clock, RAM, `"cpu"` with the CPU's model and
   physical cores, `"engine"`: the release the agent's files come from (a packaged Terminal's `VERSION`, else the source
   tree's `LINK_VERSION`), with data_dir `"drive"`: `"kind"` (`nvme`, `sata`, `usb`, `hdd` or null), `"pcie_gen"` (NVMe
   on Linux only), `"writable"` (checked once), `"total_mib"`, `"free_mib"` and after a `POST /drive` its rates in
@@ -1191,8 +1193,13 @@ its order. A rotation is seen by the log being shorter than what was read, or by
 (a rotated log grown past that before the next look); a new log that begins with the old one's first 64 bytes and
 has grown past it is not seen as one.
 
-The worker's GPU, VRAM, expert cache, engine version and its own time per window come from that PC's node agent
-(`GET /info` and `GET /log`). The server asks the agents only when the run config says so, at most every 15 s and
+Each row also shows the PC's GPU load with its temperature and power, its VRAM, and its CPU load with the RAM in use.
+This PC's figures come from the tiles above (with several cards: the mean load, the hottest card and the total
+power). A worker with several cards shows its first card, as for VRAM. A worker's GPU, VRAM, expert cache, engine
+version and own time per window come from that PC's node agent (`GET /info` and `GET /log`), and its GPU load,
+temperature, power and CPU load from the agent's `GET /live`. `/live` is asked every 2 s while the Monitor tab (not
+the Pools tab) is open and the agent's last `/live` answered. An agent too old to have `/live` shows "–" for GPU and
+CPU, but its RAM still shows. The server asks the agents only when the run config says so, at most every 15 s and
 only while a Monitor tab is open:
 
 - `"stage_agents"` not set, or `false` (the default): no agent is asked.
@@ -2015,8 +2022,8 @@ cluster entry without a `"fingerprint"` gets no call at all, so a pool started b
 member cannot be applied to from the page: give the entry its `"fingerprint"` (what `approve` writes, see
 [Join with an invite](#join-with-an-invite)), start the pool again with `stage_tune.py start`, then apply. The
 Monitor's Pools card is the one place that still reads the workers' agents with any certificate this PC's key
-folder accepts, not pinned to each member: it only reads (`GET /info` and `GET /log`), and only from the addresses in
-the main's own run config ([The Monitor's Pools card](#the-monitors-pools-card)).
+folder accepts, not pinned to each member: it only reads (`GET /info`, `GET /live` and `GET /log`), and only from
+the addresses in the main's own run config ([The Monitor's Pools card](#the-monitors-pools-card)).
 
 **A removal** is refused for a PC of the serving layout (this PC and the run config's `"pool_members"`), for this PC,
 and while a link test, an apply or a benchmark runs. A run config without `"pool_members"` (one an older
@@ -2146,7 +2153,7 @@ What it does not do:
   | Path | A PC only in `peers/` (with `overseers/`) | A PC only in `link-test/` |
   |---|---|---|
   | `/ping`, `/sink`, `/source` | allowed: the link tests the tuner runs between neighbours | allowed |
-  | `/info`, `/log`, `/ranges`, `/sha256` | refused: they show the PC, its workers and its files | refused |
+  | `/info`, `/live`, `/log`, `/ranges`, `/sha256` | refused: they show the PC, its workers and its files | refused |
   | `/start`, `/stop`, `/put`, `/service`, `/fetch`, `/drive` | refused: they run or change things on the PC | refused |
   | `/send` | refused: it makes the agent connect to an address of the caller's choice | refused |
   | `/trust` | refused: it changes whom the agent accepts (only an overseer or this PC) | refused |
