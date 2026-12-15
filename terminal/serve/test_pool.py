@@ -499,6 +499,28 @@ class AnswerTest(unittest.TestCase):
             wait_idle(p)
             self.assertEqual(p.view()["pcs"][1]["room"], 48)
 
+    def test_each_serving_pc_carries_its_memory_use(self):
+        """Both PCs serve, with the engine's context and each agent's used VRAM now.  This PC's engine runs on its
+        second card, so that one is shown there; the member shows its first.  This PC's expert cache is its engine's;
+        the member's agent runs no worker, so its is null.  A PC on standby gets no block."""
+        idle = {**GPUS[0], "name": "RTX 3070", "vram_mib": 8192, "free_mib": 8188, "used_mib": 4}
+        self.engine.info, self.svc.gpu_index = {"expert_cache_mib": 4300}, 1
+        p = self.pool(self.agent(), RUN_3["facts"])
+        p.node_facts = RUN_3["node_facts"]
+        with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(sn, "gpu_info", return_value=[idle, *GPUS]):
+            p.view()
+            wait_idle(p)
+            got = {x["id"]: x.get("use") for x in p.view()["pcs"]}
+        main, node = got[self.here], got[self.id]
+        self.assertEqual((main["context"], main["vram"]["used_mib"], main["vram"]["total_mib"],
+                          main["vram"]["expert_cache_mib"]), (32768, 1240, 10240, 4300))
+        self.assertEqual((node["vram"]["used_mib"], node["vram"]["total_mib"], node["vram"]["expert_cache_mib"],
+                          node["ram"]["cache_mib"]), (4, 8192, None, 0))
+        self.assertEqual((main["ram"]["layers_mib"], node["ram"]["layers_mib"]), (35462, 22125))
+        self.assertIsInstance(node["ram"]["available_mib"], int)
+        p.config = {"pool_members": []}
+        self.assertNotIn("use", {x["id"]: x for x in p.view()["pcs"]}[self.id])
+
     def test_a_down_agent_keeps_its_saved_facts_and_no_error_text(self):
         p = self.pool("https://127.0.0.1:1")
         got = p.view()
@@ -1809,6 +1831,107 @@ class WhatIfRun3Test(unittest.TestCase):
                                                           "layers 0-47 (56.2 + 3.1 GiB, 23.9 GiB free)"))
         self.assertEqual((unknown["ok"], unknown["why"]), (False, "needs test"))
         self.assertIn("new-2", unknown["untested"])
+
+
+class MemoryUseRun3Test(unittest.TestCase):
+    """memory_use on the third pool run's facts (fixtures/pool_run_3.json): the main engine at 262144 tokens of
+    INT8 K/V, streamed with --kv-resident 32768, Server 1 running layers 0-29 (7 attention layers), Server 2 30-47
+    (5)."""
+
+    ARGS = ["--max-context", "262144", "--kv", "int8", "--kv-resident", "32768"]
+    NOW = {"used_mib": 7900, "available_mib": 20000, "expert_cache_mib": 4300}
+
+    def use(self, pc: str, span: tuple, main: bool, node_facts: dict | None = None, facts: dict | None = None,
+            args: list | None = None, ctx: int | None = 262144) -> dict | None:
+        info = RUN_3["check"]["pcs"][pc]["info"]
+        return pool.memory_use(info, self.NOW, RUN_3["facts"] if facts is None else facts,
+                               RUN_3["node_facts"] if node_facts is None else node_facts, args or self.ARGS, ctx,
+                               span, main)
+
+    def test_the_main_pcs_layers_and_cache_add_up_to_its_session_bytes(self):
+        """Its cache: 7 x (32768 x 1056 + 262144 x 128) + 262144 x 256 bytes, 519 MiB; its layers the rest of
+        session_base_bytes and layers 0-29's session_layer_bytes, 2955 MiB in all.  In RAM: 7 pinned copies of
+        kv_host_layer."""
+        facts = RUN_3["facts"]
+        whole = int(facts["session_base_bytes"]) + sum(map(int, facts["session_layer_bytes"].split(",")[:30]))
+        got = self.use(S1, (0, 30), True)
+        self.assertEqual(got, {"context": 262144,
+                               "vram": {"layers_mib": 2436, "cache_mib": 519, "expert_cache_mib": 4300,
+                                        "used_mib": 7900, "total_mib": 8192},
+                               "ram": {"layers_mib": 35462, "cache_mib": 1848, "available_mib": 20000,
+                                       "total_mib": 62162}})
+        self.assertEqual(got["vram"]["layers_mib"] + got["vram"]["cache_mib"], round(whole / 2**20))
+
+    def test_a_worker_keeps_its_whole_kv_on_its_card(self):
+        """Its cache: 5 states of 262144 x (1056 + 128) bytes and the position table, 1480 + 64 MiB.  Its layers: the
+        planner's charge, session_base_bytes and layers 30-47's session_layer_bytes, less the 6 states it holds
+        under the main's args (the base's and 5 of its own, 65 MiB each) and the table, 1479 MiB.  No pinned copy."""
+        got = self.use(S2, (30, 48), False)
+        self.assertEqual((got["vram"]["cache_mib"], got["vram"]["layers_mib"]), (1544, 1479))
+        self.assertEqual((got["ram"]["layers_mib"], got["ram"]["cache_mib"], got["ram"]["total_mib"]),
+                         (22125, 0, 30623))
+
+    def test_a_range_without_an_attention_layer_still_has_one_state(self):
+        """Layers 0-2 and 0-3 both hold one state, 65 MiB, and the table, 64 MiB; in RAM one 264 MiB copy.  A middle
+        worker on 32-34 keeps one whole state, 296 MiB, and the table."""
+        for hi in (3, 4):
+            got = self.use(S1, (0, hi), True)
+            self.assertEqual((got["vram"]["cache_mib"], got["ram"]["cache_mib"]), (129, 264), hi)
+        self.assertEqual(self.use(S2, (32, 35), False)["vram"]["cache_mib"], 360)
+
+    def test_a_three_pc_layout_gives_each_pc_its_own_range(self):
+        """Cuts 20 and 36: the experts of layers 0-19, 20-35 and 36-47 in RAM; on the cards the main's 5 windowed
+        states and the table, then 4 and 3 whole states of 296 MiB and the table.  Cuts that do not give every PC
+        its own range give no block."""
+        p, _ = saved_pool(RUN_3)
+        p.svc.loaded = lambda: False
+        p.svc.engine.spawn = ("", self.ARGS, None, None, {}, False, None)
+        info = RUN_3["check"]["pcs"][S2]["info"]
+        facts = {S1: (RUN_3["check"]["pcs"][S1]["info"], None), S2: (info, {}), S3: (info, {})}
+        g = {"here": S1, "serving": {"pcs": [S1, S2, S3], "cuts": [20, 36]}}
+        got = p.uses(g, facts)
+        self.assertEqual([(got[pc]["ram"]["layers_mib"], got[pc]["vram"]["cache_mib"]) for pc in (S1, S2, S3)],
+                         [(23325, 389), (20138, 1248), (14125, 952)])
+        p.config["pool_members"] = [S2, S3]
+        self.assertEqual(p.uses({**g, "serving": {"pcs": [S1, S2, S3], "cuts": [20]}}, facts), {})
+
+    def test_a_figure_below_zero_gives_no_block(self):
+        """Facts read with INT8 against an engine now on fp16 with its whole K/V on the card: -1029 MiB of layers."""
+        self.assertIsNone(self.use(S1, (0, 30), True, {"kv_host_layer": "0"}, args=["--kv", "fp16"]))
+
+    def test_kv_q4_is_q4_0(self):
+        """7 windows of 576 bytes a cell, the indexer keys and the table: 414 MiB."""
+        got = self.use(S1, (0, 30), True, args=["--kv", "q4", "--kv-resident", "32768"])
+        self.assertEqual(got["vram"]["cache_mib"], 414)
+
+    def test_a_main_that_does_not_stream_keeps_no_copy_in_ram(self):
+        """kv_host_layer 0: the whole K/V of its 7 layers and the position table on its card, 2136 MiB."""
+        got = self.use(S1, (0, 30), True, {"kv_host_layer": "0"})
+        self.assertEqual((got["vram"]["cache_mib"], got["ram"]["cache_mib"]), (2136, 0))
+
+    def test_a_workers_expert_cache_comes_from_its_agents_port(self):
+        """The ports entry of the port it serves on; an older agent that does not send it gives null."""
+        info = {"gpus": [{"vram_mib": 12227, "used_mib": 11264}], "ram": {"available_mib": 6000},
+                "ports": {"7841": {"running": True, "expert_cache_mib": 7168}, "7842": {"running": True}}}
+        self.assertEqual(pool.reading(info, None, 7841),
+                         {"used_mib": 11264, "available_mib": 6000, "expert_cache_mib": 7168})
+        self.assertIsNone(pool.reading(info, None, 7842)["expert_cache_mib"])
+
+    def test_a_members_bad_info_reads_as_nothing(self):
+        bad = ({"gpus": {"used_mib": 5}, "ram": [1], "ports": []},
+               {"gpus": [{"used_mib": -1}], "ram": {"available_mib": 10**13}, "ports": {"7841": "x"}},
+               {"gpus": ["x"], "ram": {"available_mib": "5"}, "ports": {"7841": {"expert_cache_mib": "7168"}}},
+               {"gpus": [{"used_mib": True}], "ports": {"7841": {"expert_cache_mib": float("nan")}}})
+        for info in bad:
+            self.assertEqual(pool.reading(info, None, 7841),
+                             {"used_mib": None, "available_mib": None, "expert_cache_mib": None}, info)
+
+    def test_a_missing_fact_gives_no_block(self):
+        facts = {k: v for k, v in RUN_3["facts"].items() if k != "session_layer_bytes"}
+        self.assertIsNone(self.use(S1, (0, 30), True, facts=facts))
+        self.assertIsNone(self.use(S1, (0, 30), True, node_facts={}))
+        self.assertIsNone(self.use(S1, (0, 30), True, ctx=None))
+        self.assertIsNone(self.use(S1, (0, 30), True, args=["--kv", "fp4"]))
 
 
 def headers(**given) -> email.message.Message:

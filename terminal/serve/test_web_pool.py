@@ -211,6 +211,7 @@ class PoolTab(unittest.TestCase):
                 "globalThis.fetch = () => new Promise(() => {});\n"
                 + block(app, "const store = ", "\n};") + "\n};\n"
                 + block(app, "const esc = ", "\n") + "\n"
+                + block(app, "const kfmt = ", "\nconst gb") + "\n"
                 + block(app, "const gb = ", "\n") + "\n"
                 + block(app, "const SPRITE = ", "\n") + "\n"
                 + block(app, "const icon = ", "\n") + "\n"
@@ -466,6 +467,85 @@ class PoolTab(unittest.TestCase):
                 self.assertEqual(m["chain"].count('<span class="hold">12 layers</span>'), 2)
                 self.assertNotIn("<i>PC", json.dumps(m))
                 self.assertIn(">4 PCs · space for 25 layers · the model has 48<", m["totals"])
+
+    def memory_state(self, s2_vram: dict | None = None, s2_ram: dict | None = None) -> dict:
+        """apply_state() with a "use" on Server 1 and Server 2, Server 2's card and RAM updated by s2_vram and s2_ram."""
+        p = apply_state()
+        p["pcs"][0]["use"] = {"context": 262144,
+                              "vram": {"layers_mib": 2458, "cache_mib": 512, "expert_cache_mib": 3789, "used_mib": 9626, "total_mib": 10240},
+                              "ram": {"layers_mib": 35430, "cache_mib": 1843, "available_mib": 18739, "total_mib": 63488}}
+        p["pcs"][1]["use"] = {"context": 262144,
+                              "vram": {"layers_mib": 1434, "cache_mib": 1434, "expert_cache_mib": 900, "used_mib": 11571, "total_mib": 12288,
+                                       **(s2_vram or {})},
+                              "ram": {"layers_mib": 22118, "cache_mib": 0, "available_mib": 3584, "total_mib": 32768, **(s2_ram or {})}}
+        return p
+
+    def mem_page(self, after: str, p: dict | None = None) -> dict:
+        """The Map drawn from memory_state() (or p), then `after`, which can toggle(id, open) a PC's Memory drop-down as
+        the browser does."""
+        return self.map_page("const toggle = (id, open) => handlers.toggle({target: {open, dataset: {mem: id}, "
+                             "matches: (s) => s === '#pool-mapcard .mem'}});\n" + after, p or self.memory_state())
+
+    def test_the_memory_drop_down_opens_without_choosing_the_pc_and_stays_open(self):
+        """Closed at first with its two bars; a toggle opens it with the size of each part and the notes under the strip,
+        a redraw keeps it open with focus back on its toggle, and a click inside it does not choose the PC."""
+        els = self.mem_page(f"""const seen = [$('pool-map-chain').innerHTML, $('pool-map-strip').innerHTML], focused = [];
+            toggle('{S1}', true); document.activeElement = {{dataset: {{mem: '{S1}'}}}}; $('pool-page-map').contains = () => true;
+            $('pool-page-map').querySelector = (s) => ({{focus() {{ focused.push(s); }}, matches: () => false}});
+            drawMap(poolState); seen.push(focused, $('pool-map-chain').innerHTML, $('pool-map-strip').innerHTML);
+            mapClick({{target: {{closest: (s) => (s === '.mem' || s === '[data-choose], #pool-mapcard [data-k]' ? {{dataset: {{k: 'pc:{S1}'}}}} : null)}}}});
+            seen.push(mapChosen); els.seen = {{innerHTML: seen}};""")
+        closed, strip, focused, chain, opened, chosen = els["seen"]["innerHTML"]
+        self.assertEqual(re.findall(r'<details class="mem" data-mem="(\w+)"( open)?>', closed), [(S1, ""), (S2, "")])
+        self.assertEqual(closed.count('class="mem__bar"'), 4)
+        self.assertIn('class="mem-says" id="pool-map-mem" hidden>', strip)
+        self.assertEqual(focused, [f'[data-mem="{S1}"]:is([tabindex], button, input, summary)'])
+        self.assertEqual(re.findall(r'<details class="mem" data-mem="(\w+)"( open)?>', chain), [(S1, " open"), (S2, "")])
+        mine = chain.split(f'<details class="mem" data-mem="{S1}"')[1].split("</details>")[0]
+        self.assertEqual(re.findall(r'</i>([^<]+)</dt><dd>([^<]+)</dd>', mine),
+                         [("Layers", "2.4 GB"), ("Cache", "0.5 GB"), ("Expert cache", "3.7 GB"), ("Other", "2.8 GB"), ("Free", "0.6 GB"),
+                          ("Model", "34.6 GB"), ("Cache copy", "1.8 GB"), ("Other", "7.3 GB"), ("Free", "18.3 GB")])
+        self.assertNotIn("Small expert cache", mine)
+        self.assertIn("Small expert cache: 7.6 GB of this card is in other use.", chain.split(f'<details class="mem" data-mem="{S2}"')[1])
+        self.assertNotIn("Cache copy", chain.split(f'<details class="mem" data-mem="{S2}"')[1])
+        self.assertIn('class="mem-says" id="pool-map-mem">', opened)
+        self.assertIn("set aside for 256K tokens", opened)
+        self.assertIsNone(chosen)
+
+    def test_opening_or_closing_a_memory_drop_down_draws_the_map_again(self):
+        """Once for each change, so the network outlines follow the cards it moves; a toggle that changes nothing, as an
+        open drop-down fires when it is drawn, draws nothing."""
+        els = self.mem_page(f"""let draws = 0; const draw = drawMap; drawMap = (p) => {{ draws++; draw(p); }};
+            const seen = []; for (const open of [true, true, false, false]) {{ toggle('{S1}', open); seen.push(draws); }}
+            els.seen = {{innerHTML: seen}};""")
+        self.assertEqual(els["seen"]["innerHTML"], [1, 1, 2, 2])
+
+    def test_the_memory_drop_down_gives_only_the_parts_it_knows(self):
+        """An unknown expert cache is one part with the rest of the used VRAM; without used VRAM or available RAM only the
+        parts worked out, with a line that says so under each list; a small expert cache is blamed on other use only when
+        that is larger; a PC without a "use" says so while the other has one, nothing when neither has one or a draft
+        is drawn."""
+        def figs(p) -> tuple:
+            chain = self.render_state(p, f"mapMem.add('{S2}'); drawMap(poolState);")["pool-map-chain"]["innerHTML"]
+            mine = chain.split(f'<details class="mem" data-mem="{S2}"')[1]
+            return re.findall(r'</i>([^<]+)</dt>', mine), mine
+        names, mine = figs(self.memory_state({"expert_cache_mib": None}))
+        self.assertEqual(names, ["Layers", "Cache", "Expert cache and other", "Free", "Model", "Other", "Free"])
+        self.assertNotIn("not reported", mine)
+        names, mine = figs(self.memory_state({"used_mib": None}, {"available_mib": None}))
+        self.assertEqual(names, ["Layers", "Cache", "Expert cache", "Model"])
+        self.assertEqual(mine.count('<p class="mem__none">Used and free memory not reported.</p>'), 2)
+        self.assertNotIn("Small expert cache", figs(self.memory_state({"used_mib": 3968}))[1])
+        p = self.memory_state()
+        del p["pcs"][1]["use"]
+        chain = self.map(p)["chain"]
+        self.assertEqual(chain.count('class="mem"'), 1)
+        self.assertIn('<span class="pc__st">Memory not reported</span>', chain)
+        del p["pcs"][0]["use"]
+        self.assertNotIn("Memory", self.map(p)["chain"])
+        els = self.render_state(self.memory_state(), f"mapDraft = {{rows: [['{S1}', 29], ['{S2}', 19]], base: '', undo: [], confirm: false}}; drawMap(poolState);")
+        self.assertNotIn("Memory", els["pool-map-chain"]["innerHTML"])
+        self.assertIn('id="pool-map-mem" hidden>', els["pool-map-strip"]["innerHTML"])
 
     def test_the_map_outlines_each_run_of_pcs_on_one_network(self):
         """Two LAN groups joined by an internet link are two runs; Home, Away, Home is three, the first and last on

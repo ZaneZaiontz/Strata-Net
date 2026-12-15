@@ -268,6 +268,13 @@ The Map shows the pool that serves now, on one page:
   PC can hold it", "Mini PC cannot hold it" or "Does not fit this pool"). Choosing another model there changes
   nothing.
 
+**Memory.** Each PC in the chain has a **Memory** drop-down: closed, one bar for its graphics card and one for its
+RAM; open, the size of each part. The graphics card splits into layers, cache, expert cache, other and free, the RAM
+into the model, the cache copy, other and free. Layers, model, cache and cache copy are worked out from the model and the
+context length. The expert cache and the used and free memory are read from the PC, and other is what is left. On the
+main PC, other also holds saved conversations kept in RAM and the drafter's own cache. A draft shows no memory, since
+the figures are for the layout that serves.
+
 **+ Add PCs** has an **Other address** field for an invite through a tunnel or a VPN address. When a worker stops, the
 Map says the pool does not serve and offers **Start it again**; when a PC does not answer, it asks you to switch it on
 first. Requests get a refusal with the same words meanwhile.

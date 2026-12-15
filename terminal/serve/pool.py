@@ -53,7 +53,7 @@ import stage_node
 import stage_ship
 import stage_tune
 from serve import members, oomd_pacer, stages
-from strata_control import speed_switches
+from strata_control import speed_switches, vram_fit
 
 FIRST_WAIT_S = 2.0
 LOOK_KEPT_S = 3 * stages.AGENT_EVERY_S
@@ -77,6 +77,7 @@ NEW_ID = re.compile(r"[A-Za-z0-9._-]{1,32}")
 KINDS = ("lan", "direct", "relayed")
 RAM_KEEP_MIB = 6144
 MAIN_KEEP_MIB = 8704
+INDEX_BYTES, ROPE_BYTES = 128, 256
 ROW_KEYS = ("row_bytes", "prompt_row_bytes", "drafter_row_bytes")
 SHARD, EXPERTS = stage_node.SHARD, stage_node.EXPERTS
 MAX_ROWS, MAX_NEW, MAX_PCS = 12, 7, 8
@@ -698,6 +699,77 @@ def memory(info: dict, spec, facts: dict, node_facts: dict) -> list[int] | None:
     return None if "ram_room" not in r or sizes is None else [min(r["ram_room"], sum(sizes)), sum(sizes)]
 
 
+def reading(info: dict, index: int | None = None, port=None) -> dict:
+    """What an agent's /info reads in use now, in MiB: its first card's used VRAM, as free_now reads the first card
+    (this PC's pc_info: the card its engine runs on, served_gpus of `index`), the available RAM and the expert cache
+    of the worker on `port` ("expert_cache_mib" of its "ports" entry), None where it gives none."""
+    gpus = info.get("gpus") if isinstance(info.get("gpus"), list) else []
+    gpus = served_gpus(gpus, index) if port is None else gpus
+    gpu = gpus[0] if gpus and isinstance(gpus[0], dict) else {}
+    ram = info.get("ram") if isinstance(info.get("ram"), dict) else {}
+    ports = info.get("ports") if isinstance(info.get("ports"), dict) else {}
+    worker = ports.get(str(port)) if isinstance(ports.get(str(port)), dict) else {}
+    return {"used_mib": pool_check.number(gpu.get("used_mib")),
+            "available_mib": pool_check.number(ram.get("available_mib")),
+            "expert_cache_mib": pool_check.number(worker.get("expert_cache_mib"))}
+
+
+def memory_use(info: dict, now: dict, facts: dict, node_facts: dict, args: list, ctx: int | None, span: tuple,
+               main: bool) -> dict | None:
+    """GET /pool's "use" of a PC that runs the layers [FIRST, END) of `span` with a cache set aside for `ctx` tokens,
+    in MiB.
+
+    Its card ("vram") holds the planner's charge: session_base_bytes plus the range's session_layer_bytes (`facts`',
+    measured with the main engine's args).  "cache" is the position table (ROPE_BYTES a token) and, for each attention
+    state, the K/V in the main engine's --kv format (vram_fit.KV_BYTES a token) and the indexer's pooled keys
+    (INDEX_BYTES a token).  A range has one state per layer_kv layer and at least one, as session_bytes counts them.
+    "layers" is the rest: the dense weights, the fixed buffers and the other session state.  The charge counts the
+    base's state and one for each attention layer of the range except the model's first, which the base already
+    holds (`measured`), while the engine sets aside at least one state per range.  When the main streams its K/V
+    (`node_facts`' kv_host_layer above 0), a window of its --kv-resident cells, at least vram_fit.KV_RESIDENT_MIN,
+    stays on its card.  On the `main` PC layers + cache is the charge exactly.  A worker is not given --kv-resident,
+    so it keeps its whole K/V on its card, and its "layers" is the charge less the K/V it holds under the main's
+    args, its base's state included.
+
+    In RAM ("ram"), "layers" is the experts' arenas of the range and "cache" is the main's pinned copies when it
+    streams: kv_copies whole copies of each state.
+
+    "used_mib", "available_mib" and "expert_cache_mib" are `now`'s and the totals are `info`'s first card and RAM,
+    each None when not known.  The result is None without the session sizes, the experts' sizes, layer_kv,
+    kv_host_layer, the context or a known --kv format, and when a figure would be below zero (facts read with other
+    args than the engine has now).  Not counted: the drafter's own K/V on the main PC (a separate allocation) and the
+    extra sessions of a batch server.  The per-token sizes are this model family's and the least window is the CUDA
+    engine's."""
+    n = facts.get("layers")
+    session, arena, flags = (per_layer(facts.get(k), n) for k in ("session_layer_bytes", "layer_arena_bytes",
+                                                                   "layer_kv"))
+    base, host = str(facts.get("session_base_bytes")), str(node_facts.get("kv_host_layer"))
+    kv = pool_estimate.arg_value(args, "--kv") or "fp16"
+    cell = vram_fit.KV_BYTES.get("q4_0" if kv == "q4" else kv)
+    if None in (session, arena, flags, cell, ctx) or not any(flags) or not (base.isdigit() and host.isdigit()):
+        return None
+    lo, hi = span
+    resident = pool_estimate.arg_value(args, "--kv-resident") or ""
+    window = min(ctx, max(int(resident) if resident.isdigit() else 0, vram_fit.KV_RESIDENT_MIN)) if int(host) else ctx
+    attn = sum(map(bool, flags[lo:hi]))
+    first = next(i for i, f in enumerate(flags) if f)
+    states, measured = max(attn, 1), 1 + attn - (lo <= first < hi)
+    keys, rope = ctx * INDEX_BYTES, ctx * ROPE_BYTES
+    charge = int(base) + sum(session[lo:hi])
+    cache = states * ((window if main else ctx) * cell + keys) + rope
+    layers = charge - measured * (window * cell + keys) - rope
+    copies = states * max(int(facts.get("kv_copies") or 1), 1) * int(host) if main else 0
+    if layers < 0:
+        return None
+    gpu = (info.get("gpus") or [{}])[0] or {}
+    return {"context": ctx,
+            "vram": {"layers_mib": round(layers / 2**20), "cache_mib": round(cache / 2**20),
+                     "expert_cache_mib": now.get("expert_cache_mib"), "used_mib": now.get("used_mib"),
+                     "total_mib": gpu.get("vram_mib")},
+            "ram": {"layers_mib": round(sum(arena[lo:hi]) / 2**20), "cache_mib": round(copies / 2**20),
+                    "available_mib": now.get("available_mib"), "total_mib": info.get("ram_mib")}}
+
+
 def free_view(info: dict, spec, facts: dict, node_facts: dict, member: bool) -> dict | None:
     """GET /pool's "free" of a PC: free_now, with "sets_room" true when that reading lowers its room (room's
     arguments), so free memory, not its total or its limit, is what sets it."""
@@ -962,6 +1034,7 @@ class Pool:
         self.seen: dict[str, dict | None] = {}
         self.lock = threading.Lock()
         self.live: dict[str, dict | None] = {}
+        self.readings: dict[str, dict] = {}
         self.kinds: dict[str, dict | None] = {}
         self.estimates: dict[str, tuple[str, dict]] = {}
         self.busy, self.asked_at, self.waited, self.bytes, self.read_at = False, 0.0, False, 0, 0.0
@@ -1206,12 +1279,13 @@ class Pool:
         {"state": "failed", "layers", "from", "line"}, or null.  The serving model's "layers" are its facts', else
         counted from its file (refresh), so a pool of one PC can be laid out by hand.  Before the facts give the
         experts' sizes, "room" is counted from the model file's headers (room_facts).  "holds" is what holds_of read at
-        the last look, absent when not known.  "other_models" are the other models this PC holds (held), with each PC's
-        room for one by the same rule from its experts' sizes alone (no pinned K/V copies), or "rooms" null when its
-        file does not give those.  A PC's "stale_limit" is true when its worker of the serving layout runs with an older
-        limit (stale_limits).  This PC also has "drive_read" (drive_read) and "memory" (memory).  "fastest_run"
-        follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's shown) and "fastest" is the setup
-        it last found, or None (its saved)."""
+        the last look, absent when not known.  "use" is the memory a PC's layers of the serving layout take (uses),
+        absent on a PC that holds none or when it is not known.  "other_models" are the other models this PC holds
+        (held), with each PC's room for one by the same rule from its experts' sizes alone (no pinned K/V copies), or
+        "rooms" null when its file does not give those.  A PC's "stale_limit" is true when its worker of the serving
+        layout runs with an older limit (stale_limits).  This PC also has "drive_read" (drive_read) and "memory"
+        (memory).  "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's shown)
+        and "fastest" is the setup it last found, or None (its saved)."""
         from serve import pool_apply, pool_bench, pool_fastest
         g = self.gather()
         if g is None:
@@ -1224,7 +1298,7 @@ class Pool:
         serving = {"model": self.svc.model, **g["serving"]}
         facts = {pid: (live.get(pid) or (g["results"]["pcs"].get(pid) or {}).get("info") or {},
                        g.get("main") if spec is None else spec) for pid, _, spec, _ in g["pcs"]}
-        stale = self.stale_limits(g)
+        stale, uses = self.stale_limits(g), self.uses(g, facts)
         others = [{"name": m["name"], "layers": m["layers"], "bytes": m["bytes"],
                    "rooms": {pid: room(*f, {"layers": m["layers"], "layer_arena_bytes": m["arena"]}, {}, pid != here)
                              for pid, f in facts.items()} if m["arena"] else None} for m in self.others]
@@ -1234,6 +1308,7 @@ class Pool:
                                    getattr(self.svc, "gpu_index", None) if pid == here else None),
                          "room": room(*facts[pid], *self.room_facts(), pid != here),
                          **({"holds": self.holds[pid]} if self.holds.get(pid) is not None else {}),
+                         **({"use": uses[pid]} if uses.get(pid) is not None else {}),
                          "limit": limits(*facts[pid]),
                          "free": free_view(*facts[pid], *self.room_facts(), pid != here),
                          "cap": limits({}, spec), "off": off(spec),
@@ -1258,6 +1333,34 @@ class Pool:
                 "invite": {"until": invite["until"], "many": invite["inv"].many,
                            "joined": invite["inv"].joins} if invite else None,
                 "protection": ["tls", *members.proven(self, g), "relay", *(["api_key"] if self.svc.api_key else [])]}
+
+    def uses(self, g: dict, facts: dict) -> dict[str, dict | None]:
+        """memory_use of each PC of the serving layout that holds layers and is in the cluster file, by id, from its
+        facts (`facts`, view's) and its reading now, for the running engine's context, else the run config's
+        --max-context.  This PC's card is the one its engine runs on (served_gpus, as pc_view shows it), a member's
+        its first.  This PC's expert cache is the running engine's (its INFO line), a worker's its agent's (reading).
+        Without "pool_members" the PCs past the cuts hold no layers (as workers counts them); cuts that do not give
+        each PC its own range give no PC a block."""
+        e, args = self.svc.engine, self.spawn()[1]
+        ctx = str(getattr(e, "max_context", 0) or pool_estimate.arg_value(args, "--max-context"))
+        ctx = int(ctx) if ctx.isdigit() else None
+        cache = (getattr(e, "info", None) or {}).get("expert_cache_mib") if self.svc.loaded() else None
+        pcs, cuts = g["serving"]["pcs"], g["serving"]["cuts"]
+        if "pool_members" not in self.config:
+            pcs = pcs[:len(cuts) + 1]
+        if len(cuts) != len(pcs) - 1:
+            return {}
+        edges = [0, *cuts, self.facts.get("layers")]
+        out = {}
+        for pid, a, b in zip(pcs, edges, edges[1:]):
+            if pid not in facts:
+                continue
+            info, main = facts[pid][0], pid == g["here"]
+            gpus = info.get("gpus") or []
+            card = served_gpus(gpus, getattr(self.svc, "gpu_index", None)) if main else gpus[:1]
+            now = {**self.readings.get(pid, {}), **({"expert_cache_mib": cache} if main else {})}
+            out[pid] = memory_use({**info, "gpus": card}, now, self.facts, self.node_facts, args, ctx, (a, b), main)
+        return out
 
     def room_facts(self) -> tuple[dict, dict]:
         """The model and node facts room counts with: the saved ones once they give the experts' sizes, else those of
@@ -1487,10 +1590,10 @@ class Pool:
             t.join()
 
     def read_pc(self, pid: str, spec: dict | None, g: dict) -> None:
-        """One PC's facts now (None when its agent did not answer), and for a node the kind of its link from here, its
-        own report of what it trusts and runs (self.reports: its /info's "trust" and "workers", None when it did not
-        answer) and its model download (members.read_fetch, when it answered), the calls pinned to its own certificate
-        (members.call)."""
+        """One PC's facts now (None when its agent did not answer) and what it reads in use now (self.readings:
+        reading's, {} when it did not answer), and for a node the kind of its link from here, its own report of what it
+        trusts and runs (self.reports: its /info's "trust" and "workers", None when it did not answer) and its model
+        download (members.read_fetch, when it answered), the calls pinned to its own certificate (members.call)."""
         now = int(time.time())
         try:
             if spec is None:
@@ -1502,8 +1605,12 @@ class Pool:
                 info = members.call(g["keys"], spec, "/info")
                 self.reports[pid] = members.report(info) if info.get("ok", True) else None
             self.live[pid] = pool_check.pc_entry(info, now)["info"] if info.get("ok", True) else None
+            self.readings[pid] = reading(info, getattr(self.svc, "gpu_index", None),
+                                         None if spec is None else spec.get("port", 7841)) \
+                if info.get("ok", True) else {}
         except Exception:
             self.live[pid] = None
+            self.readings[pid] = {}
             if spec is not None:
                 self.reports[pid] = None
         if spec is not None:

@@ -391,7 +391,6 @@ class WorkerLog:
     """A worker's facts from its log (the node agent's GET /log): its engine, expert cache, layers, the next worker
     of a relay, its own time per window, and the main process's (or the previous relay's) connection to it."""
     VERSION = re.compile(r"session is up \(engine ([^)\s]+)\)")
-    CACHE = re.compile(r"strata generate: expert cache (\d+) slots, ([\d.]+) GiB of VRAM")
     LAYERS = re.compile(r"strata serve: stage worker: layers (\d+)-(\d+), (?:relaying to ([^,\s]+)|no head)")
     LISTEN = re.compile(r"strata stage worker: listening on ")
     OWN = re.compile(r"strata stage worker: windows: own layers ([\d.]+) ms(?:, next worker ([\d.]+) ms)? each")
@@ -409,7 +408,7 @@ class WorkerLog:
                 f["listening"] = True
             elif m := cls.VERSION.search(line):
                 f["version"] = m[1]
-            elif m := cls.CACHE.search(line):
+            elif m := stage_node().EXPERT_CACHE.search(line):
                 f["cache_slots"], f["cache_gib"] = int(m[1]), float(m[2])
             elif m := cls.LAYERS.search(line):
                 f["layers"], f["next"] = [int(m[1]), int(m[2])], m[3]

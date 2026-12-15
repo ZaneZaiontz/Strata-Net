@@ -18,7 +18,7 @@ const MAP_DRIVE = "Read from the drive when memory is short";
 const MAP_DRIVE_LATER = "Only the main PC reads from its drive, and only when it serves alone.";
 let mapView = null, mapWidth = 0, mapIds = [], mapHover = null, mapSize = null, mapChosen = null, mapFold = {}, mapInvite = "";
 let mapDraft = null, mapFigures = new Map(), mapEstOf = "", mapAsking = false, mapAskTimer = null, mapDragging = null, mapBorderDrag = null;
-let mapSending = false, mapAskAfter = 0, mapTicked = new Map(), mapLong = new Set(), mapShowing = false, mapShowFail = 0, mapCopyStopping = false, mapLimit = null;
+let mapSending = false, mapAskAfter = 0, mapTicked = new Map(), mapLong = new Set(), mapMem = new Set(), mapShowing = false, mapShowFail = 0, mapCopyStopping = false, mapLimit = null;
 const MAP_JOIN = {line: "stratanet join", cmd: "call stratanet.cmd join", sh: "sh ./stratanet join"};
 const MAP_MEMBER_BODIES = {invite: {invite: {minutes: 30}}, more: {more: 30}, refuse_all: {refuse_all: true}};
 const MAP_FIRST_JOIN = "Fresh clone: <code>.\\stratanet.cmd join</code> or <code>./stratanet join</code> (Linux). Install script: the <code>strata-net:...</code> part.";
@@ -50,7 +50,7 @@ let mapFast = {confirm: false, sending: false, stopping: false, seen: false, say
 /**
  * Draws the Map from one GET pool answer: the fastest setup's run card, the head with the model and Add PCs, the totals
  * (with driveLine's line while the main PC serves alone short of memory or not known),
- * the first steps, the invite, the chain with its network outlines, the delay line and the layer strip, the draft bar and the lines on
+ * the first steps, the invite, the chain with its network outlines, the delay line, the layer strip with the memory notes, the draft bar and the lines on
  * the fastest setup, the shelf and the panel, lit up again for the
  * PC or link under the pointer or chosen. Rows or Stops is the one chosen last. A draft is drawn in place of the layout
  * that serves, and the element in focus keeps it in its new copy. Estimates kept from earlier answers are dropped when
@@ -58,7 +58,7 @@ let mapFast = {confirm: false, sending: false, stopping: false, seen: false, say
  */
 function drawMap(p) {
   const {pool, model} = servingOf(p), rows = mapRows(p), el = $("pool-map-chain"), page = $("pool-page-map"), a = document.activeElement;
-  const keep = a && page.contains(a) && ["edit", "edge", "k", "choose", "tick", "rename", "limit", "drive"].map((k) => a.dataset?.[k] != null && `[data-${k}="${CSS.escape(a.dataset[k])}"]`).find(Boolean);
+  const keep = a && page.contains(a) && ["edit", "edge", "k", "choose", "tick", "rename", "limit", "drive", "mem"].map((k) => a.dataset?.[k] != null && `[data-${k}="${CSS.escape(a.dataset[k])}"]`).find(Boolean);
   if (estimatesOf(p) !== mapEstOf) {
     mapEstOf = estimatesOf(p);
     mapFigures.clear();
@@ -80,14 +80,14 @@ function drawMap(p) {
   drawMapInvite(p);
   el.innerHTML = mapView === "stops" ? stopsHtml(p, rows) : rowsHtml(p, rows, perRow(rows.length, el.clientWidth || 0));
   $("pool-map-delay").innerHTML = delayHtml(p, rows) + legendHtml(p, rows);
-  $("pool-map-strip").innerHTML = stripHtml(rows, model.layers, mapEditable(p));
+  $("pool-map-strip").innerHTML = stripHtml(rows, model.layers, mapEditable(p)) + memSaysHtml(rows);
   drawNets(el.querySelector(".chain"), mapNets(p.links || [], mapIds).map((run) => ({...run, name: mapNetName(p, run)})));
   drawRun(p);
   drawDraft(p);
   drawShelf(p);
   drawSide(p);
   mapFocus();
-  const back = keep ? page.querySelector(`${keep}:is([tabindex], button, input)`) || page.querySelector(`${keep} button`) : null;
+  const back = keep ? page.querySelector(`${keep}:is([tabindex], button, input, summary)`) || page.querySelector(`${keep} button`) : null;
   back?.focus();
   if (back?.matches("input[data-rename]")) back.setSelectionRange(back.value.length, back.value.length);
   mapWidth = el.clientWidth;
@@ -112,7 +112,8 @@ function drawMap(p) {
  * Handles a click on the Map page: a network's name (opens its field; a click anywhere else leaves an open one), the draft's
  * buttons, the fastest setup's, Rows or Stops, the actions (tests, the benchmark and members; Approve at
  * once, since the code shows beside it), the invite (open for 30 minutes on the server's own address, or on the one typed
- * under Other address, +30 min, Copy, a join file), a tick, Approve ticked, Refuse all, a PC's limits, the main PC's drive switch, the sheet's buttons, and choosing a PC, a link or the model.
+ * under Other address, +30 min, Copy, a join file), a tick, Approve ticked, Refuse all, a PC's limits, the main PC's drive switch, the sheet's buttons, and choosing a PC, a link or the model (not from
+ * inside a card's Memory drop-down, a control of its own).
  */
 function mapClick(e) {
   const t = e.target, view = t.closest("[data-view]"), test = t.closest("[data-check]"), act = t.closest("[data-act]");
@@ -161,7 +162,7 @@ function mapClick(e) {
     openSheet(!$("pool-map-panel").classList.contains("open"));
   } else if (t.closest("#pool-sheet-close")) {
     mapChoose(null);
-  } else if (pick) {
+  } else if (pick && !t.closest(".mem")) {
     mapChoose((pick.dataset.choose ?? pick.dataset.k).replace(/^seg:/, "pc:"));
   }
 }
@@ -212,6 +213,10 @@ addEventListener("toggle", (e) => {
   if (e.target.matches?.("#pool-shelf .group") && !$("pool-shelf-q").value.trim()) mapFold[e.target.dataset.group] = e.target.open;
   if (e.target.matches?.("#pool-map-side .why")) mapWhyOpen = e.target.open;
   if (e.target.matches?.("#pool-page-map .long")) mapLong[e.target.open ? "add" : "delete"](e.target.dataset.id);
+  if (e.target.matches?.("#pool-mapcard .mem") && mapMem.has(e.target.dataset.mem) !== e.target.open) {
+    mapMem[e.target.open ? "add" : "delete"](e.target.dataset.mem);
+    mapAgain();
+  }
 }, true);
 
 /**
@@ -1147,12 +1152,14 @@ function perRow(count, width) {
 /**
  * Returns one PC in the chain: its order, name, layers, how full it is ("N of ROOM" when GET pool gives its room, else
  * the layer count), and a status only when it is not answering, is out of use, gets layers copied (copyHtml), runs no worker, is measured or loaded by the test, or is new in a draft. In Stops the layers are also a bar.
- * A card can be dragged along the chain; the chosen one shows its controls in place of being a button itself.
+ * A card can be dragged along the chain; the chosen one shows its controls in place of being a button itself. Under
+ * them is its Memory drop-down (memHtml), left out while a draft is drawn. Only the card's top part is the button, so
+ * the drop-down is a control of its own.
  */
 function pcCard(row, i, rows, dir, stop) {
   const {pc, a, b, n} = row, alone = rows.length === 1, room = Number.isInteger(pc.room) ? pc.room : null, down = mapDown(pc);
-  const edit = !alone && mapEditable(poolState), ctl = edit && mapChosen === `pc:${row.id}`;
-  const isNew = Boolean(mapDraft) && !fastRunning(poolState) && !mapLive(poolState).some(([id]) => id === row.id), busy = mapBusy(poolState)[pc.name];
+  const edit = !alone && mapEditable(poolState), ctl = edit && mapChosen === `pc:${row.id}`, draft = Boolean(mapDraft) && !fastRunning(poolState);
+  const isNew = draft && !mapLive(poolState).some(([id]) => id === row.id), busy = mapBusy(poolState)[pc.name];
   const gone = workerGone(poolState) && poolState.serving.workers[row.id] === "gone", copy = copyHtml(poolState, pc, true);
   const over = !alone && room != null && n > room;
   const full = Math.min(100, Math.round((n / Math.max(room || 1, 1)) * 100));
@@ -1160,12 +1167,83 @@ function pcCard(row, i, rows, dir, stop) {
     : `<span class="hold${over ? " over" : ""}" title="Holds ${n} of the ${room} layers it has room for"><span class="hold__bar"><i style="width:${full}%"></i></span>${over ? `over by ${n - room}` : `${n} of ${room}`}</span>`;
   const total = rows.reduce((sum, r) => sum + (r.n || 0), 0);
   const gantt = stop && n != null ? `<span class="gantt" aria-hidden="true"><i style="left:${(a / total) * 100}%;width:${(n / total) * 100}%"></i></span>` : "";
-  return `<div class="pc${stop ? " pc--stop" : ""}"${ctl ? "" : ` tabindex="0" role="button"`} style="--c:${row.c}" data-k="pc:${esc(row.id)}" data-id="${esc(row.id)}" data-i="${i}" data-dir="${dir}"
+  return `<div class="pc${stop ? " pc--stop" : ""}" style="--c:${row.c}" data-k="pc:${esc(row.id)}" data-id="${esc(row.id)}" data-i="${i}" data-dir="${dir}"
       data-n="${n ?? ""}" data-over="${over}" data-down="${down}"${edit ? ` draggable="true" data-drag="row:${esc(row.id)}"` : ""}>
+    <div class="pc__main"${ctl ? "" : ` tabindex="0" role="button"`} data-k="pc:${esc(row.id)}">
     <div class="pc__top">${stop ? "" : `<span class="ord" aria-hidden="true">${i + 1}</span>`}<span class="pc__name">${esc(pc.name)}</span></div>
     ${n == null ? "" : `<span class="pc__layers">Layers ${a} to ${b}</span>`}${gantt}${hold}
-    ${down ? `<span class="pc__st bad">Not answering</span>` : pc.off ? `<span class="pc__st bad">${MAP_OFF}</span>` : copy || (gone ? `<span class="pc__st bad">No worker</span>` : busy ? `<span class="pc__st now">${busy}</span>` : isNew ? `<span class="pc__st new">New</span>` : "")}
-    ${ctl ? `<div class="ctl" role="group" aria-label="${esc(pc.name)}">${editHtml(row, i, rows, false)}</div>` : ""}</div>`;
+    ${down ? `<span class="pc__st bad">Not answering</span>` : pc.off ? `<span class="pc__st bad">${MAP_OFF}</span>` : copy || (gone ? `<span class="pc__st bad">No worker</span>` : busy ? `<span class="pc__st now">${busy}</span>` : isNew ? `<span class="pc__st new">New</span>` : "")}</div>
+    ${ctl ? `<div class="ctl" role="group" aria-label="${esc(pc.name)}">${editHtml(row, i, rows, false)}</div>` : ""}${draft ? "" : memHtml(row, rows)}</div>`;
+}
+
+/**
+ * Returns a PC's Memory drop-down from its "use" in GET pool, which is for the layout that serves: closed unless it was
+ * opened, with a bar for its card and one for its RAM, and the size of each part under them when open, with a line when
+ * other use outgrows an expert cache under 1 GB. A PC that holds layers without a "use" while another PC of the chain has one gets "Memory not reported" in its place.
+ */
+function memHtml(row, rows) {
+  const {pc} = row, use = pc.use;
+  if (!use) return row.n && rows.some((r) => r.pc.use) ? `<span class="pc__st">Memory not reported</span>` : "";
+  const card = memCard(use.vram), ram = memRam(use.ram), other = card.find(([name]) => name === "Other"), expert = use.vram.expert_cache_mib;
+  const small = other && expert < 1024 && other[2] > expert ? `<p class="mem__plain">Small expert cache: ${gbText(other[2], 1)} of this card is in other use.</p>` : "";
+  return `<details class="mem" data-mem="${esc(row.id)}"${mapMem.has(row.id) ? " open" : ""}><summary data-mem="${esc(row.id)}">
+      <span class="mem__head">Memory<span class="sr"> on ${esc(pc.name)}</span>${icon("chevron", "st-icon st-chev")}</span>
+      <span class="mem__bars" aria-hidden="true">${memBar("Card", card, use.vram.total_mib)}${memBar("RAM", ram, use.ram.total_mib)}</span></summary>
+    <div class="mem__body">${memFigs("Card", card, use.vram.used_mib == null)}${small}${memFigs("RAM", ram, use.ram.available_mib == null)}</div></details>`;
+}
+
+/**
+ * Returns the parts of a card's "use" as [name, tone, MiB]: layers, cache, expert cache, other (used less those) and free
+ * (the card less used). "Expert cache and other" stands for the two while the expert cache is not known, and without
+ * used there is no other or free.
+ */
+function memCard(v) {
+  const known = v.expert_cache_mib != null, rest = Math.max(0, v.used_mib - v.layers_mib - v.cache_mib - (v.expert_cache_mib ?? 0));
+  const parts = [["Layers", "t1", v.layers_mib], ["Cache", "t2", v.cache_mib], ...(known ? [["Expert cache", "t3", v.expert_cache_mib]] : [])];
+  if (v.used_mib == null) return parts;
+  return [...parts, known ? ["Other", "t4", rest] : ["Expert cache and other", "t3", rest],
+    ...(v.total_mib == null ? [] : [["Free", "free", Math.max(0, v.total_mib - v.used_mib)]])];
+}
+
+/**
+ * Returns the parts of a RAM "use" as [name, tone, MiB]: the model, its cache copy when there is one, other (the RAM less
+ * the available and those two) and free (the available); only the first two while the available is not known.
+ */
+function memRam(r) {
+  const parts = [["Model", "t1", r.layers_mib], ...(r.cache_mib ? [["Cache copy", "t2", r.cache_mib]] : [])];
+  if (r.available_mib == null) return parts;
+  const other = r.total_mib == null ? [] : [["Other", "t4", Math.max(0, r.total_mib - r.available_mib - r.layers_mib - r.cache_mib)]];
+  return [...parts, ...other, ["Free", "free", r.available_mib]];
+}
+
+/** Returns a caption and a thin bar of memory parts (memCard's or memRam's), drawn against the total when it is known. */
+function memBar(cap, parts, total) {
+  const all = Math.max(total || 0, parts.reduce((sum, [, , mib]) => sum + mib, 0)) || 1;
+  return `<span class="mem__cap">${cap}</span><span class="mem__bar">${parts.filter(([, , mib]) => mib > 0)
+    .map(([, tone, mib]) => `<i class="${tone}" style="width:${(mib / all) * 100}%"></i>`).join("")}</span>`;
+}
+
+/**
+ * Returns a caption and the size of each memory part (memCard's or memRam's) in GB, with one line under them when the
+ * used and free memory are not read (`unread`), as the parts then do not fill the bar.
+ */
+function memFigs(cap, parts, unread) {
+  return `<span class="mem__cap">${cap}</span><dl class="mem__figs">${parts.map(([name, tone, mib]) =>
+    `<dt><i class="sw ${tone}"></i>${name}</dt><dd>${gbText(mib, 1)}</dd>`).join("")}</dl>${unread ? `<p class="mem__none">Used and free memory not reported.</p>` : ""}`;
+}
+
+/**
+ * Returns the notes under the strip on what the Memory drop-downs show, hidden while none is open (none shows while a
+ * draft is drawn), or nothing when no PC of the chain gives its memory.
+ */
+function memSaysHtml(rows) {
+  const use = rows.map((r) => r.pc.use).find(Boolean), open = !(mapDraft && !fastRunning(poolState)) && rows.some((r) => r.pc.use && mapMem.has(r.id));
+  return use ? `<div class="mem-says" id="pool-map-mem"${open ? "" : " hidden"}>
+      <p><b>Cache:</b> what the model keeps of the conversation. It is set aside for ${ctxfmt(use.context)} tokens, the context length, when the model loads.</p>
+      <p><b>Expert cache:</b> a copy of model parts kept on the card for speed. It takes what the card has left, so a serving card is nearly full.</p>
+      <p class="how">Layers, model, cache and cache copy are worked out from the model and the context length. The expert cache and the used and
+        free memory are read from each PC. Other is what is left: the rest of the engine and other programs, and on the main PC also saved
+        conversations kept in RAM and the drafter's own cache.</p></div>` : "";
 }
 
 /**

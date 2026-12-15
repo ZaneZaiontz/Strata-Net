@@ -156,6 +156,7 @@ EXTRA_ALLOWED = {"--max-context", "--stage-bind", "--vram-reserve-mib", "--vram-
 PLAIN_NAME = re.compile(r"[A-Za-z0-9._-]+")   # a /start's model names: no separator, no drive, no space
 SHARD = re.compile(r"(.*)-(\d{5})-of-(\d{5})\.gguf")
 EXPERTS = re.compile(r"blk\.(\d+)\.ffn_(gate|up|down)_exps\.weight")
+EXPERT_CACHE = re.compile(r"strata generate: expert cache (\d+) slots, ([\d.]+) GiB of VRAM")
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 DEVICE_NAME = re.compile(r"(CON|PRN|AUX|NUL|COM\d|LPT\d)(\..*)?", re.I)   # a Windows device in any directory
 LISTEN_TIMEOUT_S = 600     # loading a worker's experts: up to ~30 GB from disk on a cold cache
@@ -1345,6 +1346,13 @@ def drive_request(cfg: dict, req: dict) -> tuple[int, dict]:
     return (200 if r["ok"] else 400), r
 
 
+def expert_cache_mib(text: str) -> int | None:
+    """The expert cache a worker's log says it set aside on its card (EXPERT_CACHE's last line), in MiB; None
+    without one."""
+    found = EXPERT_CACHE.findall(text)
+    return round(float(found[-1][1]) * 1024) if found else None
+
+
 class Workers:
     """The workers this agent started, by port.
 
@@ -1370,6 +1378,7 @@ class Workers:
         # whether a port's log is of a run that listened (only those become .prev.log; a log from before this agent
         # counts as one); under start_lock, as every _start
         self.listened: dict[int, bool] = {}
+        self.cache_mib: dict[int, int | None] = {}   # the running worker's expert cache, from its log
         self.idle: dict = {}
 
     def log_path(self, port: int, prev: bool = False) -> Path:
@@ -1385,6 +1394,7 @@ class Workers:
         for p in ports:
             self.gens[p] = self.gens.get(p, 0) + 1
             self.reqs.pop(p, None)
+            self.cache_mib.pop(p, None)
             t = self.timers.pop(p, None)
             if t is not None:
                 t.cancel()
@@ -1442,6 +1452,8 @@ class Workers:
         with self.lock:
             st = self.status.setdefault(port, {"restarts": 0, "backoff": 0.0})
             st.update(last_exit=code, last_exit_at=now)
+            if self.gens.get(port) == gen:
+                self.cache_mib.pop(port, None)
             req = self.reqs.get(port) if not self.closing and self.gens.get(port) == gen else None
             if req is not None and not self.cfg.get("restart", True):
                 self.say(f"worker {port} ended (exit {code}) after {ran_s:.0f} s: not started again "
@@ -1492,8 +1504,9 @@ class Workers:
 
     def ports(self) -> dict[str, dict]:
         """/info's "ports": each port's worker - running, restarts so far, the last exit's code and time (epoch s),
-        the next start's time (epoch s) while one is pending, and the layers its last /start that listened gave
-        ("begin", "end"; None when none is remembered, "end" None for the last worker)."""
+        the next start's time (epoch s) while one is pending, the layers its last /start that listened gave
+        ("begin", "end"; None when none is remembered, "end" None for the last worker) and the running worker's expert
+        cache in MiB from its log ("expert_cache_mib", expert_cache_mib; None when it did not say or runs no more)."""
         with self.lock:
             out = {}
             for p in sorted(set(self.procs) | set(self.status) | set(self.reqs)):
@@ -1504,7 +1517,8 @@ class Workers:
                                "supervised": p in self.reqs and bool(self.cfg.get("restart", True)),
                                "restarts": st.get("restarts", 0), "last_exit": st.get("last_exit"),
                                "last_exit_at": st.get("last_exit_at"), "next_restart_at": st.get("next_restart_at"),
-                               "begin": req.get("begin"), "end": req.get("end")}
+                               "begin": req.get("begin"), "end": req.get("end"),
+                               "expert_cache_mib": self.cache_mib.get(p)}
             return out
 
     def model(self, req: dict) -> dict:
@@ -1676,6 +1690,7 @@ class Workers:
                 with self.lock:
                     if self.gens.get(port, 0) == gen:
                         self.reqs[port] = req   # what a restart runs
+                        self.cache_mib[port] = expert_cache_mib(text)
                 threading.Thread(target=self._wait, args=(port, gen, proc, t0), daemon=True).start()
                 r = {"ok": True, "port": port, "seconds": round(time.time() - t0, 1), "log": tail(text, 25)}
                 if clock_note:
