@@ -342,6 +342,7 @@ class AnswerTest(unittest.TestCase):
         self.svc = Service(self.engine, ByteTokenizer(), ChatTemplate(Path(__file__).parent / "chat_template.jinja"),
                            model_name="m")
         for p in (mock.patch.object(sn, "gpu_info", return_value=GPUS), mock.patch.object(pool, "FIRST_WAIT_S", 10.0),
+                  mock.patch.object(sn, "ram_info", return_value={"total_mib": 65536, "available_mib": 61440}),
                   mock.patch.object(sys, "stderr", io.StringIO())):
             p.start()
             self.addCleanup(p.stop)
