@@ -2022,6 +2022,7 @@ class GpuInfoTest(unittest.TestCase):
         self.assertEqual((b["name"], b["cuda"], b["sms"], b["max_clock_mhz"], b["free_mib"]),
                          ("RTX B", 0, 68, 2100, 9800))
 
+    @unittest.skipIf(sys.platform == "darwin", "ram_info reads /proc/meminfo, which a Mac does not have")
     def test_live_reads_the_monitor_readers(self):
         """/live uses the readers meters() made once: it runs no nvidia-smi and does not list the cards again."""
         card = mock.Mock(read=lambda: {"util": 55, "temp": 61.0, "power": 120.0, "mem_used": 1 << 30, "mem_total": 12 << 30})
