@@ -6461,6 +6461,8 @@ class Service:
         stages = self.stages.view(self.engine, ask=True, live=agents_live) if workers else None
         if stages is not None:
             out["stages"] = stages
+        if workers:
+            out["problems"], out["checked_at"] = self.stages.health.problems(), self.stages.health.last_at
         return out
 
     def prometheus(self) -> str:
@@ -8785,16 +8787,19 @@ def make_handler(svc: Service):
                 return
             if path == "/pool":
                 if self._authorized():
-                    view = svc.pool.view() if svc.pool else None
+                    live = "1" in parse_qs(urlsplit(self.path).query).get("live", [])
+                    view = svc.pool.view(live) if svc.pool else None
                     if view is None:
                         self._json(404, {"error": {"message": "no pool data"}})
                     else:
                         self._json(200, view)
                 return
-            if path in ("/pool/history", "/pool/share"):
+            if path in ("/pool/history", "/pool/share", "/pool/log"):
                 if self._authorized():
-                    at = parse_qs(urlsplit(self.path).query).get("at", [None])[0]
-                    self._json(*(svc.pool.bench_history() if path == "/pool/history" else svc.pool.bench_share(at))
+                    q = parse_qs(urlsplit(self.path).query)
+                    at, n = q.get("at", [None])[0], q.get("n", [None])[0]
+                    self._json(*(svc.pool.bench_history() if path == "/pool/history" else svc.pool.health_log(n)
+                                 if path == "/pool/log" else svc.pool.bench_share(at))
                                if svc.pool else (404, {"error": {"message": "no pool data"}}))
                 return
             if path == "/v1/telemetry":
@@ -11244,6 +11249,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     svc.pool_lan = cfg.get("pool_lan") is not False
     if cfg.get("pool") and isinstance(cfg["pool"], str):
         svc.pool = pool_of(svc, cfg, parse_config_text(config_bytes.decode("utf-8-sig"), a.config), a.config)
+    svc.stages.watch(svc)
     if svc.api_monitor:
         print("[strata] API request monitor on (/api-monitor): the last 100 requests' prompts and answers are kept in "
               "memory" + ("" if svc.api_key else "; anyone who can reach this server can read them (no API key)"),

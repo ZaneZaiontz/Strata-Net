@@ -240,6 +240,9 @@ def view_now(mon: stages.StageMonitor, engine) -> dict:
 
 class LogCase(unittest.TestCase):
     def setUp(self):
+        gates = mock.patch.dict(stages._gates, clear=True)
+        gates.start()
+        self.addCleanup(gates.stop)
         self.dir = tempfile.TemporaryDirectory()
         self.log = os.path.join(self.dir.name, "strata.log")
         Path(self.log).write_text("", encoding="utf-8")
@@ -661,6 +664,7 @@ class MonitorTest(LogCase):
         self.assertEqual(w["cpu_load"], 12.5)
         self.assertGreater(w["ram"]["total_mib"], 0)
         ag.live = False
+        stages.gate_of(mon.agents["10.10.10.2:7841"].url)["at"] = 0.0
         w = view_now(mon, e)["workers"][0]
         self.assertEqual((w["state"], w["error"], w["agent"]["ok"], w["cpu_load"]), ("connected", None, True, None))
         self.assertEqual(w["gpu"], {"name": "NVIDIA GeForce RTX 2080 Ti", "vram_mib": 11264, "used_mib": 10164})
@@ -987,6 +991,37 @@ class MonitorTest(LogCase):
             a.refresh(main_keys())
         self.assertEqual((a.ok, hits), (True, []))
 
+    def test_a_trickling_agent_is_cut_at_the_deadline(self):
+        """An agent that sends its answer a byte at a time is cut twice AGENT_TIMEOUT_S after the call began, and that
+        counts as no answer."""
+        if not KEYS:
+            self.skipTest("no openssl command to make the keys")
+
+        class Trickle(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "1000")
+                self.end_headers()
+                for _ in range(100):
+                    try:
+                        self.wfile.write(b" ")
+                        self.wfile.flush()
+                    except OSError:
+                        return
+                    time.sleep(0.1)
+        h = sn.TlsServer(("127.0.0.1", 0), Trickle, sn.tls_context(KEYS["node"], True))
+        threading.Thread(target=h.serve_forever, daemon=True).start()
+        self.addCleanup(h.server_close)
+        self.addCleanup(h.shutdown)
+        a = stages.Agent(f"https://127.0.0.1:{h.server_address[1]}", 7841)
+        began = time.monotonic()
+        with mock.patch.object(stages, "AGENT_TIMEOUT_S", 0.5):
+            self.assertIsNone(a.ask_live(main_keys()))
+        self.assertLess(time.monotonic() - began, 3)
+
     def test_a_whole_log_too_long_to_read(self):
         """The whole log's read fails (too long to send in time): the tail is read on from, not an error at every
         look."""
@@ -1261,7 +1296,7 @@ class MonitorTest(LogCase):
         e = RemoteEngine(self.tok, self.log)
         calls, live = [], []
         real = stages.Agent.refresh
-        with mock.patch.object(stages.Agent, "refresh", lambda self, t: (calls.append(t), real(self, t))), \
+        with mock.patch.object(stages.Agent, "refresh", lambda self, t, log=True: (calls.append(t), real(self, t, log))), \
                 mock.patch.object(stages.Agent, "refresh_live", lambda self, t: live.append(t)):
             mon.view(e)                                             # without the Monitor open: not asked
             self.assertEqual(calls, [])
@@ -1289,7 +1324,7 @@ class MonitorTest(LogCase):
             def get(agent, path, keys, bad=bad):
                 return bad if "10.10.10.2" in agent.url else {"gpus": [{"util": 50}], "cpu_load": 3.5}
             mon.asked_at = 0.0
-            with mock.patch.object(stages.Agent, "refresh", lambda self, keys: setattr(self, "ok", True)), \
+            with mock.patch.object(stages.Agent, "refresh", lambda self, keys, log=True: setattr(self, "ok", True)), \
                     mock.patch.object(stages.Agent, "get", get):
                 mon.ask_agents(list(mon.agents_cfg), main_keys())
                 wait_agents(mon)

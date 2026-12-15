@@ -124,6 +124,8 @@
   <!-- ============================ Monitor ============================ -->
   <section class="view view--monitor" id="view-monitor" role="tabpanel" aria-labelledby="tab-btn-monitor" hidden>
     <div class="monitor">
+      <p class="mon-gone" id="mon-gone" role="alert" hidden></p>
+      <div class="st-card mon-health" id="mon-health" hidden></div>
       <div class="st-card state-card">
         <div class="state-card__head">
           <span class="card-title">Model state</span>
@@ -140,6 +142,14 @@
         <div class="st-progress" id="state-progress"><div class="st-progress__bar" id="state-bar" style="width:0%"></div></div>
       </div>
 
+      <section class="st-card mon-pool" id="mon-pool-card" aria-label="Pool" hidden>
+        <div id="mon-pool-head"></div>
+        <div class="mon-now" id="mon-now"></div>
+        <div class="mon-steps" id="mon-steps"></div>
+        <div class="wk-card" id="mon-pool-body"></div>
+      </section>
+      <section class="st-card mon-log" id="mon-log" aria-label="Log" hidden></section>
+
       <div class="st-card mc-card" id="mc-card" hidden>
         <div class="req-head"><span class="card-title">Model</span><span class="muted small" id="mc-state"></span></div>
         <div class="mc-row">
@@ -152,11 +162,6 @@
 
       <div class="metrics" id="metrics">
         <!-- filled by app.js: Speed, GPU load, VRAM, GPU temp, Power, PCIe, CPU, Disk read -->
-      </div>
-
-      <div class="st-card wk-card" id="mon-pool-card" hidden>
-        <span class="card-title">Pools</span>
-        <div class="wk-card" id="mon-pool-body"></div>
       </div>
 
       <div class="monitor-row">
@@ -222,6 +227,7 @@
         <p class="muted small mcp-note">Their tools run on this PC with your rights, when the model decides to call them
           (in this page's chat only; switch it off in Sampling).</p>
       </div>
+      <div class="mon-tiles" id="mon-tiles" hidden></div>
     </div>
   </section>
 
