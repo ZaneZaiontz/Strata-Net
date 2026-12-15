@@ -1,8 +1,9 @@
 """serve/test_model_control.py - the after_unload hook and the Monitor's model card ("model_control"), both opt-in.
 
-after_unload runs once the engine stopped on an unload (POST /unload, the idle unload), not when nothing was loaded or
-a request runs; a failure or a timeout is kept for the card and the model stays unloaded.  model_control: the config is
-checked at start; GET /model-control lists the models; POST /model-control runs the switch command with the target id
+after_unload runs once the engine stopped on an unload (POST /unload, the idle unload), not while a request runs; with
+no engine left to stop it runs only when it is still owed (a crashed engine, a failed load, a fresh start); a failure
+or a timeout is kept for the card and the model stays unloaded.  model_control: the config is checked at start;
+GET /model-control lists the models; POST /model-control runs the switch command with the target id
 in a session of its own (202), refuses this server's own model (400), an unknown id (404), a running request or a
 second switch (409), a form or a foreign page (415 / 403); while the switch runs a load is refused with 503 and
 Retry-After; a switch command that ends while the server still runs clears the switch.
