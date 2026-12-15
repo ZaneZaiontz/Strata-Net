@@ -792,7 +792,7 @@ class LauncherTest(unittest.TestCase):
     @unittest.skipIf(os.name == "nt" or not shutil.which("sh"), "needs a POSIX sh")
     def test_the_sh_launcher_hands_a_first_join_to_setup_and_stops_on_a_mac(self):
         (self.top / "setup.sh").write_text('echo "./setup.sh $*"\nexit 4\n', newline="")
-        self.without_python(["sh", (self.top / "stratanet").as_posix()], "./setup.sh")
+        self.without_python(["sh", (self.top / "stratanet").as_posix()], "./setup.sh", fake_uname(self.root, "Linux"))
         r = subprocess.run(["sh", (self.top / "stratanet").as_posix(), "join", INVITE], capture_output=True, text=True,
                            env=fake_uname(self.root, "Darwin"))
         self.assertEqual((r.returncode, r.stdout, r.stderr), (1, "", "stratanet: a Mac cannot be a pool member yet: "
