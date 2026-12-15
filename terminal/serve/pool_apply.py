@@ -509,7 +509,8 @@ def claim(p, req, inside: dict | None = None, own: bool = False,
     (p.occupy) and sets svc.applying unless `inside` is the token of what the pool is busy with: a caller that holds it
     runs the apply inside that, keeps its own words in svc.applying and clears them itself.  With `inside`, `own` takes
     the layout of `req` as it is, the serving model's chain, without looking it up among the saved pools (a comparison's
-    layouts are its own), and a Settings save is waited for up to HELD_WAIT_S."""
+    layouts are its own), and a Settings save is waited for up to HELD_WAIT_S.  The plan's "from" is the PCs that serve
+    now, in chain order, for GET /pool's "apply"."""
     g = p.gather()
     if g is None:
         return (404, {"error": {"message": "no pool data"}}), None
@@ -544,7 +545,8 @@ def claim(p, req, inside: dict | None = None, own: bool = False,
         if inside is None:
             p.free(token)
         return (409, {"error": {"type": kind, "message": line}}), None
-    return None, {**plan, "token": None if inside else token, "own": own and inside is not None, "local": local}
+    return None, {**plan, "token": None if inside else token, "own": own and inside is not None, "local": local,
+                  "from": g["serving"]["pcs"]}
 
 
 def serving_stops(p, plan: dict) -> str | None:
@@ -725,7 +727,8 @@ def run(p, plan: dict) -> tuple[str, str]:
     outdir, old_spawn = plan["outdir"], engine.spawn
     if p.worker_gone():
         svc.cancel_owned_requests()
-    p.apply_state, p.step_at = {**pools.NO_APPLY, "running": True, "pool": name, "step": "waiting",
+    p.apply_state, p.step_at = {**pools.NO_APPLY, "running": True, "pool": name, "pcs": plan["pool"]["pcs"],
+                                "cuts": plan["pool"]["cuts"], "from": plan["from"], "step": "waiting",
                                 "steps": 3 + len(reqs) + plan["probe"] + len(plan["copies"])}, time.time()
     started, why = [], None
     try:
@@ -952,8 +955,8 @@ def undone(p, cfg: dict, spawn: tuple) -> tuple[str, str]:
     back does, or "unchanged" with NODES_UNREAD, DRAINED, NOT_RECORDED or NOT_WRITTEN when nothing was changed."""
     svc, outdir, g = p.svc, p.run_config.parent, p.gather()
     new = {**cfg, **{k: p.written[k] for k in FACT_KEYS if k in p.written}}
-    p.apply_state, p.step_at = {**pools.NO_APPLY, "running": True, "pool": ALONE_POOL, "step": "waiting",
-                                "steps": 3}, time.time()
+    p.apply_state, p.step_at = {**pools.NO_APPLY, "running": True, "pool": ALONE_POOL, "pcs": [g["here"]] if g else [],
+                                "from": g["serving"]["pcs"] if g else [], "step": "waiting", "steps": 3}, time.time()
     try:
         nodes = json.loads((outdir / "nodes.json").read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:

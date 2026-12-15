@@ -167,6 +167,8 @@
             border-left: 4px solid var(--c); border-radius: var(--st-r-md); background: var(--st-surface-2); color: var(--st-ink); font-size: var(--st-fs-sm); }
 .pmap .pc[data-over="true"] { border-color: var(--st-danger); border-left-color: var(--st-danger); }
 .pmap .pc[data-down="true"] { border: 1.5px dashed var(--st-danger); border-left: 4px solid var(--st-danger); }
+.pmap .pc[data-move] { border: 1.5px dashed var(--st-info); border-left: 4px solid var(--c); }
+.pmap .pc[data-move="out"] .pc__top { opacity: .6; }
 .pmap .pc__top { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .pmap .ord { flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: var(--st-ink); color: var(--st-surface);
              font: 800 12px var(--st-font); }

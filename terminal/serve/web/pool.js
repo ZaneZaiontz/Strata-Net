@@ -1081,7 +1081,7 @@ async function sendApply(pool, say) {
   poolSending = false;
   if (line) say(line);
   if (!line) {
-    poolState.apply = {running: true, pool: pool.name, step: null};
+    poolState.apply = {running: true, pool: pool.name, pcs: pool.pcs, cuts: pool.cuts, from: (poolState.serving || {}).pcs || [], step: null};
     poolPollsAtStart = poolPolls;
   }
   showPoolApply(poolState.apply);
