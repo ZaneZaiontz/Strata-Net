@@ -714,17 +714,19 @@ def run(p, plan: dict) -> tuple[str, str]:
     layout is gone (Pool.worker_gone: they cannot finish), the layers members lack copied to them while the old layout
     serves (copied), without saved facts (a first layout) those read then (probe), then requests drained (drain; past
     WAIT_S nothing is changed), the checks asked again (checked_again: a refusal now, or layers still to copy, changes
-    nothing either), apply.json written, the engine unloaded, the old workers stopped (one that does not stop
-    counts as a failed start), the new ones started through
-    stage_tune.start_workers, the last first, the engine started on the new layout flags (main_started, whose load a
-    cancel of the copy or of the job ends, unless that cancel came before: an apply that puts a layout back), then
-    nodes.json, the run config (under the Settings' lock) and apply.json deleted, and the pool's cuts, members and run
-    config follow, and so do the agents the Pools card asks (svc.stages.agents_cfg).  Any failure takes the way back
-    (back); an exception nothing else catches ends it as "down".  svc.applying is cleared and the pool freed at the end,
-    unless it ran inside a caller's hold (see claim).  A pool of this PC alone starts no worker, removes nodes.json and
-    takes "pool_cuts" and "pool_members" out of the pool's run config.  Returns (result, line), as ended."""
+    nothing either), apply.json written, the engine unloaded, the old workers stopped (one that does not stop counts as
+    a failed start), the new ones started through stage_tune.start_workers, the last first, the engine started on the
+    new layout flags (main_started, whose load a cancel of the copy or of the job ends, unless that cancel came before:
+    an apply that puts a layout back) once the pool's cuts and members are switched with the flags (switch), so
+    GET /pool's serving is the layout that engine starts on, then nodes.json, the run config (under the Settings' lock)
+    and apply.json deleted, and the pool's run config follows, and so do the agents the Pools card asks
+    (svc.stages.agents_cfg).  Any failure switches the old cuts, members and flags back and takes the way back (back);
+    an exception nothing else catches ends it as "down", with the old ones switched back unless the new run config was
+    written.  svc.applying is cleared and the pool freed at the end, unless it ran inside a caller's hold (see claim).
+    A pool of this PC alone starts no worker, removes nodes.json and takes "pool_cuts" and "pool_members" out of the
+    pool's run config.  Returns (result, line), as ended."""
     svc, engine, name, cfg, reqs = p.svc, p.svc.engine, plan["pool"]["name"], plan["cfg"], plan["reqs"]
-    outdir, old_spawn = plan["outdir"], engine.spawn
+    outdir, old_spawn, old_pool = plan["outdir"], engine.spawn, (p.cuts, p.config)
     if p.worker_gone():
         svc.cancel_owned_requests()
     p.apply_state, p.step_at = {**pools.NO_APPLY, "running": True, "pool": name, "pcs": plan["pool"]["pcs"],
@@ -774,6 +776,8 @@ def run(p, plan: dict) -> tuple[str, str]:
             why = WHY_BROKEN
         if why is None:
             step(p, "main")
+            switch(p, cfg.get("pool_cuts"), {**{k: v for k, v in p.config.items() if k not in POOL_KEYS},
+                                             **{k: cfg[k] for k in POOL_KEYS if k in cfg}}, plan["spawn"])
             why = main_started(svc, plan["spawn"], stop, reqs[0]["name"] if reqs else None)
         if why is None:
             try:
@@ -792,22 +796,30 @@ def run(p, plan: dict) -> tuple[str, str]:
                         unlinked(outdir / "nodes.json")
                 why = WHY_FILES
         if why is not None:
+            switch(p, *old_pool, old_spawn)
             return back(p, plan, started, old_spawn, why, restart=why != WHY_UNLOAD)
-        p.cuts, p.written, p.asked_at = cfg.get("pool_cuts"), cfg, 0.0
-        p.config = {**{k: v for k, v in p.config.items() if k not in POOL_KEYS},
-                    **{k: cfg[k] for k in POOL_KEYS if k in cfg}}
+        p.written, p.asked_at = cfg, 0.0
         svc.stages.agents_cfg = cfg.get("stage_agents")
         unrecord(outdir)
         gone = ", ".join(dict.fromkeys(s["name"] for s in plan["gone"]))
         return ended(p, "applied", APPLIED.format(pool=name) + (GONE.format(pcs=gone) if gone else ""))
     except Exception as e:
         log(f"the apply stopped: {e!r}")
+        if p.written is not cfg:
+            switch(p, *old_pool, old_spawn)
         return ended(p, "down", (DOWN if plan["old"] else ALONE_DOWN).format(pool=name, why=WHY_BROKEN))
     finally:
         if plan["token"]:
             with svc.status_lock:
                 svc.applying = None
             p.free(plan["token"])
+
+
+def switch(p, cuts: list | None, config: dict, spawn: tuple) -> None:
+    """The pool's cuts and run config and the engine's arguments set at once, under p.lock, which Pool.gather reads
+    them under: a look sees the layout before or the one after, never the members of one and the flags of the other."""
+    with p.lock:
+        p.cuts, p.config, p.svc.engine.spawn = cuts, config, spawn
 
 
 def copied(p, plan: dict) -> tuple[str, str] | None:
@@ -950,9 +962,10 @@ def undone(p, cfg: dict, spawn: tuple) -> tuple[str, str]:
     fastest setup's job, which gave the pool its first layout from there): requests drained (drain; past WAIT_S nothing
     is changed), apply.json written as a first layout of what serves now writes it, so a server stop from here on is
     cleared up as one (pool.cut_off, pool.first_left), the one-PC run config `cfg` written back with the facts saved
-    since (FACT_KEYS) and nodes.json removed, the engine unloaded; then the way back of a first layout (back) stops
-    every worker of nodes.json and starts the engine on `spawn`, its arguments from before.  Returns (result, line) as
-    back does, or "unchanged" with NODES_UNREAD, DRAINED, NOT_RECORDED or NOT_WRITTEN when nothing was changed."""
+    since (FACT_KEYS) and nodes.json removed, the pool switched to it and to `spawn` (switch), the engine unloaded;
+    then the way back of a first layout (back) stops every worker of nodes.json and starts the engine on `spawn`, its
+    arguments from before.  Returns (result, line) as back does, or "unchanged" with NODES_UNREAD, DRAINED,
+    NOT_RECORDED or NOT_WRITTEN when nothing was changed."""
     svc, outdir, g = p.svc, p.run_config.parent, p.gather()
     new = {**cfg, **{k: p.written[k] for k in FACT_KEYS if k in p.written}}
     p.apply_state, p.step_at = {**pools.NO_APPLY, "running": True, "pool": ALONE_POOL, "pcs": [g["here"]] if g else [],
@@ -983,8 +996,8 @@ def undone(p, cfg: dict, spawn: tuple) -> tuple[str, str]:
             unlinked(outdir / "nodes.json")
         except OSError as e:
             log(f"nodes.json cannot be removed: {e}")
-        p.cuts, p.written, p.asked_at = new.get("pool_cuts"), new, 0.0
-        p.config = {k: v for k, v in p.config.items() if k not in ("pool_cuts", "pool_members")}
+        p.written, p.asked_at = new, 0.0
+        switch(p, new.get("pool_cuts"), {k: v for k, v in p.config.items() if k not in POOL_KEYS}, spawn)
         svc.stages.agents_cfg = new.get("stage_agents")
         step(p, "stopping")
         try:
