@@ -545,7 +545,7 @@ class Failures(unittest.TestCase):
         seen = []
 
         def faults(path, start, end, nth):
-            if start == 30 * CHUNK:
+            if (start, end) != (0, 0):
                 p = Path(self.d) / (NAME + ".part")
                 seen.append(p.stat().st_size if p.exists() else None)
             return None
@@ -554,8 +554,8 @@ class Failures(unittest.TestCase):
             self.d = d
             code, out = run(srv, d)
             self.assertIsNone(code, out)
-            # a preallocated file would already be the full size (len(DATA)) here; what the other connection has written ahead of piece 30 is
-            # thread timing (Windows put it at 34 and 39 pieces), so the check is only that the file has not been made full size
+            # seen[0] is the size when the first piece was asked for, before any piece is written: a preallocated file would already be the
+            # full size (len(DATA)) there
             self.assertTrue(seen and seen[0] is not None and seen[0] < len(DATA), seen)
 
 
