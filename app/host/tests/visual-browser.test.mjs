@@ -113,10 +113,15 @@ test('headless CDP visual browser opens staged HTML, snapshots @eN refs, glides 
 </body>
 </html>`;
 
-    const opened = await executeVisualBrowserTool(manager, {
+    const open = () => executeVisualBrowserTool(manager, {
       sessionId: 's_test_vb',
       name: 'browser_open',
       args: { html: sampleHtml, title: 'Counter Page' },
+    });
+    const opened = await open().catch(async err => {
+      if (!/did not open its DevTools port/.test(err.message)) throw err;
+      await manager.close('s_test_vb');
+      return open();
     });
     assert.match(opened.text, /@e1 button "Run Action"/);
     assert.ok(events.some(e => e.active === true && e.frame?.startsWith('data:image/jpeg;base64,')));

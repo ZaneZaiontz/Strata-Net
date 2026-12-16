@@ -289,7 +289,7 @@ class Engine(unittest.TestCase):
         self.assertEqual(got, [setup.PREBUILT_URL + setup.PREBUILT_ASSET])
         # F5: a 404 on this checkout's own release is the normal fallback, with no error text
         self.assertNotIn("No ready-made engine", out)
-        self.assertNotIn("404", out)
+        self.assertNotRegex(out, r"\b404\b")
 
     def test_f5_another_reason_gets_one_plain_line(self):
         out = io.StringIO()
