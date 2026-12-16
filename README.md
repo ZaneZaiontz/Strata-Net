@@ -312,6 +312,8 @@ Run **`strata connect`** to see setup instructions for your tool. [Connection gu
   including its TLS, the node agent, `stage_ship`, the tuner, checkpoints, parking and session files. It was proposed
   upstream as [PR #1748](https://github.com/Niko1221/Strata/pull/1748), and this fork comes from
   [lask3802/Strata-Link](https://github.com/lask3802/Strata-Link).
+- **Later from Strata-Link**, also by lask3802: the opt-in RTX 3080 / 2080 Ti tables for MTP checks
+  (`STRATA_MMVQ_IL_EXT=1`), the drafter wait fix in `--pipeline-windows 2`, and `after_unload` after a crashed engine.
 - **From [StrataPool](https://github.com/fragtion/StrataPool)**, by [fragtion](https://github.com/fragtion): the
   layer-major prompt-reading fix for 256-expert models; the split planner (`engine/src/net/stage_split.cpp`), which
   picks where to cut the model from each PC's free memory and GPU speed; and the Windows build fixes (`/bigobj` for

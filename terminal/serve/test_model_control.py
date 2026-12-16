@@ -1,8 +1,9 @@
 """serve/test_model_control.py - the after_unload hook and the Monitor's model card ("model_control"), both opt-in.
 
-after_unload runs once the engine stopped on an unload (POST /unload, the idle unload), not when nothing was loaded or
-a request runs; a failure or a timeout is kept for the card and the model stays unloaded.  model_control: the config is
-checked at start; GET /model-control lists the models; POST /model-control runs the switch command with the target id
+after_unload runs once the engine stopped on an unload (POST /unload, the idle unload), not while a request runs; with
+no engine left to stop it runs only when it is still owed (a crashed engine, a failed load, a fresh start); a failure
+or a timeout is kept for the card and the model stays unloaded.  model_control: the config is checked at start;
+GET /model-control lists the models; POST /model-control runs the switch command with the target id
 in a session of its own (202), refuses this server's own model (400), an unknown id (404), a running request or a
 second switch (409), a form or a foreign page (415 / 403); while the switch runs a load is refused with 503 and
 Retry-After; a switch command that ends while the server still runs clears the switch.
@@ -90,6 +91,35 @@ class AfterUnload(Base):
             self.svc.ensure_loaded()
             self.assertEqual(self.svc.unload(), "busy")
         self.assertFalse(mark.exists())
+
+    def test_owed_after_a_crashed_engine_or_a_failed_load(self):
+        # what before_load took is still held with no engine here: the next idle turn or POST /unload gives it back
+        log = self.tmp / "runs"
+        self.svc.after_unload = [PY, "-c", f"open({str(log)!r}, 'a').write('x')"]
+        self.svc.unload()
+        self.assertEqual(log.read_text(), "x")
+        with self.svc.fifo:
+            self.svc.ensure_loaded()
+        self.engine.unload()                                # the engine goes away by itself
+        self.svc.last_request_at = time.time()
+        self.assertEqual(self.svc.unload(idle_for=60), "not loaded")
+        self.assertEqual(log.read_text(), "x")              # not idle long enough yet
+        self.svc.last_request_at = time.time() - 120
+        self.assertEqual(self.svc.unload(idle_for=60), "not loaded")
+        self.assertEqual(self.svc.unload(idle_for=60), "not loaded")
+        self.assertEqual(log.read_text(), "xx")             # once
+        self.svc.before_load = [PY, "-c", "import sys; sys.exit(1)"]
+        self.svc.before_load_strict = True
+        self.assertEqual(self.chat()[0], 503)
+        self.assertEqual(self.req("/unload", {})[2], {"status": "not loaded"})
+        self.assertEqual(log.read_text(), "xxx")
+
+    def test_an_owed_one_that_failed_is_tried_again(self):
+        log = self.tmp / "runs"
+        self.svc.after_unload = [PY, "-c", f"import sys; open({str(log)!r}, 'a').write('x'); sys.exit(3)"]
+        self.svc.unload()
+        self.svc.unload()
+        self.assertEqual(log.read_text(), "xx")
 
     def test_a_failure_is_kept_and_the_model_stays_unloaded(self):
         self.svc.after_unload = [PY, "-c", "import sys; sys.exit(3)"]

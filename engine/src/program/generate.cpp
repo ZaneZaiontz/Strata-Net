@@ -29291,11 +29291,13 @@ int main(int argc, char** argv) {
                     }
                     // ---- A's verdict
                     if (!A.s1_done) continue;
-                    // the drafter must be idle before the next chain.  The chain needs nothing from the host, so this
-                    // wait is bounded even with B (made from its first outputs) in flight on stage 0; in practice the
-                    // chain ended long before a verdict that needs a whole stage-1 window.
-                    while (chain_kind != 0 && mtp.chain_live())
+                    // the drafter must be idle before the next chain. When stage 0 and the drafter share CUDA0 (as on
+                    // --remote-stage) and stage 0 runs doorbell spin-wait kernels, keep pumping stage 0 (B/D) while
+                    // waiting for the chain so spin-wait kernels cannot starve the chain on the same GPU.
+                    while (chain_kind != 0 && mtp.chain_live()) {
+                        if ((doomed && !pump0(D)) || !pump0(B)) return die(err);
                         if (mtp.chain_poll(err) < 0) return die(err);
+                    }
                     if (chain_kind != 0 && !B.launched && !B.made) B = PW{};
                     chain_kind = 0;
                     int a = 0;
