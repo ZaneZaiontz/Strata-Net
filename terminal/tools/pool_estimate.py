@@ -143,8 +143,8 @@ def pc_facts(name: str, info: dict, spec: dict, keep: str | None = None) -> dict
         sys.exit(f"stage_tune: {name}: cluster.json gives no {' or '.join(missing)}")
     gpus, idle = info.get("gpus") or [], info.get("idle")
     use = stage_node.served_gpus(gpus, spec.get("cards"), stage_node.lent_cards(info))
-    if gpus and not use and stage_node.lent_cards(info) is not None:
-        sys.exit(f"stage_tune: {name} lends no graphics card the pool can use (node.json cards)")
+    if gpus and not use:
+        sys.exit(f"stage_tune: {name} has no graphics card the pool may use (its entry's or node.json's \"cards\")")
     if not idle or not use or not all(gpus[i].get("sms") and gpus[i].get("max_clock_mhz") for i in use):
         sys.exit(f"stage_tune: {name}'s agent reports no " + ("idle memory" if not idle else "CUDA GPU speed")
                  + " (an agent older than this tool, or no NVIDIA driver): update it")

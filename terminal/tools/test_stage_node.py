@@ -2953,8 +2953,10 @@ class PlanFactsTest(unittest.TestCase):
                                                                 "facts": {"layer_ms": 0.3}}))
         with self.assertRaisesRegex(SystemExit, "no idle memory .* update it"):
             pp.pc_facts("w", {"gpus": info["gpus"]}, {"vram_keep_mib": 0, "ram_keep_mib": 0})
-        with self.assertRaisesRegex(SystemExit, "w lends no graphics card the pool can use"):
+        with self.assertRaisesRegex(SystemExit, "w has no graphics card the pool may use"):
             pp.pc_facts("w", {**info, "limit": {"cards": [5]}}, {"vram_keep_mib": 0, "ram_keep_mib": 0})
+        with self.assertRaisesRegex(SystemExit, "w has no graphics card the pool may use"):
+            pp.pc_facts("w", info, {"vram_keep_mib": 0, "ram_keep_mib": 0, "cards": []})
         with self.assertRaisesRegex(SystemExit, "no CUDA GPU speed"):
             pp.pc_facts("w", {"gpus": [{"free_mib": 1}], "idle": info["idle"]}, {"vram_keep_mib": 0, "ram_keep_mib": 0})
         with self.assertRaisesRegex(SystemExit, "no ram_keep_mib"):

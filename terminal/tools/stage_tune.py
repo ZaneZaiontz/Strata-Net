@@ -750,14 +750,14 @@ class Tuner:
         (self.outdir / "report.md").write_text("\n".join(lines), encoding="utf-8")
 
 
-def main_cards(cfg: dict) -> list[int]:
+def main_cards(cfg: dict) -> list[int] | None:
     """The cards a main config runs its engine on, as nvidia-smi numbers them (the server's gpu_list: its "gpu", else
-    its "gpu_roles"); [] when it names none."""
+    its "gpu_roles"); None when it names none (stage_node.served_gpus then picks CUDA 0's card)."""
     root = str(Path(__file__).resolve().parents[1])
     if root not in sys.path:
         sys.path.append(root)
     from serve.server_parts.engines import gpu_list
-    return gpu_list(cfg)
+    return gpu_list(cfg) or None
 
 
 def free_mib(gpus: list, cards: list | None, default: int) -> int:
@@ -782,7 +782,7 @@ def plan(cluster: dict, out: Path, facts_only: bool) -> None:
         info = n.call("/info", timeout=30)
         if not info.get("ok"):
             sys.exit(f"stage_tune: {n.name} ({n.agent}) does not answer: {info.get('error')}")
-        pcs.append((n.name, info, spec))
+        pcs.append((n.name, info, stage_node.member_cards(spec)))
     links = link_facts(measure_links(nodes))
     known = {*given.get("facts", {}), *given.get("node_facts", {})}
     known |= {"vram_keep_main_mib"} if "vram_keep_mib" in main else set()

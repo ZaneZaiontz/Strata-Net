@@ -501,8 +501,8 @@ def cards_view(info: dict, spec, span: list | None, main: bool) -> list[dict]:
     as its agent last read it idle (None when not read), whether the pool uses it (stage_node.served_gpus), the
     layers [FIRST, END) of `span` on the cards it uses, the output head on the main PC's last one, where the engine
     keeps it, and the transfer speed from RAM its engine last measured on it, with when ("link_gbps", "link_at").
-    "owner_on" is the owner's own choice, kept apart from "use" (owner_on and not lender_off); it follows the cards
-    in use until the owner can switch cards.  "lender_off" is a card the lending PC keeps out (its "limit"'s
+    "owner_on" is the owner's own choice (the entry's "cards", else the default card), kept apart from "use"
+    (owner_on and not lender_off).  "lender_off" is a card the lending PC keeps out (its "limit"'s
     "cards", stage_node.lent)."""
     gpus = info.get("gpus") if isinstance(info.get("gpus"), list) else []
     use, owner = cards_in_use(info, spec), stage_node.served_gpus(gpus, cards_of(spec))
@@ -1205,7 +1205,7 @@ class Pool:
             if not fp:
                 self.say(f"{name} is left out: the cluster file gives no fingerprint for it")
             elif fp[:16] not in [p[0] for p in pcs]:
-                pcs.append((fp[:16], name, n, fp in peers))
+                pcs.append((fp[:16], name, stage_node.member_cards(n), fp in peers))
         ids = [here, *dict.fromkeys(m.lower() for m in kept(members, str) if m and m.lower() != here)] \
             if isinstance(members, list) else [p[0] for p in pcs] if "--remote-stage" in args else [here]
         serving = serving_layout(ids, args, cuts)
@@ -1248,10 +1248,10 @@ class Pool:
             self.links_run = run if found or len(head) == LINK_HEAD or self.svc.loaded() else None
         return stage_node.card_links(self.file.parent / stage_node.LINKS_FILE, found, gpus)
 
-    def main_cards(self) -> list[int]:
+    def main_cards(self) -> list[int] | None:
         """The cards this PC's engine runs on, as nvidia-smi numbers them: its run config's "gpu" (engines.gpu_list);
-        [] when it names none."""
-        return gpu_list(self.config)
+        None when it names none (the engine then runs on CUDA 0's card, stage_node.served_gpus' choice)."""
+        return gpu_list(self.config) or None
 
     def facts_for(self, layout: dict, g: dict, off: dict) -> dict:
         """self.facts with the row sizes `layout` would run with once applied.  The run config's env decides, less a
@@ -1384,7 +1384,8 @@ class Pool:
         return lost or (ready is None and not self.svc.loaded())
 
     def view(self, live: bool = False) -> dict | None:
-        """The answer of GET /pool, None when there is no pool data.  "serving" is the layout that serves now, in a
+        """The answer of GET /pool, None when there is no pool data.  "cards_per_pc" is how many graphics cards a PC
+        may use in a pool (stage_node.CARDS_PER_PC).  "serving" is the layout that serves now, in a
         pool's shape without a name, also when no saved pool equals it, with what the members' agents say of its
         workers (workers).  Each PC's "room" is room's, from its facts now (its agent's last answer, else its
         check.json facts, as pc_view shows them), so a check's verdict does not outlive the facts it was made from,
@@ -1424,7 +1425,7 @@ class Pool:
         others = [{"name": m["name"], "layers": m["layers"], "bytes": m["bytes"],
                    "rooms": {pid: room(*f, {"layers": m["layers"], "layer_arena_bytes": m["arena"]}, {}, pid != here)
                              for pid, f in facts.items()} if m["arena"] else None} for m in self.others]
-        return {"v": 1, "self": here, "check": dict(self.check),
+        return {"v": 1, "self": here, "cards_per_pc": stage_node.CARDS_PER_PC, "check": dict(self.check),
                 "pcs": [{**pc_view(pid, name, g["results"]["pcs"].get(pid), live.get(pid), ok,
                                    pid == here or live.get(pid) is not None, now, facts[pid][1]),
                          "cards": cards_view(*facts[pid], spans.get(pid), pid == here),
