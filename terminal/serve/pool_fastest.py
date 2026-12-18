@@ -372,8 +372,9 @@ def worked_out(p, run: pool_bench.Run) -> dict:
             "near": [(listed[i], rows[i], pool_bench.own_lines(p, g, listed[i])) for i in order[:2]],
             "choice": choice(g), "left": run.left,
             "ready": pcs, "rows": outside, "speeds": pool_copy.speeds(p, g), "layers": p.facts.get("layers"),
-            "rooms": {pid: pools.room((g["results"]["pcs"].get(pid) or {}).get("info") or {}, spec, p.facts,
-                                      p.node_facts, True) for pid, _, spec, _ in g["pcs"]
+            "rooms": {pid: pools.room((g["results"]["pcs"].get(pid) or {}).get("info") or {},
+                                      g.get("main") if spec is None else spec, p.facts, p.node_facts, True)
+                      for pid, _, spec, _ in g["pcs"]
                       if pid in outside or pid in run.left}}
 
 

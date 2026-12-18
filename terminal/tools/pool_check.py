@@ -56,6 +56,7 @@ RELEASE = re.compile(r"[0-9A-Za-z.+-]{1,32}")
 TEXT_MAX = 200
 DRIVE = ("kind", "pcie_gen", "writable", "total_mib", "free_mib")
 DRIVE_READ = ("decode_mb_s", "prompt_mb_s", "direct", "at")
+CARD = ("cuda", "sms", "max_clock_mhz", "pcie_gen", "pcie_width", "pcie_width_max")
 
 
 def pc_name(node: dict, place: int) -> str:
@@ -343,16 +344,22 @@ def pc_entry(info: dict, now: int) -> dict:
     member sent it, so only the shapes /info really has are kept (checked by number and text), anything else is None.
     "limit" is the most VRAM and RAM the PC's lender lends (stage_node.lent), None from an agent too old to say.
     "idle" is the free VRAM per card and the available RAM its agent last read while none of its workers ran, with
-    when (stage_node.idle_reading), None until it read them or from an agent too old to say.  A card that shares the
-    system's memory (/info's "shared") keeps "shared": true; no other card gets the key."""
+    when (stage_node.idle_reading), None until it read them or from an agent too old to say.  Each card keeps its
+    place in /info's list as "index" (nvidia-smi's number) and the CARD facts /info gives (its CUDA number, SMs, top
+    clock and slot).  A card that shares the system's memory (/info's "shared") keeps "shared": true; no other card
+    gets the key."""
     gpus, ram, cpu, drive = info.get("gpus"), info.get("ram"), info.get("cpu"), info.get("drive")
     lent, idle = info.get("limit"), info.get("idle")
     return {"at": now, "info": {"system": text(info.get("system")), "engine": text(info.get("engine")),
                                 "cpu": {"model": text(cpu.get("model")), "cores": number(cpu.get("cores"))}
                                 if isinstance(cpu, dict) else None,
-                                "gpus": [{"name": text(g.get("name")), "vram_mib": number(g.get("vram_mib")),
+                                "gpus": [{"index": i, "name": text(g.get("name")),
+                                          "vram_mib": number(g.get("vram_mib")),
+                                          **{k: v for k, v in known(g, CARD).items()
+                                             if number(v) is not None or k.startswith("pcie") and text(v)},
                                           **({"shared": True} if g.get("shared") is True else {})}
-                                         for g in gpus if isinstance(g, dict)] if isinstance(gpus, list) else [],
+                                         for i, g in enumerate(gpus) if isinstance(g, dict)]
+                                if isinstance(gpus, list) else [],
                                 "ram_mib": number(ram.get("total_mib")) if isinstance(ram, dict) else None,
                                 "drive": {**known(drive, DRIVE), "read": known(drive.get("read"), DRIVE_READ)}
                                 if isinstance(drive, dict) else None,
