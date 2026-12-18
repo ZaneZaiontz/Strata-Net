@@ -392,10 +392,12 @@ def name_network(cluster: Path, d: Path, ids: list[str], name: str) -> tuple[boo
     return True, f"The network is {name} now." if name else "The network has no name now."
 
 
-def set_limit(cluster: Path, pc_id: str, vram_mib: int | None, ram_mib: int | None, off: bool) -> tuple[bool, str]:
+def set_limit(cluster: Path, pc_id: str, vram_mib: int | None, ram_mib: int | None, off: bool,
+              cards: list | None = None) -> tuple[bool, str]:
     """The owner's limits on a member, on its cluster entry: "max_vram_mib" and "max_ram_mib", the most VRAM and RAM
-    the pool may use there (None takes one away), and "off", true while the PC is out of use (no layers, no test).
-    Refused for an id that is no member's."""
+    the pool may use there (None takes one away), "off", true while the PC is out of use (no layers, no test), and
+    "cards", the cards the pool may use there (nvidia-smi numbers; [] none; None keeps the entry's).  Refused for an
+    id that is no member's."""
     with locked(cluster):
         cl = json.loads(cluster.read_text(encoding="utf-8"))
         nodes = stage_join.cluster_nodes(cl)
@@ -407,6 +409,8 @@ def set_limit(cluster: Path, pc_id: str, vram_mib: int | None, ram_mib: int | No
                 entry.pop(key, None)
             else:
                 entry[key] = value
+        if cards is not None:
+            entry["cards"] = cards
         stage_join.write_json(cluster, cl)
     name = entry.get("name") or pc_id
     return True, f"{name} is out of use now." if off else f"{name}'s limits are saved."

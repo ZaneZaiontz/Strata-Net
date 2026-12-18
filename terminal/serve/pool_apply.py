@@ -114,6 +114,7 @@ HANDED = ("{pc} did not take the certificates of its neighbours in this layout: 
           "stopped, and the members before it in the chain keep any certificates they were given.")
 NOT_MADE = "The new run config could not be made: the server's log says why."
 OLD_AGENT = "{pc} runs an older pool agent: update it first."
+NO_CARD = "{pc} has no graphics card the pool may use: turn one on in its panel."
 FLAGS = ("{pc}'s agent would refuse {flags}: add each to extra_allow in its node.json, or take it out of the "
          "cluster file.")
 NOT_HELD = "{pc} does not hold layers {layers} on its drive, and they cannot be copied there: the server's log says why."
@@ -270,6 +271,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
         if info.get("engine") != mine:
             theirs = info["engine"] if pool_check.RELEASE.fullmatch(str(info.get("engine") or "")) else "unknown"
             return RELEASE.format(pc=names[pid], theirs=theirs, mine=mine or "unknown"), None
+        if info.get("gpus") and not pools.cards_in_use(info, specs[pid]):
+            return NO_CARD.format(pc=names[pid]), None
         infos[pid] = info
 
     if p.run_config is None:

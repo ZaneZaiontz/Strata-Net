@@ -41,11 +41,13 @@ ADDRESS_HOST = re.compile(r"(?:\[([0-9A-Fa-f.]*:[0-9A-Fa-f:.]*)\]|(\d{1,3}(?:\.\
 LOCAL_HOST = re.compile(r"(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?")
 FORWARDED = ("Forwarded", "X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP")
 MAX_MINUTES = 120
+MAX_CARDS = 64
 MAX_OPEN_MINUTES = 240
 BAD_BODY = ('send one of {"invite": {"address": "HOST[:PORT]", "minutes": 1 to 120}}, {"more": 1 to 120}, '
             '{"show": true}, {"cancel": true}, {"approve": ID}, {"refuse": ID}, {"refuse_all": true}, {"remove": ID}, '
             '{"rename": ID, "name": NAME}, {"network": [IDS], "name": NAME}, '
-            '{"limit": ID, "vram_mib": N or null, "ram_mib": N or null, "off": true or false}, {"drive": true or false}')
+            '{"limit": ID, "vram_mib": N or null, "ram_mib": N or null, "off": true or false, "cards"?: [CARD, ...]}, '
+            '{"drive": true or false}')
 OPEN = "An invite is already open. Cancel it first."
 NO_INVITE = "No invite is open."
 ONE_PC = "This invite is for one PC: it cannot be made longer or shown again."
@@ -57,6 +59,7 @@ KEYS = ("This PC's key folder is not the cluster file's \"tls_dir\" (STRATA_STAG
         "config's \"env\"): make both the same folder, so an approval trusts a PC in the folder its join was checked "
         "in.")
 NOT_SAVED = "The members could not be changed: the server's log says why."
+ONE_CARD = "A pool uses one graphics card per PC for now: pick one card."
 REMOVED = ("{} removed. Engines started before now still accept it until they restart. It can rejoin only with a new "
            "key.")
 AGAIN = "then run the download command its approval gave."
@@ -350,8 +353,10 @@ def keys_of(p, g: dict) -> Path | None:
 def members_body(req) -> tuple[str, object] | None:
     """A POST /pool/members body as (action, its argument), None for any other shape.  {"network": [IDS], "name": NAME}
     names the network of those PCs (pool_members.name_network); {"limit": ID, "vram_mib": N or null, "ram_mib": N or
-    null, "off": true or false} sets the owner's limits on a member (pool_members.set_limit); {"drive": true or false}
-    lets the main PC alone read from its drive or not (pool_members.set_drive)."""
+    null, "off": true or false, "cards"?: [CARD, ...]} sets the owner's limits on a member and, with "cards", the cards
+    the pool may use there (nvidia-smi numbers, each once, below MAX_CARDS; [] none; act refuses more than
+    stage_node.CARDS_PER_PC, as long as the engine runs a worker on one card) (pool_members.set_limit);
+    {"drive": true or false} lets the main PC alone read from its drive or not (pool_members.set_drive)."""
     if not isinstance(req, dict):
         return None
     if set(req) == {"rename", "name"}:
@@ -359,10 +364,13 @@ def members_body(req) -> tuple[str, object] | None:
     if set(req) == {"network", "name"}:
         ok = texts(req["network"]) and req["network"] and type(req["name"]) is str
         return ("network", (req["network"], req["name"])) if ok else None
-    if set(req) == {"limit", "vram_mib", "ram_mib", "off"}:
+    if set(req) - {"cards"} == {"limit", "vram_mib", "ram_mib", "off"}:
+        cards = req.get("cards")
         ok = type(req["limit"]) is str and type(req["off"]) is bool \
-            and all(req[k] is None or type(req[k]) is int and 1 <= req[k] < 1 << 30 for k in ("vram_mib", "ram_mib"))
-        return ("limit", (req["limit"], req["vram_mib"], req["ram_mib"], req["off"])) if ok else None
+            and all(req[k] is None or type(req[k]) is int and 1 <= req[k] < 1 << 30 for k in ("vram_mib", "ram_mib")) \
+            and (cards is None and "cards" not in req or isinstance(cards, list)
+                 and all(type(c) is int and 0 <= c < MAX_CARDS for c in cards) and len(set(cards)) == len(cards))
+        return ("limit", (req["limit"], req["vram_mib"], req["ram_mib"], req["off"], cards)) if ok else None
     if set(req) == {"approve", "code"}:
         ok = type(req["approve"]) is str and (req["code"] is None or type(req["code"]) is str)
         return ("approve", (req["approve"], req["code"] or "")) if ok else None
@@ -406,6 +414,8 @@ def act(p, req) -> tuple[int, dict]:
     if asked is None:
         return 400, {"error": {"message": BAD_BODY}}
     kind, arg = asked
+    if kind == "limit" and arg[4] is not None and len(arg[4]) > stage_node.CARDS_PER_PC:
+        return 400, {"error": {"message": ONE_CARD}}
     if kind == "cancel":
         return cancel(p)
     if kind in ("more", "show"):

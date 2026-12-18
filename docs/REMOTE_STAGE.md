@@ -899,11 +899,12 @@ node's come from its agent's `/info` as they were the last time no worker of tha
   driver hidden from it. Every session holds one full-attention state even without such a layer, so the base keeps
   it: a range that holds such layers but not the first one is priced one state high. On the test pair that state
   was 65 MiB, and a load took what it printed plus about 40 MiB of scratch for the projections.
-- **From each PC:** `vram_room`, the free VRAM of CUDA's first GPU less the entry's `vram_keep_mib`; `ram_room`, the
-  available RAM less its `ram_keep_mib`; `layer_ms` from the GPU's SMs (read from the driver) and the highest clock
-  nvidia-smi allows it, by the formula of the engine's own layer split. The engine's split takes CUDA's lower boost
-  clock instead; on the test pair that priced a layer about 23% higher and put the estimate further from the
-  measured speed.
+- **From each PC:** `vram_room`, the free VRAM of the cards it uses (its entry's `"cards"`, the main's run config's
+  `"gpu"`, else CUDA's device 0), each less the entry's `vram_keep_mib`, summed; `ram_room`, the available
+  RAM less its `ram_keep_mib`; `layer_ms` from each card's SMs (read from the driver) and the highest clock
+  nvidia-smi allows it, by the formula of the engine's own layer split, weighted by the cards' free VRAM. The
+  engine's split takes CUDA's lower boost clock instead; on the test pair that priced a layer about 23% higher and
+  put the estimate further from the measured speed.
 - **Measured on each pair of neighbours**, through their agents: a 1 MiB probe each way, then as much as takes about
   5 s at the probe's speed, 1 to 64 MiB, each send given 60 s, and once more sized from that when it took under
   half the time (a probe reads low on a long round trip); a send that times out leaves the last good measurement
@@ -988,12 +989,19 @@ python3 terminal/tools/stage_node.py node.json
   dots alone and not a Windows device name, so every path stays inside `data_dir`. So **one agent serves every model
   shipped to it**; without `"model"` the worker runs the model node.json names (`pack`, `native`, `ple_gguf`,
   `expert_profile`, optional with `data_dir`).
-- `"gpu_clocks": {"graphics": [MIN, MAX], "memory": [MIN, MAX], "gpu": INDEX}` locks the GPU's clocks (on GPU INDEX,
-  else every GPU) while a worker runs. It is meant for Windows workers, and works on any OS where the agent runs as
-  administrator (Windows) or root; otherwise the `/start` reply and the tuner say "NOT locked". The clocks are reset
-  when no worker runs: after a `/stop`, a worker that exits (also while its restart waits), or the agent stopped with
-  Ctrl+C or Ctrl+Break (SIGTERM on Linux). A killed agent or a closed console window leaves them locked until
-  `nvidia-smi -rgc -rmc` or a reboot. `"agent_bind"` lets the agent listen on every
+- `"gpu": [CARD, ...]` in a `/start` runs the worker on those graphics cards, numbered as nvidia-smi numbers them
+  (the engine's `--gpu`; today's engine runs a worker on the first of them). Without it the worker runs on the card
+  CUDA numbers 0. `"cards": [CARD, ...]` in node.json limits the cards the PC lends: a `/start` naming another is
+  refused, and one without `"gpu"` runs on CUDA 0's card, or the first card it lends when that one is kept out. The
+  pool sends `"gpu"` whenever the owner or the lender names cards, one card per member for now (`GET /pool`'s
+  `"cards_per_pc"`). A VRAM limit is shared over the cards by their size: the first card's reserve goes as
+  `--vram-reserve-mib`, the later cards' as `--vram-reserve-later-mib`.
+- `"gpu_clocks": {"graphics": [MIN, MAX], "memory": [MIN, MAX], "gpu": INDEX}` locks the GPU's clocks (on GPU INDEX
+  and the worker's cards, else every GPU) while a worker runs. It is meant for Windows workers, and works on any OS
+  where the agent runs as administrator (Windows) or root; otherwise the `/start` reply and the tuner say "NOT
+  locked". The clocks are reset when no worker runs: after a `/stop`, a worker that exits (also while its restart
+  waits), or the agent stopped with Ctrl+C or Ctrl+Break (SIGTERM on Linux). A killed agent or a closed console
+  window leaves them locked until `nvidia-smi -rgc -rmc` or a reboot. `"agent_bind"` lets the agent listen on every
   interface, so the tuner's link test runs over the stage link when the workers use a second NIC.
 - A worker that ends without a `/stop` (a stall report, a crash) is started again with its port's last `/start`
   that listened, after 5 s, doubling up to 300 s; a run of 10 minutes or more starts the wait from 5 s again, and a
@@ -1003,8 +1011,11 @@ python3 terminal/tools/stage_node.py node.json
   last run that listened before the current one (`GET /log?port=P&prev=1`): a start moves the log there only when
   its run listened, so a stall report survives restarts that fail before they listen. `GET /info` has `"ports"`: per
   port, whether it runs, the restarts so far, the last exit
-  (code, time), the next start's time while one is pending (epoch seconds), and `"begin"` and `"end"`, the layers of
-  the last `/start` that listened there (null when none is remembered; `"end"` null for the last worker).
+  (code, time), the next start's time while one is pending (epoch seconds), `"begin"` and `"end"`, the layers of
+  the last `/start` that listened there (null when none is remembered; `"end"` null for the last worker), and
+  `"gpu"`, the cards it runs on. Each card in `GET /info` has `"link_gbps"` and `"link_at"`: the speed from RAM to
+  the card the engine measured at a worker's start (its "PCIe probe" line, read from the log) and when, kept in
+  `card-links.json` beside the logs; null when never measured, or when the card at that number has another name now.
 - Other endpoints: `GET /ping`, `GET /live` (each GPU's load, temperature, power, `"used_mib"`, `"vram_mib"` and `"shared"`,
   `"cpu_load"` and RAM),
   `GET /info` (GPU with its SMs and highest clock, RAM, `"cpu"` with the CPU's model and
@@ -1466,13 +1477,13 @@ straight back to the main; the engine has only the chain, so a ring row is a pre
 
 - **A made-up PC** (`"new"`, at most 7) has an id of letters, digits, `.`, `_` or `-` (at most 32) that no PC of the
   cluster file has, a GPU name, and VRAM and RAM in MiB. It is always untested. It takes the measured figure, in the
-  role it holds in the row, of the first approved PC with exactly one GPU of the same name (case and the words
+  role it holds in the row, of the first approved PC that uses exactly one GPU of the same name (case and the words
   "NVIDIA" and "GeForce" ignored) and VRAM within 10%. Its GPU entry in `"working"` then reads `"source": "assumed"`
   with `"like"` naming that PC, and `"assumed"` gets `same GPU`. With no such PC measured in that role it has no GPU
   time, and the row reads "needs test", or the planner's reason when the layout cannot fit even so: such a row is
   asked once more with stand-in GPU times, since with the cuts given only RAM decides whether it fits.
-- **A PC that never served** (or has no figure in the role it holds in the row) is treated the same way when its
-  facts list exactly one GPU: it takes the figure of a PC with the same GPU, marked `same GPU`. So a layout with a
+- **A PC that never served** (or has no figure in the role it holds in the row) is treated the same way when it
+  uses exactly one GPU: it takes the figure of a PC with the same GPU, marked `same GPU`. So a layout with a
   new member has an estimate as soon as its link test passed, until it serves and its own figure replaces that one.
   With no PC of that GPU measured, as in a pool that has not served yet, it still reads "needs test". The serving
   layout's own row, and its estimate in `GET /pool`, take such a figure too, marked `same GPU` in the same way; a

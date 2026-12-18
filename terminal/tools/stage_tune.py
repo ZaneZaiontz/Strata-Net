@@ -750,14 +750,14 @@ class Tuner:
         (self.outdir / "report.md").write_text("\n".join(lines), encoding="utf-8")
 
 
-def main_cards(cfg: dict) -> list[int]:
+def main_cards(cfg: dict) -> list[int] | None:
     """The cards a main config runs its engine on, as nvidia-smi numbers them (the server's gpu_list: its "gpu", else
-    its "gpu_roles"); [] when it names none."""
+    its "gpu_roles"); None when it names none (stage_node.served_gpus then picks CUDA 0's card)."""
     root = str(Path(__file__).resolve().parents[1])
     if root not in sys.path:
         sys.path.append(root)
     from serve.server_parts.engines import gpu_list
-    return gpu_list(cfg)
+    return gpu_list(cfg) or None
 
 
 def free_mib(gpus: list, cards: list | None, default: int) -> int:
@@ -782,7 +782,7 @@ def plan(cluster: dict, out: Path, facts_only: bool) -> None:
         info = n.call("/info", timeout=30)
         if not info.get("ok"):
             sys.exit(f"stage_tune: {n.name} ({n.agent}) does not answer: {info.get('error')}")
-        pcs.append((n.name, info, spec))
+        pcs.append((n.name, info, stage_node.member_cards(spec)))
     links = link_facts(measure_links(nodes))
     known = {*given.get("facts", {}), *given.get("node_facts", {})}
     known |= {"vram_keep_main_mib"} if "vram_keep_mib" in main else set()
@@ -1032,7 +1032,8 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
     engine's timing lines on for the Pools page's figures, and bf16 rows when off_lan_rows says so, noted as
     "pool_rows" too, so a later call drops the bf16 it wrote itself before asking off_lan_rows again) and nodes.json's
     entries, as `tune` writes them, with the main's agreed_flags, the pool owner's VRAM limit on a node (its entry's
-    "max_vram_mib") as stage_node.vram_reserve's --vram-reserve-mib, and a node entry's "model" (a model in its data
+    "max_vram_mib") as stage_node.vram_reserve's reserve flags, the cards it runs on as "gpu" (stage_node.served_gpus
+    of its entry's "cards" and its lender's) when either names any, and a node entry's "model" (a model in its data
     folder, named as /start names one).  The main config is cluster.json's "main" block, or `config` (a run config of
     its own, a pool's main.json too: its saved facts and Settings edits, parking included, are kept).  With
     `cluster_file` (the file `cluster` was read from), main.json also names it as "pool" and holds every cut of the
@@ -1045,7 +1046,7 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
     if not (main.spec.get("exe") or main.base.get("exe")):
         sys.exit("stage_tune: no engine: the run config (or cluster.json's \"main\" block) gives no \"exe\"")
     native = arg_value(main.base["args"], "--native")
-    specs = serving_members(cluster["nodes"], members)
+    specs = [stage_node.member_cards(s) for s in serving_members(cluster["nodes"], members)]
     check_trusted(tls, specs)
     splits = check_splits(split, len(specs), model_layers(native)[0] if native and Path(native).exists() else None,
                           members is not None)
@@ -1080,8 +1081,14 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
     for i, (n, spec, lo) in enumerate(zip(nodes, specs, splits)):
         extra = n.extra + ["--max-context", str(max_context)] \
             + agreed_flags(main.base["args"], infos[i].get("extra_allow"))
+        gpus, lent = infos[i].get("gpus") or [], stage_node.lent_cards(infos[i])
+        cards = stage_node.served_gpus(gpus, spec.get("cards"), lent)
+        if gpus and not cards:
+            sys.exit(f"stage_tune: {n.name} has no card the pool may use: the owner switched them off or its lender "
+                     "keeps them out")
         req = {"name": n.name, "agent": n.agent, "begin": lo, "port": n.port, "prefill": chunk, "cache": n.cache,
-               "extra": extra + stage_node.vram_reserve(extra, spec.get("max_vram_mib"), infos[i].get("gpus") or [])}
+               "extra": extra + stage_node.vram_reserve(extra, spec.get("max_vram_mib"), gpus, cards=cards),
+               **({"gpu": cards} if "cards" in spec or lent is not None else {})}
         if spec.get("model"):
             req["model"] = spec["model"]
         reqs.append({**req, "end": splits[i + 1], "next": nodes[i + 1].stage_addr} if i + 1 < len(nodes) else req)

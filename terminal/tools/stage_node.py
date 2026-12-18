@@ -166,6 +166,7 @@ EXPERTS = re.compile(r"blk\.(\d+)\.ffn_(gate|up|down)_exps\.weight")
 EXPERT_CACHE = re.compile(r"strata generate: expert cache (\d+) slots, ([\d.]+) GiB of VRAM")
 PCIE_PROBE = re.compile(r"strata generate: (?:PCIe probe: |layer split: CUDA(\d+) PCIe probe )([\d.]+) GB/s")
 LINKS_FILE = "card-links.json"
+CARDS_PER_PC = 1
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 DEVICE_NAME = re.compile(r"(CON|PRN|AUX|NUL|COM\d|LPT\d)(\..*)?", re.I)   # a Windows device in any directory
 LISTEN_TIMEOUT_S = 600     # loading a worker's experts: up to ~30 GB from disk on a cold cache
@@ -899,15 +900,25 @@ def experts_mib(native: str, begin: int, end: int | None) -> float:
 
 def served_gpus(gpus: list, cards: list | None = None, allowed: list | None = None) -> list[int]:
     """The cards of `gpus` (a PC's, as /info lists them) the pool uses there, by their place in that list, which is
-    nvidia-smi's number for the card: those of `cards` it has, else, when `cards` names none of them, the one CUDA
-    numbers 0 (where an engine started without --gpu runs), else the first; [] without a card.  The engine's --gpu
-    and a run config's "gpu" number cards as nvidia-smi does (by PCI bus); CUDA's own order may differ and is read
-    only from a card's "cuda".  A card not in `allowed` (the cards the PC's lender lends, lent_cards; None lends every
-    card) is never in use, and no other card takes its place."""
-    named = [i for i in dict.fromkeys(cards or []) if type(i) is int and 0 <= i < len(gpus)]
-    if not named and gpus:
-        named = [next((i for i, g in enumerate(gpus) if isinstance(g, dict) and g.get("cuda") == 0), 0)]
-    return [i for i in named if allowed is None or i in allowed]
+    nvidia-smi's number for the card: those of `cards` (the owner's choice) it has, an empty list none; with no
+    choice (None) the one CUDA numbers 0 (where an engine started without --gpu runs), else the first, or when the
+    PC's lender keeps that one out the first card it lends.  The engine's --gpu and a run config's "gpu" number cards
+    as nvidia-smi does (by PCI bus); CUDA's own order may differ and is read only from a card's "cuda".  A card not in
+    `allowed` (the cards the PC's lender lends, lent_cards; None lends every card) is never in use, and no other card
+    takes the place of one the owner chose."""
+    def ok(i) -> bool:
+        return type(i) is int and 0 <= i < len(gpus) and (allowed is None or i in allowed)
+    if cards is None:
+        first = next((i for i, g in enumerate(gpus) if isinstance(g, dict) and g.get("cuda") == 0), 0)
+        cards = [first] if ok(first) else [i for i in range(len(gpus)) if ok(i)][:1]
+    return [i for i in dict.fromkeys(cards) if ok(i)]
+
+
+def member_cards(spec: dict) -> dict:
+    """A member's cluster entry with its "cards" (the owner's choice) cut to the first CARDS_PER_PC, the most a PC may
+    use in a pool while the engine runs a worker on one card, however the entry got them."""
+    cards = spec.get("cards")
+    return {**spec, "cards": cards[:CARDS_PER_PC]} if isinstance(cards, list) else spec
 
 
 def lent_cards(info: dict) -> list | None:
@@ -1444,15 +1455,18 @@ def expert_cache_mib(text: str) -> int | None:
 
 def worker_cards(req: dict, gpus: list, allowed: list | None) -> list[int]:
     """The cards a /start runs its worker on, as nvidia-smi numbers them: its "gpu" list, else the one served_gpus
-    picks.  ValueError for a "gpu" that is not a list of this PC's card numbers, each once, or when a card is not one
-    of `allowed` (node.json "cards", the cards this PC lends; None lends every card)."""
+    picks (CUDA 0's, or the first card `allowed` lends).  ValueError for a "gpu" that is not a list of this PC's card
+    numbers, each once, or when a card is not one of `allowed` (node.json "cards", the cards this PC lends; None lends
+    every card) or it lends none."""
     asked = req.get("gpu")
     if asked is not None and (not isinstance(asked, list) or not asked
                               or not all(type(c) is int and 0 <= c < len(gpus) for c in asked)
                               or len(set(asked)) != len(asked)):
         raise ValueError(f"gpu must list this PC's cards by number, each once ({len(gpus)} found)")
-    cards = served_gpus(gpus) if asked is None else asked
-    if allowed is not None and not set(cards) <= set(allowed):
+    cards = served_gpus(gpus, None, allowed) if asked is None else asked
+    if allowed == []:
+        raise ValueError("this PC lends no graphics card (node.json cards)")
+    if allowed is not None and (not cards or not set(cards) <= set(allowed)):
         raise ValueError(f"this PC lends only the cards {allowed} (node.json cards): name them in gpu")
     return cards
 
@@ -1796,7 +1810,7 @@ class Workers:
         args = [c["exe"], "--serve", "--stage-worker", str(port), "--stage-begin", str(int(req["begin"]))]
         if req.get("end") is not None:
             args += ["--stage-end", str(int(req["end"])), "--stage-next", str(req["next"])]
-        if req.get("gpu") is not None:
+        if req.get("gpu") is not None or lent(c)["cards"] is not None:
             args += ["--gpu", ",".join(map(str, cards))]
         args += ["--pack", m["pack"], "--native", m["native"]] + (["--ple-gguf", m["ple_gguf"]] if m["ple_gguf"] else [])
         args += ["--expert-profile", m["expert_profile"], "--expert-cache", str(req.get("cache", "auto")),

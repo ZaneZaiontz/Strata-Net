@@ -410,15 +410,16 @@ class LentTest(unittest.TestCase):
             argv = self.argv_of(self.workers(**self.node(max_vram_gb=11)), {"begin": 40, "gpu": [1, 2]})
             self.assertEqual(argv[4:8], ["--stage-begin", "40", "--gpu", "1,2"])
             self.assertEqual(argv[-4:], ["--vram-reserve-mib", "5120", "--vram-reserve-later-mib", "6144"])
+            self.assertEqual(self.argv_of(self.workers(**self.node(cards=[2])), {"begin": 40})[6:8], ["--gpu", "2"])
             w = self.workers(**self.node(cards=[1]))
-            self.assertNotIn("--gpu", self.argv_of(w, {"begin": 40}))
+            self.assertEqual(self.argv_of(w, {"begin": 40})[6:8], ["--gpu", "1"])
             with mock.patch.object(sn.subprocess, "Popen", side_effect=AssertionError("started")):
                 self.assertIn("lends only the cards [1]", w.start({"begin": 40, "gpu": [1, 2]})["error"])
                 for bad in ([3], [1, 1], [], "1", [True], [[0]], [{}]):
                     self.assertIn("gpu must list this PC's cards by number, each once (3 found)",
                                   w.start({"begin": 40, "gpu": bad})["error"], bad)
-                w = self.workers(**self.node(cards=[2]))
-                self.assertIn("lends only the cards [2]", w.start({"begin": 40})["error"])
+                w = self.workers(**self.node(cards=[]))
+                self.assertIn("this PC lends no graphics card (node.json cards)", w.start({"begin": 40})["error"])
         reads = iter([cards, cards, cards[:1]])
         with mock.patch.object(sn, "gpu_info", side_effect=lambda: next(reads)), \
                 mock.patch.object(sn.subprocess, "Popen", side_effect=AssertionError("started")):
@@ -2747,6 +2748,29 @@ class StartTest(unittest.TestCase):
                     extra = st.prepare(cluster, Path(t, "out"), "30", str(base), Path(t, "cluster.json"))[1][0]["extra"]
                 self.assertEqual(extra[-2:] if want else [x for x in extra if x == "--vram-reserve-mib"], want)
 
+    def test_a_member_starts_on_the_cards_the_pool_may_use(self):
+        """The owner's "cards" on the node entry, the first CARDS_PER_PC of them, within what its lender lends, go to
+        its agent as "gpu"; without either the request names none; with none left it is refused before any start."""
+        with tempfile.TemporaryDirectory() as t:
+            base = Path(t, "main.json")
+            base.write_text(json.dumps({"exe": "/e/strata", "args": ["--native", "m.gguf"]}))
+            node = {"name": "w", "agent": "https://192.0.2.12:7840", "host": "192.0.2.12", "fingerprint": "ab" * 32}
+            gpus = [{"vram_mib": 8192, "cuda": 1}, {"vram_mib": 10240, "cuda": 0}]
+            for entry, lent, want in (({}, None, None), ({"cards": [1, 0]}, None, [1]), ({}, [0], [0]),
+                                      ({"cards": [1]}, [1], [1]), ({"cards": [0, 1]}, [1], "no card")):
+                info = {"ok": True, "gpus": gpus, **({"limit": {"cards": lent}} if lent else {})}
+                cluster = {"tls_dir": t, "nodes": [{**node, **entry}]}
+                with mock.patch.object(st.Node, "call", return_value=info), \
+                        mock.patch.object(st.stage_node, "client_context"), mock.patch.object(st, "say"), \
+                        mock.patch.object(st.stage_node, "tls_dir", return_value=Path(t)), \
+                        mock.patch.object(st.pool_members, "trusted", return_value={"ab" * 32}):
+                    if want == "no card":
+                        with self.assertRaisesRegex(SystemExit, "w has no card the pool may use"):
+                            st.prepare(cluster, Path(t, "out"), "30", str(base), Path(t, "cluster.json"))
+                        continue
+                    req = st.prepare(cluster, Path(t, "out"), "30", str(base), Path(t, "cluster.json"))[1][0]
+                self.assertEqual(req.get("gpu"), want, entry)
+
     def test_bf16_rows_it_wrote_go_when_every_member_is_on_the_lan(self):
         """An off-LAN member gets bf16 rows marked as written here; fed back with a LAN member they are dropped,
         while a STRATA_REMOTE_ROWS the person wrote, or changed after, stays."""
@@ -2953,8 +2977,10 @@ class PlanFactsTest(unittest.TestCase):
                                                                 "facts": {"layer_ms": 0.3}}))
         with self.assertRaisesRegex(SystemExit, "no idle memory .* update it"):
             pp.pc_facts("w", {"gpus": info["gpus"]}, {"vram_keep_mib": 0, "ram_keep_mib": 0})
-        with self.assertRaisesRegex(SystemExit, "w lends no graphics card the pool can use"):
+        with self.assertRaisesRegex(SystemExit, "w has no graphics card the pool may use"):
             pp.pc_facts("w", {**info, "limit": {"cards": [5]}}, {"vram_keep_mib": 0, "ram_keep_mib": 0})
+        with self.assertRaisesRegex(SystemExit, "w has no graphics card the pool may use"):
+            pp.pc_facts("w", info, {"vram_keep_mib": 0, "ram_keep_mib": 0, "cards": []})
         with self.assertRaisesRegex(SystemExit, "no CUDA GPU speed"):
             pp.pc_facts("w", {"gpus": [{"free_mib": 1}], "idle": info["idle"]}, {"vram_keep_mib": 0, "ram_keep_mib": 0})
         with self.assertRaisesRegex(SystemExit, "no ram_keep_mib"):

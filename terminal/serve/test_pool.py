@@ -125,11 +125,13 @@ class PureTest(unittest.TestCase):
                                 "link_gbps": None, "link_at": None}])
 
     def test_a_pc_shows_only_the_cards_the_pool_uses(self):
-        """The main PC's are the server's own cards, a member's the one CUDA numbers 0 until its entry names some."""
+        """The main PC's are the server's own cards, a member's the one CUDA numbers 0 (or the first its lender lends)
+        until its entry names some; an entry that names none of its cards, or none at all, leaves it with none."""
         two = {"gpus": [{"name": "RTX 3080", "cuda": 1}, {"name": "RTX 3070", "cuda": 0}], "ram_mib": 65536}
         names = [[g["name"] for g in pool.pc_view("a", "Main PC", None, two, True, True, 0, spec)["gpus"]]
-                 for spec in ({"cards": [0]}, {"cards": [1]}, {"cards": [1, 0]}, {"cards": [5]}, None)]
-        self.assertEqual(names, [["RTX 3080"], ["RTX 3070"], ["RTX 3070", "RTX 3080"], ["RTX 3070"], ["RTX 3070"]])
+                 for spec in ({"cards": [0]}, {"cards": [1]}, {"cards": [1, 0]}, {"cards": [5]}, {"cards": []}, None)]
+        self.assertEqual(names, [["RTX 3080"], ["RTX 3070"], ["RTX 3070", "RTX 3080"], [], [], ["RTX 3070"]])
+        self.assertEqual(sn.served_gpus([{"cuda": 0}, {"cuda": 1}], None, [1]), [1])
         self.assertEqual(sn.served_gpus([{"name": "RTX 5070"}]), [0])
         self.assertEqual(sn.served_gpus([], [0]), [])
 
@@ -1101,6 +1103,17 @@ class MeasuredTest(unittest.TestCase):
         self.assertTrue(mains)
         for line in mains:
             self.assertIn(f"vram_room={10240 * 2**20} ", line)
+
+    def test_a_figure_counts_only_for_the_card_set_it_was_measured_on(self):
+        """Server 2 measured run 2 on one card; once it uses two its key names them and run 2's figure is not its
+        own, while Server 1, still on one card, keeps its figure and its key as before."""
+        p = self.server()
+        self.answer(p)
+        layout, now = {"pcs": [S1, S2], "cuts": [30]}, int(time.time())
+        self.assertEqual(sorted(p.measured(layout, now, p.current(self.g), {})["pcs"]), sorted([S1, S2]))
+        p.card_sets = {S1: [1], S2: [0, 1]}
+        self.assertEqual((p.key(S2, "worker")["cards"], "cards" in p.key(S1, "main")), ([0, 1], False))
+        self.assertEqual(list(p.measured(layout, now, p.current(self.g), {})["pcs"]), [S1])
 
     def test_each_pc_lists_its_cards_and_what_each_runs(self):
         """GET /pool's "cards": Server 1 serves layers 0-29 and the head on its second card (its first only holds a
@@ -2973,6 +2986,22 @@ class MembersTest(unittest.TestCase):
         self.assertEqual(self.act(p, {"limit": self.id["a"], "vram_mib": None, "ram_mib": 8192, "off": False})[0], 200)
         entry = json.loads(self.cluster.read_text())["nodes"][0]
         self.assertEqual((entry.get("max_vram_mib"), entry["max_ram_mib"], "off" in entry), (None, 8192, False))
+
+    def test_the_owners_cards_are_kept_on_the_member(self):
+        """"cards" is kept as given, [] too (no card of the PC); a save without it keeps the entry's; a card number
+        twice, below 0 or not a whole number is refused, and more than GET /pool's "cards_per_pc" with its own line."""
+        p, body = self.pool(["a"]), {"limit": self.id["a"], "vram_mib": None, "ram_mib": None, "off": False}
+        self.assertEqual(self.look(p)["cards_per_pc"], 1)
+        self.assertEqual(self.act(p, {**body, "cards": [0, 1]}), (400, {"error": {"message": members.ONE_CARD}}))
+        for cards, kept in (([1], [1]), ([], []), (None, [])):
+            self.assertEqual(self.act(p, body if cards is None else {**body, "cards": cards})[0], 200)
+            self.assertEqual(json.loads(self.cluster.read_text())["nodes"][0]["cards"], kept)
+        for bad in ([0, 0], [-1], [True], "0", None, [0.5]):
+            self.assertEqual(self.act(p, {**body, "cards": bad})[0], 400, bad)
+        cluster = json.loads(self.cluster.read_text())
+        cluster["nodes"][0]["cards"] = [1, 0]
+        self.cluster.write_text(json.dumps(cluster))
+        self.assertEqual(next(s for pid, _, s, _ in p.gather()["pcs"] if pid == self.id["a"])["cards"], [1])
 
 
 class ReadyLineTest(unittest.TestCase):
