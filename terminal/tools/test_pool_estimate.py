@@ -152,6 +152,21 @@ class EstimateTest(unittest.TestCase):
             self.assertTrue(any(want in f for f in self.facts), want)
         self.assertFalse(any("profile" in f or "both" in f or "burst" in f or "split_uplink" in f for f in self.facts))
 
+    def test_a_main_on_several_cards_adds_its_first_chunk_wait_once(self):
+        """A main whose last card waits 100 + 0.25·T ms for a prompt's first chunk of T tokens (at most the 2944-token
+        chunk, or the pool's PROMPT_CHUNK without a numeric --prefill) has that added once to each prompt figure; a
+        main without it is as before."""
+        plain = self.estimate(link(S1, S2))
+        main = {**MEASURED["pcs"][S1], "prompt_first_ms": [100.0, 0.25]}
+        measured = {**MEASURED, "pcs": {**MEASURED["pcs"], S1: main}}
+        with mock.patch.dict(MODEL, {"prompt_chunk": 2944}):
+            both = self.estimate(link(S1, S2), measured=measured)
+        for key, tokens in (("first_token_s", 50), ("prompt_4k_s", 2944), ("prompt_30k_s", 2944)):
+            self.assertAlmostEqual(both[key][0] - plain[key][0], (100 + 0.25 * tokens) / 1000, delta=0.006)
+        without = self.estimate(link(S1, S2), measured=measured)
+        self.assertAlmostEqual(without["prompt_30k_s"][0] - plain["prompt_30k_s"][0],
+                               (100 + 0.25 * pp.PROMPT_CHUNK) / 1000, delta=0.006)
+
     def test_measured_counts_and_rooms_win(self):
         measured = {"counts": {"prose": {"window_tokens": 2.0, "window_rows": 3}},
                     "pcs": {**MEASURED["pcs"], S1: {**MEASURED["pcs"][S1], "ram_room": 5, "model": "x"}}}

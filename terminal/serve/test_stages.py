@@ -295,6 +295,32 @@ class MainLogTest(LogCase):
         s = ml.poll(self.log, None, start2)
         self.assertEqual((s["connects"], s["connect"]["rows"], s["connect"]["layers"]), (4, None, [26, 47]))
 
+    def test_a_main_on_two_cards_counts_each_chunk_as_its_slowest_card(self):
+        """A main PC on an RTX 3070 (layers 0-11) and an RTX 3080 (12-29), the real chunk lines of the hardware run of
+        2026-12-18 (fixtures/two_cards_prefill.json): each chunk counts as its slower card, and each prompt's first
+        chunk adds the RTX 3070's own time once.  Put in place of the last card's time alone in that run's estimates
+        (4.33 s measured, 3.26 estimated at 4K; 13.79 and 12.56 at 30K), they come to 4.23 s and 14.31 s, both within
+        6% of what was measured."""
+        fixture = Path(__file__).parent / "fixtures" / "two_cards_prefill.json"
+        lines = json.loads(fixture.read_text(encoding="utf-8"))["log"]
+
+        def taken(kept) -> dict:
+            ml = stages.MainLog()
+            for i, line in enumerate(x for x in lines if kept(x)):
+                ml.event(line, i, 0.0)
+            return ml.take()
+        both, last = taken(lambda x: True), taken(lambda x: "CUDA" not in x.split(",")[0])
+        self.assertEqual((both["main_chunks"]["n"], both["first"]["n"], last["first"]), (151, 17, None))
+        a, b = stages.MainLog.fit(both["main_chunks"])
+        fa, fb = stages.MainLog.fit(both["first"])
+        oa, ob = stages.MainLog.fit(last["main_chunks"])
+        for chunks, measured, estimated, got in (([2944, 835], 4.33, 3.26, 4.23),
+                                                 ([2944] * 10 + [672], 13.79, 12.56, 14.31)):
+            main = sum(a + b * x for x in chunks) + fa + fb * chunks[0] - sum(oa + ob * x for x in chunks)
+            now = estimated + main / 1000
+            self.assertEqual(round(now, 2), got)
+            self.assertLess(abs(now - measured), measured * 0.06, chunks)
+
     def test_timing_lines_of_a_real_run(self):
         """The pool run of 2026-11-27 (fixtures/pool_run_2.json, its timing lines with the numbers only): the worker's
         line through the 43 per-window samples of decode windows (--spec 4: T up to 4; the two short-prompt windows of
@@ -310,7 +336,7 @@ class MainLogTest(LogCase):
         self.assertEqual(fits, [(43, 3.3986, 0.8159), (19, 477.3151, 0.2452), (19, 177.5206, 0.1053)])
         self.assertEqual((t["samples"]["lo"], t["samples"]["hi"], t["main_chunks"]["lo"], t["main_chunks"]["hi"]),
                          (1, 4, 92, 2944))
-        self.assertEqual((t["deepest"], t["short_chunks"], t["skipped"]), (29440, 0, False))
+        self.assertEqual((t["deepest"], t["short_chunks"], t["skipped"], t["first"]), (29440, 0, False, None))
         self.assertEqual(ml.take(), ml.no_timing())
         cold = run["log"][1].replace("T=92", "T=60")
         self.append(run["log"][2] + "\n" + STARTED + cold + "\n" + run["log"][2] + "\n")

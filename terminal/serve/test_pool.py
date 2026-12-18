@@ -135,6 +135,20 @@ class PureTest(unittest.TestCase):
         self.assertEqual(sn.served_gpus([{"name": "RTX 5070"}]), [0])
         self.assertEqual(sn.served_gpus([], [0]), [])
 
+    def test_a_main_on_several_cards_has_its_first_chunk_wait(self):
+        """The wait for a prompt's first chunk is its fit when that rises with T and stays above 0, else the mean; a
+        main without it (one card) has no such figure."""
+        def fig(points):
+            first = None
+            for x, y in points:
+                first = stages.MainLog.add_point(first, x, y)
+            chunks = stages.MainLog.add_point(stages.MainLog.add_point(None, 1000, 400), 3000, 900)
+            sums = {"windows": 300, "main": {"w": 300, "ms": 600.0, "rows": 300, "lo": 1, "hi": 2}, "chunks": chunks,
+                    **({"first": first} if first else {})}
+            return pool.figure({"sums": sums, "layers": 30}, "main")[0].get("prompt_first_ms")
+        self.assertEqual([fig([(100, 150), (2944, 800)]), fig([(100, 800), (2944, 150)]), fig([(2944, 600)]), fig([])],
+                         [[127.1449, 0.2286], [475.0, 0.0], [600.0, 0.0], None])
+
     def test_a_pcs_span_is_cut_between_its_cards(self):
         self.assertEqual(pool.card_spans([0, 30], [0, 1], [12]), {0: [0, 12], 1: [12, 30]})
         self.assertEqual(pool.card_spans([30, 48], [1], []), {1: [30, 48]})

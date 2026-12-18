@@ -6347,7 +6347,11 @@ class Service:
                 # #1317 / #6473: the quick frozen-engine check does not end an engine whose GPU is busy (a long prompt
                 # chunk on a slow card, or one active stage of a multi-GPU split, keeps a GPU at work while the host sleeps)
                 def _any_gpu_busy():
-                    now = self.telemetry.snapshot()["now"]
+                    """Whether a card is at work; True while the sampler is being built again (pool_apply.switch)."""
+                    sampler = self.telemetry
+                    if sampler is None:
+                        return True
+                    now = sampler.snapshot()["now"]
                     if (now.get("gpu_util") or 0) >= 10:
                         return True
                     return any((g.get("util") or 0) >= 10 for g in (now.get("gpus") or ()))

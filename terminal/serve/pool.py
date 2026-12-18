@@ -414,7 +414,9 @@ def figure(line: dict, role: str) -> tuple[dict | None, str]:
     """A PC's figure for pool_estimate.estimate from its gathered line in `role`, or (None, why): the main's c ms a
     row from its requests (Pool.collect), the worker's a + b ms a row through its per-window samples (two sizes at
     least), each from MODEL_WINDOWS windows or more, and the prompt chunk fit (two chunk sizes, the larger at least
-    twice the smaller, B > 0 and A >= 0)."""
+    twice the smaller, B > 0 and A >= 0); a main on several cards also its wait for a prompt's first chunk of T
+    tokens, "prompt_first_ms": [A, B] for A + B·T ms (stages.MainLog.main_chunk; [mean, 0] from one size, or when
+    the fit falls with T or goes below 0)."""
     s, layers = line["sums"], line["layers"]
     try:
         fig = {"role": role, "layers": layers}
@@ -434,6 +436,11 @@ def figure(line: dict, role: str) -> tuple[dict | None, str]:
             return None, "no prompt chunks of two sizes that fit a line"
         fig.update(pf_layer_ms=round(1000 * b / layers, 4), pf_layer_chunk_ms=round(a / layers, 4),
                    long_prompts=s.get("deepest", 0) >= DEEP)
+        f = s.get("first") if role == "main" else None
+        fa, fb = stages.MainLog.fit(f) if f and f["lo"] < f["hi"] else (-1, -1)
+        if f:
+            fig["prompt_first_ms"] = [round(fa, 4), round(fb, 4)] if fb >= 0 and fa + fb * f["lo"] >= 0 else \
+                [round(f["y"] / f["n"], 1), 0.0]
         if role == "main" and s.get("short_prompts"):
             fig["short_reads"] = s.get("short_chunks", 0) < s["short_prompts"]
         return fig, ""
@@ -2010,7 +2017,8 @@ class Pool:
             return {"v": 1, "at": now, "key": self.key(pc, role), "layers": layers, "layout": layout, **facts,
                     "sums": sums}
 
-        write_lines(path, [entry(main, "main", cut, {**own, "chunks": t["main_chunks"], "deepest": t["deepest"]}),
+        write_lines(path, [entry(main, "main", cut, {**own, "chunks": t["main_chunks"], "deepest": t["deepest"],
+                                                     "first": t["first"]}),
                            entry(worker, "worker", held,
                                  {"samples": t["samples"], "chunks": t["worker_chunks"], "deepest": t["deepest"]})])
         self.lines = read_lines(path)
