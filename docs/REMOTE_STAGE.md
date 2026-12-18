@@ -198,6 +198,29 @@ strata serve: layer split: layers 0-7 (CUDA0), 8-29 (CUDA1), 30-47 (192.0.2.11:7
 - With `STRATA_REMOTE_TIMING=1` every card prints its own time per prompt chunk (`strata prefill: CUDA0 layers 0-7,
   ...`); the last card's line is the sending line, with its card at the end.
 
+### Several graphics cards in a worker PC
+
+A worker can run its layers over several cards of its PC too. List cuts inside its own layers and one later card per
+cut in `--split-device`; CUDA0 runs from `--stage-begin` to the first cut:
+
+```
+strata --serve --gpu 1,0 --stage-worker 7841 --stage-begin 18 --layer-split 45 --split-device 1 ...
+```
+
+`--gpu` sets the card order in nvidia-smi numbers: here card 1 is CUDA0 and runs layers 18-44, card 0 is CUDA1 and
+runs 45 onward. The main process sees no difference.
+
+```
+strata stage worker: layers on 2 GPUs, so no conversation checkpoints, parked conversations or session files yet (a main process with --prompt-cache N is refused at its hello)
+```
+
+- Refused at start: `--layer-split auto`, a cut outside the worker's own layers, GPU 0 in `--split-device`, and
+  `STRATA_SPLIT_OVERLAP`.
+- The pool page gives each PC one card, so start such a worker by hand. A relay worker (`--stage-end`) on several
+  cards has not been run.
+- Use one card when one card holds the worker's layers. An RTX 3080 10 GB with an RTX 3070 8 GB gave the same answers
+  as the RTX 3080 alone but decoded about 9% slower.
+
 ## Join with an invite
 
 The steps of a join, from the invite to the approve, are in [POOLS.md, By hand](POOLS.md#by-hand). This part is
@@ -506,7 +529,7 @@ main process without it.
 | `--layer-split K --split-device 0` | main | K is the first layer the worker runs (2 or more): this PC runs 0 to K-1 and the head |
 | `--layer-split K1[,K2..],K --split-device D1[,D2..]` | main | the same over several cards of this PC: CUDA0 runs 0 to K1-1, D1 the next range, the last card up to K-1 and the head ([Several graphics cards in the main PC](#several-graphics-cards-in-the-main-pc)) |
 | `--vram-reserve-later-mib N` | main | the reserve of every card after the first, with several cards (default: `--vram-reserve-mib`) |
-| `--stage-worker PORT` | worker | serve a main process on this TCP port instead of stdin. Needs `--serve`, not with `--layer-split` |
+| `--stage-worker PORT` | worker | serve a main process on this TCP port instead of stdin. Needs `--serve`. With `--layer-split`: [Several graphics cards in a worker PC](#several-graphics-cards-in-a-worker-pc) |
 | `--stage-begin K` | worker | the first layer this worker runs: the main process's K (or the previous relay's `--stage-end`); 2 or more, below the layer count |
 | `--stage-end K2`, `--stage-next HOST:PORT` | relay worker | run layers K to K2-1 and hand the rest to the worker at HOST:PORT. Both or neither |
 | `--stage-bind ADDR` | worker | the address to listen on (default: every interface, IPv4 and IPv6) |
