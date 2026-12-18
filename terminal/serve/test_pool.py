@@ -1104,6 +1104,17 @@ class MeasuredTest(unittest.TestCase):
         for line in mains:
             self.assertIn(f"vram_room={10240 * 2**20} ", line)
 
+    def test_a_figure_counts_only_for_the_card_set_it_was_measured_on(self):
+        """Server 2 measured run 2 on one card; once it uses two its key names them and run 2's figure is not its
+        own, while Server 1, still on one card, keeps its figure and its key as before."""
+        p = self.server()
+        self.answer(p)
+        layout, now = {"pcs": [S1, S2], "cuts": [30]}, int(time.time())
+        self.assertEqual(sorted(p.measured(layout, now, p.current(self.g), {})["pcs"]), sorted([S1, S2]))
+        p.card_sets = {S1: [1], S2: [0, 1]}
+        self.assertEqual((p.key(S2, "worker")["cards"], "cards" in p.key(S1, "main")), ([0, 1], False))
+        self.assertEqual(list(p.measured(layout, now, p.current(self.g), {})["pcs"]), [S1])
+
     def test_each_pc_lists_its_cards_and_what_each_runs(self):
         """GET /pool's "cards": Server 1 serves layers 0-29 and the head on its second card (its first only holds a
         helper cache), Server 2 30-47 on its only one.  Nothing is lent out of use or measured yet."""

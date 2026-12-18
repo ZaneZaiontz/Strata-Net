@@ -1141,6 +1141,7 @@ class Pool:
         self.clean: set[str] = set()
         self.removed_seen: tuple | None = None
         self.links_run: tuple | None = None
+        self.card_sets: dict[str, list[int]] = {}
         self.recovered = False
         self.apply_state, self.step_at = dict(NO_APPLY), 0.0
         from serve import pool_bench, pool_fastest
@@ -1183,7 +1184,8 @@ class Pool:
         when the cluster file or this PC's key folder cannot be read.  A node that is not an object reads as one
         without a fingerprint.  The engine's arguments, the run config's members and the cuts are read together
         under self.lock, which an apply holds while it switches them (pool_apply.switch), so a look never mixes two
-        layouts.  "main" is the cluster file's "main" block with "cards", this PC's own (main_cards)."""
+        layouts.  "main" is the cluster file's "main" block with "cards", this PC's own (main_cards), and each PC's
+        cards in use go to self.card_sets (cards_in_use), which key reads."""
         with self.lock:
             (_, args, env, _), members, cuts = self.spawn(), self.config.get("pool_members"), self.cuts
         try:
@@ -1224,7 +1226,10 @@ class Pool:
             if now != saved and any([*(now or {}).values(), *(saved or {}).values()]):
                 entry["info"] = {**entry["info"], "limit": now}
         main = cluster.get("main") if isinstance(cluster.get("main"), dict) else {}
-        return {"keys": str(keys), "here": here, "main": {**main, "cards": self.main_cards()}, "pcs": pcs,
+        main = {**main, "cards": self.main_cards()}
+        self.card_sets = {pid: cards_in_use(self.live.get(pid) or (results["pcs"].get(pid) or {}).get("info") or {},
+                                            main if spec is None else spec) for pid, _, spec, _ in pcs}
+        return {"keys": str(keys), "here": here, "main": main, "pcs": pcs,
                 "serving": serving, "pools": pools, "standby": standby, "approved": {p[0] for p in pcs if p[3]},
                 "results": results}
 
@@ -1810,16 +1815,20 @@ class Pool:
         return current
 
     def key(self, pc: str, role: str) -> dict:
-        """The key of a PC's lines in RESULTS: the PC, its role, the model, the size of its files and the engine's
-        settings (see settings).  Of the engine's environment only the variables the run config's "env" sets (a saved
-        tuning's included) or the server gives a default for (speed_switches.ENGINE_START_DEFAULTS) go in, with the
-        values the engine got: what it only inherits from the server's own environment (a launcher's tokens and ports)
-        would change the key at every launch."""
+        """The key of a PC's lines in RESULTS: the PC, its role, the model, the size of its files, the engine's
+        settings (see settings) and, for a PC that uses more than one card, its cards (self.card_sets), so a figure
+        measured on one card never counts for two; a one-card key is as before, so its lines keep counting.  Of the
+        engine's environment only the variables the run config's "env" sets (a saved tuning's included) or the server
+        gives a default for (speed_switches.ENGINE_START_DEFAULTS) go in, with the values the engine got: what it only
+        inherits from the server's own environment (a launcher's tokens and ports) would change the key at every
+        launch."""
         _, args, env, _ = self.spawn()
         given = self.config.get("env") if isinstance(self.config.get("env"), dict) else {}
         names = {*given, *speed_switches.ENGINE_START_DEFAULTS}
+        cards = self.card_sets.get(pc) or []
         return {"pc": pc, "role": role, "model": self.svc.model, "model_bytes": self.bytes,
-                "engine": settings(args, {k: env[k] for k in names if k in env})}
+                "engine": settings(args, {k: env[k] for k in names if k in env}),
+                **({"cards": cards} if len(cards) > 1 else {})}
 
     def network(self, exe: str, main: str, worker: str, cut: int, results: dict) -> tuple[float, float] | None:
         """The planner's network time of a decode window from `main` to `worker` and back, alpha + beta ms a row, on
