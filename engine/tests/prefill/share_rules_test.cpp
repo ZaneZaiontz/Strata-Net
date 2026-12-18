@@ -36,6 +36,7 @@ int main() {
         CHECK(!default_share_layout(1, true, -1, false) && !default_share_layout(1, true, 1, false) && default_share_layout(0, false, -1, false));   // HIP / SYCL: the split stays off, one card as before
         CHECK(!default_share_layout(1, false, 1) && !default_share_layout(0, true, 1));                                        // helper caches (no layer split) and an inconsistent split: off
         CHECK(split_share_env_of(nullptr) == -1 && split_share_env_of("") == -1 && split_share_env_of("0") == 0 && split_share_env_of("1") == 1 && split_share_env_of("on") == 1);
+        CHECK(split_share_env_of("last") == 1 && split_share_last_of("last") && !split_share_last_of("1") && !split_share_last_of(nullptr));
         static_assert(default_share_layout(0, false, -1), "constexpr");
     }
     // H11: memory verdicts

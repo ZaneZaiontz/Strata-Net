@@ -423,7 +423,7 @@ class MainLogTest(LogCase):
                       "strata generate: remote stage: conversation checkpoints are off, every prompt is read from "
                       "token 0",
                       "strata generate: remote stage: no PLE here (layer 1 runs in the main process)",
-                      "strata generate: remote stage: the dense weights of layers 20-39 only",
+                      "strata generate: remote stage: CUDA0 loads the dense weights of layers 20-39 only",
                       # (no such line today: under "strata generate: " only the key folder's errors count, not the
                       # link's, whatever a later start line says)
                       "strata generate: remote stage: cannot connect to 10.10.10.2:7841 is retried at the first request"]

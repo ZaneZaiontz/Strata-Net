@@ -170,6 +170,34 @@ rank goes in the hello and every worker uses it, as the stages of a split in one
 so in one line when its own differed). The other routing variables that change answers
 (`STRATA_ROUTE_PRIOR`, `STRATA_ROUTE_RESIDENT` and their kin) are not sent: set them alike on every PC.
 
+### Several graphics cards in the main PC
+
+The main process can run its layers over several graphics cards of its PC before the hand-off. List every cut, the
+worker's first layer last, and one card fewer than cuts in `--split-device`:
+
+```
+"gpu": [0, 1],
+"args": [ ..., "--layer-split", "8,30", "--split-device", "1", "--remote-stage", "192.0.2.11:7841" ]
+```
+
+CUDA0 runs layers 0-7, CUDA1 runs 8-29 with the head and the draft layer, the worker runs 30 onward. `"gpu"` sets the
+card order (nvidia-smi numbers): the last card holds the head and the draft layer, so put the larger card last.
+`--layer-split K --split-device 0` is the one-card form. The worker sees no difference: the hello carries the last
+cut.
+
+```
+strata generate: remote stage: conversation checkpoints, parking, session files and --pipeline-windows are off (not supported on several GPUs yet)
+strata serve: layer split: layers 0-7 (CUDA0), 8-29 (CUDA1), 30-47 (192.0.2.11:7841), the head (CUDA1), one hand-off per window
+```
+
+- Off on such a main, with that line: conversation checkpoints, parking, session files and `--pipeline-windows`.
+  Refused at start: `--layer-split auto`, `STRATA_SPLIT_OVERLAP` and `--loop-adapter`.
+- The last card's reserve is the one a one-card main keeps on its card. `--vram-reserve-later-mib N` sets the reserve
+  of every card after the first by hand (default: `--vram-reserve-mib`). On the last card N is the whole floor, as
+  `--vram-reserve-mib` is on one card.
+- With `STRATA_REMOTE_TIMING=1` every card prints its own time per prompt chunk (`strata prefill: CUDA0 layers 0-7,
+  ...`); the last card's line is the sending line, with its card at the end.
+
 ## Join with an invite
 
 The steps of a join, from the invite to the approve, are in [POOLS.md, By hand](POOLS.md#by-hand). This part is
@@ -474,8 +502,10 @@ main process without it.
 
 | flag or variable | where | what it does |
 |---|---|---|
-| `--remote-stage HOST:PORT` | main | the (first) worker's address. Needs `--serve` and `--layer-split K --split-device 0` |
+| `--remote-stage HOST:PORT` | main | the (first) worker's address. Needs `--serve` and `--layer-split K --split-device 0`, or the form for several cards |
 | `--layer-split K --split-device 0` | main | K is the first layer the worker runs (2 or more): this PC runs 0 to K-1 and the head |
+| `--layer-split K1[,K2..],K --split-device D1[,D2..]` | main | the same over several cards of this PC: CUDA0 runs 0 to K1-1, D1 the next range, the last card up to K-1 and the head ([Several graphics cards in the main PC](#several-graphics-cards-in-the-main-pc)) |
+| `--vram-reserve-later-mib N` | main | the reserve of every card after the first, with several cards (default: `--vram-reserve-mib`) |
 | `--stage-worker PORT` | worker | serve a main process on this TCP port instead of stdin. Needs `--serve`, not with `--layer-split` |
 | `--stage-begin K` | worker | the first layer this worker runs: the main process's K (or the previous relay's `--stage-end`); 2 or more, below the layer count |
 | `--stage-end K2`, `--stage-next HOST:PORT` | relay worker | run layers K to K2-1 and hand the rest to the worker at HOST:PORT. Both or neither |
@@ -555,8 +585,9 @@ a second worker on the same port fails as it does on Linux.
 **Timing lines** (`STRATA_REMOTE_TIMING=1`), what the tuner reads:
 
 ```
-strata prefill: layers 0-26, chunk T=5888 at 5888: own 2862 ms, waited 0 ms for the previous send     (main, relay)
-strata remote: chunk T=5888: 7005 ms from its send to its rows = worker 2704 + link and queue 4301 (5888 rows back)
+strata prefill: layers 8-29, chunk T=2944 at 2944: own 1033 ms, waited 0 ms for the previous send (CUDA1), CPU share busy  (main, relay)
+strata prefill: CUDA0 layers 0-7, chunk T=2944 at 2944: own 599 ms, CPU share held     (each other card of a split)
+strata remote: chunk T=2944: 2016 ms from its send to its rows = worker 474 + link and queue 1542 (2944 rows back; rows fp32 out, bf16 back: encode 0 + decode 8 ms of it)
 strata remote: 64 windows: mean 23.04 ms a round trip = worker 21.87 + link 1.17 (last: ...)             (main)
 strata remote: main process between windows 25.32 ms each (64 windows: head, drafter, layers 0-K)       (main)
 strata remote: request 6738.4 ms: prompt 527.0 ms, 8 windows = network 11.6 + main 81.9 + worker 26.1 + drive 0.0
@@ -2181,7 +2212,7 @@ handout, every member that may still trust the removed PC:
     (`engine/src/program/generate.cpp:2998`), and a worker takes none (`engine/src/program/generate.cpp:2932-2935`). Its session then
     runs on that device (`engine/src/program/generate.cpp:3479`, `5165`). On the main process it is refused, since
     `--remote-stage` needs `--layer-split` (`engine/src/program/generate.cpp:2931`).
-  - No effect with a remote stage: `STRATA_SPLIT_OVERLAP` needs a split over two GPUs
+  - No effect with a one-card remote main (refused on a main over several cards): `STRATA_SPLIT_OVERLAP` needs a split over two GPUs
     (`engine/src/program/generate.cpp:8923`), and the main process's is on one (`--split-device 0`,
     `engine/src/program/generate.cpp:2892`, `2931`), while a worker has no split (`engine/src/program/generate.cpp:8897`).
     `STRATA_HANDOFF_PIPE` and `--prefill-pipe` act between a prompt path and its next stage in the same process

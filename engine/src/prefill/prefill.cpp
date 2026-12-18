@@ -284,6 +284,17 @@ constexpr bool kPfOwnOnlyBuild = true;
 #else
 constexpr bool kPfOwnOnlyBuild = false;
 #endif
+
+/// STRATA_REMOTE_TIMING=1: every stage of a split prints its own time per prompt chunk.
+bool remote_timing_on() {
+    static const bool on = [] { const char* v = std::getenv("STRATA_REMOTE_TIMING"); return v && v[0] == '1'; }();
+    return on;
+}
+
+/// The end of a per-chunk timing line: whether the chunk took the CPU pool, or found another stage holding it.
+const char* pool_note(bool tried, bool held) {
+    return !tried ? "" : held ? ", CPU share held" : ", CPU share busy";
+}
 }  // namespace
 #ifndef STRATA_PREFILL_WS
 // the weight-stationary experts (moe_ws.hpp) are in the CUDA STRATA_EXPERIMENTAL_SM60 build only
@@ -5276,12 +5287,13 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
         // the CPU share: this chunk takes the pool if no other stage of a layer split has it now (released at the end
         // of the chunk, after the last layer's CPU thread is joined)
         struct PoolHold {
-            bool held = false;
+            bool tried = false, held = false;
             ~PoolHold() { if (held) g_cpu_pool_busy.store(false, std::memory_order_release); }
         } pool_hold;
         if (cpu_pool_ != nullptr && cpu_share_on() && !stream_all && !pipe_chunked &&
             !g_share_blocked.load(std::memory_order_acquire)) {
             bool expect = false;
+            pool_hold.tried = true;
             pool_hold.held = g_cpu_pool_busy.compare_exchange_strong(expect, true, std::memory_order_acq_rel);
         }
         const bool ps_on = stream_all && m.pp && m.pp->ps_frac > 0.0;
@@ -9741,15 +9753,20 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                 return false;
             }
             // remote-stage, STRATA_REMOTE_TIMING=1: this stage's own time per chunk (the layer-split tuner reads it)
-            static const bool rt = [] { const char* v = std::getenv("STRATA_REMOTE_TIMING"); return v && v[0] == '1'; }();
-            if (remote_send && rt) {
+            if (remote_timing_on()) {
                 const double own = std::chrono::duration<double, std::milli>(t_layers - tsetup).count() +
                                    std::chrono::duration<double, std::milli>(Clock::now() - t_sent).count();
                 stats_.ms_stage_own += own;
-                std::fprintf(stderr, "strata prefill: layers %lld-%lld, chunk T=%lld at %lld: own %.0f ms, waited %.0f ms "
-                                     "for the previous send\n",
-                             (long long) stage_lb_, (long long) stage_le_ - 1, (long long) T, (long long) p0, own,
-                             std::chrono::duration<double, std::milli>(t_sent - t_layers).count());
+                if (remote_send)
+                    std::fprintf(stderr, "strata prefill: layers %lld-%lld, chunk T=%lld at %lld: own %.0f ms, waited %.0f ms "
+                                         "for the previous send (CUDA%d)%s\n",
+                                 (long long) stage_lb_, (long long) stage_le_ - 1, (long long) T, (long long) p0, own,
+                                 std::chrono::duration<double, std::milli>(t_sent - t_layers).count(), m.device,
+                                 pool_note(pool_hold.tried, pool_hold.held));
+                else
+                    std::fprintf(stderr, "strata prefill: CUDA%d layers %lld-%lld, chunk T=%lld at %lld: own %.0f ms%s\n",
+                                 m.device, (long long) stage_lb_, (long long) stage_le_ - 1, (long long) T, (long long) p0,
+                                 own, pool_note(pool_hold.tried, pool_hold.held));
             }
 #if defined(STRATA_HAVE_DFLASH2)
             // Deliver this stage's prompt taps before handing off the chunk.
@@ -9812,6 +9829,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                      : (p2p_stage ? static_cast<const void*>(&m.p2p_ev) : nullptr);
             next_->hand_pieces_ = hp;
             next_->single_chunk_ = single_chunk;
+            next_->chained_ = true;
             next_->pipe_chunked_ = pipe_chunked;
 #ifdef STRATA_WITH_LOOP
             next_->loop_cd_in_thinking_ = chunk_think_before;
@@ -9893,6 +9911,11 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                 return false;
             }
             const auto toc2 = Clock::now();
+            if (chained_ && remote_timing_on())
+                std::fprintf(stderr, "strata prefill: CUDA%d layers %lld-%lld, chunk T=%lld at %lld: own %.0f ms%s\n", m.device,
+                             (long long) stage_lb_, (long long) stage_le_ - 1, (long long) T, (long long) p0,
+                             std::chrono::duration<double, std::milli>(toc2 - tsetup).count(),
+                             pool_note(pool_hold.tried, pool_hold.held));
             if (on_stage_chunk && !on_stage_chunk(p0 + T, err)) return false;
             if (on_chunk && !on_chunk(m.R, T, p0, err)) return false;
             host_sync_ms += std::chrono::duration<double, std::milli>(toc2 - toc).count();

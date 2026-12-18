@@ -2,7 +2,7 @@
 //
 // This is the arithmetic of `stage_room` in src/program/generate.cpp, moved here unchanged so a host test can pin it
 // (tests/program/stage_reserve_test.cpp). `reserve_mib` is exactly the sum that function subtracted from the card's
-// free memory before; the default placement does not change.
+// free memory before, except on a remote main's last GPU (`head_stage`), which is priced as a one-card main's card.
 //
 // #3702: on an unequal pair (RTX 3060 + RTX 5060 Ti) the last card was left with 68 MiB after loading although
 // 700 + 96 MiB were reserved for it, and the verify windows' graphs (captured on first use, 4-6 MiB each and once 42 MiB)
@@ -42,12 +42,15 @@ struct Inputs {
     int64_t df2_bind_mib = 0;       ///< the drafter's stage with DFlash2 on it: df2_search_mib (0: no DFlash2 there)
     int64_t pipe_window_mib = 0;    ///< --pipeline-windows: a second verifier on every stage
     int64_t pipe_snap_mib = 0;      ///< --pipeline-windows 2 or more: the first stage's second GDN state
+    bool head_stage = false;        ///< a remote main's last GPU: priced as a one-card main prices its card
 };
 
-/// What the plan keeps free on the card, in MiB (generate.cpp's `reserve` before the shift).
+/// What the plan keeps free on the card, in MiB (generate.cpp's `reserve` before the shift).  A remote main's last GPU
+/// runs its own verifier and the head-only one, as a one-card main's card does, and takes their windows out of the base
+/// reserve as that card does, so it books no window term.
 inline int64_t reserve_mib(const Inputs& in) {
-    return in.base_reserve_mib + in.prompt_buffers_mib + (in.later ? kWindowMib : in.pipe_snap_mib) + in.pipe_window_mib +
-           (in.drafter ? in.drafter_mib + in.df2_bind_mib : 0);
+    return in.base_reserve_mib + in.prompt_buffers_mib + (in.head_stage ? 0 : in.later ? kWindowMib : in.pipe_snap_mib) +
+           in.pipe_window_mib + (in.drafter ? in.drafter_mib + in.df2_bind_mib : 0);
 }
 
 /// The room the cache may use: the free bytes less the reserve, never below 0.
