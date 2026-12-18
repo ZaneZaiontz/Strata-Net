@@ -32,12 +32,14 @@ TOOLS = [
 ]
 PAGE = 2
 cancelled: set = set()
+_log_lock = threading.Lock()
 
 
 def log(event: dict):
+    """Appends one event line; the lock keeps two request threads from writing over each other on Windows."""
     path = os.environ.get("FAKE_MCP_LOG")
     if path:
-        with open(path, "a", encoding="utf-8") as f:
+        with _log_lock, open(path, "a", encoding="utf-8") as f:
             f.write(json.dumps(event) + "\n")
 
 
