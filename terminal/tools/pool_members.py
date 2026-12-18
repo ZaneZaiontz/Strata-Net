@@ -54,6 +54,8 @@ NAME = re.compile(r"[A-Za-z0-9._-]([A-Za-z0-9 ._-]{0,30}[A-Za-z0-9._-])?")
 HEX16 = re.compile(r"[0-9A-Fa-f]{16}")
 NOT_WAITING = "No PC with this id is waiting."
 BAD_ID = "An id is 16 hex characters (stage_join.py list shows them)."
+HAND_BACK = "hand back"
+MAIN_SAME = "Nothing changed on the main PC."
 NAME_RULE = "A name is 1 to 32 letters, digits, spaces, dots, dashes or underscores."
 NAME_MAX = 32
 DIRECTION_MARKS = {"‎", "‏", *map(chr, range(0x202A, 0x202F)), *map(chr, range(0x2066, 0x206A))}
@@ -397,7 +399,8 @@ def set_limit(cluster: Path, pc_id: str, vram_mib: int | None, ram_mib: int | No
     """The owner's limits on a member, on its cluster entry: "max_vram_mib" and "max_ram_mib", the most VRAM and RAM
     the pool may use there (None takes one away), "off", true while the PC is out of use (no layers, no test), and
     "cards", the cards the pool may use there (nvidia-smi numbers; [] none; None keeps the entry's), with "cards_by":
-    "owner".  Refused for an id that is no member's."""
+    "owner", or HAND_BACK for the owner's pick handed to the fastest test (set_cards).  Refused for an id that is no
+    member's."""
     with locked(cluster):
         cl = json.loads(cluster.read_text(encoding="utf-8"))
         nodes = stage_join.cluster_nodes(cl)
@@ -409,31 +412,49 @@ def set_limit(cluster: Path, pc_id: str, vram_mib: int | None, ram_mib: int | No
                 entry.pop(key, None)
             else:
                 entry[key] = value
-        if cards is not None:
+        handed = cards == HAND_BACK and "cards" in entry
+        if handed:
+            entry["cards_by"] = "fastest"
+        elif isinstance(cards, list):
             entry.update(cards=cards, cards_by="owner")
         stage_join.write_json(cluster, cl)
     name = entry.get("name") or pc_id
-    return True, f"{name} is out of use now." if off else f"{name}'s limits are saved."
+    if off:
+        return True, f"{name} is out of use now."
+    if cards == HAND_BACK:
+        return True, f"The fastest test may change {name}'s graphics cards now." if handed else \
+            f"Nothing changed on {name}."
+    return True, f"{name}'s limits are saved."
 
 
 def set_main_cards(cluster: Path, cards: list) -> tuple[bool, str]:
     """The cards the pool may use on the main PC (nvidia-smi numbers), as "cards" in the cluster file's "main" block,
-    with "cards_by": "owner" (set_cards)."""
-    set_cards(cluster, None, cards, "owner")
-    return True, "The main PC's graphics cards are saved."
+    with "cards_by": "owner", or HAND_BACK (set_cards)."""
+    if not set_cards(cluster, None, cards, "owner"):
+        return True, MAIN_SAME
+    return True, "The fastest test may change the main PC's graphics cards now." if cards == HAND_BACK else \
+        "The main PC's graphics cards are saved."
 
 
-def set_cards(cluster: Path, pc_id: str | None, cards: list, by: str) -> None:
+def set_cards(cluster: Path, pc_id: str | None, cards: list, by: str) -> bool:
     """A PC's "cards" and who picked them ("cards_by": `by`) on its cluster entry, or in the "main" block for `pc_id`
-    None; an id that is no member's changes nothing."""
+    None; an id that is no member's changes nothing.  `cards` HAND_BACK keeps the PC's cards and makes them the fastest
+    test's to change ("cards_by": "fastest"), and writes nothing for a PC with none saved.  Whether it wrote."""
     with locked(cluster):
         cl = json.loads(cluster.read_text(encoding="utf-8"))
-        if pc_id is None and not isinstance(cl.get("main"), dict):
-            cl["main"] = {}
-        entry = cl["main"] if pc_id is None else \
+        main = cl.get("main") if isinstance(cl.get("main"), dict) else {}
+        entry = main if pc_id is None else \
             next((n for n in stage_join.cluster_nodes(cl) if node_fp(n)[:16] == pc_id.lower()), {})
-        entry.update(cards=cards, cards_by=by)
+        if cards == HAND_BACK and "cards" not in entry:
+            return False
+        if cards == HAND_BACK:
+            entry["cards_by"] = "fastest"
+        else:
+            entry.update(cards=cards, cards_by=by)
+        if pc_id is None:
+            cl["main"] = main
         stage_join.write_json(cluster, cl)
+    return True
 
 
 def set_drive(cluster: Path, on: bool) -> tuple[bool, str]:

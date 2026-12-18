@@ -46,7 +46,8 @@ MAX_OPEN_MINUTES = 240
 BAD_BODY = ('send one of {"invite": {"address": "HOST[:PORT]", "minutes": 1 to 120}}, {"more": 1 to 120}, '
             '{"show": true}, {"cancel": true}, {"approve": ID}, {"refuse": ID}, {"refuse_all": true}, {"remove": ID}, '
             '{"rename": ID, "name": NAME}, {"network": [IDS], "name": NAME}, '
-            '{"limit": ID, "vram_mib": N or null, "ram_mib": N or null, "off": true or false, "cards"?: [CARD, ...]}, '
+            '{"limit": ID, "vram_mib": N or null, "ram_mib": N or null, "off": true or false, '
+            '"cards"?: [CARD, ...] or null}, '
             '{"drive": true or false}')
 OPEN = "An invite is already open. Cancel it first."
 NO_INVITE = "No invite is open."
@@ -61,7 +62,7 @@ KEYS = ("This PC's key folder is not the cluster file's \"tls_dir\" (STRATA_STAG
 NOT_SAVED = "The members could not be changed: the server's log says why."
 ONE_CARD = f"A pool uses at most {stage_node.CARDS_PER_PC} graphics cards per PC: pick fewer."
 MAIN_CARDS = "The main PC takes no limits here, only its graphics cards, at least one."
-MAIN_SAME = "Nothing changed on the main PC."
+MAIN_SAME = pool_members.MAIN_SAME
 REMOVED = ("{} removed. Engines started before now still accept it until they restart. It can rejoin only with a new "
            "key.")
 AGAIN = "then run the download command its approval gave."
@@ -356,9 +357,10 @@ def members_body(req) -> tuple[str, object] | None:
     """A POST /pool/members body as (action, its argument), None for any other shape.  {"network": [IDS], "name": NAME}
     names the network of those PCs (pool_members.name_network); {"limit": ID, "vram_mib": N or null, "ram_mib": N or
     null, "off": true or false, "cards"?: [CARD, ...]} sets the owner's limits on a member and, with "cards", the cards
-    the pool may use there (nvidia-smi numbers, each once, below MAX_CARDS; [] none; act refuses more than
-    stage_node.CARDS_PER_PC) (pool_members.set_limit); for the main PC's id it takes only "cards", one at least
-    (pool_members.set_main_cards), and changes nothing without it;
+    the pool may use there (nvidia-smi numbers, each once, below MAX_CARDS; [] none; null hands the owner's pick to the
+    fastest test, pool_members.HAND_BACK; act refuses more than stage_node.CARDS_PER_PC) (pool_members.set_limit); for
+    the main PC's id it takes only "cards", one at least or null (pool_members.set_main_cards), and changes nothing
+    without it;
     {"drive": true or false} lets the main PC alone read from its drive or not (pool_members.set_drive)."""
     if not isinstance(req, dict):
         return None
@@ -371,8 +373,9 @@ def members_body(req) -> tuple[str, object] | None:
         cards = req.get("cards")
         ok = type(req["limit"]) is str and type(req["off"]) is bool \
             and all(req[k] is None or type(req[k]) is int and 1 <= req[k] < 1 << 30 for k in ("vram_mib", "ram_mib")) \
-            and (cards is None and "cards" not in req or isinstance(cards, list)
+            and (cards is None or isinstance(cards, list)
                  and all(type(c) is int and 0 <= c < MAX_CARDS for c in cards) and len(set(cards)) == len(cards))
+        cards = pool_members.HAND_BACK if "cards" in req and cards is None else cards
         return ("limit", (req["limit"], req["vram_mib"], req["ram_mib"], req["off"], cards)) if ok else None
     if set(req) == {"approve", "code"}:
         ok = type(req["approve"]) is str and (req["code"] is None or type(req["code"]) is str)
@@ -417,7 +420,7 @@ def act(p, req) -> tuple[int, dict]:
     if asked is None:
         return 400, {"error": {"message": BAD_BODY}}
     kind, arg = asked
-    if kind == "limit" and arg[4] is not None and len(arg[4]) > stage_node.CARDS_PER_PC:
+    if kind == "limit" and isinstance(arg[4], list) and len(arg[4]) > stage_node.CARDS_PER_PC:
         return 400, {"error": {"message": ONE_CARD}}
     if kind == "cancel":
         return cancel(p)

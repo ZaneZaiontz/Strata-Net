@@ -740,6 +740,8 @@ class CardsTest(Job):
         self.assertEqual(pool_fastest.flips(self.p, g, {"pcs": [HERE], "cuts": []}), ([], {}, {}))
         owner = {**g, "main": {**g["main"], "cards": [1], "cards_by": "owner"}}
         self.assertEqual(pool_fastest.flips(self.p, owner, pick), ([], {}, {}))
+        handed = {**g, "main": {**g["main"], "cards": [1], "cards_by": "fastest"}}
+        self.assertEqual(pool_fastest.flips(self.p, handed, pick)[0], [{**pick, "cards": {HERE: [0, 1]}}])
         self.p.live[S2] = {"ram_mib": 65536, "gpus": self.cards, "start_split": True}
         self.assertEqual(pool_fastest.flips(self.p, owner, pick)[0], [{**pick, "cards": {S2: [0, 1]}}])
         self.assertEqual(pool_fastest.flips(self.p, owner, {"pcs": [HERE, S2, S3], "cuts": [20, 34]})[2],

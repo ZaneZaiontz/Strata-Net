@@ -362,8 +362,9 @@ memory shows ("8 of 12 GB").
   and on a member while the main PC keeps conversation checkpoints (`--prompt-cache N`). The main PC serving alone
   runs on one card, the larger of two you picked; both cards with no pool is a Settings start. **Test and find the
   fastest setup** also tries the PCs that may use two cards on their other card set and keeps the faster, but never
-  changes cards you picked. A lender can keep cards out with `"cards"` in its node.json; a card kept out is never used,
-  even when you picked it, and a PC with no card left takes no layers.
+  changes cards you picked. **Leave to the fastest test** beside your pick (`"cards": null` in `POST /pool/members`)
+  keeps the cards as they are, and the test may then change them. A lender can keep cards out with `"cards"` in its
+  node.json; a card kept out is never used, even when you picked it, and a PC with no card left takes no layers.
 - **VRAM**: its workers start with `--vram-reserve-mib`, so the engine's automatic expert cache stops at the limit.
   Under the lender's limit that is the card's free VRAM at the worker's start less the limit, so the worker takes at
   most the limit even while other programs hold part of the card; under yours alone it is the card's size less it.
