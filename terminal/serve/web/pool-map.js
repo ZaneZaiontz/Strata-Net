@@ -52,7 +52,8 @@ let mapFast = {confirm: false, sending: false, stopping: false, seen: false, say
  * (with driveLine's line while the main PC serves alone short of memory or not known),
  * the first steps, the invite, the chain with its network outlines, the delay line, the layer strip with the memory notes, the draft bar and the lines on
  * the fastest setup, the shelf and the panel, lit up again for the
- * PC or link under the pointer or chosen. Rows or Stops is the one chosen last. A draft, or the layout an apply loads,
+ * PC or link under the pointer or chosen. A PC's last graphics card ticked stays ticked, and a tick past GET pool's
+ * "cards_per_pc" (1 when it sends none) unticks the others. Rows or Stops is the one chosen last. A draft, or the layout an apply loads,
  * is drawn in place of the layout that serves, and the element in focus keeps it in its new copy. The delay line,
  * legend and strip leave out a PC the apply takes out. Estimates kept from earlier answers are dropped when
  * the server worked its own out again, and the ones the Map lacks are asked for.
@@ -105,7 +106,11 @@ function drawMap(p) {
   $("pool-shelf-q").oninput = () => drawShelf(poolState);
   page.oninput = (e) => {
     if (mapNaming && e.target.matches("input[data-rename]")) mapNaming.value = e.target.value;
-    if (e.target.dataset.limit) mapLimit = limitOf(e.target.closest(".limit"));
+    const box = e.target.dataset.limit && e.target.closest(".limit");
+    const others = e.target.dataset.card ? [...box.querySelectorAll("[data-card]")].filter((x) => x.checked && x !== e.target) : [];
+    if (e.target.dataset.card && !e.target.checked && !others.length) e.target.checked = true;
+    if (e.target.checked) others.slice(0, Math.max(0, others.length + 1 - (poolState?.cards_per_pc || 1))).forEach((x) => (x.checked = false));
+    if (box) mapLimit = limitOf(box);
   };
   mapAskSoon(p);
 }
@@ -644,11 +649,12 @@ function proseStat(pool) {
 }
 
 /**
- * Returns a PC's panel: its state (new or taken out in a draft), its facts (cards, RAM, what its agent last read free,
+ * Returns a PC's panel: its state (new or taken out in a draft), its facts (cards, or one line per graphics card when
+ * it has several (cardsHtml), a lone card's slot and speed from RAM, RAM, what its agent last read free,
  * room and what limits it, its layers, its link from the PC before it, or from this PC when it is not in the chain),
  * its controls in the chain or "Use this PC" on standby, and its actions. A waiting PC shows its code to compare, a PC
  * getting ready what it does, a PC in the chain the layers being copied to it, and a PC that holds no model that its
- * layers come when it is used.
+ * layers come when it is used. A PC with no card to use whose picked card its lender keeps out says to tick another.
  * A limit its worker does not run with yet says that it counts from the next load, with Load again. The main PC has its
  * drive switch (driveHtml), an approved member a line that only the main PC reads from its drive.
  */
@@ -665,8 +671,11 @@ function pcSide(p, pc) {
   const prev = i > 0 ? rows[i - 1].pc : i < 0 && !here && !waiting ? pcOf(p.pcs, p.self) : null;
   const [vram, ram] = mapLent(pc), size = cardMib(pc), over = pc.stale_limit && i >= 0 && Number.isInteger(pc.room) && rows[i].n - pc.room;
   const cards = vram < size ? `${(pc.gpus || []).map((g) => esc(g.name || "GPU")).join(" + ")} ${limitText(vram, size)}` : (pc.gpus || []).map(gpuText).join(" + ");
+  const many = (pc.cards || []).length > 1, one = !many && pc.cards && pc.cards[0];
   const facts = waiting ? [["Joined", esc(clock(pc.at))]] : [
-    ["Card", cards || (card ? "None usable" : "Unknown")], ["RAM", pc.ram_mib ? limitText(ram, pc.ram_mib) : "Unknown"],
+    ...(many ? vram < size ? [["VRAM", limitText(vram, size)]] : [] : [["Card", cards || (card ? "None usable" : "Unknown")]]),
+    ...(one && slotText(one) ? [["Slot", slotText(one)]] : []), ...(one && speedText(one) ? [["RAM to card", speedText(one)]] : []),
+    ["RAM", pc.ram_mib ? limitText(ram, pc.ram_mib) : "Unknown"],
     ...(pc.free ? [["Free now", freeText(pc, live)]] : []),
     ...(card || pc.off ? [] : [["Room", roomText(pc.room, model.layers, pc.free?.sets_room ? "its free RAM" : ram < pc.ram_mib ? "its limit" : "its RAM")]]),
     ...(i >= 0 && rows[i].n != null ? [["Layers", `${rows[i].a} to ${rows[i].b}`]] : []),
@@ -679,8 +688,10 @@ function pcSide(p, pc) {
   return `${MAP_BACK}<h2>${esc(pc.name)}${here ? ` <span class="muted small">this PC</span>` : ""}</h2>
     <span class="st-badge${tone && ` st-badge--${tone}`}">${state}</span>
     ${waiting ? `<div class="need">Approve if its screen shows${codeHtml(pc)}</div>` : prep ? `<div class="need">${prep[1]}</div>` : copying ? `<div class="need">${copying}</div>` : ""}
-    ${card ? `<p class="need">It has no card its engine can use, so it cannot serve.</p>` : bare && i < 0 && !pc.off ? `<p class="need">${MAP_BARE}: its layers are copied to it when it is used.</p>` : pc.room === 0 && !pc.off ? `<p class="need bad">Its ${pc.free?.sets_room ? "free RAM" : "RAM"} holds no layer of ${esc(model.name)}.</p>` : ""}${edit}
+    ${card ? `<p class="need">${(pc.cards || []).some((g) => g.owner_on && g.lender_off) && (pc.cards || []).some((g) => !g.lender_off)
+      ? "Its lender keeps out the graphics card picked for it: tick another." : "It has no card its engine can use, so it cannot serve."}</p>` : bare && i < 0 && !pc.off ? `<p class="need">${MAP_BARE}: its layers are copied to it when it is used.</p>` : pc.room === 0 && !pc.off ? `<p class="need bad">Its ${pc.free?.sets_room ? "free RAM" : "RAM"} holds no layer of ${esc(model.name)}.</p>` : ""}${edit}
     <dl class="pool-specs">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
+    ${here && many ? `<div class="limit"><span class="small muted">Graphics cards</span>${cardsHtml(pc, null)}</div>` : ""}
     ${!here && !waiting && pc.approved ? limitHtml(pc) : ""}${here ? driveHtml(pc) : !waiting && pc.approved ? `<p class="small muted">${MAP_DRIVE_LATER}</p>` : ""}${over > 0 ? `<p class="need bad">It holds ${over} layer${over > 1 ? "s" : ""} more than its new limit leaves room for. Move layers off it, or press Test and find the fastest setup.</p>`
       : pc.stale_limit ? `<p class="need">Its new limit counts from the next load. ${reloadHtml(p, "Load again")}</p>` : ""}
     ${acts && `<div class="btns">${acts}</div>`}`;
@@ -703,17 +714,61 @@ function limitText(lent, size) {
 }
 
 /**
- * Returns a member's limits in its panel: "Use at most" its VRAM and RAM in GB (empty for all of it), "In use", and
- * Save. What is typed stays across the Map's redraws until it is saved (mapLimit).
+ * Returns a member's limits in its panel: "Use at most" its VRAM and RAM in GB (empty for all of it), its graphics
+ * cards with a switch each when it has more than one (cardsHtml; drawMap keeps the last one ticked from being
+ * unticked, as "In use" is how a PC is taken out), "In use", and Save. What is typed stays across the Map's redraws
+ * until it is saved (mapLimit).
  */
 function limitHtml(pc) {
   const c = pc.cap || {}, gbOf = (mib) => (mib ? String(Math.round(mib / 102.4) / 10) : "");
-  const v = mapLimit && mapLimit.id === pc.id ? mapLimit : {vram: gbOf(c.vram_mib), ram: gbOf(c.ram_mib), on: !pc.off};
+  const v = mapLimit && mapLimit.id === pc.id ? mapLimit : {vram: gbOf(c.vram_mib), ram: gbOf(c.ram_mib), on: !pc.off,
+    cards: (pc.cards || []).filter((g) => g.owner_on).map((g) => g.index)};
   const field = (key, word) => `<label>${word} <input class="st-input" type="number" min="0" step="any" placeholder="all" data-limit="${key}"
     value="${esc(v[key])}" aria-label="Most ${word} in GB"> GB</label>`;
-  return `<div class="limit" data-id="${esc(pc.id)}"><span class="small muted">Use at most</span>${field("vram", "VRAM")}${field("ram", "RAM")}
+  return `<div class="limit" data-id="${esc(pc.id)}" data-was="${(pc.cards || []).filter((g) => g.owner_on).map((g) => g.index)}"><span class="small muted">Use at most</span>
+    ${field("vram", "VRAM")}${field("ram", "RAM")}${(pc.cards || []).length > 1 ? `<span class="small muted">Graphics cards</span>${cardsHtml(pc, v.cards || [])}` : ""}
     <label><input type="checkbox" data-limit="on"${v.on ? " checked" : ""}> In use</label>
     <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-limits aria-disabled="${memberBlocked("limit")}">Save</button></div>`;
+}
+
+/**
+ * Returns one line per graphics card of a PC (GET pool's "cards"): its name, memory and slot, its own part of the
+ * PC's layers and the head where it holds it (cardRuns), and how fast data moved from RAM to it when last measured.
+ * With `on` (the indices the owner ticked) each name is the label of its switch, off and locked when the PC's lender
+ * keeps the card out, which then keeps the owner's choice for Save (data-keep) and says when it was the one picked;
+ * without it a card the pool does not use says so.
+ */
+function cardsHtml(pc, on) {
+  const runs = cardRuns(pc);
+  return `<ul class="gcards">${pc.cards.map((g) => {
+    const part = runs.includes(g) ? `Layers ${g.layers[0]} to ${g.layers[1] - 1}${g.head ? " and the head" : ""}` : "";
+    const says = [slotText(g), ...(g.lender_off ? [on && on.includes(g.index) ? "Picked, kept out by its lender" : "Kept out by its lender"] : !g.use && !on ? ["Not in use"] : [part, speedText(g) && `RAM to card ${speedText(g)}`])];
+    const box = on ? `<input type="checkbox" data-limit="card" data-card="${g.index}"${g.lender_off ? ` disabled${on.includes(g.index) ? " data-keep" : ""}`
+      : on.includes(g.index) ? " checked" : ""} aria-label="${esc(g.name || "GPU")} in use"> ` : "";
+    return `<li class="gcard${g.use ? "" : " off"}"><label>${box}<b>${gpuText(g)}</b></label>
+      <span class="small muted">${says.filter(Boolean).map((x) => `<span>${x}</span>`).join("")}</span></li>`;
+  }).join("")}</ul>`;
+}
+
+/** Returns the cards in use of a PC that each run their own part of its layers: none while they all run the same. */
+function cardRuns(pc) {
+  const runs = (pc.cards || []).filter((g) => g.use && g.layers);
+  return new Set(runs.map((g) => g.layers.join())).size > 1 ? runs : [];
+}
+
+/** Returns a graphics card's slot in plain words, such as "PCIe 4, x16", or "" when its agent did not say. */
+function slotText(g) {
+  return Number(g.pcie_gen) ? `PCIe ${Number(g.pcie_gen)}${Number(g.pcie_width) ? `, x${Number(g.pcie_width)}` : ""}` : "";
+}
+
+/**
+ * Returns how fast data moved from RAM to a graphics card and how long ago that was measured in whole minutes, hours
+ * or days, such as "24.6 GB/s, 2 h ago", or "" when never.
+ */
+function speedText(g) {
+  const s = Math.max(0, Date.now() / 1000 - g.link_at);
+  const ago = !g.link_at ? "" : s < 60 ? ", just now" : s < 3600 ? `, ${Math.floor(s / 60)} min ago` : s < 172800 ? `, ${Math.floor(s / 3600)} h ago` : `, ${Math.floor(s / 86400)} days ago`;
+  return g.link_gbps == null ? "" : `${fmt(g.link_gbps, 1)} GB/s${ago}`;
 }
 
 /** Returns the main PC's switch for reading from its drive when its memory is short, with its note. */
@@ -722,17 +777,27 @@ function driveHtml(pc) {
     <span class="small muted">Lets this PC alone be applied when the model looks too big for its memory. The engine decides what it reads from the drive.</span></div>`;
 }
 
-/** Returns what a limits box (limitHtml) holds now: the PC's id, the two fields' text and whether "In use" is ticked. */
+/**
+ * Returns what a limits box (limitHtml) holds now: the PC's id, the two fields' text, whether "In use" is ticked and,
+ * when it has graphics card switches, the indices of the cards the owner wants (those ticked, then those the lender
+ * keeps out that the owner had on, data-keep, at most GET pool's "cards_per_pc") and the ones he had on when it was
+ * drawn (was).
+ */
 function limitOf(box) {
-  const field = (key) => box.querySelector(`[data-limit="${key}"]`);
-  return {id: box.dataset.id, vram: field("vram").value, ram: field("ram").value, on: field("on").checked};
+  const field = (key) => box.querySelector(`[data-limit="${key}"]`), cards = [...box.querySelectorAll("[data-card]")];
+  return {id: box.dataset.id, vram: field("vram").value, ram: field("ram").value, on: field("on").checked,
+          cards: cards.length ? [...cards.filter((x) => x.checked), ...cards.filter((x) => "keep" in x.dataset)].slice(0, poolState?.cards_per_pc || 1)
+            .map((x) => Number(x.dataset.card)) : null, was: box.dataset.was};
 }
 
-/** Sends a PC's limits (limitOf's) as POST pool/members: GB as MiB, an empty field or 0 as no limit, "In use" as off. */
+/**
+ * Sends a PC's limits (limitOf's) as POST pool/members: GB as MiB, an empty field or 0 as no limit, "In use" as off,
+ * and the graphics cards the owner wants when they differ from the ones he had on (never an empty list).
+ */
 function saveLimits(v) {
   const mib = (text) => (Number(text) > 0 ? Math.round(Number(text) * 1024) : null);
   mapLimit = null;
-  sendMembers({limit: v.id, vram_mib: mib(v.vram), ram_mib: mib(v.ram), off: !v.on});
+  sendMembers({limit: v.id, vram_mib: mib(v.vram), ram_mib: mib(v.ram), off: !v.on, ...(v.cards?.length && [...v.cards].sort((a, b) => a - b).join() !== v.was ? {cards: v.cards} : {})});
 }
 
 /** Returns a PC's room in layers and what sets it: the whole model, else `by` (its RAM, its limit or its free RAM). */
@@ -1178,7 +1243,8 @@ function perRow(count, width) {
 }
 
 /**
- * Returns one PC in the chain: its order, name, layers, how full it is ("N of ROOM" when GET pool gives its room, else
+ * Returns one PC in the chain: its order, name, layers (each graphics card's part of them when its cards split them,
+ * cardRuns, left out like the drop-down below), how full it is ("N of ROOM" when GET pool gives its room, else
  * the layer count), and a status only when it is not answering, is out of use, gets layers copied (copyHtml), runs no worker, is measured or loaded by the test, is started by an apply,
  * is added or taken out by one (with a dashed outline, dimmed when taken out), or is new in a draft. In Stops the layers are also a bar.
  * A card can be dragged along the chain; the chosen one shows its controls in place of being a button itself. Under
@@ -1197,11 +1263,13 @@ function pcCard(row, i, rows, dir, stop) {
     : `<span class="hold${over ? " over" : ""}" title="Holds ${n} of the ${room} layers it has room for"><span class="hold__bar"><i style="width:${full}%"></i></span>${over ? `over by ${n - room}` : `${n} of ${room}`}</span>`;
   const total = rows.reduce((sum, r) => sum + (r.n || 0), 0);
   const gantt = stop && n != null ? `<span class="gantt" aria-hidden="true"><i style="left:${(a / total) * 100}%;width:${(n / total) * 100}%"></i></span>` : "";
+  const runs = cardRuns(pc), split = runs.length && !draft && !mapLoads(poolState) ? `<span class="pc__gpus">${runs.map((g) =>
+    `<span>${esc(String(g.name || "GPU").replace(/^NVIDIA (GeForce )?/, ""))} · ${g.layers[0]} to ${g.layers[1] - 1}</span>`).join("")}</span>` : "";
   return `<div class="pc${stop ? " pc--stop" : ""}" style="--c:${row.c}" data-k="pc:${esc(row.id)}" data-id="${esc(row.id)}" data-i="${i}" data-dir="${dir}"
       data-n="${n ?? ""}" data-over="${over}" data-down="${down}"${move ? ` data-move="${move}"` : ""}${edit ? ` draggable="true" data-drag="row:${esc(row.id)}"` : ""}>
     <div class="pc__main"${ctl ? "" : ` tabindex="0" role="button"`} data-k="pc:${esc(row.id)}">
     <div class="pc__top">${stop || row.out ? "" : `<span class="ord" aria-hidden="true">${row.ord}</span>`}<span class="pc__name">${esc(pc.name)}</span></div>
-    ${n == null ? "" : `<span class="pc__layers">Layers ${a} to ${b}</span>`}${gantt}${hold}
+    ${n == null ? "" : `<span class="pc__layers">Layers ${a} to ${b}</span>`}${split}${gantt}${hold}
     ${down ? `<span class="pc__st bad">Not answering</span>` : pc.off ? `<span class="pc__st bad">${MAP_OFF}</span>` : copy || (gone ? `<span class="pc__st bad">No worker</span>` : busy || move ? `<span class="pc__st now">${busy || (move === "in" ? "Adding" : "Taking out")}</span>` : isNew ? `<span class="pc__st new">New</span>` : "")}</div>
     ${ctl ? `<div class="ctl" role="group" aria-label="${esc(pc.name)}">${editHtml(row, i, rows, false)}</div>` : ""}${draft || mapLoads(poolState) ? "" : memHtml(row, rows)}</div>`;
 }

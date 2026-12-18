@@ -174,6 +174,7 @@
              font: 800 12px var(--st-font); }
 .pmap .pc__name { min-width: 0; color: var(--st-ink); font: 700 var(--st-fs-md) var(--st-font); overflow-wrap: anywhere; }
 .pmap .pc__layers { font-weight: 700; color: var(--st-ink-soft); }
+.pmap .pc__gpus { display: flex; flex-direction: column; font-size: var(--st-fs-xs); color: var(--st-ink-soft); font-variant-numeric: tabular-nums; }
 .pmap .pc__st { font-size: var(--st-fs-xs); color: var(--st-ink-muted); }
 .pmap .pc__st.bad { color: var(--st-danger-text); font-weight: 700; }
 .pmap .hold { display: flex; align-items: center; gap: 6px; font-size: var(--st-fs-xs); color: var(--st-ink-soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -420,6 +421,13 @@
 .pmap .limit { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: var(--st-fs-sm); }
 .pmap .limit > span { flex-basis: 100%; }
 .pmap .limit .st-input { width: 4.5rem; height: 28px; padding: 0 6px; font-size: var(--st-fs-sm); }
+.pmap .gcards { flex-basis: 100%; display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.pmap .gcard { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; }
+.pmap .gcard > label { flex: 1 1 10rem; min-width: 0; overflow-wrap: anywhere; }
+.pmap .gcard > .small { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 0 14px; }
+.pmap .gcard > .small:empty { display: none; }
+.pmap .gcard > .small > span { white-space: nowrap; }
+.pmap .gcard.off b { color: var(--st-ink-muted); }
 .pmap .big-code { font: 700 18px var(--st-font-mono); color: var(--st-ink); overflow-wrap: anywhere; }
 .pmap .stat { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .pmap .stat strong { font-size: var(--st-fs-stat); line-height: 1; color: var(--st-ink); }
