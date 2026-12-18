@@ -583,6 +583,96 @@ class ApplyTest(Setup):
         self.assertEqual(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool A"), serves_ok=True)[0],
                          pool_apply.NO_CARD.format(pc="Server 2"))
 
+    def test_the_main_pc_moves_to_both_its_cards_and_back(self):
+        """The main PC, an RTX 3070 as card 0 and an RTX 3080 as card 1, picked on both: the apply writes "gpu" [0, 1]
+        and --layer-split 12,30 --split-device 1, the engine starts with CUDA_VISIBLE_DEVICES 0,1 and the server's
+        own cards follow.  Picked back to card 1, an engine that does not start puts all of that back."""
+        cards = [{"name": "RTX 3070", "vram_mib": 8192, "sms": 46, "max_clock_mhz": 2100},
+                 {"name": "RTX 3080", "vram_mib": 10240, "sms": 68, "max_clock_mhz": 2100}]
+        self.p.live[HERE] = {"ram_mib": 65536, "gpus": cards}
+
+        def pick(chosen: list) -> None:
+            cluster = json.loads((self.tmp / "cluster.json").read_text())
+            cluster["main"] = {"cards": chosen}
+            (self.tmp / "cluster.json").write_text(json.dumps(cluster))
+
+        def state() -> tuple:
+            written = json.loads((self.tmp / "main.json").read_text())
+            return (written.get("gpu"), pool.flags(written["args"])["--layer-split"],
+                    pool.flags(written["args"])["--split-device"], self.engine.spawn[4].get("CUDA_VISIBLE_DEVICES"),
+                    self.p.config.get("gpu"), self.svc.gpu_indices)
+        pick([1, 0])
+        with mock.patch.object(sn, "gpu_info", return_value=cards):
+            self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30]), ("applied", "Pool A serves now."))
+            self.assertEqual(state(), ([0, 1], "12,30", "1", "0,1", [0, 1], [0, 1]))
+            pick([1])
+            self.engine.fail = 1
+            self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30])[0], "back")
+        self.assertEqual(state(), ([0, 1], "12,30", "1", "0,1", [0, 1], [0, 1]))
+        tried = [c[2][1].get("CUDA_VISIBLE_DEVICES") for c in self.calls if c[1] == "restart"]
+        self.assertEqual(tried, ["0,1", "1", "0,1"])
+
+    def test_a_run_config_of_two_cards_in_another_order_is_not_stale(self):
+        """The run config names the larger card first and nothing is picked: the main PC runs its own cards, so it is
+        not marked, and an AMD engine's apply is not refused for it."""
+        cards = [{"name": "RTX 3070", "vram_mib": 8192}, {"name": "RTX 3080", "vram_mib": 10240}]
+        self.p.live[HERE] = {"ram_mib": 65536, "gpus": cards}
+        self.p.config = {**self.p.config, "gpu": [1, 0], "backend": "hip"}
+        self.assertFalse(self.p.view()["pcs"][0]["stale_limit"])
+        self.assertNotEqual(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool B"))[0],
+                            pool_apply.MAIN_BACKEND)
+
+    def test_the_main_pc_alone_follows_its_pick(self):
+        """After the pool on both main PC cards, the main PC alone runs on the larger one alone, not stale; picked on
+        card 0 it is stale until loaded again, then runs on card 0.  On an AMD engine a changed card is refused."""
+        cards = [{"name": "RTX 3070", "vram_mib": 8192, "sms": 46, "max_clock_mhz": 2100},
+                 {"name": "RTX 3080", "vram_mib": 10240, "sms": 68, "max_clock_mhz": 2100}]
+        self.p.live[HERE] = {"ram_mib": 65536, "gpus": cards}
+        self.pools.append({"name": "Pool M", "model": "m", "pcs": [HERE], "cuts": [], "path": "chain"})
+        self.save_pools()
+
+        def pick(chosen: list) -> None:
+            cluster = json.loads((self.tmp / "cluster.json").read_text())
+            cluster["main"] = {"cards": chosen}
+            (self.tmp / "cluster.json").write_text(json.dumps(cluster))
+
+        def state() -> tuple:
+            written = json.loads((self.tmp / "main.json").read_text())
+            spawn = self.engine.spawn
+            return (written.get("gpu"), "--layer-split" in spawn[1], spawn[4].get("CUDA_VISIBLE_DEVICES"),
+                    self.p.view()["pcs"][0]["stale_limit"])
+        pick([1, 0])
+        with mock.patch.object(sn, "gpu_info", return_value=cards):
+            self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30])[0], "applied")
+            self.assertEqual(pool_apply.apply(self.p, "Pool M", [HERE], [])[0], "applied")
+            self.assertEqual(state(), ([1], False, "1", False))
+            pick([0])
+            self.assertTrue(self.p.view()["pcs"][0]["stale_limit"])
+            self.assertEqual(pool_apply.apply(self.p, "Pool M", [HERE], [])[0], "applied")
+            self.assertEqual(state(), ([0], False, "0", False))
+            pick([1])
+            self.p.config["backend"] = "hip"
+            self.assertEqual(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool A"), serves_ok=True)[0],
+                             pool_apply.MAIN_BACKEND)
+
+    def test_with_nothing_picked_the_main_alone_keeps_its_run_config(self):
+        """No "main" block: the main PC alone gets the run config less the pool's keys and layout flags, nothing more,
+        whether it names no card or two."""
+        cards = [{"name": "RTX 3070", "vram_mib": 8192}, {"name": "RTX 3080", "vram_mib": 10240}]
+        self.p.live[HERE] = {"ram_mib": 65536, "gpus": cards}
+        self.pools.append({"name": "Pool M", "model": "m", "pcs": [HERE], "cuts": [], "path": "chain"})
+        self.save_pools()
+        for named in ({}, {"gpu": [0, 1]}):
+            with self.subTest(named=named):
+                self.p.written = self.p.config = {**self.cfg, **named}
+                (self.tmp / "main.json").write_text(json.dumps(self.p.written, indent=1))
+                want = {**{k: v for k, v in self.p.written.items() if k not in pool_apply.POOL_KEYS},
+                        "args": pool_apply.without(ARGS, pool.LAYOUT)}
+                self.assertEqual(pool_apply.apply(self.p, "Pool M", [HERE], [])[0], "applied")
+                self.assertEqual(json.loads((self.tmp / "main.json").read_text()), want)
+                self.assertNotIn("--layer-split", self.engine.spawn[1])
+                self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30])[0], "applied")
+
     def test_a_member_on_two_cards_is_refused_until_it_can_run_them(self):
         """Server 2 picked on both its NVIDIA cards: refused while its agent does not take "split", then while the main
         asks for conversation checkpoints; past those the model's layers decide.  A relay on two cards, cards with no

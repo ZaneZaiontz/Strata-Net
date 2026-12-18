@@ -1209,9 +1209,9 @@ class Pool:
         when the cluster file or this PC's key folder cannot be read.  A node that is not an object reads as one
         without a fingerprint.  The engine's arguments, the run config's members and the cuts are read together
         under self.lock, which an apply holds while it switches them (pool_apply.switch), so a look never mixes two
-        layouts.  "main" is the cluster file's "main" block, its "cards" the owner's choice there, else this PC's own
-        (main_cards).  "runs" is what each PC of the serving layout runs on (runs), and self.card_sets, which key
-        reads, holds those cards, or a PC's cards in use (cards_in_use) when it serves in no layout."""
+        layouts.  "main" is the cluster file's "main" block, its "cards" the owner's choice there ("picked" true), else
+        this PC's own (main_cards).  "runs" is what each PC of the serving layout runs on (runs), and self.card_sets,
+        which key reads, holds those cards, or a PC's cards in use (cards_in_use) when it serves in no layout."""
         with self.lock:
             (_, args, env, _), members, cuts = self.spawn(), self.config.get("pool_members"), self.cuts
         try:
@@ -1253,7 +1253,7 @@ class Pool:
                 entry["info"] = {**entry["info"], "limit": now}
         main = cluster.get("main") if isinstance(cluster.get("main"), dict) else {}
         main = stage_node.member_cards({**main, "cards": main["cards"] if isinstance(main.get("cards"), list)
-                                        else self.main_cards()})
+                                        else self.main_cards(), "picked": isinstance(main.get("cards"), list)})
         infos = {pid: self.live.get(pid) or (results["pcs"].get(pid) or {}).get("info") or {} for pid, *_ in pcs}
         runs = self.runs(here, args, infos, [p for p in pcs if p[0] in serving["pcs"]])
         self.card_sets = {pid: runs[pid][0] if pid in runs else cards_in_use(infos[pid], main if spec is None else spec)
@@ -1401,11 +1401,13 @@ class Pool:
         apply would start it with now (stage_node.vram_reserve of the owner's VRAM limit and the cards in use, as
         stage_tune.prepare adds them, against the nodes.json beside the run config; an entry without "gpu" ran on the
         default card, and facts that list no card at the moment do not count): a limit or the cards changed since the
-        load.  This PC too when the cards it runs on (Pool.runs) are not its pick (the "main" block's).  Only this PC
-        without that file."""
+        load.  This PC too when the cards it runs on (Pool.runs) are not its pick (the "main" block's), in any order,
+        or while it serves alone the largest card of its pick (pool_apply.one_pc).  Only this PC without that file."""
         here, ran = g["here"], (g.get("runs") or {}).get(g["here"])
         info = self.live.get(here) or (g["results"]["pcs"].get(here) or {}).get("info") or {}
-        main = {here} if ran and info.get("gpus") and ran[0] != cards_in_use(info, g.get("main")) else set()
+        want = cards_in_use(info, g.get("main"))
+        want = want[-1:] if (g.get("main") or {}).get("picked") and g["serving"]["pcs"] == [here] else want
+        main = {here} if ran and info.get("gpus") and set(ran[0]) != set(want) else set()
         try:
             nodes = json.loads((self.run_config.parent / "nodes.json").read_text(encoding="utf-8"))
             agents = {stage_node.agent_url(str(spec.get("agent") or "")): (pid, spec) for pid, _, spec, _ in g["pcs"]
