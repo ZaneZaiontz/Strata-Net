@@ -6815,9 +6815,14 @@ int main(int argc, char** argv) {
             return 1;
         }
         if (native_pack) skip.insert("token_embd.weight");
-        // STRATA_HC_Q8=1 (single GPU): the layers' hyper-connection down / up projections live only as Q8_0 (NativeDense
-        // quantizes them from the pack file), so their bf16 copy is not loaded
-        if (!o.native_dense_gguf.empty() && !multi_gpu && strata::core::NativeDense::hc_q8_requested())
+        // STRATA_HC_Q8=1: the layers' hyper-connection down / up projections live only as Q8_0 (each GPU's NativeDense
+        // quantizes its own layers' from the pack file), so their bf16 copy is not loaded
+#if defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)
+        constexpr bool hc_skip_on_split = false;
+#else
+        constexpr bool hc_skip_on_split = true;
+#endif
+        if (!o.native_dense_gguf.empty() && (!multi_gpu || hc_skip_on_split) && strata::core::NativeDense::hc_q8_requested())
             strata::core::NativeDense::add_hc_skip(o.pack, skip);
     }
     // Layer split: every GPU holds only the dense weights of ITS layers (the PLE tensors stay everywhere).
@@ -6877,7 +6882,10 @@ int main(int argc, char** argv) {
         sw::Model wm;
         uint64_t pool_est = 0;
         std::string perr;
-        if (strata::core::WeightTable::pool_bytes(o.pack, pool_est, perr, skip.empty() ? nullptr : &skip)) {
+        std::set<std::string> hc_rows, est_skip = skip;
+        strata::core::NativeDense::add_hc_skip(o.pack, hc_rows);
+        for (const std::string& n : hc_rows) est_skip.erase(n);
+        if (strata::core::WeightTable::pool_bytes(o.pack, pool_est, perr, est_skip.empty() ? nullptr : &est_skip)) {
             wm.dense_mib = (int64_t) ((pool_est + (o.native_dense_gguf.empty() ? 0 : pool_est * 138 / 100)) >> 20);
             std::vector<int> devs{primary_device};
             devs.insert(devs.end(), split_devs.begin(), split_devs.end());
@@ -7019,8 +7027,8 @@ int main(int argc, char** argv) {
     // goes to the expert cache like any other.  (Upstream's STRATA_HC_Q8 is a different thing: the GGUF's Q8_0 bytes.)
     const bool hc_req8_env = std::getenv("STRATA_HC_REQ8") != nullptr && std::atoi(std::getenv("STRATA_HC_REQ8")) != 0;
     if (hc_req8_env && multi_gpu)
-        std::fprintf(stderr, "strata generate: WARNING: STRATA_HC_REQ8 does not support a layer split yet - the BF16 "
-                             "projections are used\n");
+        std::fprintf(stderr, "strata generate: WARNING: STRATA_HC_REQ8 does not support a layer split yet - it is "
+                             "ignored\n");
     const bool hc_q8 = hc_req8_env && !multi_gpu;
     if (hc_q8) strata::core::WeightTable::hc_q8_names(g.n_layers, skip);
     uint64_t pool_bytes = 0;

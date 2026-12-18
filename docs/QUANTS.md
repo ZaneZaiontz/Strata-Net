@@ -163,7 +163,7 @@ budget mode (5 pairs each). On an RTX 5090 (UD-Q4_K_XL, 12,288 forced-token posi
 `STRATA_ROUTE_TAIL_SKIP=7` in a config's `"env"` turns it on; `STRATA_ROUTE_TAIL_SKIP=0` is the default.
 
 **The hyper-connections on NVIDIA:** the pack's `--compat-bf16` copy of the Q8_0 HC projections rounds them to BF16
-(and doubles their bytes). On NVIDIA the engine reads the file's own Q8_0 by default for files that carry them as Q8_0 (the Unsloth UD files); `STRATA_HC_Q8=0` restores the BF16 read. On the
+(and doubles their bytes). On NVIDIA the engine reads the file's own Q8_0 by default for files that carry them as Q8_0 (the Unsloth UD files); `STRATA_HC_Q8=0` restores the BF16 read. With the switch on, a CUDA layer split holds these rows as Q8_0 only on every card, as one card does (a HIP split keeps its BF16 copy, not yet measured without it). On the
 A4000 UD-Q4_K_XL then comes closer to Q8_0 (yardstick KL 0.0562 -> 0.0526, p99 0.925 -> 0.716) and to the same file on
 AMD (KL 0.038 -> 0.033).
 
