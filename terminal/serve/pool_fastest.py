@@ -67,6 +67,9 @@ AS_BEFORE = " {pool} serves, as before."
 NOT_BACK = " {pool} could not be put back: {line} {now} serves now."
 DONE = "The fastest setup serves now."
 MORE = {0: " There was no other setup to try.", 1: " There was only one other setup to try.", 2: ""}
+NOT_TRIED = " No other setup could be tried. {why}"
+CARDS_WON = "The fastest setup serves now, with {pc} on {cards}: {new} against {was} tok/s before."
+CARDS_ON = {1: "one graphics card", 2: "two graphics cards"}
 NOT_RECORDED = f"Nothing was run: {RECORD} could not be written beside the cluster file."
 CUT_OFF = ("A search for the fastest setup was cut off or could not put back what served before it. What serves now "
            "is a layout it tried, not the one from before.")
@@ -387,6 +390,7 @@ def worked_out(p, run: pool_bench.Run) -> dict:
     return {"pick": pick, "est": est, "own": pool_bench.own_lines(p, g, pick),
             "near": [(listed[i], rows[i], pool_bench.own_lines(p, g, listed[i])) for i in order[:2]],
             "flips": flipped, "cards_now": now, "skipped": skipped, "here": g["here"],
+            "names": {pid: name for pid, name, _, _ in g["pcs"]},
             "choice": choice(g), "left": run.left,
             "ready": pcs, "rows": outside, "speeds": pool_copy.speeds(p, g), "layers": p.facts.get("layers"),
             "rooms": {pid: pools.room((g["results"]["pcs"].get(pid) or {}).get("info") or {},
@@ -438,12 +442,12 @@ def tried(p, run: pool_bench.Run, found: dict, measured: dict, kept: dict, start
     naming it ("n" of "of", the pick being 1); then the best of them (won) against the layout from before, `kept`, as
     step 1 measured it (`start`): the best wins only when it is more than KEEP (2%) faster, and is then loaded as NAME
     unless it serves already (a cancel meanwhile is still seen); a winner with "cards" then has them written on those
-    PCs with "cards_by": "fastest" (pool_members.set_cards).  A card trial that Apply refuses is skipped, its line in
-    the reasons.  After a trial ran, every layout loaded, the layout from before too, carries the cards each PC ran
-    before the job (run.before), so a trial's "gpu" never stays in the run config.  Else `kept` is put back (back_to)
-    and the end says so with both prose figures, STILL or CLOSE.  The result is kept in FILE (keep) with "before"
-    (`kept` and its prose) and "end": "new", "before_faster" or "before_within_2pct".  `measured` is what step 5
-    measured of the pick."""
+    PCs with "cards_by": "fastest" (pool_members.set_cards), and the end line is done's.  A card trial that Apply
+    refuses is skipped, its line in the reasons.  After a trial ran, every layout loaded, the layout from before too,
+    carries the cards each PC ran before the job (run.before), so a trial's "gpu" never stays in the run config.  Else
+    `kept` is put back (back_to) and the end says so with both prose figures, STILL or CLOSE.  The result is kept in
+    FILE (keep) with "before" (`kept` and its prose) and "end": "new", "before_faster" or "before_within_2pct".
+    `measured` is what step 5 measured of the pick."""
     pick, trials = found["pick"], found["near"] + [(x, None, False) for x in found.get("flips", [])]
     of = len(trials) + 1
     setups, figures = [{"pcs": pick["pcs"], "cuts": pick["cuts"], "prose_tok_s": measured["prose_tok_s"]}], [measured]
@@ -476,7 +480,7 @@ def tried(p, run: pool_bench.Run, found: dict, measured: dict, kept: dict, start
             pool_members.set_cards(p.file, None if pid == found["here"] else pid, cards, "fastest")
         keep(p, {**result, "end": "new", "setup": {**setup, "path": "chain"}, "measured": figures[best],
                  "reasons": reasons(found, setups, best, figures=figures)})
-        return ended(p, "ok", DONE + MORE[len(found["near"])], setup, figures[best])
+        return ended(p, "ok", done(found, setups, best, f"{new:.1f}", f"{was:.1f}"), setup, figures[best])
     line = (STILL if was >= new else CLOSE).format(pool=kept["name"], was=f"{was:.1f}", new=f"{new:.1f}")
     ok, said = back_to(p, run, kept)
     if not ok:
@@ -486,6 +490,22 @@ def tried(p, run: pool_bench.Run, found: dict, measured: dict, kept: dict, start
              "setup": {**setup, "path": "chain"}, "measured": start,
              "reasons": reasons(found, setups, 0, before, figures)})
     ended(p, "ok", line, setup, start)
+
+
+def done(found: dict, setups: list[dict], best: int, new: str, was: str) -> str:
+    """The end line when the setup at `best` of those step 6 measured (`setups`, the pick first) wins against the
+    layout from before: a card trial says which PC runs on how many cards with both prose figures (CARDS_WON), else
+    DONE says how many other setups ran (MORE), or, when none ran, why Apply refused each card trial (NOT_TRIED,
+    found's "refused"; NOT_NVIDIA, the one card line of several() a trial can still meet, cut before its advice)."""
+    cards = setups[best].get("cards")
+    if cards:
+        pid, on = next(iter(cards.items()))
+        return CARDS_WON.format(pc=found["names"].get(pid, pid), cards=CARDS_ON[len(on)], new=new, was=was)
+    advice = ": " + pool_apply.NOT_NVIDIA.partition(": ")[2]
+    why = [x[:-len(advice)] + "." if x.endswith(advice) else x for x in found["refused"].values()]
+    if len(setups) == 1 and why:
+        return DONE + NOT_TRIED.format(why=" ".join(why))
+    return DONE + MORE[min(len(setups) - 1, 2)]
 
 
 def won(setups: list[dict]) -> int:
