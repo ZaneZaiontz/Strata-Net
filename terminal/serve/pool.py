@@ -544,9 +544,11 @@ def link_view(entry: dict, kind_now: str | None, now: int) -> dict:
 def serving_layout(ids: list[str], args: list, cuts: list | None = None) -> dict:
     """The layout that serves: `ids` in chain order and its cuts, the run config's "pool_cuts" (every cut of the chain,
     as stage_tune.py start writes them) while their first is the engine's split, else the engine's last --layer-split
-    (the engine keeps a flag's last value), so a split edited by hand after start wins."""
+    (the engine keeps a flag's last value), so a split edited by hand after start wins.  Beside a --remote-stage only
+    that split's last cut is the pool's: the ones before it are between this PC's own cards."""
     split = ([str(v) for f, v in zip(args, args[1:]) if f == "--layer-split"] or [""])[-1]
     at = [int(k) for k in split.split(",") if k.strip().isdigit()]
+    at = at[-1:] if "--remote-stage" in args else at
     return {"pcs": ids, "cuts": cuts if isinstance(cuts, list) and cuts[:1] == at[:1] else at, "path": "chain"}
 
 
@@ -1247,7 +1249,8 @@ class Pool:
                     f.seek(run[1])
                     head = f.read(LINK_HEAD)
                 found = stage_node.probe_links(head.decode("utf-8", "replace"),
-                                               stage_node.served_gpus(gpus, self.main_cards()))
+                                               [i for i in self.main_cards() or [] if 0 <= i < len(gpus)]
+                                               or stage_node.served_gpus(gpus))
             except OSError:
                 pass
             self.links_run = run if found or len(head) == LINK_HEAD or self.svc.loaded() else None

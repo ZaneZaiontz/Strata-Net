@@ -140,6 +140,9 @@ class PureTest(unittest.TestCase):
         self.assertEqual(serving, {"pcs": ["a", "b"], "cuts": [30], "path": "chain"})
         self.assertEqual(pool.serving_layout(["a", "b"], ["--layer-split", "16", "--layer-split", "30"])["cuts"], [30])
         self.assertEqual(pool.serving_layout(["a", "b", "c"], ["--layer-split", "24"], [20, 34])["cuts"], [24])
+        two_cards = ["--layer-split", "12,30", "--split-device", "1", "--remote-stage", "x:1"]
+        self.assertEqual([pool.serving_layout(["a", "b"], two_cards, cuts)["cuts"] for cuts in ([30], None)],
+                         [[30], [30]])
         self.assertEqual(pool.size(Path(tempfile.gettempdir(), "no-such-model.gguf")), 0)
         with tempfile.TemporaryDirectory() as t:
             path = Path(t, "pools.json")
@@ -1171,6 +1174,23 @@ class MeasuredTest(unittest.TestCase):
         with mock.patch.object(sn, "gpu_info", return_value=[{**GPUS[0], "name": "RTX 3070"}, {**GPUS[0], "cuda": 0}]):
             cards = next(x for x in self.answer(p)[0]["pcs"] if x["id"] == S1)["cards"]
         self.assertEqual([c["link_gbps"] for c in cards], [None, 25.7])
+
+    def test_a_main_on_two_cards_maps_cuda_n_as_its_run_config_orders_them(self):
+        """A run config written by hand runs the larger card 0 as CUDA0 and card 1 as CUDA1: each speed goes to the
+        card that ran it, not to the order the pool would pick.  A number the PC does not have is left out."""
+        self.log.write_text("strata generate: PCIe probe: 25.7 GB/s host->device (best of 25.7) -> pcie_frac 0.55\n"
+                            "strata generate: layer split: CUDA1 PCIe probe 6.2 GB/s (best of 6.2) -> pcie_frac 0.17\n"
+                            + "\n".join(RUN_2["log"]) + "\n", encoding="utf-8")
+        p = self.server()
+        p.config["gpu"] = [0, 1]
+        self.g["main"] = {"cards": p.main_cards()}
+        p.main_links([GPUS[0], {**GPUS[0], "name": "RTX 3070", "vram_mib": 8192}])
+        self.assertEqual({k: v[0] for k, v in sn.card_links(Path(self.tmp, sn.LINKS_FILE)).items()},
+                         {"0": 25.7, "1": 6.2})
+        p.config["gpu"], p.links_run = [5, 1], None
+        p.main_links([GPUS[0], {**GPUS[0], "name": "RTX 3070", "vram_mib": 8192}])
+        self.assertEqual({k: v[0] for k, v in sn.card_links(Path(self.tmp, sn.LINKS_FILE)).items()},
+                         {"0": 25.7, "1": 25.7})
 
     def test_run_2_figures(self):
         """The figures match run 2 worked out by hand: the main 7.831 ms a row, the worker 3.40 + 0.816 ms a row through
