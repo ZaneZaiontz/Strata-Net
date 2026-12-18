@@ -142,7 +142,9 @@ def pc_facts(name: str, info: dict, spec: dict, keep: str | None = None) -> dict
     if missing:
         sys.exit(f"stage_tune: {name}: cluster.json gives no {' or '.join(missing)}")
     gpus, idle = info.get("gpus") or [], info.get("idle")
-    use = stage_node.served_gpus(gpus, spec.get("cards"))
+    use = stage_node.served_gpus(gpus, spec.get("cards"), stage_node.lent_cards(info))
+    if gpus and not use and stage_node.lent_cards(info) is not None:
+        sys.exit(f"stage_tune: {name} lends no graphics card the pool can use (node.json cards)")
     if not idle or not use or not all(gpus[i].get("sms") and gpus[i].get("max_clock_mhz") for i in use):
         sys.exit(f"stage_tune: {name}'s agent reports no " + ("idle memory" if not idle else "CUDA GPU speed")
                  + " (an agent older than this tool, or no NVIDIA driver): update it")
@@ -407,7 +409,8 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
         out = []
         for p in pcs:
             gpus = infos[p].get("gpus") or []
-            vram = sum(gpus[i].get("vram_mib") or 0 for i in stage_node.served_gpus(gpus, (cards or {}).get(p)))
+            use = stage_node.served_gpus(gpus, (cards or {}).get(p), stage_node.lent_cards(infos[p]))
+            vram = sum(gpus[i].get("vram_mib") or 0 for i in use)
             room = {"vram_room": int(vram * 2**20),
                     "ram_room": int((infos[p].get("ram_mib") or 0) * 2**20)}
             given = {k: gpu_time[p][k] for k in NODE_KEYS if k in gpu_time[p]}

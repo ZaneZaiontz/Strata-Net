@@ -33,6 +33,7 @@ node.json (paths are this PC's):
       "max_vram_gb": 8, "max_ram_gb": 16           optional: the most this PC lends a pool (lent): a worker's expert
                                                    cache stops at the VRAM one (--vram-reserve-mib), and a /start
                                                    whose layers' experts need more RAM is refused
+      "cards": [0, 1]                              optional: the only cards (nvidia-smi numbers) a worker may run on
       "stage_session_dir": "/srv/stage/sessions",  optional: the folder a worker keeps its half of its main process's
       "stage_session_keep": 4                      session files in, and how many (docs/remote-stage/SESSIONS.md); a
                                                    /start with "session_dir": true passes them (the caller names no path)
@@ -62,24 +63,28 @@ The workers get the folder as STRATA_STAGE_TLS, so they accept the same main pro
 out, https://):
     GET  /ping                 {"ok": true}: a round trip with no work behind it
     GET  /info                 the GPU (nvidia-smi; with the driver also its CUDA index and SMs; else the AMD cards,
-                               amd_gpu_info), RAM, CPU ("cpu":
+                               amd_gpu_info; each with "link_gbps" and "link_at", the transfer speed from RAM a
+                               worker's engine last measured on it and when, card_links), RAM, CPU ("cpu":
                                its model and physical cores), "drive": the drive under data_dir (its kind, PCIe
                                generation, whether it can be written, total and free MiB) and the workers running
                                here; "idle": the free VRAM and RAM last read while no worker of this agent ran;
                                "ports": each port's worker - running, restarts so far, its last exit (code, time),
-                               the next start's time and its layers ("begin", "end"); "trust": the ids in peers/
-                               and link-test/ and of the drivers (trust_ids); "extra_allow": the engine flags a
-                               /start may add (allowed_flags); "limit": the most VRAM and RAM this PC lends (lent)
+                               the next start's time, its layers ("begin", "end") and cards ("gpu"); "trust": the
+                               ids in peers/ and link-test/ and of the drivers (trust_ids); "extra_allow": the engine
+                               flags a /start may add (allowed_flags); "limit": the most VRAM and RAM this PC lends
+                               and the cards it lends (lent)
     GET  /live                 each GPU's load, temperature, power and VRAM, CPU load and RAM (live_info): cheap, the
                                server asks for it every few seconds
     POST /drive                {"seconds": 2}? (at most 10) - drive_probe on data_dir's model file, one at a time
                                (another meanwhile: 409); /info's "drive" then carries its rates as "read"
     POST /start                {"begin": K, "end": K2?, "next": "host:port"?, "port": 7841, "prefill": 5888,
                                 "cache": "auto"|slots, "extra": [...], "model"?: {"dir": D, "native": F, "pack": P,
-                                "profile"?: R, "ple"?: G}, "session_dir"?: true}
+                                "profile"?: R, "ple"?: G}, "session_dir"?: true, "gpu"?: [CARD, ...]}
                                - stops the worker on that port, starts this one and answers when it listens (or with
                                its log's tail when it exits).  "model" runs a model shipped under data_dir
-                               (data_dir/models/D/F, data_dir/packs/P), so one agent serves every model shipped to it
+                               (data_dir/models/D/F, data_dir/packs/P), so one agent serves every model shipped to it;
+                               "gpu" runs it on those cards (nvidia-smi numbers, the engine's --gpu) when node.json's
+                               "cards" lends them
     POST /stop                 {"port": 7841} (no port: every worker) - and no start again
     GET  /log?port=P&lines=N   a worker's log tail (&prev=1: the last run that listened before this one,
                                stage-worker-P.prev.log)
@@ -159,6 +164,8 @@ PLAIN_NAME = re.compile(r"[A-Za-z0-9._-]+")   # a /start's model names: no separ
 SHARD = re.compile(r"(.*)-(\d{5})-of-(\d{5})\.gguf")
 EXPERTS = re.compile(r"blk\.(\d+)\.ffn_(gate|up|down)_exps\.weight")
 EXPERT_CACHE = re.compile(r"strata generate: expert cache (\d+) slots, ([\d.]+) GiB of VRAM")
+PCIE_PROBE = re.compile(r"strata generate: (?:PCIe probe: |layer split: CUDA(\d+) PCIe probe )([\d.]+) GB/s")
+LINKS_FILE = "card-links.json"
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 DEVICE_NAME = re.compile(r"(CON|PRN|AUX|NUL|COM\d|LPT\d)(\..*)?", re.I)   # a Windows device in any directory
 LISTEN_TIMEOUT_S = 600     # loading a worker's experts: up to ~30 GB from disk on a cold cache
@@ -858,15 +865,18 @@ def load_config(path: str) -> dict:
 
 
 def lent(cfg: dict) -> dict:
-    """The most VRAM and RAM this PC lends a pool, node.json's "max_vram_gb" and "max_ram_gb" (GB of 1024 MiB), read
-    from its file again at each call, so the join tool's "limit" counts without a restart: {"vram_mib", "ram_mib"},
-    None for each not set or not a number above 0.  /info gives them as "limit"."""
+    """The most VRAM and RAM this PC lends a pool, node.json's "max_vram_gb" and "max_ram_gb" (GB of 1024 MiB), and
+    the cards it lends, its "cards" (nvidia-smi numbers), read from its file again at each call, so the join tool's
+    "limit" counts without a restart: {"vram_mib", "ram_mib", "cards"}, None for each not set, not a number above 0
+    or, for "cards", not a list of whole numbers.  /info gives them as "limit"."""
     try:
         cfg = {**cfg, **json.loads(Path(cfg["_path"]).read_text(encoding="utf-8"))}
     except (KeyError, OSError, ValueError, TypeError):
         pass
-    return {k: int(gb * 1024) if type(gb) in (int, float) and 0 < gb < 1e6 else None
-            for k, gb in (("vram_mib", cfg.get("max_vram_gb")), ("ram_mib", cfg.get("max_ram_gb")))}
+    cards = cfg.get("cards")
+    return {**{k: int(gb * 1024) if type(gb) in (int, float) and 0 < gb < 1e6 else None
+               for k, gb in (("vram_mib", cfg.get("max_vram_gb")), ("ram_mib", cfg.get("max_ram_gb")))},
+            "cards": cards if isinstance(cards, list) and all(type(c) is int for c in cards) else None}
 
 
 def experts_mib(native: str, begin: int, end: int | None) -> float:
@@ -887,39 +897,63 @@ def experts_mib(native: str, begin: int, end: int | None) -> float:
     return sum(t.expected_bytes() or 0 for m, t in hits if m and begin <= int(m[1]) < top) / 2**20
 
 
-def served_gpus(gpus: list, cards: list | None = None) -> list[int]:
+def served_gpus(gpus: list, cards: list | None = None, allowed: list | None = None) -> list[int]:
     """The cards of `gpus` (a PC's, as /info lists them) the pool uses there, by their place in that list, which is
-    nvidia-smi's number for the card: those of `cards` it has, else the one CUDA numbers 0 (where an engine started
-    without --gpu runs), else the first; [] without a card.  The engine's --gpu and a run config's "gpu" number cards
-    as nvidia-smi does (by PCI bus); CUDA's own order may differ and is read only from a card's "cuda"."""
-    picked = [i for i in dict.fromkeys(cards or []) if type(i) is int and 0 <= i < len(gpus)]
-    if picked or not gpus:
-        return picked
-    return [next((i for i, g in enumerate(gpus) if isinstance(g, dict) and g.get("cuda") == 0), 0)]
+    nvidia-smi's number for the card: those of `cards` it has, else, when `cards` names none of them, the one CUDA
+    numbers 0 (where an engine started without --gpu runs), else the first; [] without a card.  The engine's --gpu
+    and a run config's "gpu" number cards as nvidia-smi does (by PCI bus); CUDA's own order may differ and is read
+    only from a card's "cuda".  A card not in `allowed` (the cards the PC's lender lends, lent_cards; None lends every
+    card) is never in use, and no other card takes its place."""
+    named = [i for i in dict.fromkeys(cards or []) if type(i) is int and 0 <= i < len(gpus)]
+    if not named and gpus:
+        named = [next((i for i, g in enumerate(gpus) if isinstance(g, dict) and g.get("cuda") == 0), 0)]
+    return [i for i in named if allowed is None or i in allowed]
+
+
+def lent_cards(info: dict) -> list | None:
+    """The cards a PC's facts `info` say its lender lends (its "limit"'s "cards", lent); None for every card."""
+    limit = info.get("limit") if isinstance(info.get("limit"), dict) else {}
+    return limit.get("cards") if isinstance(limit.get("cards"), list) else None
 
 
 def vram_reserve(args: list, limit_mib: int | None, gpus: list, free: bool = False,
-                 windows: bool = os.name == "nt") -> list[str]:
-    """The --vram-reserve-mib a worker gets under a VRAM limit: the card's size (the one served_gpus picks) less the
-    limit, or the reserve `args` ask already when that is more, so the expert cache stops at the limit; [] without a
-    limit, a card size or a card no larger than the limit.  With `free` (the agent at a worker's
-    start) the card's free VRAM counts instead of its size when gpu_info read it: the engine sizes its cache from the
-    VRAM free after its weights, so the worker then takes at most the limit whatever else holds the card.  On
-    `windows` it is instead the card's size less the lower of the limit and its free VRAM, with or without a limit,
-    and only when that is above what `args` ask and the engine's own default (engine_reserve_mib).
+                 windows: bool = os.name == "nt", cards: list | None = None) -> list[str]:
+    """card_reserve of each card a worker runs on (served_gpus of `cards`), the first as --vram-reserve-mib and the
+    largest of the later ones as --vram-reserve-later-mib (the engine takes one value for every later card), a PC's
+    VRAM limit shared over its cards by their size; [] where none is needed."""
+    use = served_gpus(gpus, cards)
+    total = sum(gpus[i].get("vram_mib") or 0 for i in use)
+
+    def share(card: dict) -> int | None:
+        return limit_mib if limit_mib is None or not total else limit_mib * (card.get("vram_mib") or 0) // total
+    out = []
+    for flag, group in (("--vram-reserve-mib", use[:1]), ("--vram-reserve-later-mib", use[1:])):
+        picks = [card_reserve(args, flag, share(gpus[i]), gpus[i], free, windows) for i in group]
+        picks = [r for r in picks if r is not None]
+        out += [flag, str(max(picks))] if picks else []
+    return out
+
+
+def card_reserve(args: list, flag: str, limit_mib: int | None, card: dict, free: bool, windows: bool) -> int | None:
+    """The VRAM reserve (`flag`'s) a worker's card gets under a VRAM limit: the card's size less the limit, or the
+    reserve `args` ask already when that is more, so the expert cache stops at the limit; None without a limit, a
+    card size or a card no larger than the limit.  With `free` (the agent at a worker's start) the card's free VRAM
+    counts instead of its size when gpu_info read it: the engine sizes its cache from the VRAM free after its weights,
+    so the worker then takes at most the limit whatever else holds the card.  On `windows` it is instead the card's
+    size less the lower of the limit and its free VRAM, with or without a limit, and only when that is above what
+    `args` ask and the engine's own default (engine_reserve_mib).
     Why Windows differs: there the engine's own free reading misses most of what other programs hold, so what they
     hold has to be in the reserve.  A card that shares the system's memory keeps the rule by its size."""
-    card = gpus[served_gpus(gpus)[0]] if gpus else {}
-    asked = [int(v) for f, v in zip(args, args[1:]) if f == "--vram-reserve-mib" and str(v).isdigit()]
+    asked = [int(v) for f, v in zip(args, args[1:]) if f == flag and str(v).isdigit()]
     seen = free and isinstance(card.get("free_mib"), int) and not card.get("shared")
     if seen and windows and card.get("vram_mib"):
         reserve = card["vram_mib"] - min(card["free_mib"], limit_mib or card["free_mib"])
         top = max([engine_reserve_mib(card["vram_mib"]), *asked[-1:]])
-        return ["--vram-reserve-mib", str(reserve)] if reserve > top else []
+        return reserve if reserve > top else None
     size = card["free_mib"] if seen else card.get("vram_mib")
     if limit_mib is None or not size or size <= limit_mib:
-        return []
-    return ["--vram-reserve-mib", str(max([size - limit_mib, *asked[-1:]]))]
+        return None
+    return max([size - limit_mib, *asked[-1:]])
 
 
 def engine_reserve_mib(card_mib: int) -> int:
@@ -1408,6 +1442,62 @@ def expert_cache_mib(text: str) -> int | None:
     return round(float(found[-1][1]) * 1024) if found else None
 
 
+def worker_cards(req: dict, gpus: list, allowed: list | None) -> list[int]:
+    """The cards a /start runs its worker on, as nvidia-smi numbers them: its "gpu" list, else the one served_gpus
+    picks.  ValueError for a "gpu" that is not a list of this PC's card numbers, each once, or when a card is not one
+    of `allowed` (node.json "cards", the cards this PC lends; None lends every card)."""
+    asked = req.get("gpu")
+    if asked is not None and (not isinstance(asked, list) or not asked
+                              or not all(type(c) is int and 0 <= c < len(gpus) for c in asked)
+                              or len(set(asked)) != len(asked)):
+        raise ValueError(f"gpu must list this PC's cards by number, each once ({len(gpus)} found)")
+    cards = served_gpus(gpus) if asked is None else asked
+    if allowed is not None and not set(cards) <= set(allowed):
+        raise ValueError(f"this PC lends only the cards {allowed} (node.json cards): name them in gpu")
+    return cards
+
+
+def probe_links(text: str, cards: list[int]) -> dict[int, float]:
+    """The transfer speed from RAM (GB/s) a worker's or engine's log `text` says the engine measured on each card at
+    its start ("PCIe probe" lines: the first card's, then "layer split: CUDA<n>" for later ones), by nvidia-smi
+    number: CUDA n is the nth of `cards`, the cards it was started on in --gpu's order (the engine numbers the cards
+    --gpu names in that order).  The last line of a card wins."""
+    found = {}
+    for m in PCIE_PROBE.finditer(text):
+        n = int(m[1] or 0)
+        if n < len(cards):
+            found[cards[n]] = float(m[2])
+    return found
+
+
+def card_links(path: Path, found: dict[int, float] | None = None, gpus: list = ()) -> dict[str, list]:
+    """The last transfer speed from RAM measured on each card, by nvidia-smi number as text: [GB/s, epoch seconds,
+    the card's name in `gpus` (gpu_info's)], kept in the JSON file `path` so it outlives the worker and the agent,
+    after writing `found` (probe_links, measured now) into it; {} when the file cannot be read."""
+    try:
+        links = json.loads(path.read_text(encoding="utf-8"))
+        links = links if isinstance(links, dict) else {}
+    except (OSError, ValueError):
+        links = {}
+    if found:
+        links.update({str(i): [gbps, int(time.time()), gpus[i].get("name") if i < len(gpus) else None]
+                      for i, gbps in found.items()})
+        try:
+            path.write_text(json.dumps(links), encoding="utf-8")
+        except OSError:
+            pass
+    return links
+
+
+def with_links(gpus: list, links: dict) -> list:
+    """`gpus` (/info's) with each card's "link_gbps" and "link_at" from card_links' `links`, None when never read or
+    read on a card of another name (one swapped or numbered anew since)."""
+    def link(i: int) -> list:
+        v = links.get(str(i))
+        return v[:2] if isinstance(v, list) and len(v) == 3 and v[2] == gpus[i].get("name") else [None, None]
+    return [{**g, **dict(zip(("link_gbps", "link_at"), link(i)))} for i, g in enumerate(gpus)]
+
+
 class Workers:
     """The workers this agent started, by port.
 
@@ -1434,10 +1524,16 @@ class Workers:
         # counts as one); under start_lock, as every _start
         self.listened: dict[int, bool] = {}
         self.cache_mib: dict[int, int | None] = {}   # the running worker's expert cache, from its log
+        self.cards: dict[int, list[int]] = {}
+        self.clock_ids: set[str] = set()
         self.idle: dict = {}
 
     def log_path(self, port: int, prev: bool = False) -> Path:
         return Path(self.cfg.get("log_dir", ".")) / f"stage-worker-{port}{'.prev' if prev else ''}.log"
+
+    def links_path(self) -> Path:
+        """Where card_links keeps this PC's transfer speeds: beside the workers' logs."""
+        return Path(self.cfg.get("log_dir", ".")) / LINKS_FILE
 
     @staticmethod
     def say(msg: str) -> None:
@@ -1450,6 +1546,7 @@ class Workers:
             self.gens[p] = self.gens.get(p, 0) + 1
             self.reqs.pop(p, None)
             self.cache_mib.pop(p, None)
+            self.cards.pop(p, None)
             t = self.timers.pop(p, None)
             if t is not None:
                 t.cancel()
@@ -1560,8 +1657,9 @@ class Workers:
     def ports(self) -> dict[str, dict]:
         """/info's "ports": each port's worker - running, restarts so far, the last exit's code and time (epoch s),
         the next start's time (epoch s) while one is pending, the layers its last /start that listened gave
-        ("begin", "end"; None when none is remembered, "end" None for the last worker) and the running worker's expert
-        cache in MiB from its log ("expert_cache_mib", expert_cache_mib; None when it did not say or runs no more)."""
+        ("begin", "end"; None when none is remembered, "end" None for the last worker), the cards it runs on ("gpu",
+        worker_cards; None when none is remembered) and the running worker's expert cache in MiB from its log
+        ("expert_cache_mib", expert_cache_mib; None when it did not say or runs no more)."""
         with self.lock:
             out = {}
             for p in sorted(set(self.procs) | set(self.status) | set(self.reqs)):
@@ -1572,7 +1670,7 @@ class Workers:
                                "supervised": p in self.reqs and bool(self.cfg.get("restart", True)),
                                "restarts": st.get("restarts", 0), "last_exit": st.get("last_exit"),
                                "last_exit_at": st.get("last_exit_at"), "next_restart_at": st.get("next_restart_at"),
-                               "begin": req.get("begin"), "end": req.get("end"),
+                               "begin": req.get("begin"), "end": req.get("end"), "gpu": self.cards.get(p),
                                "expert_cache_mib": self.cache_mib.get(p)}
             return out
 
@@ -1612,11 +1710,11 @@ class Workers:
         return {k: str(p or "") for k, p in out.items()}
 
     def _refusal(self, req: dict) -> dict | None:
-        """A start's answer when it cannot run here (a number that is not one, flags not allowed, a relay without
-        both end and next, a model not shipped here, an expert cache other than auto while this PC lends a set VRAM
-        or layers whose experts take more RAM than this PC lends, lent, or than its available RAM less FREE_KEEP_MIB,
-        what it keeps for the worker itself, as the pool's server counts it);
-        None when it can.  The available RAM is read now, or while a worker of this agent runs (its RAM comes back
+        """A start's answer when it cannot run here (a number that is not one, flags not allowed, cards it cannot or
+        may not run on (worker_cards), a relay without both end and next, a model not shipped here, an expert cache
+        other than auto while this PC lends a set VRAM or layers whose experts take more RAM than this PC lends, lent,
+        or than its available RAM less FREE_KEEP_MIB, what it keeps for the worker itself, as the pool's server counts
+        it); None when it can.  The available RAM is read now, or while a worker of this agent runs (its RAM comes back
         when it stops) it is the reading from before it started (note_idle).  Without a RAM limit, layers whose size
         cannot be read are not refused."""
         try:
@@ -1634,6 +1732,9 @@ class Workers:
         if not isinstance(sd, bool):
             return {"ok": False, "error": "session_dir must be true or false"}
         try:
+            allowed = lent(self.cfg)["cards"]
+            if req.get("gpu") is not None or allowed is not None:
+                worker_cards(req, gpu_info(), allowed)
             if sd and session_args(self.cfg) is None:
                 return {"ok": False, "error": "session_dir: this PC's node.json names no stage_session_dir (the "
                                               "folder its workers keep session files in)"}
@@ -1687,9 +1788,16 @@ class Workers:
                 return {"ok": False, "port": port, "error": "stopped meanwhile"}
         self._stop_procs([port])
         c = self.cfg
+        gpus = gpu_info()
+        try:
+            cards = worker_cards(req, gpus, lent(c)["cards"])
+        except ValueError as e:
+            return {"ok": False, "port": port, "error": str(e)}
         args = [c["exe"], "--serve", "--stage-worker", str(port), "--stage-begin", str(int(req["begin"]))]
         if req.get("end") is not None:
             args += ["--stage-end", str(int(req["end"])), "--stage-next", str(req["next"])]
+        if req.get("gpu") is not None:
+            args += ["--gpu", ",".join(map(str, cards))]
         args += ["--pack", m["pack"], "--native", m["native"]] + (["--ple-gguf", m["ple_gguf"]] if m["ple_gguf"] else [])
         args += ["--expert-profile", m["expert_profile"], "--expert-cache", str(req.get("cache", "auto")),
                  "--prefill", str(int(req.get("prefill", 2048))), "--stage-bind", c["bind"]]
@@ -1699,7 +1807,7 @@ class Workers:
         args += extra
         limit = lent(c)["vram_mib"]
         if limit is not None or os.name == "nt":
-            args += vram_reserve(args, limit, gpu_info(), free=True)
+            args += vram_reserve(args, limit, gpus, free=True, cards=cards)
         env = dict(os.environ)
         env.pop("STRATA_STAGE_TOKEN", None)
         env["STRATA_STAGE_TLS"] = str(c["_tls"])
@@ -1730,7 +1838,7 @@ class Workers:
             proc.kill()
             proc.wait(30)
             return {"ok": False, "port": port, "error": gone}
-        clock_note = self.lock_clocks()   # (the worker reads its experts for seconds before its first window)
+        clock_note = self.lock_clocks(cards)   # (the worker reads its experts for seconds before its first window)
         while time.time() - t0 < LISTEN_TIMEOUT_S:
             time.sleep(LISTEN_POLL_S)
             if self.gens.get(port, 0) != gen:   # a /stop or a /start (waiting for this one) moved the port on
@@ -1746,6 +1854,8 @@ class Workers:
                     if self.gens.get(port, 0) == gen:
                         self.reqs[port] = req   # what a restart runs
                         self.cache_mib[port] = expert_cache_mib(text)
+                        self.cards[port] = cards
+                card_links(self.links_path(), probe_links(text, cards), gpus)
                 threading.Thread(target=self._wait, args=(port, gen, proc, t0), daemon=True).start()
                 r = {"ok": True, "port": port, "seconds": round(time.time() - t0, 1), "log": tail(text, 25)}
                 if clock_note:
@@ -1761,29 +1871,31 @@ class Workers:
         return {"ok": False, "port": port, "error": f"not listening after {LISTEN_TIMEOUT_S} s",
                 "log": tail(log.read_text(encoding="utf-8", errors="replace"), 40)}
 
-    def lock_clocks(self) -> str:
+    def lock_clocks(self, cards: list[int] = ()) -> str:
         """node.json "gpu_clocks": {"graphics": [MIN, MAX], "memory": [MIN, MAX], "gpu"?: INDEX} (MHz) - held with
-        nvidia-smi -lgc/-lmc (on GPU INDEX, else every GPU) while a worker runs here, and reset when none does (a /stop,
-        a worker that exits, the agent stopped by Ctrl+C, SIGTERM or Ctrl+Break; not a killed agent or a closed console
-        window: then `nvidia-smi -rgc` and `-rmc` reset them, as does a reboot).  Why: a stage worker's GPU idles
-        between decode windows (the other stages run meanwhile), and the Windows driver lowers its clocks then - an RTX
-        3070 spent 94% of a decode run below P2 (P5: 810 MHz memory) and its windows took 12-22 ms instead of 3.7-4.1
-        ms locked.  The Linux driver held P2 throughout.  Locking needs an administrator (Windows) or root; otherwise
-        the reply says "NOT locked" and the worker runs unlocked.  Returns a note for the /start reply ("" when nothing
-        was asked)."""
+        nvidia-smi -lgc/-lmc (on GPU INDEX and the worker's `cards`, else every GPU) while a worker runs here, and
+        reset when none does (a /stop, a worker that exits, the agent stopped by Ctrl+C, SIGTERM or Ctrl+Break; not a
+        killed agent or a closed console window: then `nvidia-smi -rgc` and `-rmc` reset them, as does a reboot).
+        Why: a stage worker's GPU idles between decode windows (the other stages run meanwhile), and the Windows driver
+        lowers its clocks then - an RTX 3070 spent 94% of a decode run below P2 (P5: 810 MHz memory) and its windows
+        took 12-22 ms instead of 3.7-4.1 ms locked.  The Linux driver held P2 throughout.  Locking needs an
+        administrator (Windows) or root; otherwise the reply says "NOT locked" and the worker runs unlocked.  Returns a
+        note for the /start reply ("" when nothing was asked)."""
         gc = self.cfg.get("gpu_clocks")
         if not gc:
             return ""
         smi = shutil.which("nvidia-smi")
         if smi is None:
             return "gpu_clocks: NOT locked (no nvidia-smi)"
-        dev = ["-i", str(gc["gpu"])] if gc.get("gpu") is not None else []
+        ids = sorted({str(gc["gpu"]), *map(str, cards)}) if gc.get("gpu") is not None else []
+        dev = ["-i", ",".join(ids)] if ids else []
         notes = []
         with self.clock_lock:   # a reset under way finishes first; one that follows sees the flag and the worker
             if not self.running():
                 return ""        # the worker exited already: nothing to hold the clocks for
             with self.lock:
                 self.clocks_locked = True
+                self.clock_ids.update(ids)
             for key, flag in (("graphics", "-lgc"), ("memory", "-lmc")):
                 if key not in gc:
                     continue
@@ -1807,9 +1919,9 @@ class Workers:
                 if not self.clocks_locked or any(p.poll() is None for p in self.procs.values()):
                     return
                 self.clocks_locked = False
+                ids, self.clock_ids = sorted(self.clock_ids), set()
             smi = shutil.which("nvidia-smi")
-            gc = self.cfg.get("gpu_clocks") or {}
-            dev = ["-i", str(gc["gpu"])] if gc.get("gpu") is not None else []
+            dev = ["-i", ",".join(ids)] if ids else []
             for flag in ("-rgc", "-rmc"):
                 try:
                     subprocess.run([smi, *dev, flag], capture_output=True, timeout=30)
@@ -2135,6 +2247,7 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
                         "gpu_clocks": cfg.get("gpu_clocks"), "restart": bool(cfg.get("restart", True)),
                         "trust": trust_ids(cfg["_tls"]), "extra_allow": allowed_flags(cfg), "limit": lent(cfg)}
                 info["idle"] = workers.note_idle(info["gpus"], info["ram"])
+                info["gpus"] = with_links(info["gpus"], card_links(workers.links_path()))
                 if info["drive"] and "_drive_read" in cfg:
                     info["drive"]["read"] = cfg["_drive_read"]
                 self.reply(200, info)

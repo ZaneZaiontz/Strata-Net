@@ -396,9 +396,49 @@ class LentTest(unittest.TestCase):
         return {"_path": str(node), "native": str(Path(self.tmp.name, "m.gguf"))}
 
     def test_the_lent_figures_and_info(self):
-        self.assertEqual(sn.lent(self.node(max_vram_gb=8, max_ram_gb=0.5)), {"vram_mib": 8192, "ram_mib": 512})
-        self.assertEqual(sn.lent(self.node(max_vram_gb=0, max_ram_gb="9")), {"vram_mib": None, "ram_mib": None})
-        self.assertEqual(sn.lent({}), {"vram_mib": None, "ram_mib": None})
+        self.assertEqual(sn.lent(self.node(max_vram_gb=8, max_ram_gb=0.5, cards=[1])),
+                         {"vram_mib": 8192, "ram_mib": 512, "cards": [1]})
+        self.assertEqual(sn.lent(self.node(max_vram_gb=0, max_ram_gb="9", cards="1")),
+                         {"vram_mib": None, "ram_mib": None, "cards": None})
+        self.assertEqual(sn.lent({}), {"vram_mib": None, "ram_mib": None, "cards": None})
+
+    def test_a_start_on_a_list_of_cards(self):
+        """The cards go to the engine as --gpu, a VRAM limit of 11 GB is shared over them by size (the first card's
+        reserve, then the later cards' own flag), and node.json's "cards" keeps the other cards out."""
+        cards = [{"vram_mib": 8192}, {"vram_mib": 10240, "cuda": 0}, {"vram_mib": 12288, "cuda": 1}]
+        with mock.patch.object(sn, "gpu_info", return_value=cards):
+            argv = self.argv_of(self.workers(**self.node(max_vram_gb=11)), {"begin": 40, "gpu": [1, 2]})
+            self.assertEqual(argv[4:8], ["--stage-begin", "40", "--gpu", "1,2"])
+            self.assertEqual(argv[-4:], ["--vram-reserve-mib", "5120", "--vram-reserve-later-mib", "6144"])
+            w = self.workers(**self.node(cards=[1]))
+            self.assertNotIn("--gpu", self.argv_of(w, {"begin": 40}))
+            with mock.patch.object(sn.subprocess, "Popen", side_effect=AssertionError("started")):
+                self.assertIn("lends only the cards [1]", w.start({"begin": 40, "gpu": [1, 2]})["error"])
+                for bad in ([3], [1, 1], [], "1", [True], [[0]], [{}]):
+                    self.assertIn("gpu must list this PC's cards by number, each once (3 found)",
+                                  w.start({"begin": 40, "gpu": bad})["error"], bad)
+                w = self.workers(**self.node(cards=[2]))
+                self.assertIn("lends only the cards [2]", w.start({"begin": 40})["error"])
+        reads = iter([cards, cards, cards[:1]])
+        with mock.patch.object(sn, "gpu_info", side_effect=lambda: next(reads)), \
+                mock.patch.object(sn.subprocess, "Popen", side_effect=AssertionError("started")):
+            self.assertIn("(1 found)", self.workers(**self.node()).start({"begin": 40, "gpu": [2]})["error"])
+
+    def test_the_transfer_speeds_a_log_gives_are_kept_per_card(self):
+        """The worker ran on cards 2 and 0 in that order: CUDA 0 is card 2, CUDA 1 card 0, and CUDA 2 is none of
+        them.  A later start that measures nothing keeps what was kept, and a card swapped since shows none."""
+        log = ("strata generate: PCIe probe: 25.7 GB/s host->device (best of 25.7 25.6) -> pcie_frac 0.55\n"
+               "strata generate: layer split: CUDA1 PCIe probe 6.2 GB/s (best of 6.2) -> pcie_frac 0.17\n"
+               "strata generate: layer split: CUDA2 PCIe probe 9.9 GB/s (best of 9.9) -> pcie_frac 0.17\n")
+        self.assertEqual(sn.probe_links(log, [2, 0]), {2: 25.7, 0: 6.2})
+        path = Path(self.tmp.name, sn.LINKS_FILE)
+        gpus = [{"name": "RTX 3080"}, {"name": "RTX 3080"}, {"name": "RTX 3070"}]
+        with mock.patch.object(sn.time, "time", return_value=1000.5):
+            sn.card_links(path, {2: 25.7}, gpus)
+        sn.card_links(path, {})
+        self.assertEqual([(g["link_gbps"], g["link_at"]) for g in sn.with_links(gpus, sn.card_links(path))],
+                         [(None, None), (None, None), (25.7, 1000)])
+        self.assertIsNone(sn.with_links([*gpus[:2], {"name": "RTX 5070"}], sn.card_links(path))[2]["link_gbps"])
 
     def test_a_start_over_the_ram_limit_is_refused(self):
         cfg = self.node(max_ram_gb=1)
@@ -586,6 +626,21 @@ class ClocksTest(unittest.TestCase):
         self.w.reap()
         self.assertEqual(len(self.calls), 2)
 
+    def test_the_lock_covers_the_workers_cards(self):
+        self.w.procs[7841] = FakeProc()
+        self.w.lock_clocks([2])
+        self.assertEqual(self.calls[0], ["-i", "0,2", "-lgc", "1500,1905"])
+        self.calls.clear()
+        self.w.procs[7841].code = 0
+        self.w.reap()
+        self.assertEqual(self.calls, [["-i", "0,2", "-rgc"], ["-i", "0,2", "-rmc"]])
+
+    def test_a_card_written_as_text_is_locked_too(self):
+        self.w.cfg["gpu_clocks"]["gpu"] = "0"
+        self.w.procs[7841] = FakeProc()
+        self.w.lock_clocks([1])
+        self.assertEqual(self.calls[0], ["-i", "0,1", "-lgc", "1500,1905"])
+
     def test_not_locked_says_so(self):
         self.rc = 1
         self.w.procs[7841] = FakeProc()
@@ -622,6 +677,8 @@ print("fake worker", os.getpid(), flush=True)
 print("keys", os.environ.get("STRATA_STAGE_TLS"), "token", os.environ.get("STRATA_STAGE_TOKEN"), flush=True)
 if mode == "fail":       # ends before it listens
     sys.exit(2)
+if os.environ.get("FAKE_PROBE"):
+    print(f"strata generate: PCIe probe: {os.environ['FAKE_PROBE']} GB/s host->device (best of 1)", flush=True)
 if os.environ.get("FAKE_CACHE_GIB"):
     print(f"strata generate: expert cache 900 slots, {os.environ['FAKE_CACHE_GIB']} GiB of VRAM; policy is", flush=True)
 print("strata stage worker: listening on 127.0.0.1:7899 (TLS 1.3)", flush=True)
@@ -711,6 +768,15 @@ class SupervisionTest(unittest.TestCase):
         self.assertEqual(self.port()["expert_cache_mib"], 6656)
         self.w.stop(self.PORT)
         self.assertIsNone(self.port()["expert_cache_mib"])
+
+    def test_ports_give_the_cards_and_their_speed_is_kept(self):
+        """A worker on card 1 of two: /info's port names it, and the speed its log gives stays after a stop."""
+        os.environ.update(FAKE_WORKER="sleep", FAKE_PROBE="6.2")
+        with mock.patch.object(sn, "gpu_info", return_value=[{"vram_mib": 8192}, {"vram_mib": 10240}]):
+            self.assertTrue(self.w.start({"begin": 40, "port": self.PORT, "gpu": [1]})["ok"])
+        self.assertEqual(self.port()["gpu"], [1])
+        self.w.stop(self.PORT)
+        self.assertEqual(sn.card_links(self.w.links_path())["1"][0], 6.2)
 
     def test_worker_gets_the_key_folder(self):
         # the agent's own folder, so the worker accepts the main processes the agent does; an old token is not passed
@@ -830,7 +896,7 @@ class SupervisionTest(unittest.TestCase):
         # an exception once the restart's worker runs (its clocks, its log) leaves no worker that no thread waits on
         real, started = self.w.lock_clocks, []
 
-        def lock():
+        def lock(cards):
             started.append(self.w.procs.get(self.PORT))
             if len(started) == 2:   # the first restart
                 raise OSError("no log")
@@ -2887,6 +2953,8 @@ class PlanFactsTest(unittest.TestCase):
                                                                 "facts": {"layer_ms": 0.3}}))
         with self.assertRaisesRegex(SystemExit, "no idle memory .* update it"):
             pp.pc_facts("w", {"gpus": info["gpus"]}, {"vram_keep_mib": 0, "ram_keep_mib": 0})
+        with self.assertRaisesRegex(SystemExit, "w lends no graphics card the pool can use"):
+            pp.pc_facts("w", {**info, "limit": {"cards": [5]}}, {"vram_keep_mib": 0, "ram_keep_mib": 0})
         with self.assertRaisesRegex(SystemExit, "no CUDA GPU speed"):
             pp.pc_facts("w", {"gpus": [{"free_mib": 1}], "idle": info["idle"]}, {"vram_keep_mib": 0, "ram_keep_mib": 0})
         with self.assertRaisesRegex(SystemExit, "no ram_keep_mib"):
