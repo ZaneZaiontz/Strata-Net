@@ -276,10 +276,23 @@ class ResultsTest(unittest.TestCase):
         e = pc.pc_entry({"host": "x", "system": "s", "gpus": [], "ram": {"total_mib": 8}}, 100)
         self.assertIsNone(e["info"]["cpu"])
         shared = pc.pc_entry({"gpus": [{"name": "a", "vram_mib": 7, "shared": True}, {"name": "b", "shared": False}]}, 1)
-        self.assertEqual(shared["info"]["gpus"], [{"name": "a", "vram_mib": 7, "shared": True},
-                                                  {"name": "b", "vram_mib": None}])
+        self.assertEqual(shared["info"]["gpus"], [{"index": 0, "name": "a", "vram_mib": 7, "shared": True},
+                                                  {"index": 1, "name": "b", "vram_mib": None}])
         self.assertIsNone(e["info"]["drive"])
         self.assertNotIn("x", str(e))
+
+    def test_a_card_fact_that_is_not_a_number_is_dropped(self):
+        e = pc.pc_entry({"gpus": [{"name": "a", "sms": float("nan"), "cuda": True, "max_clock_mhz": "fast",
+                                   "pcie_gen": float("inf"), "pcie_width": "16"}]}, 1)
+        self.assertEqual(e["info"]["gpus"], [{"index": 0, "name": "a", "vram_mib": None, "pcie_width": "16"}])
+
+    def test_each_card_keeps_its_number_speed_and_slot(self):
+        card = {"name": "RTX 3070", "vram_mib": 8192, "free_mib": 8000, "used_mib": 192, "pcie_gen": "4",
+                "pcie_width": "4", "pcie_width_max": "16", "max_clock_mhz": 2100, "cuda": 1, "sms": 46}
+        e = pc.pc_entry({"gpus": [{"name": "RTX 3080"}, card]}, 1)
+        self.assertEqual(e["info"]["gpus"][1], {"index": 1, "name": "RTX 3070", "vram_mib": 8192, "cuda": 1, "sms": 46,
+                                                "max_clock_mhz": 2100, "pcie_gen": "4", "pcie_width": "4",
+                                                "pcie_width_max": "16"})
 
     def test_the_idle_reading_is_kept_by_shape(self):
         idle = {"free_mib": [4915, None], "available_mib": 19456, "at": 1764201600.5}
