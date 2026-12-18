@@ -57,6 +57,7 @@ from serve.server_parts.engines import gpu_list
 from strata_control import speed_switches, vram_fit
 
 FIRST_WAIT_S = 2.0
+LINK_HEAD = 1 << 20
 LIVES_EVERY_S = 5.0
 LOOK_KEPT_S = 3 * stages.AGENT_EVERY_S
 NO_CHECK = {"running": False, "round": 0, "rounds": 0, "error": None, "failed": 0, "pairs": 0}
@@ -498,18 +499,20 @@ def used_gpus(info: dict, spec) -> list[dict]:
 def cards_view(info: dict, spec, span: list | None, main: bool) -> list[dict]:
     """GET /pool's "cards" of a PC: every card of its facts `info`, in nvidia-smi order, with its facts, its free VRAM
     as its agent last read it idle (None when not read), whether the pool uses it (stage_node.served_gpus), the
-    layers [FIRST, END) of `span` on the cards it uses and the output head on the main PC's last one, where the
-    engine keeps it.  No transfer speed is read yet.  "owner_on" is the owner's own choice, kept apart from "use"
-    (owner_on and not lender_off); it follows the cards in use until the owner can switch cards.  "lender_off" is a
-    card the lending PC keeps out (its "limit"'s "cards", stage_node.lent)."""
+    layers [FIRST, END) of `span` on the cards it uses, the output head on the main PC's last one, where the engine
+    keeps it, and the transfer speed from RAM its engine last measured on it, with when ("link_gbps", "link_at").
+    "owner_on" is the owner's own choice, kept apart from "use" (owner_on and not lender_off); it follows the cards
+    in use until the owner can switch cards.  "lender_off" is a card the lending PC keeps out (its "limit"'s
+    "cards", stage_node.lent)."""
     gpus = info.get("gpus") if isinstance(info.get("gpus"), list) else []
     use, owner = cards_in_use(info, spec), stage_node.served_gpus(gpus, cards_of(spec))
     free = (info.get("idle") or {}).get("free_mib") or []
     lent = stage_node.lent_cards(info)
-    return [{"index": i, **{k: g.get(k) for k in ("name", "vram_mib", "pcie_gen", "pcie_width", "pcie_width_max")},
+    return [{"index": i, **{k: g.get(k) for k in ("name", "vram_mib", "pcie_gen", "pcie_width", "pcie_width_max",
+                                                  "link_gbps", "link_at")},
              "free_mib": free[i] if i < len(free) else None, "owner_on": i in owner,
              "use": i in use, "lender_off": lent is not None and i not in lent,
-             "layers": span if i in use else None, "head": main and use[-1:] == [i], "link_gbps": None, "link_at": None}
+             "layers": span if i in use else None, "head": main and use[-1:] == [i]}
             for i, g in enumerate(gpus) if isinstance(g, dict)]
 
 
@@ -1137,6 +1140,7 @@ class Pool:
         self.by_members = False
         self.clean: set[str] = set()
         self.removed_seen: tuple | None = None
+        self.links_run: tuple | None = None
         self.recovered = False
         self.apply_state, self.step_at = dict(NO_APPLY), 0.0
         from serve import pool_bench, pool_fastest
@@ -1223,6 +1227,26 @@ class Pool:
         return {"keys": str(keys), "here": here, "main": {**main, "cards": self.main_cards()}, "pcs": pcs,
                 "serving": serving, "pools": pools, "standby": standby, "approved": {p[0] for p in pcs if p[3]},
                 "results": results}
+
+    def main_links(self, gpus: list) -> dict[str, list]:
+        """stage_node.card_links of this PC (its cards `gpus`), kept beside the cluster file, with the transfer speeds
+        its engine printed at the start of its current run (the first LINK_HEAD bytes of its log from where the run
+        began) added: CUDA n is the nth card it runs on (main_cards, else CUDA 0's).  A run is read until they are
+        found, its first LINK_HEAD bytes are written or the engine is up (it prints them before)."""
+        e = self.svc.engine
+        run = (getattr(e, "log_path", None), getattr(e, "log_start", None))
+        found, head = {}, b""
+        if run != self.links_run and run[0] and isinstance(run[1], int):
+            try:
+                with open(run[0], "rb") as f:
+                    f.seek(run[1])
+                    head = f.read(LINK_HEAD)
+                found = stage_node.probe_links(head.decode("utf-8", "replace"),
+                                               stage_node.served_gpus(gpus, self.main_cards()))
+            except OSError:
+                pass
+            self.links_run = run if found or len(head) == LINK_HEAD or self.svc.loaded() else None
+        return stage_node.card_links(self.file.parent / stage_node.LINKS_FILE, found, gpus)
 
     def main_cards(self) -> list[int]:
         """The cards this PC's engine runs on, as nvidia-smi numbers them: its run config's "gpu" (engines.gpu_list);
@@ -1747,6 +1771,7 @@ class Pool:
             if spec is None:
                 model = self.model_file()
                 info = {"ok": True, **stage_node.pc_info(str(model.parent) if model else None)}
+                info["gpus"] = stage_node.with_links(info["gpus"], self.main_links(info["gpus"]))
             else:
                 if spec.get("host"):
                     self.kinds[pid] = stage_node.link_kind(str(spec["host"]))

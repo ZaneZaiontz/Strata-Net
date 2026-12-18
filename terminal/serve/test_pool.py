@@ -108,8 +108,9 @@ class PureTest(unittest.TestCase):
     def test_a_card_the_lender_keeps_out_is_not_in_use(self):
         """The owner picked card 0, the lending PC lends card 1 only: no card is in use, and none holds layers.  With
         both picked, card 1 is the one in use."""
-        info = {"gpus": [{"name": "RTX 3070"}, {"name": "RTX 3080"}], "limit": {"cards": [1]}}
-        got = [{k: c[k] for k in ("owner_on", "use", "lender_off", "layers")}
+        info = {"gpus": [{"name": "RTX 3070", "link_gbps": 6.2, "link_at": 1000}, {"name": "RTX 3080"}],
+                "limit": {"cards": [1]}}
+        got = [{k: c[k] for k in ("owner_on", "use", "lender_off", "layers", "link_gbps", "link_at")}
                for c in pool.cards_view(info, {"cards": [0]}, [30, 48], False)]
         self.assertEqual(pool.used_gpus(info, {"cards": [0]}), [])
         self.assertEqual(pool.used_gpus(info, {"cards": [0, 1]}), [info["gpus"][1]])
@@ -118,8 +119,10 @@ class PureTest(unittest.TestCase):
         self.assertEqual(pool.room(info, {"cards": [0]}, {}, {}, True), 0)
         p = types.SimpleNamespace(lives={"b": (100.0, {"gpus": [{"util": 5}, {"util": 9}], "ram": {}})})
         self.assertEqual(pool.now_view(p, "b", 101, info, {"cards": [0]})["gpus"], [])
-        self.assertEqual(got, [{"owner_on": True, "use": False, "lender_off": True, "layers": None},
-                               {"owner_on": False, "use": False, "lender_off": False, "layers": None}])
+        self.assertEqual(got, [{"owner_on": True, "use": False, "lender_off": True, "layers": None,
+                                "link_gbps": 6.2, "link_at": 1000},
+                               {"owner_on": False, "use": False, "lender_off": False, "layers": None,
+                                "link_gbps": None, "link_at": None}])
 
     def test_a_pc_shows_only_the_cards_the_pool_uses(self):
         """The main PC's are the server's own cards, a member's the one CUDA numbers 0 until its entry names some."""
@@ -1118,6 +1121,28 @@ class MeasuredTest(unittest.TestCase):
         self.assertEqual(got[S2], [{"index": 0, "name": "RTX 5070", "vram_mib": 12227, "pcie_gen": None,
                                     "pcie_width": None, "pcie_width_max": None, **none, **on,
                                     "layers": [30, 48], "head": False}])
+
+    def test_the_main_pcs_transfer_speed_comes_from_its_engine_log(self):
+        """Server 1's engine runs on its card 1 and printed its probe at its start: GET /pool gives it on that card,
+        and the file beside the cluster file keeps it."""
+        self.log.write_text("strata generate: PCIe probe: 25.7 GB/s host->device (best of 25.7) -> pcie_frac 0.55\n"
+                            + "\n".join(RUN_2["log"]) + "\n", encoding="utf-8")
+        p = self.server()
+        p.config["gpu"] = 1
+        self.g["main"] = {"cards": p.main_cards()}
+        with mock.patch.object(sn, "gpu_info", return_value=[{**GPUS[0], "name": "RTX 3070"}, GPUS[0]]):
+            cards = next(x for x in self.answer(p)[0]["pcs"] if x["id"] == S1)["cards"]
+        self.assertEqual([(c["link_gbps"], type(c["link_at"])) for c in cards], [(None, type(None)), (25.7, int)])
+        self.assertEqual(sn.card_links(Path(self.tmp, sn.LINKS_FILE))["1"][0], 25.7)
+
+    def test_a_main_that_names_no_card_gets_the_speed_of_cuda_0s_card(self):
+        self.log.write_text("strata generate: PCIe probe: 25.7 GB/s host->device (best of 25.7) -> pcie_frac 0.55\n"
+                            + "\n".join(RUN_2["log"]) + "\n", encoding="utf-8")
+        p = self.server()
+        self.g["main"] = {"cards": p.main_cards()}
+        with mock.patch.object(sn, "gpu_info", return_value=[{**GPUS[0], "name": "RTX 3070"}, {**GPUS[0], "cuda": 0}]):
+            cards = next(x for x in self.answer(p)[0]["pcs"] if x["id"] == S1)["cards"]
+        self.assertEqual([c["link_gbps"] for c in cards], [None, 25.7])
 
     def test_run_2_figures(self):
         """The figures match run 2 worked out by hand: the main 7.831 ms a row, the worker 3.40 + 0.816 ms a row through

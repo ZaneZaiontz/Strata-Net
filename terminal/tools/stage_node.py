@@ -63,7 +63,8 @@ The workers get the folder as STRATA_STAGE_TLS, so they accept the same main pro
 out, https://):
     GET  /ping                 {"ok": true}: a round trip with no work behind it
     GET  /info                 the GPU (nvidia-smi; with the driver also its CUDA index and SMs; else the AMD cards,
-                               amd_gpu_info), RAM, CPU ("cpu":
+                               amd_gpu_info; each with "link_gbps" and "link_at", the transfer speed from RAM a
+                               worker's engine last measured on it and when, card_links), RAM, CPU ("cpu":
                                its model and physical cores), "drive": the drive under data_dir (its kind, PCIe
                                generation, whether it can be written, total and free MiB) and the workers running
                                here; "idle": the free VRAM and RAM last read while no worker of this agent ran;
@@ -163,6 +164,8 @@ PLAIN_NAME = re.compile(r"[A-Za-z0-9._-]+")   # a /start's model names: no separ
 SHARD = re.compile(r"(.*)-(\d{5})-of-(\d{5})\.gguf")
 EXPERTS = re.compile(r"blk\.(\d+)\.ffn_(gate|up|down)_exps\.weight")
 EXPERT_CACHE = re.compile(r"strata generate: expert cache (\d+) slots, ([\d.]+) GiB of VRAM")
+PCIE_PROBE = re.compile(r"strata generate: (?:PCIe probe: |layer split: CUDA(\d+) PCIe probe )([\d.]+) GB/s")
+LINKS_FILE = "card-links.json"
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 DEVICE_NAME = re.compile(r"(CON|PRN|AUX|NUL|COM\d|LPT\d)(\..*)?", re.I)   # a Windows device in any directory
 LISTEN_TIMEOUT_S = 600     # loading a worker's experts: up to ~30 GB from disk on a cold cache
@@ -1454,6 +1457,47 @@ def worker_cards(req: dict, gpus: list, allowed: list | None) -> list[int]:
     return cards
 
 
+def probe_links(text: str, cards: list[int]) -> dict[int, float]:
+    """The transfer speed from RAM (GB/s) a worker's or engine's log `text` says the engine measured on each card at
+    its start ("PCIe probe" lines: the first card's, then "layer split: CUDA<n>" for later ones), by nvidia-smi
+    number: CUDA n is the nth of `cards`, the cards it was started on in --gpu's order (the engine numbers the cards
+    --gpu names in that order).  The last line of a card wins."""
+    found = {}
+    for m in PCIE_PROBE.finditer(text):
+        n = int(m[1] or 0)
+        if n < len(cards):
+            found[cards[n]] = float(m[2])
+    return found
+
+
+def card_links(path: Path, found: dict[int, float] | None = None, gpus: list = ()) -> dict[str, list]:
+    """The last transfer speed from RAM measured on each card, by nvidia-smi number as text: [GB/s, epoch seconds,
+    the card's name in `gpus` (gpu_info's)], kept in the JSON file `path` so it outlives the worker and the agent,
+    after writing `found` (probe_links, measured now) into it; {} when the file cannot be read."""
+    try:
+        links = json.loads(path.read_text(encoding="utf-8"))
+        links = links if isinstance(links, dict) else {}
+    except (OSError, ValueError):
+        links = {}
+    if found:
+        links.update({str(i): [gbps, int(time.time()), gpus[i].get("name") if i < len(gpus) else None]
+                      for i, gbps in found.items()})
+        try:
+            path.write_text(json.dumps(links), encoding="utf-8")
+        except OSError:
+            pass
+    return links
+
+
+def with_links(gpus: list, links: dict) -> list:
+    """`gpus` (/info's) with each card's "link_gbps" and "link_at" from card_links' `links`, None when never read or
+    read on a card of another name (one swapped or numbered anew since)."""
+    def link(i: int) -> list:
+        v = links.get(str(i))
+        return v[:2] if isinstance(v, list) and len(v) == 3 and v[2] == gpus[i].get("name") else [None, None]
+    return [{**g, **dict(zip(("link_gbps", "link_at"), link(i)))} for i, g in enumerate(gpus)]
+
+
 class Workers:
     """The workers this agent started, by port.
 
@@ -1486,6 +1530,10 @@ class Workers:
 
     def log_path(self, port: int, prev: bool = False) -> Path:
         return Path(self.cfg.get("log_dir", ".")) / f"stage-worker-{port}{'.prev' if prev else ''}.log"
+
+    def links_path(self) -> Path:
+        """Where card_links keeps this PC's transfer speeds: beside the workers' logs."""
+        return Path(self.cfg.get("log_dir", ".")) / LINKS_FILE
 
     @staticmethod
     def say(msg: str) -> None:
@@ -1807,6 +1855,7 @@ class Workers:
                         self.reqs[port] = req   # what a restart runs
                         self.cache_mib[port] = expert_cache_mib(text)
                         self.cards[port] = cards
+                card_links(self.links_path(), probe_links(text, cards), gpus)
                 threading.Thread(target=self._wait, args=(port, gen, proc, t0), daemon=True).start()
                 r = {"ok": True, "port": port, "seconds": round(time.time() - t0, 1), "log": tail(text, 25)}
                 if clock_note:
@@ -2198,6 +2247,7 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
                         "gpu_clocks": cfg.get("gpu_clocks"), "restart": bool(cfg.get("restart", True)),
                         "trust": trust_ids(cfg["_tls"]), "extra_allow": allowed_flags(cfg), "limit": lent(cfg)}
                 info["idle"] = workers.note_idle(info["gpus"], info["ram"])
+                info["gpus"] = with_links(info["gpus"], card_links(workers.links_path()))
                 if info["drive"] and "_drive_read" in cfg:
                     info["drive"]["read"] = cfg["_drive_read"]
                 self.reply(200, info)

@@ -424,6 +424,22 @@ class LentTest(unittest.TestCase):
                 mock.patch.object(sn.subprocess, "Popen", side_effect=AssertionError("started")):
             self.assertIn("(1 found)", self.workers(**self.node()).start({"begin": 40, "gpu": [2]})["error"])
 
+    def test_the_transfer_speeds_a_log_gives_are_kept_per_card(self):
+        """The worker ran on cards 2 and 0 in that order: CUDA 0 is card 2, CUDA 1 card 0, and CUDA 2 is none of
+        them.  A later start that measures nothing keeps what was kept, and a card swapped since shows none."""
+        log = ("strata generate: PCIe probe: 25.7 GB/s host->device (best of 25.7 25.6) -> pcie_frac 0.55\n"
+               "strata generate: layer split: CUDA1 PCIe probe 6.2 GB/s (best of 6.2) -> pcie_frac 0.17\n"
+               "strata generate: layer split: CUDA2 PCIe probe 9.9 GB/s (best of 9.9) -> pcie_frac 0.17\n")
+        self.assertEqual(sn.probe_links(log, [2, 0]), {2: 25.7, 0: 6.2})
+        path = Path(self.tmp.name, sn.LINKS_FILE)
+        gpus = [{"name": "RTX 3080"}, {"name": "RTX 3080"}, {"name": "RTX 3070"}]
+        with mock.patch.object(sn.time, "time", return_value=1000.5):
+            sn.card_links(path, {2: 25.7}, gpus)
+        sn.card_links(path, {})
+        self.assertEqual([(g["link_gbps"], g["link_at"]) for g in sn.with_links(gpus, sn.card_links(path))],
+                         [(None, None), (None, None), (25.7, 1000)])
+        self.assertIsNone(sn.with_links([*gpus[:2], {"name": "RTX 5070"}], sn.card_links(path))[2]["link_gbps"])
+
     def test_a_start_over_the_ram_limit_is_refused(self):
         cfg = self.node(max_ram_gb=1)
         self.assertEqual(sn.experts_mib(cfg["native"], 1, 3) * 2**20, 192)
@@ -661,6 +677,8 @@ print("fake worker", os.getpid(), flush=True)
 print("keys", os.environ.get("STRATA_STAGE_TLS"), "token", os.environ.get("STRATA_STAGE_TOKEN"), flush=True)
 if mode == "fail":       # ends before it listens
     sys.exit(2)
+if os.environ.get("FAKE_PROBE"):
+    print(f"strata generate: PCIe probe: {os.environ['FAKE_PROBE']} GB/s host->device (best of 1)", flush=True)
 if os.environ.get("FAKE_CACHE_GIB"):
     print(f"strata generate: expert cache 900 slots, {os.environ['FAKE_CACHE_GIB']} GiB of VRAM; policy is", flush=True)
 print("strata stage worker: listening on 127.0.0.1:7899 (TLS 1.3)", flush=True)
@@ -750,6 +768,15 @@ class SupervisionTest(unittest.TestCase):
         self.assertEqual(self.port()["expert_cache_mib"], 6656)
         self.w.stop(self.PORT)
         self.assertIsNone(self.port()["expert_cache_mib"])
+
+    def test_ports_give_the_cards_and_their_speed_is_kept(self):
+        """A worker on card 1 of two: /info's port names it, and the speed its log gives stays after a stop."""
+        os.environ.update(FAKE_WORKER="sleep", FAKE_PROBE="6.2")
+        with mock.patch.object(sn, "gpu_info", return_value=[{"vram_mib": 8192}, {"vram_mib": 10240}]):
+            self.assertTrue(self.w.start({"begin": 40, "port": self.PORT, "gpu": [1]})["ok"])
+        self.assertEqual(self.port()["gpu"], [1])
+        self.w.stop(self.PORT)
+        self.assertEqual(sn.card_links(self.w.links_path())["1"][0], 6.2)
 
     def test_worker_gets_the_key_folder(self):
         # the agent's own folder, so the worker accepts the main processes the agent does; an old token is not passed

@@ -56,7 +56,7 @@ RELEASE = re.compile(r"[0-9A-Za-z.+-]{1,32}")
 TEXT_MAX = 200
 DRIVE = ("kind", "pcie_gen", "writable", "total_mib", "free_mib")
 DRIVE_READ = ("decode_mb_s", "prompt_mb_s", "direct", "at")
-CARD = ("cuda", "sms", "max_clock_mhz", "pcie_gen", "pcie_width", "pcie_width_max")
+CARD = ("cuda", "sms", "max_clock_mhz", "pcie_gen", "pcie_width", "pcie_width_max", "link_gbps", "link_at")
 
 
 def pc_name(node: dict, place: int) -> str:
@@ -347,8 +347,8 @@ def pc_entry(info: dict, now: int) -> dict:
     "idle" is the free VRAM per card and the available RAM its agent last read while none of its workers ran, with
     when (stage_node.idle_reading), None until it read them or from an agent too old to say.  Each card keeps its
     place in /info's list as "index" (nvidia-smi's number) and the CARD facts /info gives (its CUDA number, SMs, top
-    clock and slot).  A card that shares the system's memory (/info's "shared") keeps "shared": true; no other card
-    gets the key."""
+    clock, slot and the transfer speed from RAM last measured on it, with when).  A card that shares the system's
+    memory (/info's "shared") keeps "shared": true; no other card gets the key."""
     gpus, ram, cpu, drive = info.get("gpus"), info.get("ram"), info.get("cpu"), info.get("drive")
     lent, idle = info.get("limit"), info.get("idle")
     return {"at": now, "info": {"system": text(info.get("system")), "engine": text(info.get("engine")),

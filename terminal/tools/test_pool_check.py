@@ -288,12 +288,14 @@ class ResultsTest(unittest.TestCase):
 
     def test_each_card_keeps_its_number_speed_and_slot(self):
         card = {"name": "RTX 3070", "vram_mib": 8192, "free_mib": 8000, "used_mib": 192, "pcie_gen": "4",
-                "pcie_width": "4", "pcie_width_max": "16", "max_clock_mhz": 2100, "cuda": 1, "sms": 46, "other": 1}
-        e = pc.pc_entry({"gpus": [{"name": "RTX 3080"}, card],
+                "pcie_width": "4", "pcie_width_max": "16", "max_clock_mhz": 2100, "cuda": 1, "sms": 46,
+                "link_gbps": 6.2, "link_at": 1000, "other": 1}
+        e = pc.pc_entry({"gpus": [{"name": "RTX 3080", "link_gbps": None}, card],
                          "limit": {"vram_mib": None, "ram_mib": None, "cards": [1, "2"]}}, 1)
         self.assertEqual(e["info"]["gpus"][1], {"index": 1, "name": "RTX 3070", "vram_mib": 8192, "cuda": 1, "sms": 46,
                                                 "max_clock_mhz": 2100, "pcie_gen": "4", "pcie_width": "4",
-                                                "pcie_width_max": "16"})
+                                                "pcie_width_max": "16", "link_gbps": 6.2, "link_at": 1000})
+        self.assertNotIn("link_gbps", e["info"]["gpus"][0])
         self.assertEqual(e["info"]["limit"], {"vram_mib": None, "ram_mib": None, "cards": [1]})
 
     def test_the_idle_reading_is_kept_by_shape(self):
