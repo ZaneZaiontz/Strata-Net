@@ -407,11 +407,11 @@ class LentTest(unittest.TestCase):
         reserve, then the later cards' own flag), and node.json's "cards" keeps the other cards out."""
         cards = [{"vram_mib": 8192}, {"vram_mib": 10240, "cuda": 0}, {"vram_mib": 12288, "cuda": 1}]
         with mock.patch.object(sn, "gpu_info", return_value=cards):
-            argv = self.argv_of(self.workers(**self.node(max_vram_gb=11)), {"begin": 40, "gpu": [1, 2]})
+            argv = self.argv_of(self.workers(**self.node(max_vram_gb=11)), {"begin": 40, "gpu": [1, 2], "split": [44]})
             self.assertEqual(argv[4:8], ["--stage-begin", "40", "--gpu", "1,2"])
             self.assertEqual(argv[-4:], ["--vram-reserve-mib", "5120", "--vram-reserve-later-mib", "6144"])
-            self.assertEqual(self.argv_of(self.workers(**self.node()), {"begin": 40, "gpu": [2, 0]})[6:8],
-                             ["--gpu", "0,2"])
+            backwards = {"begin": 40, "gpu": [2, 0], "split": [44]}
+            self.assertEqual(self.argv_of(self.workers(**self.node()), backwards)[6:8], ["--gpu", "0,2"])
             self.assertEqual(self.argv_of(self.workers(**self.node(cards=[2])), {"begin": 40})[6:8], ["--gpu", "2"])
             w = self.workers(**self.node(cards=[1]))
             self.assertEqual(self.argv_of(w, {"begin": 40})[6:8], ["--gpu", "1"])
@@ -426,6 +426,28 @@ class LentTest(unittest.TestCase):
         with mock.patch.object(sn, "gpu_info", side_effect=lambda: next(reads)), \
                 mock.patch.object(sn.subprocess, "Popen", side_effect=AssertionError("started")):
             self.assertIn("(1 found)", self.workers(**self.node()).start({"begin": 40, "gpu": [2]})["error"])
+
+    def test_a_start_on_two_cards_gets_their_cut(self):
+        """Layers 30-47 on cards 0 and 1, the RTX 3070 from 30 and the larger card from 37: --gpu, then the cut and the
+        later card.  One card, with no split or an empty one, starts as before; a missing, wrong or out of range split
+        is refused before anything runs."""
+        cards = [{"vram_mib": 8192, "cuda": 1}, {"vram_mib": 10240, "cuda": 0}]
+        with mock.patch.object(sn, "gpu_info", return_value=cards):
+            w = self.workers(**self.node())
+            argv = self.argv_of(w, {"begin": 30, "gpu": [0, 1], "split": [37]})
+            self.assertEqual(argv[4:12], ["--stage-begin", "30", "--gpu", "0,1", "--layer-split", "37",
+                                          "--split-device", "1"])
+            relay = self.argv_of(w, {"begin": 30, "end": 40, "next": "x:1", "gpu": [0, 1], "split": [37]})
+            self.assertEqual(relay[12:16], ["--layer-split", "37", "--split-device", "1"])
+            one = self.argv_of(w, {"begin": 30, "gpu": [1]})
+            self.assertEqual((one[4:9], self.argv_of(w, {"begin": 30, "gpu": [1], "split": []})),
+                             (["--stage-begin", "30", "--gpu", "1", "--pack"], one))
+            with mock.patch.object(sn.subprocess, "Popen", side_effect=AssertionError("started")):
+                for req in ({"gpu": [0, 1]}, {"gpu": [0, 1], "split": [30]}, {"gpu": [0, 1], "split": [48, 50]},
+                            {"gpu": [0, 1], "split": ["37"]}, {"gpu": [0, 1], "split": 37}, {"gpu": [1], "split": [37]},
+                            {"split": [37]}, {"gpu": [0, 1], "split": [40], "end": 40, "next": "x:1"}):
+                    self.assertEqual(w.start({"begin": 30, **req})["error"],
+                                     "split must give one cut fewer than the cards in gpu, inside this worker's layers")
 
     def test_the_transfer_speeds_a_log_gives_are_kept_per_card(self):
         """The worker ran on cards 2 and 0 in that order: CUDA 0 is card 2, CUDA 1 card 0, and CUDA 2 is none of
@@ -811,13 +833,16 @@ class SupervisionTest(unittest.TestCase):
         self.assertIsNone(self.port()["expert_cache_mib"])
 
     def test_ports_give_the_cards_and_their_speed_is_kept(self):
-        """A worker on card 1 of two: /info's port names it, and the speed its log gives stays after a stop."""
+        """A worker on card 1 of two: /info's port names it, with no split, and the speed its log gives stays after a
+        stop.  On both cards the port gives the cut between them too."""
         os.environ.update(FAKE_WORKER="sleep", FAKE_PROBE="6.2")
         with mock.patch.object(sn, "gpu_info", return_value=[{"vram_mib": 8192}, {"vram_mib": 10240}]):
             self.assertTrue(self.w.start({"begin": 40, "port": self.PORT, "gpu": [1]})["ok"])
-        self.assertEqual(self.port()["gpu"], [1])
-        self.w.stop(self.PORT)
-        self.assertEqual(sn.card_links(self.w.links_path())["1"][0], 6.2)
+            self.assertEqual((self.port()["gpu"], self.port()["split"]), ([1], None))
+            self.w.stop(self.PORT)
+            self.assertEqual(sn.card_links(self.w.links_path())["1"][0], 6.2)
+            self.assertTrue(self.w.start({"begin": 40, "port": self.PORT, "gpu": [0, 1], "split": [44]})["ok"])
+        self.assertEqual((self.port()["gpu"], self.port()["split"]), ([0, 1], [44]))
 
     def test_worker_gets_the_key_folder(self):
         # the agent's own folder, so the worker accepts the main processes the agent does; an old token is not passed

@@ -1503,6 +1503,18 @@ def worker_cards(req: dict, gpus: list, allowed: list | None) -> list[int]:
     return cards
 
 
+def worker_split(req: dict, cards: list[int]) -> list[int]:
+    """The cuts a /start's "split" gives between the worker's `cards` (worker_cards'), as layer numbers: one fewer than
+    the cards, whole numbers, rising, above its "begin" and below its "end" when it has one; [] for one card (or none
+    seen) without one.  ValueError for any other "split" (the engine checks the last layer against the model)."""
+    split = [] if req.get("split") is None else req["split"]
+    ok = isinstance(split, list) and len(split) == max(0, len(cards) - 1) and all(type(k) is int for k in split)
+    edges = [int(req["begin"]), *split, math.inf if req.get("end") is None else int(req["end"])] if ok else []
+    if not ok or not all(a < b for a, b in zip(edges, edges[1:])):
+        raise ValueError("split must give one cut fewer than the cards in gpu, inside this worker's layers")
+    return split
+
+
 def probe_links(text: str, cards: list[int]) -> dict[int, float]:
     """The transfer speed from RAM (GB/s) a worker's or engine's log `text` says the engine measured on each card at
     its start ("PCIe probe" lines: the first card's, then "layer split: CUDA<n>" for later ones), by nvidia-smi
@@ -1704,7 +1716,8 @@ class Workers:
         """/info's "ports": each port's worker - running, restarts so far, the last exit's code and time (epoch s),
         the next start's time (epoch s) while one is pending, the layers its last /start that listened gave
         ("begin", "end"; None when none is remembered, "end" None for the last worker), the cards it runs on ("gpu",
-        worker_cards; None when none is remembered) and the running worker's expert cache in MiB from its log
+        worker_cards; None when none is remembered), the cuts between them ("split", worker_split; None for one card)
+        and the running worker's expert cache in MiB from its log
         ("expert_cache_mib", expert_cache_mib; None when it did not say or runs no more)."""
         with self.lock:
             out = {}
@@ -1717,6 +1730,7 @@ class Workers:
                                "restarts": st.get("restarts", 0), "last_exit": st.get("last_exit"),
                                "last_exit_at": st.get("last_exit_at"), "next_restart_at": st.get("next_restart_at"),
                                "begin": req.get("begin"), "end": req.get("end"), "gpu": self.cards.get(p),
+                               "split": req.get("split") or None,
                                "expert_cache_mib": self.cache_mib.get(p)}
             return out
 
@@ -1779,8 +1793,8 @@ class Workers:
             return {"ok": False, "error": "session_dir must be true or false"}
         try:
             allowed = lent(self.cfg)["cards"]
-            if req.get("gpu") is not None or allowed is not None:
-                worker_cards(req, gpu_info(), allowed)
+            if req.get("gpu") is not None or allowed is not None or req.get("split") is not None:
+                worker_split(req, worker_cards(req, gpu_info(), allowed))
             if sd and session_args(self.cfg) is None:
                 return {"ok": False, "error": "session_dir: this PC's node.json names no stage_session_dir (the "
                                               "folder its workers keep session files in)"}
@@ -1837,6 +1851,7 @@ class Workers:
         gpus = gpu_info()
         try:
             cards = worker_cards(req, gpus, lent(c)["cards"])
+            split = worker_split(req, cards)
         except ValueError as e:
             return {"ok": False, "port": port, "error": str(e)}
         args = [c["exe"], "--serve", "--stage-worker", str(port), "--stage-begin", str(int(req["begin"]))]
@@ -1844,6 +1859,9 @@ class Workers:
             args += ["--stage-end", str(int(req["end"])), "--stage-next", str(req["next"])]
         if req.get("gpu") is not None or lent(c)["cards"] is not None:
             args += ["--gpu", ",".join(map(str, cards))]
+        if split:
+            args += ["--layer-split", ",".join(map(str, split)),
+                     "--split-device", ",".join(str(i) for i in range(1, len(cards)))]
         args += ["--pack", m["pack"], "--native", m["native"]] + (["--ple-gguf", m["ple_gguf"]] if m["ple_gguf"] else [])
         args += ["--expert-profile", m["expert_profile"], "--expert-cache", str(req.get("cache", "auto")),
                  "--prefill", str(int(req.get("prefill", 2048))), "--stage-bind", c["bind"]]
