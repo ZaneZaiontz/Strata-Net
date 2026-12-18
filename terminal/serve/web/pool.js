@@ -479,13 +479,16 @@ function monTotalsHtml(rows) {
 }
 
 /**
- * Returns an opened row: the PC's name, mark, card and layers, then this PC's own metric cards (app.js moves them into
- * the slot) or a worker's cards with graphs of the figures this page kept while open. A PC on standby has none.
+ * Returns an opened row: the PC's name, mark, card and layers (with each graphics card's part when GET pool's "cards"
+ * split them, cardRuns), then this PC's own metric cards (app.js moves them into the slot) or a worker's cards with
+ * graphs of the figures this page kept while open. A PC on standby has none.
  */
 function openHtml(r, n, m) {
   const pc = r.pc, prev = r.prev, kept = monSeen.get(r.key) || [];
+  const runs = r.id && poolState ? cardRuns(pcOf(poolState.pcs, r.id)) : [];
+  const parts = runs.length ? ` (${runs.map((g) => `GPU ${g.index} ${monLayers([g.layers[0], g.layers[1] - 1])}`).join(", ")})` : "";
   const head = `<div class="mon-open__head"><span class="wk-name">${esc(r.name)}</span>${rowMark(r, m)}
-    <span class="muted small">${[pc.card && esc(pc.card), r.layers && `layers ${monLayers(r.layers)}`, pc.sub && esc(pc.sub)].filter(Boolean).join(" · ")}</span></div>`;
+    <span class="muted small">${[pc.card && esc(pc.card), r.layers && `layers ${monLayers(r.layers)}${parts}`, pc.sub && esc(pc.sub)].filter(Boolean).join(" · ")}</span></div>`;
   if (r.at === 0) return `<tr class="mon-open"><td colspan="${MON_COLS}">${head}<div class="mon-cards" data-cards></div></td></tr>`;
   if (r.status === "off") return `<tr class="mon-open"><td colspan="${MON_COLS}">${head}<p class="muted small wk-note">Offline. Its agent is not answering.</p></td></tr>`;
   if (r.standby && r.why) return `<tr class="mon-open"><td colspan="${MON_COLS}">${head}<p class="muted small wk-note">${esc(r.why)}</p></td></tr>`;

@@ -1040,6 +1040,15 @@ class PoolTab(unittest.TestCase):
                                                  "limit": {"cards": [1, 2]}}, {"cards": [0, 2]}, None, False)
         self.assertEqual(self.switches(p, "await save();")["innerHTML"], [{"limit": PC3, "vram_mib": None, "ram_mib": None, "off": False}])
 
+    def test_the_monitor_gives_each_cards_layers(self):
+        """The main PC's opened row on the Monitor gives each card's layers from GET /pool's "cards"."""
+        p = apply_state()
+        p["serving"].update(measured=dict(SEEN), workers={S2: "runs"}, line=None, not_serving=False)
+        p["pcs"][0]["cards"] = two_cards()
+        p["pcs"][0]["cards"][0]["layers"], p["pcs"][0]["cards"][1]["layers"] = [0, 12], [12, 30]
+        html = self.monitor(p, metrics(two_pc()), "monOpen = new Set(['here']);")["mon-pool-body"]["innerHTML"]
+        self.assertIn("layers 0–29 (GPU 0 0–11, GPU 1 12–29)", html)
+
     def test_a_member_whose_picked_card_is_kept_out_says_so(self):
         """The owner picked PC 3's second card and its lender keeps that card out: the PC cannot serve, its panel says
         to tick another card and which card was picked, and a tick on the first sends that card alone."""
