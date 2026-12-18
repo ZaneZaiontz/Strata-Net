@@ -555,7 +555,8 @@ a second worker on the same port fails as it does on Linux.
 **Timing lines** (`STRATA_REMOTE_TIMING=1`), what the tuner reads:
 
 ```
-strata prefill: layers 0-26, chunk T=5888 at 5888: own 2862 ms, waited 0 ms for the previous send     (main, relay)
+strata prefill: layers 0-26, chunk T=5888 at 5888: own 2862 ms, waited 0 ms for the previous send (CUDA0)  (main, relay)
+strata prefill: CUDA0 layers 0-7, chunk T=5888 at 5888: own 610 ms                         (each other card of a split)
 strata remote: chunk T=5888: 7005 ms from its send to its rows = worker 2704 + link and queue 4301 (5888 rows back)
 strata remote: 64 windows: mean 23.04 ms a round trip = worker 21.87 + link 1.17 (last: ...)             (main)
 strata remote: main process between windows 25.32 ms each (64 windows: head, drafter, layers 0-K)       (main)
