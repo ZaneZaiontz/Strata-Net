@@ -487,7 +487,8 @@ class LentTest(unittest.TestCase):
     def test_on_windows_what_others_hold_is_reserved(self):
         """The engine on Windows misses what other programs hold: a game on the card is reserved with no limit, a
         limit below the free VRAM sets it, and an idle card or one whose figure is not above the engine's own default
-        or the asked reserve gets no flag."""
+        or the asked reserve gets no flag.  An idle later card gets the engine's default, not the first card's,
+        unless a later reserve is asked."""
         game = [{"vram_mib": 16303, "free_mib": 5836, "cuda": 0}]
         self.assertEqual(sn.vram_reserve([], None, game, free=True, windows=True), ["--vram-reserve-mib", "10467"])
         self.assertEqual(sn.vram_reserve([], 3000, game, free=True, windows=True), ["--vram-reserve-mib", "13303"])
@@ -495,6 +496,11 @@ class LentTest(unittest.TestCase):
         self.assertEqual(sn.vram_reserve([], None, idle, free=True, windows=True), [])
         self.assertEqual(sn.vram_reserve(["--vram-reserve-mib", "11000"], None, game, free=True, windows=True), [])
         self.assertEqual(sn.vram_reserve([], None, [{**game[0], "shared": True}], free=True, windows=True), [])
+        idle = [*game, {"vram_mib": 24576, "free_mib": 24000}]
+        self.assertEqual(sn.vram_reserve([], None, idle, free=True, windows=True, cards=[0, 1]),
+                         ["--vram-reserve-mib", "10467", "--vram-reserve-later-mib", "1280"])
+        self.assertEqual(sn.vram_reserve(["--vram-reserve-later-mib", "2000"], None, idle, free=True, windows=True,
+                                         cards=[0, 1]), ["--vram-reserve-mib", "10467"])
 
     def test_the_vram_limit_holds_against_the_caller(self):
         self.assertEqual(sn.vram_reserve([], 12288, [{"vram_mib": 10240}]), [])

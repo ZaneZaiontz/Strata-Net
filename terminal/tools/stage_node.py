@@ -959,7 +959,9 @@ def vram_reserve(args: list, limit_mib: int | None, gpus: list, free: bool = Fal
                  windows: bool = os.name == "nt", cards: list | None = None) -> list[str]:
     """card_reserve of each card a worker runs on (served_gpus of `cards`), the first as --vram-reserve-mib and the
     largest of the later ones as --vram-reserve-later-mib (the engine takes one value for every later card), a PC's
-    VRAM limit shared over its cards by their size; [] where none is needed."""
+    VRAM limit shared over its cards by their size; [] where none is needed.  On `windows`, when the first card gets a
+    reserve and the later ones need none and `args` ask none for them, they get the engine's own default
+    (engine_reserve_mib): the engine would otherwise give them the first card's."""
     use = served_gpus(gpus, cards)
     total = sum(gpus[i].get("vram_mib") or 0 for i in use)
 
@@ -969,6 +971,8 @@ def vram_reserve(args: list, limit_mib: int | None, gpus: list, free: bool = Fal
     for flag, group in (("--vram-reserve-mib", use[:1]), ("--vram-reserve-later-mib", use[1:])):
         picks = [card_reserve(args, flag, share(gpus[i]), gpus[i], free, windows) for i in group]
         picks = [r for r in picks if r is not None]
+        if not picks and out and windows and group and flag not in args:
+            picks = [engine_reserve_mib(gpus[i].get("vram_mib") or 0) for i in group]
         out += [flag, str(max(picks))] if picks else []
     return out
 
