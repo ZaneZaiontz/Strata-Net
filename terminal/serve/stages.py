@@ -101,6 +101,7 @@ class MainLog:
     GAP = re.compile(r"strata remote: main process between windows ([\d.]+) ms each")
     LAST = re.compile(r"\(last: T=(\d+) at \d+, [\d.]+ = ([\d.]+) \+ [\d.]+\)")
     PROMPT_CHUNK = re.compile(r"strata prefill: layers \d+-\d+, chunk T=(\d+) at (\d+): own ([\d.]+) ms")
+    CARD_CHUNK = re.compile(r"strata prefill: CUDA\d+ layers \d+-\d+, chunk T=(\d+) at (\d+): own ([\d.]+) ms")
     WORKER_CHUNK = re.compile(r"strata remote: chunk T=(\d+): [\d.]+ ms from its send to its rows = worker ([\d.]+)")
     SHORT_CHUNK = (50, 64)
     # A failed link as the start prints it: "strata serve: " + the link's error.  Each of engine/src/net/stage_link.cpp's
@@ -149,12 +150,13 @@ class MainLog:
         self.timing = self.no_timing()
         self.cold = {"main": True, "worker": True}
         self.max_t: int | None = None
+        self.cards: dict[tuple, list] = {}
 
     @staticmethod
     def no_timing() -> dict:
         """The timing lines' sums before any line (see take)."""
         return {"samples": None, "main_chunks": None, "worker_chunks": None, "deepest": None, "short_chunks": 0,
-                "skipped": False}
+                "skipped": False, "first": None}
 
     def take(self) -> dict:
         """The sums of the timing lines read since the last take, cleared: "samples" the worker's ms against T of the
@@ -162,8 +164,9 @@ class MainLog:
         T of the prompt chunks (the first of each after an engine start left out: it is cold), each as add_point keeps
         them; "deepest" the furthest position of a main chunk kept, "short_chunks" the main chunks of SHORT_CHUNK
         tokens (from the estimate's 50-token prompt to the engine's default --short-read of 64; cold ones too), and
-        "skipped" whether lines were scanned past (more than READ_MAX at once), so the counts may be short.  An engine
-        start clears them: they are of one engine run."""
+        "skipped" whether lines were scanned past (more than READ_MAX at once), so the counts may be short, and on a
+        main on several cards "first", the other cards' own ms against T on each prompt's first chunk (main_chunk), as
+        add_point keeps them.  An engine start clears them: they are of one engine run."""
         with self.lock:
             out, self.timing = self.timing, self.no_timing()
             return out
@@ -338,6 +341,15 @@ class MainLog:
         if pos is not None:
             t["deepest"] = max(t["deepest"] or 0, pos)
 
+    def main_chunk(self, tokens: int, pos: int, ms: float) -> None:
+        """The main's sending line of a chunk: on several cards the chunk counts as its slowest card's own time (they
+        work on different chunks at once), and a prompt's first chunk adds the cards before the last to "first" once,
+        the time the last card waits before it can start."""
+        others = self.cards.pop((tokens, pos), [])
+        if pos == 0 and others:
+            self.timing["first"] = self.add_point(self.timing["first"], tokens, sum(others))
+        self.chunk("main", tokens, max([ms, *others]), pos)
+
     def event(self, line: str, at: int, now: float, count: bool = True) -> None:
         """One line at byte `at` (`count`: a start, connect or relink is counted here, not by a scan)."""
         st = self.state
@@ -345,11 +357,15 @@ class MainLog:
             st["runs"] += count
             st.update(run_pos=at, run_connected=False, waiting=None, link=None)
             st["windows"] = st["gap_ms"] = None             # the timing of this run's link only
-            self.timing, self.cold = self.no_timing(), {"main": True, "worker": True}
+            self.timing, self.cold, self.cards = self.no_timing(), {"main": True, "worker": True}, {}
+            return
+        m = self.CARD_CHUNK.match(line)
+        if m:
+            self.cards.setdefault((int(m[1]), int(m[2])), []).append(float(m[3]))
             return
         m = self.PROMPT_CHUNK.match(line)
         if m:
-            self.chunk("main", int(m[1]), float(m[3]), int(m[2]))
+            self.main_chunk(int(m[1]), int(m[2]), float(m[3]))
             return
         if "remote" not in line:
             return
