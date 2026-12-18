@@ -2508,12 +2508,12 @@ static void uma_refuse_chunk_if_full(int64_t chunk, bool borrows, double cache_g
 }
 
 /// STRATA_TRACE=1: the VRAM left at a step of the startup (finds what fills the card after the cache is sized)
-void mem_mark(const char* where) {
+void mem_mark(const std::string& where) {
     static const char* const env = std::getenv("STRATA_TRACE");
     if (env == nullptr) return;
     size_t free_b = 0, total_b = 0;
     cudaMemGetInfo(&free_b, &total_b);
-    std::fprintf(stderr, "strata trace: %lld MiB free after %s\n", (long long) (free_b >> 20), where);
+    std::fprintf(stderr, "strata trace: %lld MiB free after %s\n", (long long) (free_b >> 20), where.c_str());
     // STRATA_TRACE=2: also wait for the device here and name the first step after which it reports an error.  A
     // "sticky" failure (#2013: unspecified launch failure surfacing in a later, unrelated call) is then pinned to
     // the step that ran the faulting work.  Only a diagnostic: it adds a synchronisation per mark.
@@ -2521,7 +2521,7 @@ void mem_mark(const char* where) {
         const cudaError_t sync_e = cudaDeviceSynchronize();
         const cudaError_t last_e = cudaGetLastError();
         std::fprintf(stderr, "strata trace: device %s after %s (sync: %s, last error: %s)\n",
-                     sync_e == cudaSuccess && last_e == cudaSuccess ? "ok" : "ERROR", where, cudaGetErrorString(sync_e),
+                     sync_e == cudaSuccess && last_e == cudaSuccess ? "ok" : "ERROR", where.c_str(), cudaGetErrorString(sync_e),
                      cudaGetErrorString(last_e));
     }
 }
@@ -7944,11 +7944,13 @@ int main(int argc, char** argv) {
         }
         st.arena = arena_s;
         st.arena_bytes = pool_bytes;
+        mem_mark("CUDA" + std::to_string(st.dev) + "'s pack weights");
         if (!o.native_dense_gguf.empty() && !st.dense.load(o.native_dense_gguf, st.wt, err, o.native_ple_key)) {
             std::fprintf(stderr, "strata generate: layer split, CUDA%d native dense projections: %s\n", st.dev,
                          err.c_str());
             return false;
         }
+        mem_mark("CUDA" + std::to_string(st.dev) + "'s native dense projections");
         return true;
     };
     for (size_t i = 0; multi_gpu && i < split_devs.size(); ++i) {
@@ -9215,6 +9217,7 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "strata generate: layer split, CUDA%d: the session state failed\n", st.dev);
             return 1;
         }
+        mem_mark("CUDA" + std::to_string(st.dev) + "'s session");
         const bool last = i + 1 == stages.size();
         const strata::core::WeightRef* wo_s = st.wt.find("output.weight");
         if (wo_s == nullptr ||
@@ -9909,6 +9912,7 @@ int main(int argc, char** argv) {
         }
         if (!o.mtp.empty() && !mtp.load(o.mtp, draft_geometry, last_st && !mtp_first ? last_st->ss : ss, mtp_t, err, o.mtp_window)) { std::fprintf(stderr, "strata generate: %s%s%s\n", err.c_str(), vram_free_note().c_str(), vram_batch_hint(err, o.batch).c_str()); return 1; }
         if (!o.mtp.empty()) mtp.set_ple_session(&ss);
+        if (last_st != nullptr && !mtp_first) mem_mark("the drafter on CUDA" + std::to_string(last_st->dev));
 #if defined(STRATA_HAVE_DFLASH2)
         if (o.draft == "dflash2") {
             const char* why = o.mtp.empty() && !df2_solo ? "it needs --mtp (the fallback) and --spec 2 or more"
