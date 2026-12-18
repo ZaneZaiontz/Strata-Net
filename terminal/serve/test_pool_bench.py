@@ -282,8 +282,8 @@ class BenchTest(Route):
                           self.p.key(HERE, "main")["engine"]))
         self.assertEqual(sorted(row), sorted(["v", "at", "run", "pool", "model", "engine", "settings", "main_gpus",
                                               "layout", "links", "estimate", "own_lines", "measured", "skipped",
-                                              "diff", "requests", "wall_s", "result", "line"]))
-        self.assertEqual(row["main_gpus"], [1])
+                                              "diff", "requests", "wall_s", "result", "line", "cards"]))
+        self.assertEqual((row["main_gpus"], row["cards"]), ([1], {HERE: [], S2: []}))
         text = json.dumps(row)
         for private in ("Server 2", "example", "192.0.2", "Request ", "lighthouse", str(self.tmp)):
             self.assertNotIn(private, text)

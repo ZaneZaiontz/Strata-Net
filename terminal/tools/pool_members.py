@@ -418,14 +418,22 @@ def set_limit(cluster: Path, pc_id: str, vram_mib: int | None, ram_mib: int | No
 
 def set_main_cards(cluster: Path, cards: list) -> tuple[bool, str]:
     """The cards the pool may use on the main PC (nvidia-smi numbers), as "cards" in the cluster file's "main" block,
-    with "cards_by": "owner"."""
+    with "cards_by": "owner" (set_cards)."""
+    set_cards(cluster, None, cards, "owner")
+    return True, "The main PC's graphics cards are saved."
+
+
+def set_cards(cluster: Path, pc_id: str | None, cards: list, by: str) -> None:
+    """A PC's "cards" and who picked them ("cards_by": `by`) on its cluster entry, or in the "main" block for `pc_id`
+    None; an id that is no member's changes nothing."""
     with locked(cluster):
         cl = json.loads(cluster.read_text(encoding="utf-8"))
-        if not isinstance(cl.get("main"), dict):
+        if pc_id is None and not isinstance(cl.get("main"), dict):
             cl["main"] = {}
-        cl["main"].update(cards=cards, cards_by="owner")
+        entry = cl["main"] if pc_id is None else \
+            next((n for n in stage_join.cluster_nodes(cl) if node_fp(n)[:16] == pc_id.lower()), {})
+        entry.update(cards=cards, cards_by=by)
         stage_join.write_json(cluster, cl)
-    return True, "The main PC's graphics cards are saved."
 
 
 def set_drive(cluster: Path, on: bool) -> tuple[bool, str]:

@@ -240,7 +240,8 @@ def made(p, g: dict, name: str, layout: dict, est: dict | None, own: bool, run_a
     names is kept by its id (unnamed).  "settings" is the measured lines' key (Pool.key) with STRATA_REMOTE_ROWS in
     any form mixed in when the engine has it, since the key leaves an apply's rows out and rows measured on other row
     formats must not share it.  "main_gpus" are the cards this PC's engine runs on, numbered as nvidia-smi
-    numbers them (the run config's "gpu" or "gpu_roles"), [] when every card is off, null when it names none.  "diff"
+    numbers them (the run config's "gpu" or "gpu_roles"), [] when every card is off, null when it names none; "cards"
+    those each PC of the layout ran on (Pool.card_sets, what runs), by id.  "diff"
     is left out when the estimate took a PC's figure from another PC with its GPU (SAME_GPU)."""
     three = len(layout["pcs"]) > 2
     measured = part.get("measured") or dict.fromkeys(FIGURES)
@@ -252,6 +253,7 @@ def made(p, g: dict, name: str, layout: dict, est: dict | None, own: bool, run_a
             "settings": pools.settings([], {"STRATA_KEY": key, **rows}) if rows else key,
             "main_gpus": [] if gpu_all_off(p.config) else gpu_list(p.config) or None,
             "layout": {"pcs": layout["pcs"], "cuts": layout["cuts"]}, "links": found, "estimate": est,
+            "cards": {pid: p.card_sets.get(pid) for pid in layout["pcs"]},
             "own_lines": own, "measured": measured, "skipped": part.get("skipped", []),
             "diff": dict.fromkeys(FIGURES) if three or pools.SAME_GPU in (est or {}).get("assumed", [])
             else difference(est, measured),
@@ -585,16 +587,19 @@ def cut_off(p) -> dict:
 
 def left_from(p, path: Path, one: str = "") -> str | None:
     """What the record of a run at `path` (BENCH_FILE, or the fastest setup's) says at the server's start of the layout
-    it names as "from": None without a record, or when that layout is the one the run config serves (the record is
-    then removed); else the words that name it, CUT_FROM with its PCs as the cluster file names them now (`one` with
-    its name for a layout of one PC), or "" when the record or the cluster file cannot be read."""
+    it names as "from": None without a record, or when that layout is the one the run config serves, on the main PC
+    cards its "cards" name when it has them (the record is then removed); else the words that name it, CUT_FROM with
+    its PCs as the cluster file names them now (`one` with its name for a layout of one PC), or "" when the record or
+    the cluster file cannot be read."""
     if not path.exists():
         return None
     try:
         was = json.loads(path.read_text(encoding="utf-8"))["from"]
         now = pools.serving_layout([*was["pcs"][:1], *(m.lower() for m in p.config.get("pool_members") or [])],
                                    p.spawn()[1], p.cuts)
-        if [now["pcs"], now["cuts"]] == [was["pcs"], was["cuts"]]:
+        mine, cards = gpu_list(p.config), (was.get("cards") or {}).get(was["pcs"][0])
+        same = not mine or not cards or set(mine) == set(cards)
+        if [now["pcs"], now["cuts"]] == [was["pcs"], was["cuts"]] and same:
             path.unlink()
             return None
         if len(was["pcs"]) < 2:

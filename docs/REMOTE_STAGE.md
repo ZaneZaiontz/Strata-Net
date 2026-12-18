@@ -1993,7 +1993,14 @@ first layout, which reads the model's facts ([Applying a layout](#applying-a-lay
 holds a layer it stops with "No ready PC has the RAM for one layer of this model." Step 3 reads the pool once and asks
 one best row over the ready PCs, the main PC first and the others by id, with one `now` for every estimate. Steps 4 and
 5 apply and benchmark the planner's pick. Step 6 takes a fixed list near it (the pick without its last PC, and the pick
-with each other ready PC in place of its last PC, by id) and benchmarks the two the planner estimates fastest. The
+with each other ready PC in place of its last PC, by id) and benchmarks the two the planner estimates fastest. It
+also benchmarks the pick with one PC's cards flipped, once for each PC of the pick that may use two graphics cards and
+whose cards the owner did not pick (`"cards_by"` none or `"fastest"`): one card becomes its two largest, two become its
+larger one alone. A member is tried that way only when Apply would take it (its agent takes `"split"`, it is the last
+PC, the main PC keeps no conversation checkpoints); the main PC is tried either way, but not alone, since the main PC
+alone runs on one card. A trial that Apply refuses is skipped and its reason says why. After a trial, every layout
+the job loads, the layout from before too, runs each PC on the cards it ran on before the job. A winner on other cards
+has them written on those PCs with `"cards_by": "fastest"` once it serves; an owner's pick is never changed. The
 highest measured prose wins unless it is within 2% of the pick, and the winner serves only when it is more than 2%
 faster than what step 1 measured. Otherwise the layout from before is put back and the end gives both figures: "Main PC
 alone is still the fastest: 70.0 tok/s against 66.7 for the best one tried." or "Pool A stays: the best one tried was
@@ -2018,11 +2025,19 @@ draft when it has two PCs or more. When the layout from before serves, the file 
 **`"fastest"`** is the last result, `fastest.json` beside the cluster file, or null (none, another shape, or removed
 because the next one could not be written): `{"v": 1, "at", "pcs" (the PCs it chose from), "search" ("every", or
 "shortcut" from four ready PCs on), "setup": {"pcs", "cuts", "path"}, "measured", "tried": [{"pcs", "cuts",
-"prose_tok_s"}], "before": {"pcs", "cuts", "prose_tok_s"}, "end", "reasons": {ID: {"code", "figure", "pc"}}}`.
-`"end"` is `new`, `before_faster` or `before_within_2pct`; the reason codes are `head`, `before`, `won`,
+"prose_tok_s"}], "before": {"pcs", "cuts", "prose_tok_s"}, "end", "reasons": {ID: {"code", "figure", "pc"}}}`. A setup
+or a row of `"tried"` that ran a PC on other cards carries `"cards": {ID: [CARD, ...]}`, and that PC's reason `"cards":
+{"tried": [its cards in the pick, the other cards], "prose": [the pick's prose, that setup's], "kept": the cards it
+serves on now}`, with `"first_token_s"`, `"prompt_4k_s"` and `"prompt_30k_s"` in the same order. A trial Apply refused
+gives `{"tried", "code": "apply_refused", "refused": LINE}`, and a PC kept from the trial `{"code", "skipped": LINE}`,
+the code `not_nvidia`, `relay_cards`, `agent_cards` or `checkpoint_cards`. A benchmark row gives each PC's cards as
+`"cards": {ID: [CARD, ...]}`. A server that starts during a trial on the main PC's cards finds `fastest-run.json`, whose
+layout from before names the cards it ran on, says the run was cut off, and writes those cards as the main PC's pick
+(unless the owner picked them), so an Apply of that layout puts them back. A job whose way back fails does the same and
+says so. `"end"` is `new`, `before_faster` or `before_within_2pct`; the reason codes are `head`, `before`, `won`,
 `fastest_link`, `picked`, `within_2pct`, `measured_slower`, `estimated_slower`, `does_not_fit`, `no_figure` and
-`not_answering`. The setup can be the main PC alone (`"pcs": [MAIN], "cuts": []`), which the Map applies as any
-other ([Applying a layout](#applying-a-layout-post-poolapply), "Main PC alone").
+`not_answering`. The setup can be the main PC alone (`"pcs": [MAIN], "cuts": []`), which the Map applies as any other
+([Applying a layout](#applying-a-layout-post-poolapply), "Main PC alone").
 
 ### Members (`POST /pool/members`)
 
