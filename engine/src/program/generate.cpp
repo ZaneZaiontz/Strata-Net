@@ -5627,13 +5627,15 @@ int main(int argc, char** argv) {
         const char* why = nullptr;
         const char* cards_why = !remote_main ? nullptr : strata::net::main_cards_refusal(split_at, split_devs, split_auto,
             std::getenv("STRATA_SPLIT_OVERLAP") != nullptr && std::atoi(std::getenv("STRATA_SPLIT_OVERLAP")) != 0);
+        const char* worker_why = !stage_worker ? nullptr : strata::net::worker_cards_refusal(split_at, split_devs,
+            o.stage_begin, o.stage_end >= 0 ? o.stage_end : strata::core::ModelGeometry{}.n_layers, split_auto,
+            std::getenv("STRATA_SPLIT_OVERLAP") != nullptr && std::atoi(std::getenv("STRATA_SPLIT_OVERLAP")) != 0);
         if (remote_main && stage_worker) why = "--remote-stage and --stage-worker exclude each other";
         else if (!o.serve) why = "it needs --serve";
         else if (cards_why != nullptr) why = cards_why;
-        else if (stage_worker && (!o.layer_split.empty() || o.stage_begin < 2 ||
-                                  o.stage_begin >= strata::core::ModelGeometry{}.n_layers))
-            why = "--stage-worker needs --stage-begin K (2 <= K < the layer count: the main process's --layer-split K) "
-                  "and no --layer-split";
+        else if (stage_worker && (o.stage_begin < 2 || o.stage_begin >= strata::core::ModelGeometry{}.n_layers))
+            why = "--stage-worker needs --stage-begin K (2 <= K < the layer count: the main process's last --layer-split "
+                  "cut)";
         else if (stage_worker && !o.mtp.empty())
             why = "a --stage-worker does not take --mtp (the draft layer runs in the main process, with the head)";
         else if (!stage_worker && (o.stage_end >= 0 || !o.stage_next.empty()))
@@ -5642,6 +5644,9 @@ int main(int argc, char** argv) {
                                   (o.stage_end >= 0 && (o.stage_end <= o.stage_begin ||
                                                         o.stage_end >= strata::core::ModelGeometry{}.n_layers))))
             why = "a relay worker needs both --stage-end K2 (--stage-begin < K2 < the layer count) and --stage-next HOST:PORT";
+        else if (worker_why != nullptr) why = worker_why;
+        else if (stage_worker && multi_gpu && o.draft == "dflash2")
+            why = "--draft dflash2 does not work with --stage-worker on several GPUs (the drafter runs in the main process)";
         else if (o.batch > 0 || o.peer_device >= 0)
             why = "it does not support --batch or --peer-device";
         else if (stage_worker && o.pipeline_windows > 0)   // the main process's flag: the worker runs no speculative window
@@ -7961,6 +7966,7 @@ int main(int argc, char** argv) {
         mem_mark("CUDA" + std::to_string(st.dev) + "'s native dense projections");
         return true;
     };
+    const int64_t own_end = own_hi < 0 ? g.n_layers : own_hi;
     for (size_t i = 0; multi_gpu && i < split_devs.size(); ++i) {
         stages.push_back(std::make_unique<GpuStage>());
         GpuStage& st = *stages.back();
@@ -7975,7 +7981,7 @@ int main(int argc, char** argv) {
         // the split search (see late_weights), so `auto` can trim them too.
         if (!late_weights) {
             const int64_t lb = later_trim ? split_at[i] : 0;
-            const int64_t le = later_trim ? strata::net::stage_end(split_at, i, g.n_layers) : 0;
+            const int64_t le = later_trim ? strata::net::stage_end(split_at, i, own_end) : 0;
             if (!load_stage_weights(st, lb, le, later_trim)) return 1;
         }
         // THE SESSION AND THE HEAD WAIT FOR THE SPLIT SEARCH.  `session_bytes` prices a stage's session by its
@@ -9051,7 +9057,7 @@ int main(int argc, char** argv) {
         profile.swap(mine);
         for (size_t i = 0; i < stages.size(); ++i) {
             stages[i]->lb = split_at[i];
-            stages[i]->le = strata::net::stage_end(split_at, i, g.n_layers);
+            stages[i]->le = strata::net::stage_end(split_at, i, own_end);
         }
     }
 
@@ -9229,7 +9235,8 @@ int main(int argc, char** argv) {
         const bool last = i + 1 == stages.size();
         const strata::core::WeightRef* wo_s = st.wt.find("output.weight");
         if (wo_s == nullptr ||
-            (last && !o.native_head_gguf.empty() && !st.head.load(o.native_head_shards, g.n_embd, wo_s->ne1, err))) {
+            (last && !stage_worker && !o.native_head_gguf.empty() &&
+             !st.head.load(o.native_head_shards, g.n_embd, wo_s->ne1, err))) {
             std::fprintf(stderr, "strata generate: layer split, CUDA%d head: %s%s\n", st.dev,
                          wo_s == nullptr ? "output.weight is missing" : err.c_str(),
                          wo_s == nullptr ? "" : vram_free_note().c_str());
@@ -9239,7 +9246,7 @@ int main(int argc, char** argv) {
         cudaMemGetInfo(&fb, &tb);
         std::fprintf(stderr, "strata generate: layer split: CUDA%d holds its weights, session [%lld, %lld)%s; "
                              "%.2f GiB free\n", st.dev, (long long) st.lb, (long long) st.le,
-                     last ? " and the head" : "", (double) fb / 1073741824.0);
+                     last && !stage_worker ? " and the head" : "", (double) fb / 1073741824.0);
     }
 
     // --batch: every stage carves o.batch more sessions like its own (same layer range and context), one per
@@ -12206,7 +12213,8 @@ int main(int argc, char** argv) {
                      (long long) filled, st.profile.size());
     }
     if (multi_gpu)
-        std::fprintf(stderr, "strata generate: layer split: CUDA0 runs layers 0-%lld\n", (long long) (split_at[0] - 1));
+        std::fprintf(stderr, "strata generate: layer split: CUDA0 runs layers %lld-%lld\n", (long long) own_lo,
+                     (long long) (split_at[0] - 1));
     // THE LAYER SPLIT'S SPILL WALK, STEP 4: THE LOAN KEEPS 16.  A stage whose cache is too small to lend the prompt path a 256-token chunk and keep 128 slots behind makes the path
     // allocate its own buffers on top (more than the reserve): the same short card as the single card's, which keeps 16 slots instead (the cache is smaller, prompts are read in
     // smaller chunks, the start works).  Never on a card with room: it only fires when a cache is below the usual loan.
@@ -14357,7 +14365,7 @@ int main(int argc, char** argv) {
                 cudaDeviceProp dp;
                 if (cudaGetDeviceProperties(&dp, dev) != cudaSuccess || dp.major != 12 || dp.minor != 0) all_cc120 = false;
             };
-            stage_floor(xcache, 0, stages.front()->lb, o.pcie_probe_gbps, 0);
+            stage_floor(xcache, own_lo, stages.front()->lb, o.pcie_probe_gbps, 0);
             for (auto& st : stages) stage_floor(st->cache, st->lb, st->le, st->link_gbps, st->dev);
             if (links_ok)
                 strata::prefill::Prefill::arm_cpu_share_split(true, floor_ms, pool.workers(), all_cc120);
@@ -15652,11 +15660,20 @@ int main(int argc, char** argv) {
                 };
             };
             const bool pool_last_only = strata::prefill::share_rules::split_share_last_of(std::getenv("STRATA_SPLIT_CPU_SHARE"));
+            auto send_to_next = [&relay, &relay_skip, row_f](strata::prefill::Prefill& p) {
+                p.remote_send = [&relay, &relay_skip, row_f](const int64_t* tk, int64_t T, int64_t p0, int64_t flags,
+                                                             const float* in, int64_t, std::string& e) {
+                    return relay.send(tk, T, p0, flags, in, row_f, relay_skip, e);
+                };
+                p.remote_recv = nullptr;
+                p.set_send_allowance(strata::net::io_timeout_s() + 150);   // as NextWorkerWait
+            };
             for (size_t i = 0; i < stages.size(); ++i) {
                 GpuStage& st = *stages[i];
                 const bool tail = i + 1 == stages.size();
-                st.sp.set_stage(st.lb, !tail || remote_main ? st.le : -1, !tail ? &stages[i + 1]->sp : nullptr);
+                st.sp.set_stage(st.lb, !tail || remote_main || stage_relay ? st.le : -1, !tail ? &stages[i + 1]->sp : nullptr);
                 if (tail && remote_main) send_to_worker(st.sp);
+                if (tail && stage_relay) send_to_next(st.sp);
                 const strata::core::OnDevice on(st.dev);
                 void* sb = nullptr;              // this stage's own loan, out of its own cache
                 uint64_t sbb = 0;
@@ -15682,15 +15699,8 @@ int main(int argc, char** argv) {
                 sp.set_stage(0, split_at[0], nullptr);
                 send_to_worker(sp);
             }
-            if (stage_worker) sp.set_stage(own_lo, own_hi, nullptr);
-            if (stage_relay) {   // a relay worker: every chunk's rows go on to the next worker (its reply is ours)
-                sp.remote_send = [&relay, &relay_skip, row_f](const int64_t* tk, int64_t T, int64_t p0, int64_t flags,
-                                                              const float* in, int64_t, std::string& e) {
-                    return relay.send(tk, T, p0, flags, in, row_f, relay_skip, e);
-                };
-                sp.remote_recv = nullptr;
-                sp.set_send_allowance(strata::net::io_timeout_s() + 150);   // as NextWorkerWait
-            }
+            if (stage_worker) sp.set_stage(own_lo, multi_gpu ? split_at[0] : own_hi, multi_gpu ? &stages[0]->sp : nullptr);
+            if (stage_relay && !multi_gpu) send_to_next(sp);   // a relay worker: every chunk's rows go on to the next worker (its reply is ours)
             if (share_pool && (stages.empty() || !pool_last_only)) sp.set_cpu_pool(&pool);
             int cur_dev = 0;
             if (cudaGetDevice(&cur_dev) != cudaSuccess) { (void) cudaGetLastError(); cur_dev = 0; }   // the device this path is about to run on (dev -1: the current one)
@@ -15976,6 +15986,27 @@ int main(int argc, char** argv) {
         }
         using RemoteRunFn = std::function<bool(int, const int32_t*, int64_t, std::string&)>;
         std::function<RemoteRunFn(const float*, float*)> remote_run_of;   // remote-stage: see ver_same.set_remote
+        float *wk_in = nullptr, *wk_out = nullptr;   // remote-stage worker: the window's rows in and out (mapped)
+        float* wk_relay = nullptr;                   // a relay worker: its layers' rows for the next worker (mapped)
+        float *wk_in_d = nullptr, *wk_out_d = nullptr, *wk_relay_d = nullptr;
+        if (stage_worker) {
+            const size_t hb = (size_t) strata::kernels::kVerifyMaxT *
+                              (size_t) strata::core::Verifier::handoff_floats(g) * sizeof(float);
+            if (cudaHostAlloc((void**) &wk_in, hb, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
+                cudaHostGetDevicePointer((void**) &wk_in_d, wk_in, 0) != cudaSuccess ||
+                cudaHostAlloc((void**) &wk_out, hb, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
+                cudaHostGetDevicePointer((void**) &wk_out_d, wk_out, 0) != cudaSuccess) {
+                std::fprintf(stderr, "strata serve: the stage worker's hand-off allocation failed\n");
+                return 1;
+            }
+            std::memset(wk_in, 0, hb);
+            std::memset(wk_out, 0, hb);
+            if (stage_relay && (cudaHostAlloc((void**) &wk_relay, hb, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
+                                cudaHostGetDevicePointer((void**) &wk_relay_d, wk_relay, 0) != cudaSuccess)) {
+                std::fprintf(stderr, "strata serve: the relay worker's hand-off allocation failed\n");
+                return 1;
+            }
+        }
         if (n_stages > 1) {
             // pipelined slot groups write their rows at hbase = group * rows-per-group, so with more than
             // kVerifyNarrowT slots in groups the hand-off holds one row per slot (otherwise kVerifyNarrowT, as before; a
@@ -16096,6 +16127,12 @@ int main(int argc, char** argv) {
                 split_drive.cache_slot_off[st] = drive.d.cache_slot_off;
                 split_drive.pcie_num[st] = pcie_num_of(o.pcie_frac);
             }
+            if (stage_worker) {
+                ver.set_stage(own_lo, split_at[0], wk_in_d, hand[0]);
+                last_st->ver.set_stage(split_at.back(), own_hi, hand.back(), stage_relay ? wk_relay_d : wk_out_d);
+                last_st->ver.set_no_head(!stage_relay);
+                split_drive.end[n_stages - 1] = own_end;
+            }
             if (remote_main) {
                 // remote-stage: layers [K, n_layers) run in the worker; `ver_same` runs only the head, on the rows the
                 // worker sends back (the worker folded the last layer's pending write, as the unsplit window does)
@@ -16215,7 +16252,7 @@ int main(int argc, char** argv) {
                 }
             }
             for (int st = 0; st + 1 < n_stages; ++st) stage_ver(st).set_next(&stage_ver(st + 1), &split_drive);
-            std::string plan_s = "0-" + std::to_string(split_at[0] - 1) + " (CUDA0)";
+            std::string plan_s = std::to_string(own_lo) + "-" + std::to_string(split_at[0] - 1) + " (CUDA0)";
             for (int st = 1; st < (remote_main ? n_stages - 1 : n_stages); ++st)
                 plan_s += ", " + std::to_string(split_at[(size_t) st - 1]) + "-" + std::to_string(split_drive.end[st] - 1) +
                           " (CUDA" + std::to_string(split_same ? 0 : stages[(size_t) st - 1]->dev) + ")";
@@ -16318,30 +16355,10 @@ int main(int argc, char** argv) {
             // the setters reach the later stages; the pipeline never chains run/commit
             for (int st = 0; st + 1 < n_stages; ++st) stage_ver_p(st, 1).set_next(&stage_ver_p(st + 1, 1), &split_drive_b);
         }
-        float *wk_in = nullptr, *wk_out = nullptr;   // remote-stage worker: the window's rows in and out (mapped)
-        float* wk_relay = nullptr;                   // a relay worker: its layers' rows for the next worker (mapped)
-        if (stage_worker) {
-            const size_t hb = (size_t) strata::kernels::kVerifyMaxT *
-                              (size_t) strata::core::Verifier::handoff_floats(g) * sizeof(float);
-            float *in_d = nullptr, *out_d = nullptr;
-            if (cudaHostAlloc((void**) &wk_in, hb, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
-                cudaHostGetDevicePointer((void**) &in_d, wk_in, 0) != cudaSuccess ||
-                cudaHostAlloc((void**) &wk_out, hb, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
-                cudaHostGetDevicePointer((void**) &out_d, wk_out, 0) != cudaSuccess) {
-                std::fprintf(stderr, "strata serve: the stage worker's hand-off allocation failed\n");
-                return 1;
-            }
-            std::memset(wk_in, 0, hb);
-            std::memset(wk_out, 0, hb);
-            float* relay_d = nullptr;
-            if (stage_relay && (cudaHostAlloc((void**) &wk_relay, hb, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
-                                cudaHostGetDevicePointer((void**) &relay_d, wk_relay, 0) != cudaSuccess)) {
-                std::fprintf(stderr, "strata serve: the relay worker's hand-off allocation failed\n");
-                return 1;
-            }
+        if (stage_worker && stages.empty()) {
             // the last worker folds the last layer's pending write and runs no head; a relay worker hands its rows on
             // as a middle stage of a split does
-            ver.set_stage(own_lo, own_hi, in_d, stage_relay ? relay_d : out_d);
+            ver.set_stage(own_lo, own_hi, wk_in_d, stage_relay ? wk_relay_d : wk_out_d);
             ver.set_no_head(!stage_relay);
         }
         ver.set_remote_expert_opt(remote_opt.get());
@@ -20074,7 +20091,8 @@ int main(int argc, char** argv) {
             me.vision = o.vision ? 1 : 0;   // images: the worker's layers need the position table (StageMsg::Positions)
             // conversation checkpoints: the parts the main process may have the worker keep (the chain and the one
             // being saved); a worker's own hello: its limit
-            me.ckpt_max = stage_worker ? strata::net::kStageCkptMax : o.prompt_cache > 0 ? o.prompt_cache + 1 : 0;
+            me.ckpt_max = stage_worker ? (stages.empty() ? strata::net::kStageCkptMax : 0)
+                                       : o.prompt_cache > 0 ? o.prompt_cache + 1 : 0;
             // parked conversations (docs/remote-stage/PARKING.md): a worker that keeps its half of them - not a relay,
             // not one whose layers are split over its own GPUs (a park holds its first session only), not with
             // --stage-park-mib 0 - and a main process that parks
@@ -20088,6 +20106,10 @@ int main(int argc, char** argv) {
             if (stage_worker && !o.stage_session_dir.empty() && !session_cap)
                 std::fprintf(stderr, "strata stage worker: --stage-session-dir is not used by a relay or a worker "
                                      "whose layers are split over its GPUs: it keeps no session files\n");
+            if (stage_worker && !stages.empty())
+                std::fprintf(stderr, "strata stage worker: layers on %zu GPUs, so no conversation checkpoints, "
+                                     "parked conversations or session files yet (a main process with --prompt-cache N "
+                                     "is refused at its hello)\n", stages.size() + 1);
             std::snprintf(me.build, sizeof me.build, "strata remote-stage %s", stage_worker ? "worker" : "main");
             // the model pack's fingerprint: its tensor index and expert table (the same model on both PCs)
             for (const char* f : {"/index.txt", "/native_experts.txt"}) {
@@ -20169,7 +20191,12 @@ int main(int argc, char** argv) {
                     std::fprintf(stderr, "strata serve: the stage worker's prompt buffers do not fit in RAM\n");
                     return 1;
                 }
-                sp.on_chunk = [&, D](const float* R_rows, int64_t T, int64_t, std::string& e) -> bool {
+                for (auto& st : stages) {
+                    st->sp.on_stage_chunk = nullptr;
+                    st->sp.should_stop = nullptr;
+                }
+                (stages.empty() ? sp : stages.back()->sp).on_chunk = [&, D](const float* R_rows, int64_t T, int64_t,
+                                                                           std::string& e) -> bool {
                     if (cudaMemcpy(pf_cur_out, R_rows, (size_t) (T * D) * 4, cudaMemcpyDeviceToHost) != cudaSuccess) {
                         e = std::string("stage worker: the chunk's rows: ") + cudaGetErrorString(cudaGetLastError());
                         return false;
@@ -20240,6 +20267,12 @@ int main(int argc, char** argv) {
                         e = "the main process's context (" + std::to_string(theirs.max_context) + ") or window (" +
                             std::to_string(theirs.max_t) + ") is larger than this worker's (" +
                             std::to_string(o.max_context) + ", " + std::to_string(me.max_t) + ")";
+                        return false;
+                    }
+                    if (me.ckpt_max == 0 && theirs.ckpt_max > 0) {
+                        e = std::string(stages.empty() ? "the next worker keeps"
+                                                       : "this worker runs its layers on several GPUs and keeps") +
+                            " no conversation checkpoints yet: start the main process without --prompt-cache";
                         return false;
                     }
                     // its conversation checkpoints: this worker's part of each (its layers' running state) must fit in
@@ -20423,10 +20456,12 @@ int main(int argc, char** argv) {
                     // prompt)
                     if (!lend(std::max<int64_t>(T, lend_chunk), e, 0)) return false;
                     // a chunk lend() halved anyway (#2090) would leave rows out: an error, not a wrong reply
-                    if (sp.chunk() < T) {
-                        e = "this worker lends the prompt path buffers for " + std::to_string(sp.chunk()) +
+                    int64_t wk_chunk = sp.chunk();
+                    for (auto& st : stages) wk_chunk = std::min(wk_chunk, st->sp.chunk());
+                    if (wk_chunk < T) {
+                        e = "this worker lends the prompt path buffers for " + std::to_string(wk_chunk) +
                             " tokens, the main process sends chunks of " + std::to_string(T) +
-                            " (start the main process with --prefill " + std::to_string(sp.chunk()) + ")";
+                            " (start the main process with --prefill " + std::to_string(wk_chunk) + ")";
                         return false;
                     }
                     sp.set_hand_in(rows_in);
@@ -20480,6 +20515,7 @@ int main(int argc, char** argv) {
                                  strata::net::stage_rows_name(next_link.rows(strata::net::StageStream::Prompt)),
                                  strata::net::stage_rows_name(next_link.rows(strata::net::StageStream::Draft)),
                                  next_link.tls_peer().c_str());
+                    if (peer_next.ckpt_max == 0) me.ckpt_max = 0;
                     if ((peer_next.row_formats & strata::net::kStageCapKvElem) == 0)
                         std::fprintf(stderr, "strata serve: relay: the next worker's hello predates the K/V element "
                                              "check: --kv must match by hand\n");
@@ -20512,6 +20548,11 @@ int main(int argc, char** argv) {
                     apply_pending(true);
                     strata::core::session_zero(ss, g, nullptr, main_cs);
                     if (cudaStreamSynchronize(main_stream) != cudaSuccess) return false;
+                    for (auto& st : stages) {
+                        const strata::core::OnDevice on(st->dev);
+                        strata::core::session_zero(st->ss, g, nullptr, (void*) st->stream);
+                        if (cudaStreamSynchronize(st->stream) != cudaSuccess) return false;
+                    }
                     ckpt_store.prune(keep);
                     park_store.prune(keep);
                     return true;
@@ -20605,6 +20646,10 @@ int main(int argc, char** argv) {
                     park_store.prune(keep);
                     return true;
                 };
+                if (!stages.empty()) {
+                    hs.ckpt_save = nullptr;
+                    hs.ckpt_restore = nullptr;
+                }
                 // parked conversations (docs/remote-stage/PARKING.md); unset when this worker does not keep them (its
                 // hello does not list the bit, so no main process sends these)
                 if (wk_parks) {
@@ -20907,8 +20952,15 @@ int main(int argc, char** argv) {
                     wk_mrope_identity = false;   // (until the upload has landed)
                     strata::net::stage_positions_fill(mrope_host.data(), (int64_t) mrope_host.size() / 3, table,
                                                       cells_in);
-                    if (cudaMemcpy(d_mrope, mrope_host.data(), mrope_host.size() * sizeof(int32_t),
-                                   cudaMemcpyHostToDevice) != cudaSuccess) {
+                    bool up = cudaMemcpy(d_mrope, mrope_host.data(), mrope_host.size() * sizeof(int32_t),
+                                         cudaMemcpyHostToDevice) == cudaSuccess;
+                    for (auto& st : stages) {
+                        const strata::core::OnDevice on(st->dev);
+                        up = up && cudaDeviceSynchronize() == cudaSuccess &&
+                             cudaMemcpy(st->mrope, mrope_host.data(), mrope_host.size() * sizeof(int32_t),
+                                        cudaMemcpyHostToDevice) == cudaSuccess;
+                    }
+                    if (!up) {
                         e = "stage worker: the image position upload failed";
                         return false;
                     }
