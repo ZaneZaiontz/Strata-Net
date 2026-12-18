@@ -366,7 +366,8 @@ class PoolTab(unittest.TestCase):
             self.assertIn(text, html)
 
     def test_a_pc_on_standby_with_two_cards_shows_them_as_one(self):
-        """PC 3 on standby uses two cards: its "now" from the server's now_view gives each, and its row sums them."""
+        """PC 3 on standby uses two cards: its "now" from the server's now_view gives each, in the order they run (the
+        larger last), and its row sums them."""
         p = apply_state()
         info, spec = {"gpus": [gpu("RTX 4060 Ti", 16384), gpu("RTX 3060", 12288)]}, {"cards": [0, 1]}
         live = {"gpus": [{"util": 10, "temp": 50, "power": 30, "used_mib": 1024},
@@ -374,7 +375,7 @@ class PoolTab(unittest.TestCase):
         p["pcs"][2].update(cards=pools.cards_view(info, spec, None, False),
                            now=pools.now_view(types.SimpleNamespace(lives={PC3: (time.time(), live)}), PC3, time.time(), info, spec))
         html = self.monitor(p, metrics(two_pc()), f"monOpen = new Set(['{PC3}']);")["mon-pool-body"]["innerHTML"]
-        for text in (">15%<", ">3.0 / 28 GB<", ">55 °C<", ">50 W<", "RTX 4060 Ti + RTX 3060", "<span>GPU 0 10%</span> · <span>GPU 1 20%</span>"):
+        for text in (">15%<", ">3.0 / 28 GB<", ">55 °C<", ">50 W<", "RTX 3060 + RTX 4060 Ti", "<span>GPU 1 20%</span> · <span>GPU 0 10%</span>"):
             self.assertIn(text, row(html, "PC 3") + html[html.index("mon-open"):])
 
     def test_the_monitor_shows_a_remote_stage_without_a_pool_in_a_plain_block(self):

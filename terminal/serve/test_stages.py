@@ -580,6 +580,7 @@ class WorkerLogTest(unittest.TestCase):
     def test_args(self):
         self.assertEqual(stages.remote_args(["--layer-split", "26", "--remote-stage", "h:1"]), ("h:1", 26))
         self.assertEqual(stages.remote_args(["--layer-split", "26"]), (None, 26))
+        self.assertEqual(stages.remote_args(["--layer-split", "12,26", "--remote-stage", "h:1"]), ("h:1", 26))
         self.assertEqual(stages.host_of("[fe80::1]:7841"), "fe80::1")
         self.assertEqual(stages.port_of("10.0.0.2:7841"), 7841)
 

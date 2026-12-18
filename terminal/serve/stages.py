@@ -50,7 +50,8 @@ WAIT_STALE_S = 25.0        # a request's wait for its worker says so every 10 s 
 
 
 def remote_args(args) -> tuple[str | None, int | None]:
-    """The engine's --remote-stage HOST:PORT and its --layer-split K (the worker's first layer), or None."""
+    """The engine's --remote-stage HOST:PORT and the last cut of its --layer-split K (the worker's first layer; the cuts
+    before it are between this PC's own cards), or None."""
     args = list(args or [])
     addr = k = None
     for i, a in enumerate(args[:-1]):
@@ -58,7 +59,7 @@ def remote_args(args) -> tuple[str | None, int | None]:
             addr = str(args[i + 1])
         elif a == "--layer-split":
             try:
-                k = int(str(args[i + 1]).split(",")[0])
+                k = int(str(args[i + 1]).split(",")[-1])
             except ValueError:
                 pass
     return addr, k

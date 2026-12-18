@@ -130,7 +130,7 @@ class PureTest(unittest.TestCase):
         two = {"gpus": [{"name": "RTX 3080", "cuda": 1}, {"name": "RTX 3070", "cuda": 0}], "ram_mib": 65536}
         names = [[g["name"] for g in pool.pc_view("a", "Main PC", None, two, True, True, 0, spec)["gpus"]]
                  for spec in ({"cards": [0]}, {"cards": [1]}, {"cards": [1, 0]}, {"cards": [5]}, {"cards": []}, None)]
-        self.assertEqual(names, [["RTX 3080"], ["RTX 3070"], ["RTX 3070", "RTX 3080"], [], [], ["RTX 3070"]])
+        self.assertEqual(names, [["RTX 3080"], ["RTX 3070"], ["RTX 3080", "RTX 3070"], [], [], ["RTX 3070"]])
         self.assertEqual(sn.served_gpus([{"cuda": 0}, {"cuda": 1}], None, [1]), [1])
         self.assertEqual(sn.served_gpus([{"name": "RTX 5070"}]), [0])
         self.assertEqual(sn.served_gpus([], [0]), [])
@@ -140,6 +140,9 @@ class PureTest(unittest.TestCase):
         self.assertEqual(serving, {"pcs": ["a", "b"], "cuts": [30], "path": "chain"})
         self.assertEqual(pool.serving_layout(["a", "b"], ["--layer-split", "16", "--layer-split", "30"])["cuts"], [30])
         self.assertEqual(pool.serving_layout(["a", "b", "c"], ["--layer-split", "24"], [20, 34])["cuts"], [24])
+        two_cards = ["--layer-split", "12,30", "--split-device", "1", "--remote-stage", "x:1"]
+        self.assertEqual([pool.serving_layout(["a", "b"], two_cards, cuts)["cuts"] for cuts in ([30], None)],
+                         [[30], [30]])
         self.assertEqual(pool.size(Path(tempfile.gettempdir(), "no-such-model.gguf")), 0)
         with tempfile.TemporaryDirectory() as t:
             path = Path(t, "pools.json")
@@ -1104,6 +1107,21 @@ class MeasuredTest(unittest.TestCase):
         for line in mains:
             self.assertIn(f"vram_room={10240 * 2**20} ", line)
 
+    def test_the_main_pc_on_its_larger_second_card_is_as_before(self):
+        """An RTX 3070 8 GB as card 0 and an RTX 3080 10 GB as card 1, only card 1 in use (CUDA numbers it 0): the
+        default card, the first card's VRAM reserve, the "gpu" the pool sends and the results key are one card's,
+        as before the order rule."""
+        p = self.server()
+        p.config["gpu"] = 1
+        gpus = [{**GPUS[0], "name": "RTX 3070", "vram_mib": 8192, "sms": 46, "cuda": 1},
+                {**GPUS[0], "sms": 68, "cuda": 0}]
+        self.assertEqual([sn.served_gpus(gpus), sn.served_gpus(gpus, p.main_cards()), sn.served_gpus(gpus, [1], [1]),
+                          sn.worker_cards({"gpu": [1]}, gpus, None)], [[1]] * 4)
+        self.assertEqual(sn.vram_reserve([], 6144, gpus, cards=[1]), ["--vram-reserve-mib", "4096"])
+        before = p.key(S1, "main")
+        p.card_sets = {S1: pool.cards_in_use({"gpus": gpus}, {"cards": p.main_cards()})}
+        self.assertEqual((p.card_sets[S1], p.key(S1, "main")), ([1], before))
+
     def test_a_figure_counts_only_for_the_card_set_it_was_measured_on(self):
         """Server 2 measured run 2 on one card; once it uses two its key names them and run 2's figure is not its
         own, while Server 1, still on one card, keeps its figure and its key as before."""
@@ -1156,6 +1174,23 @@ class MeasuredTest(unittest.TestCase):
         with mock.patch.object(sn, "gpu_info", return_value=[{**GPUS[0], "name": "RTX 3070"}, {**GPUS[0], "cuda": 0}]):
             cards = next(x for x in self.answer(p)[0]["pcs"] if x["id"] == S1)["cards"]
         self.assertEqual([c["link_gbps"] for c in cards], [None, 25.7])
+
+    def test_a_main_on_two_cards_maps_cuda_n_as_its_run_config_orders_them(self):
+        """A run config written by hand runs the larger card 0 as CUDA0 and card 1 as CUDA1: each speed goes to the
+        card that ran it, not to the order the pool would pick.  A number the PC does not have is left out."""
+        self.log.write_text("strata generate: PCIe probe: 25.7 GB/s host->device (best of 25.7) -> pcie_frac 0.55\n"
+                            "strata generate: layer split: CUDA1 PCIe probe 6.2 GB/s (best of 6.2) -> pcie_frac 0.17\n"
+                            + "\n".join(RUN_2["log"]) + "\n", encoding="utf-8")
+        p = self.server()
+        p.config["gpu"] = [0, 1]
+        self.g["main"] = {"cards": p.main_cards()}
+        p.main_links([GPUS[0], {**GPUS[0], "name": "RTX 3070", "vram_mib": 8192}])
+        self.assertEqual({k: v[0] for k, v in sn.card_links(Path(self.tmp, sn.LINKS_FILE)).items()},
+                         {"0": 25.7, "1": 6.2})
+        p.config["gpu"], p.links_run = [5, 1], None
+        p.main_links([GPUS[0], {**GPUS[0], "name": "RTX 3070", "vram_mib": 8192}])
+        self.assertEqual({k: v[0] for k, v in sn.card_links(Path(self.tmp, sn.LINKS_FILE)).items()},
+                         {"0": 25.7, "1": 25.7})
 
     def test_run_2_figures(self):
         """The figures match run 2 worked out by hand: the main 7.831 ms a row, the worker 3.40 + 0.816 ms a row through
