@@ -2813,28 +2813,65 @@ class StartTest(unittest.TestCase):
                     extra = st.prepare(cluster, Path(t, "out"), "30", str(base), Path(t, "cluster.json"))[1][0]["extra"]
                 self.assertEqual(extra[-2:] if want else [x for x in extra if x == "--vram-reserve-mib"], want)
 
+    RTX_3070 = {"name": "RTX 3070", "vram_mib": 8192, "sms": 46, "max_clock_mhz": 2100, "cuda": 1}
+    RTX_3080 = {"name": "RTX 3080", "vram_mib": 10240, "sms": 68, "max_clock_mhz": 2100, "cuda": 0}
+
+    def prepared(self, t: str, cluster: dict, run: dict, info: dict | None = None) -> tuple[dict, list[dict]]:
+        """prepare at cut 30 of a 48-layer model, with run config `run`, the agents answering `info` and this PC's
+        cards the main PC's: an RTX 3070 as card 0 and an RTX 3080 as card 1."""
+        base, native = Path(t, "main.json"), Path(t, "m.gguf")
+        native.write_bytes(b"")
+        args = ["--native", str(native), *run.get("args", [])]
+        base.write_text(json.dumps({"exe": "/e/strata", **run, "args": args}))
+        node = {"name": "w", "agent": "https://192.0.2.12:7840", "host": "192.0.2.12", "fingerprint": "ab" * 32}
+        cluster = {"tls_dir": t, **cluster, "nodes": [{**node, **n} for n in cluster.get("nodes", [{}])]}
+        with mock.patch.object(st.Node, "call", return_value=info or {"ok": True, "gpus": []}), \
+                mock.patch.object(st.stage_node, "client_context"), mock.patch.object(st, "say"), \
+                mock.patch.object(st.stage_node, "tls_dir", return_value=Path(t)), \
+                mock.patch.object(st.pool_members, "trusted", return_value={"ab" * 32}), \
+                mock.patch.object(st, "model_layers", return_value=(48, [1] * 48)), \
+                mock.patch.object(st.stage_node, "gpu_info", return_value=[self.RTX_3070, self.RTX_3080]):
+            return st.prepare(cluster, Path(t, "out"), "30", str(base), Path(t, "cluster.json"))
+
     def test_a_member_starts_on_the_cards_the_pool_may_use(self):
         """The owner's "cards" on the node entry, the first CARDS_PER_PC of them, within what its lender lends, go to
-        its agent as "gpu"; without either the request names none; with none left it is refused before any start."""
+        its agent as "gpu", two of them with the cut between them as "split"; without either the request names none;
+        with none left, or cards that cannot share layers, it is refused before any start."""
+        gpus = [self.RTX_3070, self.RTX_3080]
         with tempfile.TemporaryDirectory() as t:
-            base = Path(t, "main.json")
-            base.write_text(json.dumps({"exe": "/e/strata", "args": ["--native", "m.gguf"]}))
-            node = {"name": "w", "agent": "https://192.0.2.12:7840", "host": "192.0.2.12", "fingerprint": "ab" * 32}
-            gpus = [{"vram_mib": 8192, "cuda": 1}, {"vram_mib": 10240, "cuda": 0}]
-            for entry, lent, want in (({}, None, None), ({"cards": [1, 0]}, None, [1]), ({}, [0], [0]),
-                                      ({"cards": [1]}, [1], [1]), ({"cards": [0, 1]}, [1], "no card")):
-                info = {"ok": True, "gpus": gpus, **({"limit": {"cards": lent}} if lent else {})}
-                cluster = {"tls_dir": t, "nodes": [{**node, **entry}]}
-                with mock.patch.object(st.Node, "call", return_value=info), \
-                        mock.patch.object(st.stage_node, "client_context"), mock.patch.object(st, "say"), \
-                        mock.patch.object(st.stage_node, "tls_dir", return_value=Path(t)), \
-                        mock.patch.object(st.pool_members, "trusted", return_value={"ab" * 32}):
-                    if want == "no card":
-                        with self.assertRaisesRegex(SystemExit, "w has no card the pool may use"):
-                            st.prepare(cluster, Path(t, "out"), "30", str(base), Path(t, "cluster.json"))
-                        continue
-                    req = st.prepare(cluster, Path(t, "out"), "30", str(base), Path(t, "cluster.json"))[1][0]
-                self.assertEqual(req.get("gpu"), want, entry)
+            with self.assertRaisesRegex(SystemExit, "w cannot run on several cards: its agent is older"):
+                self.prepared(t, {"nodes": [{"cards": [0, 1]}]}, {}, {"ok": True, "gpus": gpus})
+            for entry, lent, want, split in (({}, None, None, None), ({"cards": [1, 0]}, None, [0, 1], [37]),
+                                             ({}, [0], [0], None), ({"cards": [1]}, [1], [1], None),
+                                             ({"cards": [0, 1]}, [1], [1], None),
+                                             ({"cards": [0]}, [1], "no card", None)):
+                info = {"ok": True, "gpus": gpus, "start_split": True, **({"limit": {"cards": lent}} if lent else {})}
+                if want == "no card":
+                    with self.assertRaisesRegex(SystemExit, "w has no card the pool may use"):
+                        self.prepared(t, {"nodes": [entry]}, {}, info)
+                    continue
+                req = self.prepared(t, {"nodes": [entry]}, {}, info)[1][0]
+                self.assertEqual((req.get("gpu"), req.get("split")), (want, split), entry)
+            amd = {"ok": True, "gpus": [{"vram_mib": 16384}, {"vram_mib": 16384}], "start_split": True}
+            with self.assertRaisesRegex(SystemExit, "w: several graphics cards can share"):
+                self.prepared(t, {"nodes": [{"cards": [0, 1]}]}, {}, amd)
+
+    def test_the_main_pc_runs_its_layers_on_both_its_cards(self):
+        """The main PC, an RTX 3070 as card 0 and an RTX 3080 as card 1, layers 0-29, the worker from 30: picked both,
+        it runs "gpu" [0, 1] with --layer-split 12,30 --split-device 1; picked back to card 1, "gpu" [1] with
+        --layer-split 30 --split-device 0.  With no pick the config is as before, one card or two in its "gpu", and
+        this PC's cards are not read."""
+        def flags(cfg: dict) -> tuple:
+            args = cfg["args"]
+            return cfg.get("gpu"), st.arg_value(args, "--layer-split"), st.arg_value(args, "--split-device")
+        with tempfile.TemporaryDirectory() as t:
+            two = self.prepared(t, {"main": {"cards": [1, 0]}}, {"gpu": 1})[0]
+            self.assertEqual(flags(two), ([0, 1], "12,30", "1"))
+            self.assertEqual(flags(self.prepared(t, {"main": {"cards": [1]}}, {"gpu": [0, 1]})[0]), ([1], "30", "0"))
+            with mock.patch.object(st.stage_node, "gpu_info", side_effect=AssertionError("read")):
+                one = self.prepared(t, {}, {"gpu": 1})[0]
+                both = self.prepared(t, {}, {"gpu": [0, 1]})[0]
+            self.assertEqual((flags(one), flags(both)), ((1, "30", "0"), ([0, 1], "30", "0")))
 
     def test_bf16_rows_it_wrote_go_when_every_member_is_on_the_lan(self):
         """An off-LAN member gets bf16 rows marked as written here; fed back with a LAN member they are dropped,

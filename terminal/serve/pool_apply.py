@@ -36,6 +36,7 @@ import stage_node
 import stage_tune
 from serve.members import held_certs, node as pinned_node, report
 from serve import pool as pools, pool_copy
+from serve.server_parts.engines import gpu_list, monitored_gpu
 from strata_control import drafting
 
 WORDS = "The pool is changing its layout. Try again in a minute or two."
@@ -115,6 +116,14 @@ HANDED = ("{pc} did not take the certificates of its neighbours in this layout: 
 NOT_MADE = "The new run config could not be made: the server's log says why."
 OLD_AGENT = "{pc} runs an older pool agent: update it first."
 NO_CARD = "{pc} has no graphics card the pool may use: turn one on in its panel."
+NOT_NVIDIA = "{pc}'s graphics cards cannot share its layers: only NVIDIA cards can. Turn one off."
+RELAY_CARDS = ("{pc} passes layers on to another PC, which it cannot do on two graphics cards yet: turn its other "
+               "card off, or put it last in the chain.")
+AGENT_CARDS = "{pc} runs an older pool agent that cannot use two graphics cards: update it, or turn its other card off."
+MAIN_BACKEND = (f"{pool_check.MAIN}'s graphics cards can be changed here only on an NVIDIA engine: pick them in "
+                "Settings, or tick its old card again.")
+CHECKPOINT_CARDS = ("{pc} cannot use two graphics cards while the main PC keeps conversation checkpoints: turn its "
+                    "other card off, or remove --prompt-cache in Settings.")
 FLAGS = ("{pc}'s agent would refuse {flags}: add each to extra_allow in its node.json, or take it out of the "
          "cluster file.")
 NOT_HELD = "{pc} does not hold layers {layers} on its drive, and they cannot be copied there: the server's log says why."
@@ -202,8 +211,10 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     "down" stands, see shown: its files still name the old layout, which does not serve; nor while a worker of it is
     gone, Pool.workers, so applying it again starts that worker, nor while one runs with an older limit,
     Pool.stale_limits, so applying it again starts it with the new one; never with `serves_ok`, for a
-    caller that checks the layout it will put back later); a member that is not approved, is out of use (pool.off),
-    does not answer /info or runs another release; the new run config and nodes.json entries
+    caller that checks the layout it will put back later); this PC's picked cards when it cannot run on them (several)
+    or when they changed on an AMD or Intel engine, which Apply does not move (MAIN_BACKEND);
+    a member that is not approved, is out of use (pool.off), does not answer /info, runs another release, has no card
+    or cannot run on the several it has (several); the new run config and nodes.json entries
     (stage_tune.prepare from the run config as its file holds it) cannot be made; a member whose agent does not take
     --lookup-max-t (an older agent: its worker would run its own verify window, which may be smaller than the one the
     others are told, stage_tune.agreed_flags, and the link is then refused) or would refuse a flag of its new worker
@@ -246,8 +257,14 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     if not serves_ok and p.applied(pool, g) and shown(p)["result"] != "down" \
             and "gone" not in p.workers(g)["workers"].values() and not p.stale_limits(g):
         return SERVES, None
+    if p.config.get("backend") in ("hip", "sycl") and g["here"] in p.stale_limits(g):
+        return MAIN_BACKEND, None
     if not members:
         return one_pc(p, g, pool, alone)
+    here = p.live.get(g["here"]) or (g["results"]["pcs"].get(g["here"]) or {}).get("info") or {}
+    line = several(here, pools.cards_in_use(here, g["main"]) if (g.get("main") or {}).get("picked") else [])
+    if line:
+        return line.format(pc=pool_check.MAIN), None
     for pid in members:
         if pid not in g["approved"]:
             return NOT_APPROVED.format(pc=names.get(pid, pid)), None
@@ -273,6 +290,10 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
             return RELEASE.format(pc=names[pid], theirs=theirs, mine=mine or "unknown"), None
         if info.get("gpus") and not pools.cards_in_use(info, specs[pid]):
             return NO_CARD.format(pc=names[pid]), None
+        line = several(info, pools.cards_in_use(info, specs[pid]), True, pid != members[-1],
+                       pools.checkpoints(p.spawn()[1]))
+        if line:
+            return line.format(pc=names[pid]), None
         infos[pid] = info
 
     if p.run_config is None:
@@ -408,6 +429,25 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
                   "gone": gone}
 
 
+def several(info: dict, cards: list, member: bool = False, relay: bool = False, asked: bool = False) -> str | None:
+    """Why a PC (its facts `info`) cannot run on its `cards` (cards_in_use) when they are two or more, as a line with
+    {pc} in it: a card that gives no SMs or top clock (stage_node.card_cuts, NVIDIA only); for a `member` also a
+    `relay` (it passes layers on), an agent that does not take /start's "split" (its /info has no "start_split") and
+    a main that `asked` for conversation checkpoints (pool.checkpoints), which a worker on several cards refuses at its
+    hello.  None for one card or none of these."""
+    if len(cards) < 2:
+        return None
+    if not all(info["gpus"][i].get("sms") and info["gpus"][i].get("max_clock_mhz") for i in cards):
+        return NOT_NVIDIA
+    if not member:
+        return None
+    if relay:
+        return RELAY_CARDS
+    if info.get("start_split") is not True:
+        return AGENT_CARDS
+    return CHECKPOINT_CARDS if asked else None
+
+
 def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None]:
     """refusal for a pool of this PC alone: OLD_CONFIG while a pool of more PCs serves without its run config's
     "pool_members" or its nodes.json; with the cluster file's "main" block turning reading from the drive off
@@ -415,7 +455,9 @@ def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None
     short; HOOKS and CHANGED as for any pool.  Else run's plan: the old workers (none while this PC serves alone, as
     after an apply that ended "down"), those whose agent does not answer as "gone", the workers an unfinished first
     layout may have left that still run as "strays", no new worker, the run config less POOL_KEYS and the layout flags
-    (pool.LAYOUT), and the engine's spawn without them."""
+    (pool.LAYOUT), and the engine's spawn without them.  With a pick (the "main" block's "cards") it runs on the
+    largest card of it alone, as its "gpu" when that differs; without one the run config stays as it is.  Both cards
+    with no pool is a Settings start (a plain local split of every layer), not a pool's."""
     outdir = p.run_config.parent if p.run_config else None
     if outdir is None or not alone and ("pool_members" not in p.written or not (outdir / "nodes.json").exists()):
         return OLD_CONFIG, None
@@ -438,6 +480,9 @@ def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None
     strays = [s for s in pools.first_left(outdir) if runs(member_node(g, s).call("/info", timeout=ASK_S), s["port"])]
     cfg = {k: v for k, v in p.written.items() if k not in POOL_KEYS}
     cfg["args"] = without(cfg["args"], pools.LAYOUT)
+    largest = pools.cards_in_use(info, g.get("main"))[-1:] if (g.get("main") or {}).get("picked") else []
+    if largest and largest != gpu_list(cfg):
+        cfg["gpu"] = largest
     return None, {"pool": pool, "cfg": cfg, "reqs": [], "old": old, "strays": strays, "ctx": ctx, "outdir": outdir,
                   "node": lambda s: member_node(g, s), "spawn": respawned(p.svc.engine.spawn, cfg), "probe": False,
                   "copies": [], "gone": gone}
@@ -620,7 +665,9 @@ def respawned(spawn: tuple, cfg: dict, swap: tuple = pools.LAYOUT) -> tuple:
     runs on what its workers, its facts and its next start get.  When the new layout has a remote stage and `spawn`
     runs DFlash2 (the main PC's Auto picked it while it served alone), its drafter options and --spec are swapped for
     the run config's MTP ones, as a server start on that run config decides (drafting.blocked_by: DFlash2 does not run
-    beside a remote stage, and the engine ends at once without an MTP to fall back on)."""
+    beside a remote stage, and the engine ends at once without an MTP to fall back on).  A `cfg` that names its cards
+    ("gpu", a CUDA engine) sets CUDA_VISIBLE_DEVICES to them in that order, as a server start does beside
+    --layer-split."""
     args, given, mtp = list(spawn[1]), pools.flags(cfg["args"]), []
     if "--remote-stage" in given and pools.flags(args).get("--draft") == "dflash2":
         args, swap = drafting.strip_mtp_flags(drafting.strip_draft_flags(args)), swap + ("--spec",)
@@ -631,6 +678,8 @@ def respawned(spawn: tuple, cfg: dict, swap: tuple = pools.LAYOUT) -> tuple:
     env.pop("STRATA_REMOTE_ROWS", None)
     rows = (cfg.get("env") or {}).get("STRATA_REMOTE_ROWS")
     env.update({} if rows is None else {"STRATA_REMOTE_ROWS": rows})
+    if gpu_list(cfg) and cfg.get("backend") not in ("hip", "sycl"):
+        env.update(CUDA_DEVICE_ORDER="PCI_BUS_ID", CUDA_VISIBLE_DEVICES=",".join(map(str, gpu_list(cfg))))
     return (spawn[0], out, spawn[2], spawn[3], env, *spawn[5:])
 
 
@@ -779,8 +828,9 @@ def run(p, plan: dict) -> tuple[str, str]:
             why = WHY_BROKEN
         if why is None:
             step(p, "main")
-            switch(p, cfg.get("pool_cuts"), {**{k: v for k, v in p.config.items() if k not in POOL_KEYS},
-                                             **{k: cfg[k] for k in POOL_KEYS if k in cfg}}, plan["spawn"])
+            keys = POOL_KEYS + ("gpu",)
+            switch(p, cfg.get("pool_cuts"), {**{k: v for k, v in p.config.items() if k not in keys},
+                                             **{k: cfg[k] for k in keys if k in cfg}}, plan["spawn"])
             why = main_started(svc, plan["spawn"], stop, reqs[0]["name"] if reqs else None)
         if why is None:
             try:
@@ -820,8 +870,12 @@ def run(p, plan: dict) -> tuple[str, str]:
 
 def switch(p, cuts: list | None, config: dict, spawn: tuple) -> None:
     """The pool's cuts and run config and the engine's arguments set at once, under p.lock, which Pool.gather reads
-    them under: a look sees the layout before or the one after, never the members of one and the flags of the other."""
+    them under: a look sees the layout before or the one after, never the members of one and the flags of the other.
+    When the config's cards ("gpu") change, the server's own record of them follows (as its start sets them)."""
     with p.lock:
+        if gpu_list(config) != gpu_list(p.config):
+            p.svc.gpu_indices = gpu_list(config)
+            p.svc.gpu_index = monitored_gpu(gpu_list(config), spawn[4], config.get("backend"))
         p.cuts, p.config, p.svc.engine.spawn = cuts, config, spawn
 
 
@@ -1000,7 +1054,8 @@ def undone(p, cfg: dict, spawn: tuple) -> tuple[str, str]:
         except OSError as e:
             log(f"nodes.json cannot be removed: {e}")
         p.written, p.asked_at = new, 0.0
-        switch(p, new.get("pool_cuts"), {k: v for k, v in p.config.items() if k not in POOL_KEYS}, spawn)
+        switch(p, new.get("pool_cuts"), {**{k: v for k, v in p.config.items() if k not in POOL_KEYS + ("gpu",)},
+                                         **{k: new[k] for k in ("gpu",) if k in new}}, spawn)
         svc.stages.agents_cfg = new.get("stage_agents")
         step(p, "stopping")
         try:

@@ -166,7 +166,7 @@ EXPERTS = re.compile(r"blk\.(\d+)\.ffn_(gate|up|down)_exps\.weight")
 EXPERT_CACHE = re.compile(r"strata generate: expert cache (\d+) slots, ([\d.]+) GiB of VRAM")
 PCIE_PROBE = re.compile(r"strata generate: (?:PCIe probe: |layer split: CUDA(\d+) PCIe probe )([\d.]+) GB/s")
 LINKS_FILE = "card-links.json"
-CARDS_PER_PC = 1
+CARDS_PER_PC = 2
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 DEVICE_NAME = re.compile(r"(CON|PRN|AUX|NUL|COM\d|LPT\d)(\..*)?", re.I)   # a Windows device in any directory
 LISTEN_TIMEOUT_S = 600     # loading a worker's experts: up to ~30 GB from disk on a cold cache
@@ -943,8 +943,8 @@ def card_cuts(begin: int, end: int, cards: list[dict]) -> list[int]:
 
 
 def member_cards(spec: dict) -> dict:
-    """A member's cluster entry with its "cards" (the owner's choice) cut to the first CARDS_PER_PC, the most a PC may
-    use in a pool while the engine runs a worker on one card, however the entry got them."""
+    """A PC's cluster entry (a member's, or the "main" block) with its "cards" (the owner's choice) cut to the first
+    CARDS_PER_PC, the most a PC may use in a pool, however the entry got them."""
     cards = spec.get("cards")
     return {**spec, "cards": cards[:CARDS_PER_PC]} if isinstance(cards, list) else spec
 
@@ -2309,7 +2309,8 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
                 info = {"ok": True, "host": platform.node(), "cpus": os.cpu_count(), **pc_info(cfg.get("data_dir")),
                         "workers": workers.running(), "ports": workers.ports(), "bind": cfg["bind"],
                         "gpu_clocks": cfg.get("gpu_clocks"), "restart": bool(cfg.get("restart", True)),
-                        "trust": trust_ids(cfg["_tls"]), "extra_allow": allowed_flags(cfg), "limit": lent(cfg)}
+                        "trust": trust_ids(cfg["_tls"]), "extra_allow": allowed_flags(cfg), "limit": lent(cfg),
+                        "start_split": True}
                 info["idle"] = workers.note_idle(info["gpus"], info["ram"])
                 info["gpus"] = with_links(info["gpus"], card_links(workers.links_path()))
                 if info["drive"] and "_drive_read" in cfg:

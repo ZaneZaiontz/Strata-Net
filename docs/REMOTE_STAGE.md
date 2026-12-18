@@ -198,6 +198,8 @@ strata serve: layer split: layers 0-7 (CUDA0), 8-29 (CUDA1), 30-47 (192.0.2.11:7
 - The last card's reserve is the one a one-card main keeps on its card. `--vram-reserve-later-mib N` sets the reserve
   of every card after the first by hand (default: `--vram-reserve-mib`). On the last card N is the whole floor, as
   `--vram-reserve-mib` is on one card.
+- On the Pools page, tick the main PC's second card and apply: Apply writes these flags, with the cut between the cards
+  by SMs and top clock, each card within its share of the VRAM.
 - With `STRATA_REMOTE_TIMING=1` every card prints its own time per prompt chunk (`strata prefill: CUDA0 layers 0-7,
   ...`); the last card's line is the sending line, with its card at the end.
 
@@ -219,8 +221,8 @@ strata stage worker: layers on 2 GPUs, so no conversation checkpoints, parked co
 
 - Refused at start: `--layer-split auto`, a cut outside the worker's own layers, GPU 0 in `--split-device`, and
   `STRATA_SPLIT_OVERLAP`.
-- The pool page gives each PC one card, so start such a worker by hand. A relay worker (`--stage-end`) on several
-  cards has not been run.
+- On the Pools page, tick the PC's second card and apply. A relay worker (`--stage-end`) on several cards has not
+  been run, and the pool refuses one.
 - Use one card when one card holds the worker's layers. An RTX 3080 10 GB with an RTX 3070 8 GB gave the same answers
   as the RTX 3080 alone but decoded about 9% slower.
 
@@ -1051,12 +1053,12 @@ python3 terminal/tools/stage_node.py node.json
   `"split": [K1, ...]` gives the layer each card after the first starts at, one cut fewer than the cards, inside the
   worker's layers (the engine's `--layer-split K1,... --split-device 1,...` on a worker, which needs an engine that
   runs a worker on several cards); several cards without it are refused, and so are cuts beside one card.
-  `/info`'s `"ports"` gives each worker's `"split"`. Without `"gpu"` the worker runs on the card
-  CUDA numbers 0. `"cards": [CARD, ...]` in node.json limits the cards the PC lends: a `/start` naming another is
-  refused, and one without `"gpu"` runs on CUDA 0's card, or the first card it lends when that one is kept out. The
-  pool sends `"gpu"` whenever the owner or the lender names cards, one card per member for now (`GET /pool`'s
-  `"cards_per_pc"`). A VRAM limit is shared over the cards by their size: the first card's reserve goes as
-  `--vram-reserve-mib`, the later cards' as `--vram-reserve-later-mib`.
+  `/info`'s `"ports"` gives each worker's `"split"`, and its `"start_split": true` says the agent takes it. Without
+  `"gpu"` the worker runs on the card CUDA numbers 0. `"cards": [CARD, ...]` in node.json limits the cards the PC
+  lends: a `/start` naming another is refused, and one without `"gpu"` runs on CUDA 0's card, or the first card it
+  lends when that one is kept out. The pool sends `"gpu"` whenever the owner or the lender names cards, two at most
+  (`GET /pool`'s `"cards_per_pc"`). A VRAM limit is shared over the cards by their size: the first card's reserve
+  goes as `--vram-reserve-mib`, the later cards' as `--vram-reserve-later-mib`.
 - `"gpu_clocks": {"graphics": [MIN, MAX], "memory": [MIN, MAX], "gpu": INDEX}` locks the GPU's clocks (on GPU INDEX
   and the worker's cards, else every GPU) while a worker runs. It is meant for Windows workers, and works on any OS
   where the agent runs as administrator (Windows) or root; otherwise the `/start` reply and the tuner say "NOT
@@ -1263,7 +1265,9 @@ The web app's Monitor tab is built around the pool:
   PC's layers, a mark (OK, a problem and how long it has lasted, Unknown, On standby or Offline), its own layers and
   the network time to it (the round trip per verify window when that is not split, or the link's state when it is
   not connected: Connecting, Reconnecting, Idle: the link closed with the engine kept, the next request connects
-  again; Down). A line opens into that PC's cards, with graphs of the last 5 minutes the page was open.
+  again; Down). A line opens into that PC's cards, with graphs of the last 5 minutes the page was open. The main
+  PC's cards there are the ones the server started on: after Apply moves it to other cards, they show from the
+  server's next start.
 - The Log card: the problems of the last 7 days, newest first, ten at a time with Show older.
 
 On a narrow screen each PC is a short row with its mark and one figure. A remote stage that no pool holds gets a
