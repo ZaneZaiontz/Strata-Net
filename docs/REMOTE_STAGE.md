@@ -1047,7 +1047,11 @@ python3 terminal/tools/stage_node.py node.json
   shipped to it**; without `"model"` the worker runs the model node.json names (`pack`, `native`, `ple_gguf`,
   `expert_profile`, optional with `data_dir`).
 - `"gpu": [CARD, ...]` in a `/start` runs the worker on those graphics cards, numbered as nvidia-smi numbers them
-  (the engine's `--gpu`; today's engine runs a worker on the first of them). Without it the worker runs on the card
+  (the engine's `--gpu`), run by VRAM, the largest last, whatever order the list has. With two or more cards,
+  `"split": [K1, ...]` gives the layer each card after the first starts at, one cut fewer than the cards, inside the
+  worker's layers (the engine's `--layer-split K1,... --split-device 1,...` on a worker, which needs an engine that
+  runs a worker on several cards); several cards without it are refused, and so are cuts beside one card.
+  `/info`'s `"ports"` gives each worker's `"split"`. Without `"gpu"` the worker runs on the card
   CUDA numbers 0. `"cards": [CARD, ...]` in node.json limits the cards the PC lends: a `/start` naming another is
   refused, and one without `"gpu"` runs on CUDA 0's card, or the first card it lends when that one is kept out. The
   pool sends `"gpu"` whenever the owner or the lender names cards, one card per member for now (`GET /pool`'s
