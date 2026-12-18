@@ -324,7 +324,9 @@ shown as a stepper with the step it is on and Cancel:
 button never leaves the pool slower than it found it, as far as the benchmark tells. The same PCs, the same test
 results and the same starting point give the same setup. Count on about 6 minutes for each PC step 2 measures and a
 few minutes for each benchmark; clients get "try again" until it ends. Afterwards "Why this setup?" says in a few
-words why each PC is where it is, or left out, and the line under the strip offers **Back to the fastest setup**
+words why each PC is where it is, or left out. For a PC with two graphics cards it also gives both card setups'
+prose figure and 4K prompt time and the cards it kept, or why it did not try the other: the test scores prose alone,
+so this shows when a faster answer costs a slower prompt. The line under the strip offers **Back to the fastest setup**
 whenever the Map shows something else. When PCs were
 added or removed since, it says once that the fastest setup may differ.
 

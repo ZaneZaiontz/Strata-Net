@@ -1790,6 +1790,50 @@ class PoolTab(unittest.TestCase):
         p["fastest"]["search"] = "every"
         self.assertNotIn("not every setup", self.fast_page("seen('why');", p)["why"]["side"])
 
+    def why_lines(self, p: dict) -> dict:
+        """The lines of "Why this setup?" drawn from `p`, by PC name."""
+        why = block(self.fast_page("seen('why');", p)["why"]["side"], '<details class="why"', "</details>")
+        return dict(re.findall(r"<li><b>([^<]+):</b> (.*?)</li>", why))
+
+    def test_why_this_setup_gives_both_card_setups_it_tried(self):
+        """Server 1's cards were tried both ways: each setup's prose figure and 4K prompt time, the new one first (the
+        time only when both setups have one), and the cards it serves on, by the cards' names from GET /pool; "two" in
+        place of "both" on a PC with three."""
+        p = fastest_state()
+        p["pcs"][0]["cards"] = two_cards()
+        tried = {"tried": [[1], [0, 1]], "prose": [74.1, 82.1], "first_token_s": [0.5, 0.48], "prompt_4k_s": [3.4, 4.2],
+                 "prompt_30k_s": [14.0, 13.8], "kept": [0, 1]}
+        p["fastest"]["reasons"][S1]["cards"] = tried
+        self.assertEqual(self.why_lines(p)["Server 1"], "main PC, first 32 layers<br>Both graphics cards 82.1 tok/s, 4K prompt "
+                         "4.2 s; RTX 3080 alone 74.1 tok/s, 3.4 s. Serves on both.")
+        p["fastest"]["reasons"][S1]["cards"] = {**tried, "tried": [[0, 1], [1]], "prose": [82.1, 74.1], "prompt_4k_s": [4.2, None],
+                                                "kept": [1]}
+        self.assertEqual(self.why_lines(p)["Server 1"].split("<br>")[1],
+                         "RTX 3080 alone 74.1 tok/s; both graphics cards 82.1 tok/s. Serves on RTX 3080.")
+        p["pcs"][0]["cards"] = pools.cards_view({"gpus": [gpu("RTX 3060", 12288), gpu("RTX 3070", 8192), gpu("RTX 3080", 10240)]},
+                                                {"cards": [2]}, [0, 32], True)
+        p["fastest"]["reasons"][S1]["cards"] = {**tried, "tried": [[2], [1, 2]], "kept": [1, 2]}
+        self.assertEqual(self.why_lines(p)["Server 1"].split("<br>")[1],
+                         "Two graphics cards 82.1 tok/s, 4K prompt 4.2 s; RTX 3080 alone 74.1 tok/s, 3.4 s. Serves on the two.")
+
+    def test_why_this_setup_says_why_cards_were_not_tried(self):
+        """A PC whose other card setup was not tried, or that Apply refused, gets one line from the code, not from
+        Apply's own line."""
+        p = fastest_state()
+        says = {"not_nvidia": "only NVIDIA cards can share layers", "relay_cards": "it passes layers on to another PC",
+                "agent_cards": "it runs an older pool agent", "checkpoint_cards": "the main PC keeps conversation checkpoints",
+                "apply_refused": "Apply refused it"}
+        for code, text in says.items():
+            p["fastest"]["reasons"][S2]["cards"] = {"code": code, "skipped": "Server 2 runs an older pool agent: update it.",
+                                                    "tried": [[0], [0, 1]], "refused": "Server 2 cannot: turn it off."}
+            self.assertEqual(self.why_lines(p)["Server 2"], f"fastest link, 949 Mbit/s<br>Other card setup not tried: {text}.")
+
+    def test_why_this_setup_is_unchanged_without_cards(self):
+        """No "cards" in any reason (a PC with one card, or an older server): every line reads as before."""
+        self.assertEqual(self.why_lines(fastest_state()), {"Server 1": "main PC, first 32 layers",
+                                                            "Server 2": "fastest link, 949 Mbit/s",
+                                                            "PC 3": "out, slower when tried, 40.3 tok/s"})
+
     def test_back_to_the_fastest_setup_and_the_notice_that_pcs_changed(self):
         """A layout other than the fastest setup gets one quiet line with both figures and the button, which goes through
         the draft's confirm step and its save and apply bodies; the PCs changed line shows until Not now for that set;
