@@ -871,12 +871,25 @@ def run(p, plan: dict) -> tuple[str, str]:
 def switch(p, cuts: list | None, config: dict, spawn: tuple) -> None:
     """The pool's cuts and run config and the engine's arguments set at once, under p.lock, which Pool.gather reads
     them under: a look sees the layout before or the one after, never the members of one and the flags of the other.
-    When the config's cards ("gpu") change, the server's own record of them follows (as its start sets them)."""
+    When the config's cards ("gpu") change, the server's own record of them follows (as its start sets them), and its
+    hardware sampler, the Monitor's tiles, is built again on them once the lock is let go; when that fails the old one
+    stays."""
     with p.lock:
-        if gpu_list(config) != gpu_list(p.config):
+        moved = gpu_list(config) != gpu_list(p.config)
+        if moved:
             p.svc.gpu_indices = gpu_list(config)
             p.svc.gpu_index = monitored_gpu(gpu_list(config), spawn[4], config.get("backend"))
         p.cuts, p.config, p.svc.engine.spawn = cuts, config, spawn
+    old = getattr(p.svc, "telemetry", None)
+    if moved and old is not None:
+        try:
+            p.svc.telemetry = None
+            p.svc.start_telemetry()
+        except Exception as e:
+            log(f"the Monitor's sampler could not be built on the new cards, the old one stays: {e!r}")
+            p.svc.telemetry = old
+            return
+        old.close()
 
 
 def copied(p, plan: dict) -> tuple[str, str] | None:

@@ -612,6 +612,38 @@ class ApplyTest(Setup):
         tried = [c[2][1].get("CUDA_VISIBLE_DEVICES") for c in self.calls if c[1] == "restart"]
         self.assertEqual(tried, ["0,1", "1", "0,1"])
 
+    def test_the_monitors_sampler_follows_the_main_pcs_cards(self):
+        """Apply moves the main PC to both its cards: the hardware sampler is built again on both and the old one
+        closed; an apply that changes no card keeps the sampler, and one whose new sampler cannot be built keeps the
+        old one open."""
+        made = []
+
+        class Sampler:
+            def __init__(self, gpu_indices=None, **kw):
+                self.cards, self.closed = gpu_indices, False
+                made.append(self)
+
+            def close(self):
+                self.closed = True
+        self.p.live[HERE] = {"ram_mib": 65536, "gpus": [{"name": "RTX 3070", "vram_mib": 8192, "sms": 46,
+                                                         "max_clock_mhz": 2100},
+                                                        {"name": "RTX 3080", "vram_mib": 10240, "sms": 68,
+                                                         "max_clock_mhz": 2100}]}
+        cluster = json.loads((self.tmp / "cluster.json").read_text())
+        (self.tmp / "cluster.json").write_text(json.dumps({**cluster, "main": {"cards": [0, 1]}}))
+        with mock.patch("serve.telemetry.Telemetry", Sampler), \
+                mock.patch.object(sn, "gpu_info", return_value=self.p.live[HERE]["gpus"]):
+            self.svc.telemetry = first = Sampler()
+            self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30])[0], "applied")
+            self.assertEqual((first.closed, self.svc.telemetry.cards, len(made)), (True, [0, 1], 2))
+            self.assertEqual(pool_apply.apply(self.p, "Pool B", [HERE, S2], [32])[0], "applied")
+            self.assertEqual(len(made), 2)
+            kept = self.svc.telemetry
+            (self.tmp / "cluster.json").write_text(json.dumps({**cluster, "main": {"cards": [1]}}))
+            with mock.patch("serve.telemetry.Telemetry", side_effect=RuntimeError("no NVML")):
+                self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30])[0], "applied")
+        self.assertEqual((self.svc.telemetry, kept.closed), (kept, False))
+
     def test_a_run_config_of_two_cards_in_another_order_is_not_stale(self):
         """The run config names the larger card first and nothing is picked: the main PC runs its own cards, so it is
         not marked, and an AMD engine's apply is not refused for it."""

@@ -1265,9 +1265,8 @@ The web app's Monitor tab is built around the pool:
   PC's layers, a mark (OK, a problem and how long it has lasted, Unknown, On standby or Offline), its own layers and
   the network time to it (the round trip per verify window when that is not split, or the link's state when it is
   not connected: Connecting, Reconnecting, Idle: the link closed with the engine kept, the next request connects
-  again; Down). A line opens into that PC's cards, with graphs of the last 5 minutes the page was open. The main
-  PC's cards there are the ones the server started on: after Apply moves it to other cards, they show from the
-  server's next start.
+  again; Down). A line opens into that PC's cards, with graphs of the last 5 minutes the page was open. When Apply
+  moves the main PC to other cards, its graphs start again on them.
 - The Log card: the problems of the last 7 days, newest first, ten at a time with Show older.
 
 On a narrow screen each PC is a short row with its mark and one figure. A remote stage that no pool holds gets a
