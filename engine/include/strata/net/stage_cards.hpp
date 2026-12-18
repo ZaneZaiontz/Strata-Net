@@ -1,0 +1,36 @@
+// include/strata/net/stage_cards.hpp - a remote stage's main process on several GPUs: the cuts and GPUs it takes, and
+// where each GPU's layers end.
+//
+// --layer-split K1[,K2..],K --split-device D1[,D2..] --remote-stage ADDR: CUDA0 runs [0, K1), D1 runs [K1, K2) and so
+// on, the last GPU runs up to K, and the worker runs K onwards.  The last cut is the pool's, so there is one GPU fewer
+// than cuts.  --layer-split K --split-device 0 is the one-GPU form.  Header-only, no GPU: stage_cards_test.cpp.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace strata::net {
+
+/// Why a remote stage's main process cannot run `cuts` on `devs`, or nullptr when it can.  `split_auto`: --layer-split
+/// auto; `overlap`: STRATA_SPLIT_OVERLAP is on.  Rising cuts and valid, distinct GPUs are checked where they are read.
+inline const char* main_cards_refusal(const std::vector<int64_t>& cuts, const std::vector<int>& devs, bool split_auto,
+                                      bool overlap) {
+    if (split_auto)
+        return "--layer-split auto does not work with --remote-stage yet: list the cuts, the worker's first layer last";
+    if (devs.size() == 1 && devs[0] == 0)
+        return cuts.size() == 1 ? nullptr : "--split-device 0 takes one cut, the worker's first layer";
+    if (cuts.size() < 2 || devs.size() + 1 != cuts.size())
+        return "--remote-stage needs --layer-split K --split-device 0, or --layer-split K1[,K2..],K with one GPU fewer "
+               "in --split-device (layers K.. run in the worker)";
+    if (overlap) return "STRATA_SPLIT_OVERLAP does not work with --remote-stage on several GPUs yet: unset it";
+    return nullptr;
+}
+
+/// Where later GPU `i`'s layers end: the next cut, or `end` after the last one.  In one process `end` is the layer
+/// count; beside a remote stage the cuts hold one more than the GPUs, so the last GPU ends at the pool's cut.
+inline int64_t stage_end(const std::vector<int64_t>& cuts, size_t i, int64_t end) {
+    return i + 1 < cuts.size() ? cuts[i + 1] : end;
+}
+
+}  // namespace strata::net
