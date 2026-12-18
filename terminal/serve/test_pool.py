@@ -1665,9 +1665,9 @@ class MeasuredTest(unittest.TestCase):
                     "id": f"p{n}", "gen": 1}
 
         def chunk(n: int) -> str:
-            return f"strata prefill: layers 0-29, chunk T={n} at 0: own 300 ms, waited 0 ms for the previous send (CUDA0)\n"
+            return f"strata prefill: layers 0-29, chunk T={n} at 0: own 300 ms, waited 0 ms for the previous send (CUDA0), CPU share busy\n"
 
-        other_card = "strata prefill: CUDA0 layers 0-1, chunk T=50 at 0: own 30 ms\n"
+        other_card = "strata prefill: CUDA0 layers 0-1, chunk T=50 at 0: own 30 ms, CPU share held\n"
         for looks, want in (([[], [chunk(60)], [prompt(60)]], False),
                             ([[prompt(50), other_card], [prompt(80), chunk(80)]], True)):
             with self.subTest(want=want):

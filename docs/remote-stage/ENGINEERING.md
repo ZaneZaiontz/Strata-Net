@@ -346,13 +346,14 @@ the main process uses it as before.
 ### Timing lines
 
 With `STRATA_REMOTE_TIMING=1`: per chunk, a sending stage's own time (`strata prefill: layers A-B, chunk T=... own N
-ms, waited M ms for the previous send (CUDAn)`) and every other card's of a split (`strata prefill: CUDAn layers A-B,
-chunk T=... own N ms`), the main process's view of each reply (`from its send to its rows = worker
-+ link and queue`) and the worker's own time per chunk; every 64 windows, the round trip split into worker and link,
-the main process's own share between windows, and on a worker its own layers' share (split into waiting for the GPU,
-the CPU expert pool and the plan, and host staging) and, on a relay, the next worker's share. The worker puts its own
-time in every reply's header, so the main process can split a round trip without synchronized clocks. The GPU wait is
-what showed the Windows clock problem below.
+ms, waited M ms for the previous send (CUDAn)`) and, on a split, each other card's own time (`strata prefill: CUDAn
+layers A-B, chunk T=... own N ms`). Either line ends with `, CPU share held` or `, CPU share busy` when the chunk
+tried to take the CPU pool, which one stage holds at a time. Then the main process's view of each reply (`from its
+send to its rows = worker + link and queue`) and the worker's own time per chunk; every 64 windows, the round trip
+split into worker and link, the main process's own share between windows, and on a worker its own layers' share
+(split into waiting for the GPU, the CPU expert pool and the plan, and host staging) and, on a relay, the next
+worker's share. The worker puts its own time in every reply's header, so the main process can split a round trip
+without synchronized clocks. The GPU wait is what showed the Windows clock problem below.
 
 ### TLS 1.3 and mutual certificates
 
