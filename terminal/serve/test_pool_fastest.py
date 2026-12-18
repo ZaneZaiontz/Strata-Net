@@ -672,6 +672,45 @@ class CardsTest(Job):
         self.assertEqual((got["result"], self.main()), ("ok", (*before[:3], "1")))
         self.assertNotIn("main", json.loads((self.tmp / "cluster.json").read_text()))
         self.assertEqual(pool_fastest.saved(self.p)["reasons"][HERE]["cards"]["kept"], [1])
+        self.assertEqual(got["line"], "Pool A is still the fastest: 90.0 tok/s against 74.1 for the best one tried.")
+
+    def test_the_end_line_counts_a_card_trial_as_a_setup(self):
+        """With two ready PCs the main PC's card trial is the only other setup.  Kept, the line says what changed with
+        both prose figures; beaten by the pick, it is the one other setup; refused by Apply, the line says why."""
+        split = stage_tune.main_split
+
+        def refused(block, base, cut):
+            if (block or {}).get("cards"):
+                raise SystemExit("stage_tune: the main PC: cannot cut")
+            return split(block, base, cut)
+        rows = [(1.11, None,
+                 "The fastest setup serves now, with Main PC on two graphics cards: 82.2 against 40.0 tok/s before."),
+                (0.9, None, "The fastest setup serves now. There was only one other setup to try."),
+                (1.11, refused, "The fastest setup serves now. No other setup could be tried. " + pool_apply.NOT_MADE)]
+        for gain, side, line in rows:
+            with self.subTest(line):
+                self.setUp()
+                self.gain = gain
+                self.agents.say[("PC 3", "/info")] = {"ok": False, "error": "timed out"}
+                with mock.patch.object(stage_tune, "main_split", side_effect=side or split):
+                    got = self.found()
+                self.assertEqual((got["result"], got["line"]), ("ok", line))
+                self.doCleanups()
+
+    def test_the_end_line_of_a_card_trial_that_could_not_run_or_ran_on_one_card(self):
+        """A PC several() kept out beforehand leaves today's line; a trial Apply refused as not NVIDIA says so without
+        the advice; a winner on one card says so."""
+        skip = {S2: {"code": "agent_cards", "line": pool_apply.AGENT_CARDS.format(pc="Server 2")}}
+        found = {"names": {HERE: "Main PC"}, "refused": {}, "skipped": skip}
+        pick = {"pcs": [HERE, S2], "cuts": [30], "prose_tok_s": 50.0}
+        self.assertEqual(pool_fastest.done(found, [pick], 0, "50.0", "40.0"),
+                         "The fastest setup serves now. There was no other setup to try.")
+        found["refused"] = {S2: pool_apply.NOT_NVIDIA.format(pc="Server 2")}
+        self.assertEqual(pool_fastest.done(found, [pick], 0, "50.0", "40.0"), "The fastest setup serves now. No other "
+                         "setup could be tried. Server 2's graphics cards cannot share its layers.")
+        one = {**pick, "cards": {HERE: [1]}, "prose_tok_s": 60.0}
+        self.assertEqual(pool_fastest.done(found, [pick, one], 1, "60.0", "40.0"), "The fastest setup serves now, "
+                         "with Main PC on one graphics card: 60.0 against 40.0 tok/s before.")
 
     def test_a_cancel_or_a_server_stop_during_a_card_trial(self):
         """Cancelled while both cards are measured, the layout from before comes back on its card.  A server started
