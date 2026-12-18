@@ -2309,7 +2309,8 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
                 info = {"ok": True, "host": platform.node(), "cpus": os.cpu_count(), **pc_info(cfg.get("data_dir")),
                         "workers": workers.running(), "ports": workers.ports(), "bind": cfg["bind"],
                         "gpu_clocks": cfg.get("gpu_clocks"), "restart": bool(cfg.get("restart", True)),
-                        "trust": trust_ids(cfg["_tls"]), "extra_allow": allowed_flags(cfg), "limit": lent(cfg)}
+                        "trust": trust_ids(cfg["_tls"]), "extra_allow": allowed_flags(cfg), "limit": lent(cfg),
+                        "start_split": True}
                 info["idle"] = workers.note_idle(info["gpus"], info["ram"])
                 info["gpus"] = with_links(info["gpus"], card_links(workers.links_path()))
                 if info["drive"] and "_drive_read" in cfg:

@@ -240,10 +240,12 @@ class Main:
         self.log_path = outdir / "main-engine.log"
 
     def config(self, splits: list[int], chunk: int, first: Node, timing: bool, max_context: int, extra=(),
-               park: bool = False) -> dict:
+               park: bool = False, cards: list[int] | None = None, cuts: list[int] = ()) -> dict:
         """The base config run on this split: every copy of its layout flags dropped before the new ones are added (a
         base that already is a pool's) and "-stages" added to its model name once.  Parking
-        (--conversation-cache-mib, docs/remote-stage/PARKING.md) is not what is tuned, so it is off unless `park`."""
+        (--conversation-cache-mib, docs/remote-stage/PARKING.md) is not what is tuned, so it is off unless `park`.
+        `cards` (nvidia-smi numbers, in the order they run) become its "gpu" when given, and `cuts` the cuts between
+        them before the pool's, each later card one more --split-device."""
         args = list(self.base["args"])
         drop = ["--layer-split", "--split-device", "--remote-stage"] + ([] if park else ["--conversation-cache-mib"])
         for flag in drop:
@@ -252,9 +254,11 @@ class Main:
                 del args[i:i + 2]
         args = with_arg(args, "--prefill", str(chunk))
         args = with_arg(args, "--max-context", str(max_context))
-        args += ["--layer-split", str(splits[0]), "--split-device", "0", "--remote-stage", first.stage_addr]
+        devices = ",".join(map(str, range(1, len(cuts) + 1))) or "0"
+        args += ["--layer-split", ",".join(map(str, [*cuts, splits[0]])), "--split-device", devices,
+                 "--remote-stage", first.stage_addr]
         args += [str(a) for a in self.spec.get("extra", [])] + [str(a) for a in extra]
-        cfg = dict(self.base)
+        cfg = {**self.base, **({"gpu": cards} if cards is not None else {})}
         env = dict(cfg.get("env") or {})
         env.pop("STRATA_STAGE_TOKEN", None)
         env["STRATA_STAGE_TLS"] = str(self.tls)
@@ -760,6 +764,24 @@ def main_cards(cfg: dict) -> list[int] | None:
     return gpu_list(cfg) or None
 
 
+def main_split(block, base: dict, cut: int) -> dict:
+    """Main.config's "cards" and "cuts" for layers 0 to `cut`: the cluster file's "main" `block`'s "cards" (the owner's
+    pick, at most CARDS_PER_PC), in the order they run on this PC's cards read now (stage_node.served_gpus) and cut
+    between them by stage_node.card_cuts; "cards" only when they differ from the run config `base`'s (main_cards).
+    {} without a pick, so the config stays as it is, whatever cards it names.  SystemExit when the cards cannot share
+    the layers."""
+    picked = stage_node.member_cards(block).get("cards") if isinstance(block, dict) else None
+    if not picked:
+        return {}
+    gpus = stage_node.gpu_info()
+    cards = stage_node.served_gpus(gpus, picked)
+    try:
+        cuts = stage_node.card_cuts(0, cut, [gpus[i] for i in cards])
+    except ValueError as e:
+        sys.exit(f"stage_tune: the main PC: {e}")
+    return {"cuts": cuts, **({"cards": cards} if cards and cards != main_cards(base) else {})}
+
+
 def free_mib(gpus: list, cards: list | None, default: int) -> int:
     """The free VRAM of the cards a PC uses (stage_node.served_gpus of `cards`), their size where a card gives no free
     figure, or `default` without a card."""
@@ -1033,14 +1055,16 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
     "pool_rows" too, so a later call drops the bf16 it wrote itself before asking off_lan_rows again) and nodes.json's
     entries, as `tune` writes them, with the main's agreed_flags, the pool owner's VRAM limit on a node (its entry's
     "max_vram_mib") as stage_node.vram_reserve's reserve flags, the cards it runs on as "gpu" (stage_node.served_gpus
-    of its entry's "cards" and its lender's) when either names any, and a node entry's "model" (a model in its data
-    folder, named as /start names one).  The main config is cluster.json's "main" block, or `config` (a run config of
-    its own, a pool's main.json too: its saved facts and Settings edits, parking included, are kept).  With
+    of its entry's "cards" and its lender's) when either names any, the cuts between two cards or more as "split"
+    (stage_node.card_cuts; for the last node only, whose agent must take "split": its /info's "start_split") and a
+    node entry's "model" (a model in its data folder, named as /start names one); the main's own cards and cuts are
+    main_split's.  The main config is cluster.json's "main" block, or `config` (a run config of its own, a pool's
+    main.json too: its saved facts and Settings edits, parking included, are kept).  With
     `cluster_file` (the file `cluster` was read from), main.json also names it as "pool" and holds every cut of the
-    chain ("pool_cuts") and the ids of the nodes that serve in chain order ("pool_members", a node without a fingerprint
-    left out), for the server's GET /pool.  The prompt chunk is the main's --prefill, 2048 without one or for one that
-    is not a number (setup's "auto"), and --max-context the main's, 131072 without one; both are written into
-    main.json's args.  `node_of` makes the Node of a cluster entry (default: one with this PC's client context)."""
+    chain ("pool_cuts") and the ids of the nodes that serve in chain order ("pool_members", a node without a
+    fingerprint left out), for the server's GET /pool.  The prompt chunk is the main's --prefill, 2048 without one or
+    for one that is not a number (setup's "auto"), and --max-context the main's, 131072 without one; both are written
+    into main.json's args.  `node_of` makes the Node of a cluster entry (default: one with this PC's client context)."""
     tls = stage_node.tls_dir(cluster.get("tls_dir"), "stage_tune")
     main = Main({"config": config} if config else cluster["main"], tls, outdir)
     if not (main.spec.get("exe") or main.base.get("exe")):
@@ -1048,8 +1072,8 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
     native = arg_value(main.base["args"], "--native")
     specs = [stage_node.member_cards(s) for s in serving_members(cluster["nodes"], members)]
     check_trusted(tls, specs)
-    splits = check_splits(split, len(specs), model_layers(native)[0] if native and Path(native).exists() else None,
-                          members is not None)
+    layers = model_layers(native)[0] if native and Path(native).exists() else None
+    splits = check_splits(split, len(specs), layers, members is not None)
     ctx = stage_node.client_context(tls, "stage_tune")
     nodes = [node_of(n) if node_of else Node(n, ctx) for n in specs]
     infos = [n.call("/info", timeout=timeout) for n in nodes]
@@ -1065,7 +1089,8 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
             f"number, so this pool reads prompts in chunks of {chunk} tokens: to use another size, set --prefill to a "
             "number in Settings (or in the run config)")
     max_context = int(arg_value(main.base["args"], "--max-context") or 131072)
-    cfg = {**main.config(splits, chunk, nodes[0], True, max_context, park=True),
+    cfg = {**main.config(splits, chunk, nodes[0], True, max_context, park=True,
+                         **main_split(cluster.get("main"), main.base, splits[0])),
            "stage_agents": {n.stage_addr: n.agent for n in nodes}}
     if cfg["env"].get("STRATA_REMOTE_ROWS") == cfg.pop("pool_rows", None):
         cfg["env"].pop("STRATA_REMOTE_ROWS", None)
@@ -1086,9 +1111,19 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
         if gpus and not cards:
             sys.exit(f"stage_tune: {n.name} has no card the pool may use: the owner switched them off or its lender "
                      "keeps them out")
+        top = splits[i + 1] if i + 1 < len(nodes) else layers
+        if len(cards) > 1 and (i + 1 < len(nodes) or infos[i].get("start_split") is not True):
+            sys.exit(f"stage_tune: {n.name} cannot run on several cards: " + (
+                "it passes layers on to another PC" if i + 1 < len(nodes) else "its agent is older (no \"split\")"))
+        if len(cards) > 1 and top is None:
+            sys.exit(f"stage_tune: {n.name} runs on several cards, and the model's layers cannot be read here")
+        try:
+            inner = stage_node.card_cuts(lo, top, [gpus[c] for c in cards]) if len(cards) > 1 else []
+        except ValueError as e:
+            sys.exit(f"stage_tune: {n.name}: {e}")
         req = {"name": n.name, "agent": n.agent, "begin": lo, "port": n.port, "prefill": chunk, "cache": n.cache,
                "extra": extra + stage_node.vram_reserve(extra, spec.get("max_vram_mib"), gpus, cards=cards),
-               **({"gpu": cards} if "cards" in spec or lent is not None else {})}
+               **({"gpu": cards} if "cards" in spec or lent is not None else {}), **({"split": inner} if inner else {})}
         if spec.get("model"):
             req["model"] = spec["model"]
         reqs.append({**req, "end": splits[i + 1], "next": nodes[i + 1].stage_addr} if i + 1 < len(nodes) else req)

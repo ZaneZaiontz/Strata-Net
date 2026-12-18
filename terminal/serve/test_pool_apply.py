@@ -583,6 +583,38 @@ class ApplyTest(Setup):
         self.assertEqual(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool A"), serves_ok=True)[0],
                          pool_apply.NO_CARD.format(pc="Server 2"))
 
+    def test_a_member_on_two_cards_is_refused_until_it_can_run_them(self):
+        """Server 2 picked on both its NVIDIA cards: refused while its agent does not take "split", then while the main
+        asks for conversation checkpoints; past those the model's layers decide.  A relay on two cards, cards with no
+        SMs, and a main PC on two cards with no SMs are refused in plain words."""
+        cards = [{"name": "RTX 3070", "vram_mib": 8192, "sms": 46, "max_clock_mhz": 2100},
+                 {"name": "RTX 3080", "vram_mib": 10240, "sms": 68, "max_clock_mhz": 2100}]
+        self.agents.info["Server 2"], self.p.live[S2] = {"gpus": cards}, {"ram_mib": 65536, "gpus": cards}
+        cluster = json.loads((self.tmp / "cluster.json").read_text())
+        cluster["nodes"][0]["cards"] = [0, 1]
+        (self.tmp / "cluster.json").write_text(json.dumps(cluster))
+
+        def refused(pool_: dict) -> str:
+            return pool_apply.refusal(self.p, self.p.gather(), pool_, serves_ok=True)[0]
+        self.assertEqual(refused(self.named("Pool A")), pool_apply.AGENT_CARDS.format(pc="Server 2"))
+        self.agents.info["Server 2"]["start_split"] = True
+        exe, args, *rest = self.engine.spawn
+        self.engine.spawn = (exe, [*args, "--prompt-cache", "3"], *rest)
+        self.assertEqual(refused(self.named("Pool A")), pool_apply.CHECKPOINT_CARDS.format(pc="Server 2"))
+        self.engine.spawn = (exe, args, *rest)
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            self.assertEqual(refused(self.named("Pool A")), pool_apply.NOT_MADE)
+        self.assertIn("Server 2 runs on several cards, and the model's layers cannot be read here", log.getvalue())
+        relay = {"name": "Pool D", "model": "m", "pcs": [HERE, S2, S3], "cuts": [20, 34], "path": "chain"}
+        self.assertEqual(refused(relay), pool_apply.RELAY_CARDS.format(pc="Server 2"))
+        bare = [{k: v for k, v in c.items() if k != "sms"} for c in cards]
+        self.agents.info["Server 2"]["gpus"], self.p.live[S2]["gpus"] = bare, bare
+        self.assertEqual(refused(self.named("Pool A")), pool_apply.NOT_NVIDIA.format(pc="Server 2"))
+        self.p.live[HERE] = {"ram_mib": 65536, "gpus": bare}
+        cluster["main"] = {"cards": [0, 1]}
+        (self.tmp / "cluster.json").write_text(json.dumps(cluster))
+        self.assertEqual(refused(self.named("Pool A")), pool_apply.NOT_NVIDIA.format(pc=pool_check.MAIN))
+
     def test_a_remote_stage_swaps_dflash2_for_the_run_configs_mtp(self):
         """DFlash2 does not run beside a remote stage: a first layout from a main PC that runs it starts the MTP of the
         run config instead, with its --spec; without a remote stage the drafter stays."""

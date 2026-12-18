@@ -115,6 +115,12 @@ HANDED = ("{pc} did not take the certificates of its neighbours in this layout: 
 NOT_MADE = "The new run config could not be made: the server's log says why."
 OLD_AGENT = "{pc} runs an older pool agent: update it first."
 NO_CARD = "{pc} has no graphics card the pool may use: turn one on in its panel."
+NOT_NVIDIA = "{pc}'s graphics cards cannot share its layers: only NVIDIA cards can. Turn one off."
+RELAY_CARDS = ("{pc} passes layers on to another PC, which it cannot do on two graphics cards yet: turn its other "
+               "card off, or put it last in the chain.")
+AGENT_CARDS = "{pc} runs an older pool agent that cannot use two graphics cards: update it, or turn its other card off."
+CHECKPOINT_CARDS = ("{pc} cannot use two graphics cards while the main PC keeps conversation checkpoints: turn its "
+                    "other card off, or remove --prompt-cache in Settings.")
 FLAGS = ("{pc}'s agent would refuse {flags}: add each to extra_allow in its node.json, or take it out of the "
          "cluster file.")
 NOT_HELD = "{pc} does not hold layers {layers} on its drive, and they cannot be copied there: the server's log says why."
@@ -202,8 +208,9 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     "down" stands, see shown: its files still name the old layout, which does not serve; nor while a worker of it is
     gone, Pool.workers, so applying it again starts that worker, nor while one runs with an older limit,
     Pool.stale_limits, so applying it again starts it with the new one; never with `serves_ok`, for a
-    caller that checks the layout it will put back later); a member that is not approved, is out of use (pool.off),
-    does not answer /info or runs another release; the new run config and nodes.json entries
+    caller that checks the layout it will put back later); this PC's own cards when it cannot run on them (several);
+    a member that is not approved, is out of use (pool.off), does not answer /info, runs another release, has no card
+    or cannot run on the several it has (several); the new run config and nodes.json entries
     (stage_tune.prepare from the run config as its file holds it) cannot be made; a member whose agent does not take
     --lookup-max-t (an older agent: its worker would run its own verify window, which may be smaller than the one the
     others are told, stage_tune.agreed_flags, and the link is then refused) or would refuse a flag of its new worker
@@ -248,6 +255,10 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
         return SERVES, None
     if not members:
         return one_pc(p, g, pool, alone)
+    here = p.live.get(g["here"]) or (g["results"]["pcs"].get(g["here"]) or {}).get("info") or {}
+    line = several(here, pools.cards_in_use(here, g.get("main")))
+    if line:
+        return line.format(pc=pool_check.MAIN), None
     for pid in members:
         if pid not in g["approved"]:
             return NOT_APPROVED.format(pc=names.get(pid, pid)), None
@@ -273,6 +284,10 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
             return RELEASE.format(pc=names[pid], theirs=theirs, mine=mine or "unknown"), None
         if info.get("gpus") and not pools.cards_in_use(info, specs[pid]):
             return NO_CARD.format(pc=names[pid]), None
+        line = several(info, pools.cards_in_use(info, specs[pid]), True, pid != members[-1],
+                       pools.checkpoints(p.spawn()[1]))
+        if line:
+            return line.format(pc=names[pid]), None
         infos[pid] = info
 
     if p.run_config is None:
@@ -406,6 +421,25 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     return None, {"pool": pool, "cfg": cfg, "reqs": reqs, "old": old, "strays": strays, "ctx": ctx, "outdir": outdir,
                   "node": lambda s: member_node(g, s), "spawn": spawn, "probe": not facts, "copies": copies,
                   "gone": gone}
+
+
+def several(info: dict, cards: list, member: bool = False, relay: bool = False, asked: bool = False) -> str | None:
+    """Why a PC (its facts `info`) cannot run on its `cards` (cards_in_use) when they are two or more, as a line with
+    {pc} in it: a card that gives no SMs or top clock (stage_node.card_cuts, NVIDIA only); for a `member` also a
+    `relay` (it passes layers on), an agent that does not take /start's "split" (its /info has no "start_split") and
+    a main that `asked` for conversation checkpoints (pool.checkpoints), which a worker on several cards refuses at its
+    hello.  None for one card or none of these."""
+    if len(cards) < 2:
+        return None
+    if not all(info["gpus"][i].get("sms") and info["gpus"][i].get("max_clock_mhz") for i in cards):
+        return NOT_NVIDIA
+    if not member:
+        return None
+    if relay:
+        return RELAY_CARDS
+    if info.get("start_split") is not True:
+        return AGENT_CARDS
+    return CHECKPOINT_CARDS if asked else None
 
 
 def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None]:
