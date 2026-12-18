@@ -5988,6 +5988,13 @@ class AmdTelemetry(unittest.TestCase):
     """#301: the AMD backend's readings from a fake amdgpu sysfs tree: KFD node -> render node, as setup numbers the
     cards (the CPU node skipped), and free_vram_mib on HIP."""
 
+    def setUp(self):
+        """Keeps Telemetry's sampler thread off the fake tree, which Windows cannot delete while a file in it is open."""
+        from serve import telemetry
+        patcher = mock.patch.object(telemetry.Telemetry, "_loop", lambda self: None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def tree(self, d):
         nodes = Path(d) / "class/kfd/kfd/topology/nodes"
         for n, props in ((0, "cpu_cores_count 16\nsimd_count 0\ngfx_target_version 0\ndrm_render_minor 0\n"),
