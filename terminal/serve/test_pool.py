@@ -1083,6 +1083,26 @@ class MeasuredTest(unittest.TestCase):
         for line in mains:
             self.assertIn(f"vram_room={10240 * 2**20} ", line)
 
+    def test_each_pc_lists_its_cards_and_what_each_runs(self):
+        """GET /pool's "cards": Server 1 serves layers 0-29 and the head on its second card (its first only holds a
+        helper cache), Server 2 30-47 on its only one.  Nothing is lent out of use or measured yet."""
+        p = self.server()
+        p.config["gpu"], p.svc.gpu_indices = 1, [1, 0]
+        self.g["main"] = {"cards": p.main_cards()}
+        x4 = {**GPUS[0], "name": "RTX 3070", "vram_mib": 8192, "pcie_width": "4"}
+        with mock.patch.object(sn, "gpu_info", return_value=[x4, GPUS[0]]):
+            got = {x["id"]: x["cards"] for x in self.answer(p)[0]["pcs"]}
+        none = {"free_mib": None, "lender_off": False, "link_gbps": None, "link_at": None}
+        on, out = {"owner_on": True, "use": True}, {"owner_on": False, "use": False}
+        slot = {"pcie_gen": "4", "pcie_width_max": "16", **none}
+        self.assertEqual(got[S1], [{"index": 0, "name": "RTX 3070", "vram_mib": 8192, "pcie_width": "4", **slot,
+                                    **out, "layers": None, "head": False},
+                                   {"index": 1, "name": "RTX 3080", "vram_mib": 10240, "pcie_width": "16", **slot,
+                                    **on, "layers": [0, 30], "head": True}])
+        self.assertEqual(got[S2], [{"index": 0, "name": "RTX 5070", "vram_mib": 12227, "pcie_gen": None,
+                                    "pcie_width": None, "pcie_width_max": None, **none, **on,
+                                    "layers": [30, 48], "head": False}])
+
     def test_run_2_figures(self):
         """The figures match run 2 worked out by hand: the main 7.831 ms a row, the worker 3.40 + 0.816 ms a row through
         the samples of decode windows, the prompt fits of 19 chunk lines, the counts per kind, and what the pool itself

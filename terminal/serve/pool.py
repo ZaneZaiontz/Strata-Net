@@ -495,6 +495,22 @@ def used_gpus(info: dict, spec) -> list[dict]:
     return [info["gpus"][i] for i in cards_in_use(info, spec)]
 
 
+def cards_view(info: dict, spec, span: list | None, main: bool) -> list[dict]:
+    """GET /pool's "cards" of a PC: every card of its facts `info`, in nvidia-smi order, with its facts, its free VRAM
+    as its agent last read it idle (None when not read), whether the pool uses it (stage_node.served_gpus), the
+    layers [FIRST, END) of `span` on the cards it uses and the output head on the main PC's last one, where the
+    engine keeps it.  "owner_on" is the owner's own choice, kept apart from "use" (owner_on and not lender_off); both
+    follow the card in use until the owner can switch cards.  A lending PC cannot keep a card out yet, and no transfer
+    speed is read yet."""
+    gpus = info.get("gpus") if isinstance(info.get("gpus"), list) else []
+    use = cards_in_use(info, spec)
+    free = (info.get("idle") or {}).get("free_mib") or []
+    return [{"index": i, **{k: g.get(k) for k in ("name", "vram_mib", "pcie_gen", "pcie_width", "pcie_width_max")},
+             "free_mib": free[i] if i < len(free) else None, "owner_on": i in use, "use": i in use, "lender_off": False,
+             "layers": span if i in use else None, "head": main and i == use[-1], "link_gbps": None, "link_at": None}
+            for i, g in enumerate(gpus) if isinstance(g, dict)]
+
+
 def pc_view(pid: str, name: str, entry: dict | None, live: dict | None, approved: bool, online: bool,
             now: int, spec=None) -> dict:
     """One PC of the answer from its check.json entry and its facts now (a pc_entry's "info", None while its agent
@@ -811,8 +827,9 @@ def in_use(g: dict) -> dict[str, dict]:
 def now_view(p, pid: str, now: float, info: dict | None = None, spec=None) -> dict | None:
     """GET /pool's "now" of a PC in use: the load, temperature, power and used VRAM of the first card the pool uses
     there by its facts `info` and entry `spec` (stage_node.served_gpus; /live lists the cards in nvidia-smi's order),
-    its CPU load and RAM from its last /live (Pool.read_lives), each None where not known; {"error": "HTTP N"} when
-    its agent answers without live figures; None when it did not answer or was not asked within health.FRESH_S."""
+    the same of each card it uses as "gpus" with its "index", its CPU load and RAM from its last /live
+    (Pool.read_lives), each None where not known; {"error": "HTTP N"} when its agent answers without live figures;
+    None when it did not answer or was not asked within health.FRESH_S."""
     at, live = p.lives.get(pid, (0.0, None))
     if live is None or now - at > health.FRESH_S:
         return None
@@ -820,9 +837,12 @@ def now_view(p, pid: str, now: float, info: dict | None = None, spec=None) -> di
         return {"error": str(live["error"])}
     gpus, ram = live.get("gpus"), live.get("ram") if isinstance(live.get("ram"), dict) else {}
     gpus = gpus if isinstance(gpus, list) else []
-    i = (cards_in_use(info or {}, spec) or [0])[0]
-    gpu = gpus[i] if i < len(gpus) and isinstance(gpus[i], dict) else {}
-    return {**{k: health.num(gpu.get(k)) for k in ("util", "temp", "power", "used_mib")},
+    use = cards_in_use(info or {}, spec) or [0]
+
+    def card(i: int) -> dict:
+        gpu = gpus[i] if i < len(gpus) and isinstance(gpus[i], dict) else {}
+        return {k: health.num(gpu.get(k)) for k in ("util", "temp", "power", "used_mib")}
+    return {**card(use[0]), "gpus": [{"index": i, **card(i)} for i in use],
             "cpu_load": health.num(live.get("cpu_load")),
             "ram": {k: health.num(ram.get(k)) for k in ("total_mib", "available_mib")}}
 
@@ -1370,13 +1390,15 @@ class Pool:
         serving = {"model": self.svc.model, **g["serving"]}
         facts = {pid: (live.get(pid) or (g["results"]["pcs"].get(pid) or {}).get("info") or {},
                        g.get("main") if spec is None else spec) for pid, _, spec, _ in g["pcs"]}
-        stale, uses = self.stale_limits(g), self.uses(g, facts)
+        stale, uses, spans = self.stale_limits(g), self.uses(g, facts), \
+            self.spans(g, self.facts.get("layers") or self.file_layers)
         others = [{"name": m["name"], "layers": m["layers"], "bytes": m["bytes"],
                    "rooms": {pid: room(*f, {"layers": m["layers"], "layer_arena_bytes": m["arena"]}, {}, pid != here)
                              for pid, f in facts.items()} if m["arena"] else None} for m in self.others]
         return {"v": 1, "self": here, "check": dict(self.check),
                 "pcs": [{**pc_view(pid, name, g["results"]["pcs"].get(pid), live.get(pid), ok,
                                    pid == here or live.get(pid) is not None, now, facts[pid][1]),
+                         "cards": cards_view(*facts[pid], spans.get(pid), pid == here),
                          "room": room(*facts[pid], *self.room_facts(), pid != here),
                          **({"holds": self.holds[pid]} if self.holds.get(pid) is not None else {}),
                          **({"use": uses[pid]} if uses.get(pid) is not None else {}),

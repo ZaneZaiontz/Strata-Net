@@ -284,7 +284,8 @@ class Pool(unittest.TestCase):
 
     def test_now_view(self):
         p = SimpleNamespace(lives={B: (100.0, live()), C: (100.0, {"error": "HTTP 404"}), D: (100.0, None), E: (10.0, live())})
-        self.assertEqual(pools.now_view(p, B, 110), {"util": 50, "temp": 60, "power": 100, "used_mib": 700, "cpu_load": 5,
+        card = {"util": 50, "temp": 60, "power": 100, "used_mib": 700}
+        self.assertEqual(pools.now_view(p, B, 110), {**card, "gpus": [{"index": 0, **card}], "cpu_load": 5,
                                                      "ram": {"total_mib": 32768, "available_mib": 8000}})
         self.assertEqual([pools.now_view(p, x, 110) for x in (C, D, E, "x")], [{"error": "HTTP 404"}, None, None, None])
 
