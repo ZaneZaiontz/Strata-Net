@@ -33,4 +33,12 @@ inline int64_t stage_end(const std::vector<int64_t>& cuts, size_t i, int64_t end
     return i + 1 < cuts.size() ? cuts[i + 1] : end;
 }
 
+/// The GPU that runs layer `l`: 0 is CUDA0, i is later GPU i - 1 (`later_gpus` of them).  A layer past the last GPU's
+/// range, which beside a remote stage is the worker's, maps to the last GPU, whose cache never holds it.
+inline int stage_of(const std::vector<int64_t>& cuts, size_t later_gpus, int64_t l) {
+    size_t st = 0;
+    while (st < later_gpus && st < cuts.size() && l >= cuts[st]) ++st;
+    return (int) st;
+}
+
 }  // namespace strata::net

@@ -122,6 +122,7 @@
 #include "strata/net/stage_park_store.hpp"
 #include "strata/net/stage_split_facts.hpp"
 #include "strata/net/request_split.hpp"
+#include "strata/net/stage_cards.hpp"
 #include "strata/core/r9700_q4.hpp"
 #include "strata/core/mtp.hpp"
 #include "strata/core/gated_proposal.hpp"
@@ -5546,7 +5547,8 @@ int main(int argc, char** argv) {
         bool ok = o.serve && (split_auto || ints(o.layer_split, split_at));
         if (ok && !o.split_device.empty()) ok = ints(o.split_device, split_devs);
         else if (ok)
-            for (int d = 1; d < n_dev && (split_auto || split_devs.size() < split_at.size()); ++d) split_devs.push_back(d);
+            for (int d = 1; d < n_dev && (split_auto || split_devs.size() + (o.remote_stage.empty() ? 0 : 1) < split_at.size()); ++d)
+                split_devs.push_back(d);
         if (ok && !split_auto && split_devs.empty() && split_at.size() == 1) split_devs.push_back(0);   // one GPU
         split_same = ok && split_devs.size() == 1 && split_devs[0] == 0 && !split_auto;
         // (a remote stage is a split on one GPU here too: it turns parking off below instead of refusing it)
@@ -5582,7 +5584,8 @@ int main(int argc, char** argv) {
             o.layer_split.clear();
             split_auto = false;
         } else if (ok) {
-            ok = (split_auto || split_at.size() == split_devs.size()) && split_devs.size() < (size_t) SplitDrive::kMax;
+            ok = (split_auto || !o.remote_stage.empty() || split_at.size() == split_devs.size()) &&
+                 split_at.size() < (size_t) SplitDrive::kMax && split_devs.size() < (size_t) SplitDrive::kMax;
             for (size_t i = 0; ok && i < split_at.size(); ++i) ok = split_at[i] >= 2 && (i == 0 || split_at[i] > split_at[i - 1]);
             for (size_t i = 0; ok && !split_same && i < split_devs.size(); ++i) {
                 ok = split_devs[i] > 0 && split_devs[i] < n_dev;
@@ -5622,10 +5625,11 @@ int main(int argc, char** argv) {
     }
     if (remote_main || stage_worker) {
         const char* why = nullptr;
+        const char* cards_why = !remote_main ? nullptr : strata::net::main_cards_refusal(split_at, split_devs, split_auto,
+            std::getenv("STRATA_SPLIT_OVERLAP") != nullptr && std::atoi(std::getenv("STRATA_SPLIT_OVERLAP")) != 0);
         if (remote_main && stage_worker) why = "--remote-stage and --stage-worker exclude each other";
         else if (!o.serve) why = "it needs --serve";
-        else if (remote_main && (!split_same || split_at.size() != 1))
-            why = "--remote-stage needs --layer-split K --split-device 0 (layers K.. run in the worker)";
+        else if (cards_why != nullptr) why = cards_why;
         else if (stage_worker && (!o.layer_split.empty() || o.stage_begin < 2 ||
                                   o.stage_begin >= strata::core::ModelGeometry{}.n_layers))
             why = "--stage-worker needs --stage-begin K (2 <= K < the layer count: the main process's --layer-split K) "
@@ -5667,6 +5671,10 @@ int main(int argc, char** argv) {
         // 0.1.44: the Metal window runs init/run/commit itself (verify.cpp), past the remote stage's hooks
         if (why == nullptr) why = "not on the Metal backend";
 #endif
+#ifdef STRATA_WITH_LOOP
+        if (why == nullptr && multi_gpu && !o.loop_adapter.empty())
+            why = "--loop-adapter does not work on several GPUs yet";
+#endif
         if (why != nullptr) {
             std::fprintf(stderr, "strata generate: remote stage: %s\n", why);
             return 2;
@@ -5699,8 +5707,12 @@ int main(int argc, char** argv) {
         // conversation checkpoints hold only this process's layers: every prompt is read from token 0, unless the main
         // process is given --prompt-cache: then the worker keeps its layers' part of each checkpoint, saved at the
         // prompt's synchronous cut points only (docs/remote-stage/CHECKPOINTS.md)
-        if (!remote_main || !o.prompt_cache_explicit) o.prompt_cache = 0;
-        if (remote_main && o.prompt_cache == 0)
+        if (!remote_main || !o.prompt_cache_explicit || multi_gpu) o.prompt_cache = 0;
+        if (remote_main && multi_gpu) {
+            std::fprintf(stderr, "strata generate: remote stage: conversation checkpoints, parking, session files and "
+                                 "--pipeline-windows are off (not supported on several GPUs yet)\n");
+            o.pipeline_windows = 0;
+        } else if (remote_main && o.prompt_cache == 0)
             std::fprintf(stderr, "strata generate: remote stage: conversation checkpoints are off, every prompt is read "
                                  "from token 0 (--prompt-cache N on the main process turns them on)\n");
         // parked conversations (docs/remote-stage/PARKING.md): only when --conversation-cache-mib N is given (never the
@@ -5736,7 +5748,7 @@ int main(int argc, char** argv) {
         o.prompt_cache_every = 0;
         o.prompt_cache_tail = false;
         o.kv_grow = false;   // the elastic K/V gives this process's cache slots up without the other side knowing
-        if (remote_main) own_hi = split_at[0];
+        if (remote_main) own_hi = split_at.back();
         else {
             own_lo = o.stage_begin;
             own_hi = o.stage_end;   // -1: to the last layer
@@ -6991,10 +7003,11 @@ int main(int argc, char** argv) {
         std::fclose(f);
     };
     if (remote_main || stage_worker) {   // remote-stage: this process's layers' dense weights only
-        add_foreign(own_lo, own_hi < 0 ? (int64_t) 1 << 30 : own_hi, skip, o.mmap_experts);
-        strata::core::NativeDense::set_layer_range((int) own_lo, own_hi < 0 ? (1 << 30) : (int) own_hi);
-        std::fprintf(stderr, "strata generate: remote stage: the dense weights of layers %lld-%s only\n",
-                     (long long) own_lo, own_hi < 0 ? "last" : std::to_string(own_hi - 1).c_str());
+        const int64_t hi0 = stage_trim ? split_at[0] : own_hi;
+        add_foreign(own_lo, hi0 < 0 ? (int64_t) 1 << 30 : hi0, skip, o.mmap_experts);
+        strata::core::NativeDense::set_layer_range((int) own_lo, hi0 < 0 ? (1 << 30) : (int) hi0);
+        std::fprintf(stderr, "strata generate: remote stage: CUDA0 loads the dense weights of layers %lld-%s only\n",
+                     (long long) own_lo, hi0 < 0 ? "last" : std::to_string(hi0 - 1).c_str());
     } else if (stage_trim) {
         add_foreign(0, split_at[0], skip, o.mmap_experts);
         strata::core::NativeDense::set_layer_range(0, (int) split_at[0]);
@@ -7952,7 +7965,7 @@ int main(int argc, char** argv) {
         // the split search (see late_weights), so `auto` can trim them too.
         if (!late_weights) {
             const int64_t lb = later_trim ? split_at[i] : 0;
-            const int64_t le = later_trim ? (i + 1 < split_at.size() ? split_at[i + 1] : g.n_layers) : 0;
+            const int64_t le = later_trim ? strata::net::stage_end(split_at, i, g.n_layers) : 0;
             if (!load_stage_weights(st, lb, le, later_trim)) return 1;
         }
         // THE SESSION AND THE HEAD WAIT FOR THE SPLIT SEARCH.  `session_bytes` prices a stage's session by its
@@ -8208,6 +8221,7 @@ int main(int argc, char** argv) {
         rin.df2_bind_mib = search && drafter && df2_last ? strata::program::stage_reserve::df2_search_mib(o.serve) : 0;
         rin.pipe_window_mib = kPipeWindowMib;
         rin.pipe_snap_mib = kPipeSnapMib;
+        rin.head_stage = remote_main && later && dev == stages.back()->dev;
         return strata::program::stage_reserve::room_bytes((int64_t) fb, rin);
     };
     // ---- TRIMMED STAGE WEIGHTS (the default with a split, --no-trim-stage-weights: off).  Every card has just
@@ -9012,11 +9026,7 @@ int main(int argc, char** argv) {
                      (double) before / 1073741824.0, kept.c_str());
     }
     // the stage that runs a layer (0: CUDA0's)
-    auto stage_of = [&](int64_t l) -> int {
-        int st = 0;
-        while (st < (int) split_at.size() && l >= split_at[(size_t) st]) ++st;
-        return st;
-    };
+    auto stage_of = [&](int64_t l) -> int { return strata::net::stage_of(split_at, stages.size(), l); };
     // the whole ranking, hottest first, before each stage takes its own layers' share: the resident RAM copy ranks
     // the experts no GPU holds over ALL the layers (with CUDA0's share alone, a copy that did not fit kept only layers
     // 0..K-1's experts and read every later layer's from the files)
@@ -9031,7 +9041,7 @@ int main(int argc, char** argv) {
         profile.swap(mine);
         for (size_t i = 0; i < stages.size(); ++i) {
             stages[i]->lb = split_at[i];
-            stages[i]->le = i + 1 < stages.size() ? split_at[i + 1] : g.n_layers;
+            stages[i]->le = strata::net::stage_end(split_at, i, g.n_layers);
         }
     }
 
@@ -15619,9 +15629,21 @@ int main(int argc, char** argv) {
                 }
             }
 #endif
+            const size_t row_f = (size_t) (g.hc * g.n_embd);
+            auto send_to_worker = [&remote_link, row_f](strata::prefill::Prefill& p) {
+                p.remote_send = [&remote_link, row_f](const int64_t* tk, int64_t T, int64_t p0, int64_t flags,
+                                                      const float* in, int64_t skip, std::string& e) {
+                    return remote_link.prefill_send(tk, T, p0, flags, in, row_f, skip, e);
+                };
+                p.remote_recv = [&remote_link, row_f](float* out, int64_t T, int64_t skip, std::string& e) {
+                    return remote_link.prefill_recv(out, row_f, T, skip, e);
+                };
+            };
             for (size_t i = 0; i < stages.size(); ++i) {
                 GpuStage& st = *stages[i];
-                st.sp.set_stage(st.lb, i + 1 < stages.size() ? st.le : -1, i + 1 < stages.size() ? &stages[i + 1]->sp : nullptr);
+                const bool tail = i + 1 == stages.size();
+                st.sp.set_stage(st.lb, !tail || remote_main ? st.le : -1, !tail ? &stages[i + 1]->sp : nullptr);
+                if (tail && remote_main) send_to_worker(st.sp);
                 const strata::core::OnDevice on(st.dev);
                 void* sb = nullptr;              // this stage's own loan, out of its own cache
                 uint64_t sbb = 0;
@@ -15643,20 +15665,12 @@ int main(int argc, char** argv) {
                 }
             }
             if (multi_gpu) sp.set_stage(0, split_at[0], &stages[0]->sp);
-            if (remote_main) {   // remote-stage: every chunk's rows go to the worker; its final rows come back for on_chunk
+            if (remote_main && !multi_gpu) {   // remote-stage: every chunk's rows go to the worker; its final rows come back for on_chunk
                 sp.set_stage(0, split_at[0], nullptr);
-                const size_t row_f = (size_t) (g.hc * g.n_embd);
-                sp.remote_send = [&remote_link, row_f](const int64_t* tk, int64_t T, int64_t p0, int64_t flags,
-                                                       const float* in, int64_t skip, std::string& e) {
-                    return remote_link.prefill_send(tk, T, p0, flags, in, row_f, skip, e);
-                };
-                sp.remote_recv = [&remote_link, row_f](float* out, int64_t T, int64_t skip, std::string& e) {
-                    return remote_link.prefill_recv(out, row_f, T, skip, e);
-                };
+                send_to_worker(sp);
             }
             if (stage_worker) sp.set_stage(own_lo, own_hi, nullptr);
             if (stage_relay) {   // a relay worker: every chunk's rows go on to the next worker (its reply is ours)
-                const size_t row_f = (size_t) (g.hc * g.n_embd);
                 sp.remote_send = [&relay, &relay_skip, row_f](const int64_t* tk, int64_t T, int64_t p0, int64_t flags,
                                                               const float* in, int64_t, std::string& e) {
                     return relay.send(tk, T, p0, flags, in, row_f, relay_skip, e);
@@ -15900,7 +15914,8 @@ int main(int argc, char** argv) {
         std::vector<strata::core::Verifier::CycHop> cyc_hops;   // a cyclic split's itinerary (every stage's verifier points at it)
 #endif
         auto stage_ver = [&](int st) -> strata::core::Verifier& {
-            return st == 0 ? ver : split_same ? ver_same : stages[(size_t) st - 1]->ver;
+            return st == 0 ? ver : split_same || (remote_main && (size_t) st == split_at.size()) ? ver_same
+                                                                                               : stages[(size_t) st - 1]->ver;
         };
         auto pcie_num_of = [](double f) { return std::max(0, std::min(256, (int) (f * 256.0 + 0.5))); };
         const int n_stages = split_devs.empty() ? 1 : (int) split_at.size() + 1;
@@ -15965,7 +15980,7 @@ int main(int argc, char** argv) {
             for (size_t si = 0; si < hand.size(); ++si) {
                 float*& h = hand[si];
                 const int dev_from = si == 0 ? strata::core::primary_device() : stages[si - 1]->dev;
-                const int dev_to = split_same ? dev_from : stages[si]->dev;
+                const int dev_to = split_same || si >= stages.size() ? dev_from : stages[si]->dev;
                 bool p2p_allocated = false;
                 // STRATA_P2P_HANDOFF=1 (opt-in; #6023 did it whenever two cards can reach each other): the hand-off buffer sits in
                 // the next stage's VRAM and the stage before writes it over P2P; unset, it is pinned host memory as before
@@ -16079,7 +16094,7 @@ int main(int argc, char** argv) {
                 }
                 std::memset(rx, 0, hb);
                 ver_same.set_stage(g.n_layers, -1, rx_d, nullptr);
-                const float* out0 = hand_host[0];
+                const float* out0 = hand_host.back();
                 const int64_t HBF = strata::core::Verifier::handoff_floats(g);
                 // STRATA_REMOTE_TIMING=1: this process's own share of a window - from one window's rows coming back
                 // to the next window's send (the head, sampling, the drafter, then this process's layers)
@@ -16147,20 +16162,29 @@ int main(int argc, char** argv) {
                 cyc_visits = itin.size();
             }
 #endif
+            auto stage_hits = [&](GpuStage& gs) {
+                strata::core::VerifyHits vs;
+                vs.d_res = gs.d_res;
+                vs.h_res = host_res.empty() ? nullptr : host_res.data();
+                vs.cache_base = gs.cache.device_slot(0);
+                vs.blob = thits.blob;
+                vs.slot_off = gs.cache.slot_offsets();
+                vs.n_slots = gs.cache.slots();
+                return vs;
+            };
+            const int head_max_t = std::max(o.spec, std::min(o.batch, (int) strata::kernels::kVerifyMaxT));
             for (int st = 1; st < n_stages; ++st) {
                 bool ok_s = false;
                 if (split_same) {
-                    ok_s = ver_same.init(wt, g, ss, vh, native_head.loaded() ? &native_head : nullptr, std::max(o.spec, std::min(o.batch, (int) strata::kernels::kVerifyMaxT)), err);
+                    ok_s = ver_same.init(wt, g, ss, vh, native_head.loaded() ? &native_head : nullptr, head_max_t, err);
+                } else if (remote_main && st + 1 == n_stages) {
+                    const strata::core::OnDevice on(last_st->dev);
+                    ok_s = ver_same.init(last_st->wt, g, last_st->ss, stage_hits(*last_st),
+                                         last_st->head.loaded() ? &last_st->head : nullptr, head_max_t, err);
                 } else {
                     GpuStage& gs = *stages[(size_t) st - 1];
                     const strata::core::OnDevice on(gs.dev);
-                    strata::core::VerifyHits vs;
-                    vs.d_res = gs.d_res;
-                    vs.h_res = host_res.empty() ? nullptr : host_res.data();
-                    vs.cache_base = gs.cache.device_slot(0);
-                    vs.blob = thits.blob;
-                    vs.slot_off = gs.cache.slot_offsets();
-                    vs.n_slots = gs.cache.slots();
+                    const strata::core::VerifyHits vs = stage_hits(gs);
                     gs.ver.set_remote_expert_opt(remote_opt.get());
                     // --batch-mtp: every stage runs the same 2-rows-per-slot windows as the first (up to kVerifyMaxT
                     // rows, the hand-off's size) and bounds its captured batch layouts like the first (below)
@@ -16179,11 +16203,12 @@ int main(int argc, char** argv) {
             }
             for (int st = 0; st + 1 < n_stages; ++st) stage_ver(st).set_next(&stage_ver(st + 1), &split_drive);
             std::string plan_s = "0-" + std::to_string(split_at[0] - 1) + " (CUDA0)";
-            for (int st = 1; st < n_stages; ++st)
+            for (int st = 1; st < (remote_main ? n_stages - 1 : n_stages); ++st)
                 plan_s += ", " + std::to_string(split_at[(size_t) st - 1]) + "-" + std::to_string(split_drive.end[st] - 1) +
                           " (CUDA" + std::to_string(split_same ? 0 : stages[(size_t) st - 1]->dev) + ")";
-            if (remote_main) plan_s = "0-" + std::to_string(split_at[0] - 1) + " (CUDA0), " + std::to_string(split_at[0]) + "-" +
-                                      std::to_string(g.n_layers - 1) + " (" + o.remote_stage + "), the head (CUDA0)";
+            if (remote_main)
+                plan_s += ", " + std::to_string(own_hi) + "-" + std::to_string(g.n_layers - 1) + " (" + o.remote_stage +
+                          "), the head (CUDA" + std::to_string(last_st != nullptr ? last_st->dev : 0) + ")";
             std::fprintf(stderr, "strata serve: layer split: layers %s, one hand-off per window%s\n", plan_s.c_str(),
                          overlap ? " (overlapped: STRATA_SPLIT_OVERLAP=1)" : "");
 #ifdef STRATA_WITH_LOOP
@@ -18096,7 +18121,7 @@ int main(int argc, char** argv) {
             drive.d.pcie_num = num_of(nf);
             split_drive.pcie_num[0] = drive.d.pcie_num;
             split_drive_b.pcie_num[0] = drive.d.pcie_num;
-            for (int st = 1; st < n_stages; ++st) {
+            for (int st = 1; st <= (int) stages.size(); ++st) {
                 GpuStage& gs = *stages[(size_t) st - 1];
                 if (!(gs.link_gbps > 0.0)) continue;
                 gs.pcie_frac = std::min(pcie_share_max(), std::max(0.10, std::round(gs.link_gbps / (gs.link_gbps +
@@ -20024,7 +20049,7 @@ int main(int argc, char** argv) {
             me.hc = (int32_t) g.hc;
             me.n_layers = (int32_t) g.n_layers;
             me.n_expert = (int32_t) g.n_expert;
-            me.layer_begin = (int32_t) (stage_worker ? own_lo : split_at[0]);
+            me.layer_begin = (int32_t) (stage_worker ? own_lo : own_hi);
             me.max_t = (int32_t) std::max(o.spec, 1);
             me.kv_type = g.n_qsa_layers() > 0 ? (int32_t) ss.qsa_states[ss.qsa_primary()].kv_mode : -1;
             // the K/V element type (--kv; none without attention K/V), which both sides must store alike
@@ -21208,8 +21233,15 @@ int main(int argc, char** argv) {
         // no --batch): once the GPU has finished what is still in flight (a prompt chunk's own layers may be) without
         // a fault, the request ends with the error and the engine stays; the next request connects again and reads
         // its prompt from the deepest checkpoint the worker kept (stage_resumes), else from token 0
+        auto stages_synced = [&] {
+            for (auto& st : stages) {
+                const strata::core::OnDevice on(st->dev);
+                if (cudaDeviceSynchronize() != cudaSuccess) return false;
+            }
+            return true;
+        };
         auto remote_survivable = [&](const std::string& e) {
-            return remote_main && !pipe && o.batch == 0 && cudaDeviceSynchronize() == cudaSuccess &&
+            return remote_main && !pipe && o.batch == 0 && cudaDeviceSynchronize() == cudaSuccess && stages_synced() &&
                    (strata::net::stage_link_lost(e) || e.rfind("remote stage (worker): ", 0) == 0);
         };
         // A request's reset or restore (its call in `call`): `INFO remote_stage_wait=` lines while its reply is
@@ -25434,7 +25466,8 @@ int main(int argc, char** argv) {
             auto split_mark = [&] {
                 const strata::net::StageStats& s = remote_link.stats();
                 return strata::net::SplitMark{(int64_t) s.runs, s.ms_run, s.ms_run_worker, s.ms_between,
-                                              sp.stats().ms_stage_own, (double) src.io_counters().crit_us / 1e3};
+                                              (multi_gpu ? stages.back()->sp : sp).stats().ms_stage_own,
+                                              (double) src.io_counters().crit_us / 1e3};
             };
             strata::net::SplitMark split_start, split_read;
             double split_chunk_ms = 0, split_chunk_worker_ms = 0, split_chunk_after_ms = 0;
@@ -26935,7 +26968,8 @@ int main(int argc, char** argv) {
             // remote-stage: the drafter's K/V needs the worker's final rows only within its window of the prompt's end
             // (MtpDrafter::prefill skips the cells before n - window - 64); 128 more for the groups' alignment
             if (remote_main)
-                sp.set_remote_rows_from(!use_mtp ? INT64_MAX : o.mtp_window > 0 ? n - o.mtp_window - 128 : 0);
+                (multi_gpu ? stages.back()->sp : sp)
+                    .set_remote_rows_from(!use_mtp ? INT64_MAX : o.mtp_window > 0 ? n - o.mtp_window - 128 : 0);
             // KVA: the draft layer's first real cell for the state this request continues from (0 for a cold read - the
             // first segment raises it if KVA approximates it - and for any state no KVA read produced)
             if (use_mtp && mtp.cell_floor_enabled())
@@ -28254,7 +28288,7 @@ int main(int argc, char** argv) {
             drive.d.pcie_num = ver.device_hits_active() || (grow_tier && o.pcie_frac == 0.0) ? 0 : std::max(0, std::min(256, (int) (req_pcie_frac * 256.0 + 0.5)));
             // a layer split: CUDA0's share as asked; a later GPU keeps its own (its link) unless the request sets one
             for (int st = 0; st < split_drive.n; ++st)
-                split_drive.pcie_num[st] = (st == 0 || split_same || req_pcie_frac != o.pcie_frac)
+                split_drive.pcie_num[st] = (st == 0 || split_same || (size_t) st > stages.size() || req_pcie_frac != o.pcie_frac)
                                                ? drive.d.pcie_num : pcie_num_of(stages[(size_t) st - 1]->pcie_frac);
             if (pipe) for (int st = 0; st < split_drive.n; ++st) split_drive_b.pcie_num[st] = split_drive.pcie_num[st];
             const int hist_n = std::min(req_sp.penalty_last_n, kPenaltyWindowCap);
@@ -28397,7 +28431,7 @@ int main(int argc, char** argv) {
                     if (!win) split_chunk_ms += std::chrono::duration<double, std::milli>(Clock::now() - tsp).count();
                     if (!win && remote_link.stats().ms_chunk_worker > 0) {
                         split_chunk_worker_ms += remote_link.stats().ms_chunk_worker;
-                        split_chunk_after_ms += sp.stats().ms_chunk_after;
+                        split_chunk_after_ms += (multi_gpu ? stages.back()->sp : sp).stats().ms_chunk_after;
                     }
                     remote_link.new_burst();
                 }

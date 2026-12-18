@@ -6,6 +6,7 @@
 
 using strata::net::main_cards_refusal;
 using strata::net::stage_end;
+using strata::net::stage_of;
 
 namespace {
 int g_fail = 0;
@@ -35,6 +36,14 @@ int main() {
     check(stage_end({2, 30}, 0, 48) == 30, "beside a remote stage the last GPU ends at the pool's cut");
     check(stage_end({2, 20, 30}, 0, 48) == 20 && stage_end({2, 20, 30}, 1, 48) == 30, "three GPUs and a worker");
     check(stage_end({36}, 0, 40) == 40, "a worker's GPUs end at its own last layer");
+
+    check(stage_of({24, 36}, 2, 0) == 0 && stage_of({24, 36}, 2, 24) == 1 && stage_of({24, 36}, 2, 47) == 2,
+          "a split in one process: each layer on its own GPU");
+    check(stage_of({2, 30}, 1, 1) == 0 && stage_of({2, 30}, 1, 2) == 1 && stage_of({2, 30}, 1, 29) == 1,
+          "beside a remote stage: CUDA0, then the last GPU");
+    check(stage_of({2, 30}, 1, 30) == 1 && stage_of({2, 30}, 1, 47) == 1,
+          "a layer past the pool's cut maps to the last GPU, never past it");
+    check(stage_of({2, 20, 30}, 2, 40) == 2, "three GPUs: a worker's layer maps to the last of them");
 
     if (g_fail == 0) std::printf("stage_cards_test: all passed\n");
     else std::printf("stage_cards_test: %d FAILED\n", g_fail);
