@@ -240,7 +240,8 @@ def made(p, g: dict, name: str, layout: dict, est: dict | None, own: bool, run_a
     names is kept by its id (unnamed).  "settings" is the measured lines' key (Pool.key) with STRATA_REMOTE_ROWS in
     any form mixed in when the engine has it, since the key leaves an apply's rows out and rows measured on other row
     formats must not share it.  "main_gpus" are the cards this PC's engine runs on, numbered as nvidia-smi
-    numbers them (the run config's "gpu" or "gpu_roles"), [] when every card is off, null when it names none.  "diff"
+    numbers them (the run config's "gpu" or "gpu_roles"), [] when every card is off, null when it names none; "cards"
+    those each PC of the layout ran on (Pool.card_sets, what runs), by id.  "diff"
     is left out when the estimate took a PC's figure from another PC with its GPU (SAME_GPU)."""
     three = len(layout["pcs"]) > 2
     measured = part.get("measured") or dict.fromkeys(FIGURES)
@@ -252,6 +253,7 @@ def made(p, g: dict, name: str, layout: dict, est: dict | None, own: bool, run_a
             "settings": pools.settings([], {"STRATA_KEY": key, **rows}) if rows else key,
             "main_gpus": [] if gpu_all_off(p.config) else gpu_list(p.config) or None,
             "layout": {"pcs": layout["pcs"], "cuts": layout["cuts"]}, "links": found, "estimate": est,
+            "cards": {pid: p.card_sets.get(pid) for pid in layout["pcs"]},
             "own_lines": own, "measured": measured, "skipped": part.get("skipped", []),
             "diff": dict.fromkeys(FIGURES) if three or pools.SAME_GPU in (est or {}).get("assumed", [])
             else difference(est, measured),
