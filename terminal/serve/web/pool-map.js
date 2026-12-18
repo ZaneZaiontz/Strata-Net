@@ -41,6 +41,9 @@ const MAP_WHY = {
   no_figure: () => "out, a figure or link test is missing",
   not_answering: () => "out, not answering at the test",
 };
+const MAP_CARDS_SKIP = {not_nvidia: "only NVIDIA cards can share layers", relay_cards: "it passes layers on to another PC",
+                        agent_cards: "it runs an older pool agent", checkpoint_cards: "the main PC keeps conversation checkpoints",
+                        apply_refused: "Apply refused it"};
 const MAP_END_WHY = {
   new: (now, was) => `Faster than before: ${now} against ${was} tok/s`,
   before_faster: (best, was) => `Kept: ${was} tok/s, best tried ${best}`,
@@ -460,7 +463,8 @@ function fewHtml(ready) {
 /**
  * Returns "Why this setup?", closed by default: how it ended against the layout from before, with both figures (the
  * new setup's, or the best one tried); one short line per PC the test chose from, the setup's PCs first, from its reason
- * code and figure; and one line when the planner took its shortcut. Nothing without a kept result.
+ * code and figure, with what it found about the PC's graphics cards under it (cardsWhy); and one line when the planner
+ * took its shortcut. Nothing without a kept result.
  */
 function whyHtml(p) {
   const f = p.fastest;
@@ -470,8 +474,23 @@ function whyHtml(p) {
   const best = f.end === "new" ? f.measured.prose_tok_s : Math.max(...(f.tried || []).map((t) => t.prose_tok_s || 0));
   const end = f.before && lookup(MAP_END_WHY, f.end) ? `<p class="small">${MAP_END_WHY[f.end](fmt(best, 1), fmt(f.before.prose_tok_s, 1))}</p>` : "";
   return `<details class="why"${mapWhyOpen ? " open" : ""}><summary>Why this setup?</summary>${end}
-    <ul>${lines.map(([pc, r]) => `<li><b>${esc(pc.name)}:</b> ${MAP_WHY[r.code](r, p)}</li>`).join("")}</ul>
+    <ul>${lines.map(([pc, r]) => `<li><b>${esc(pc.name)}:</b> ${[MAP_WHY[r.code](r, p), r.cards && cardsWhy(pc, r.cards)].filter(Boolean).join("<br>")}</li>`).join("")}</ul>
     ${f.search === "shortcut" ? `<p class="small">With four or more PCs, not every setup was tried.</p>` : ""}</details>`;
+}
+
+/**
+ * Returns what the fastest setup's test found about a PC's graphics cards (its reason's "cards" `c`): both setups it
+ * tried, the new one first, each with its prose figure and 4K prompt time when both have one, and the cards it serves
+ * on, such as "Both graphics cards 82.1 tok/s, 4K prompt 4.2 s; RTX 3080 alone 74.1 tok/s, 3.4 s. Serves on both.";
+ * "two" in place of "both" on a PC with more than two cards; else why the other setup was not tried, from its code.
+ */
+function cardsWhy(pc, c) {
+  if (!c.prose) return lookup(MAP_CARDS_SKIP, c.code) ? `Other card setup not tried: ${MAP_CARDS_SKIP[c.code]}.` : "";
+  const name = (i) => esc(String(((pc.cards || []).find((g) => g.index === i) || {}).name || `Graphics card ${i}`).replace(/^NVIDIA (GeForce )?/, ""));
+  const many = (pc.cards || []).length > 2, set = (cards) => (cards.length > 1 ? `${many ? "two" : "both"} graphics cards` : `${name(cards[0])} alone`);
+  const k4 = c.prompt_4k_s || [], both = k4[0] != null && k4[1] != null, first = set(c.tried[1]);
+  return `${first[0].toUpperCase()}${first.slice(1)} ${fmt(c.prose[1], 1)} tok/s${both ? `, 4K prompt ${fmt(k4[1], 1)} s` : ""}; `
+    + `${set(c.tried[0])} ${fmt(c.prose[0], 1)} tok/s${both ? `, ${fmt(k4[0], 1)} s` : ""}. Serves on ${c.kept.length > 1 ? (many ? "the two" : "both") : name(c.kept[0])}.`;
 }
 
 /** Returns "Bring back your last layout" once a test ran and the Map shows another layout than the one it started from. */
