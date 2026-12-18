@@ -2878,6 +2878,8 @@ class PlanFactsTest(unittest.TestCase):
                 "idle": {"free_mib": [7900, 9800], "available_mib": 60000}}
         f = pp.pc_facts("main", info, {"vram_keep_mib": 800, "ram_keep_mib": 6144})
         self.assertEqual(f, {"vram_room": 9000 << 20, "ram_room": (60000 - 6144) << 20, "layer_ms": 0.508})
+        self.assertEqual(pp.pc_facts("main", info, {"vram_keep_mib": 800, "ram_keep_mib": 6144, "cards": [0]}),
+                         {**f, "vram_room": 7100 << 20, "layer_ms": pp.layer_ms(info["gpus"][0])})
         with mock.patch.object(pp, "say") as say:
             self.assertEqual(pp.pc_facts("main", info, {"ram_keep_mib": 6144}, "800"), f)
         self.assertRegex(say.call_args.args[0], "main: no vram_keep_mib given.*800 MiB.*pessimistic")

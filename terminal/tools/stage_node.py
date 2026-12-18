@@ -887,18 +887,29 @@ def experts_mib(native: str, begin: int, end: int | None) -> float:
     return sum(t.expected_bytes() or 0 for m, t in hits if m and begin <= int(m[1]) < top) / 2**20
 
 
+def served_gpus(gpus: list, cards: list | None = None) -> list[int]:
+    """The cards of `gpus` (a PC's, as /info lists them) the pool uses there, by their place in that list, which is
+    nvidia-smi's number for the card: those of `cards` it has, else the one CUDA numbers 0 (where an engine started
+    without --gpu runs), else the first; [] without a card.  The engine's --gpu and a run config's "gpu" number cards
+    as nvidia-smi does (by PCI bus); CUDA's own order may differ and is read only from a card's "cuda"."""
+    picked = [i for i in dict.fromkeys(cards or []) if type(i) is int and 0 <= i < len(gpus)]
+    if picked or not gpus:
+        return picked
+    return [next((i for i, g in enumerate(gpus) if isinstance(g, dict) and g.get("cuda") == 0), 0)]
+
+
 def vram_reserve(args: list, limit_mib: int | None, gpus: list, free: bool = False,
                  windows: bool = os.name == "nt") -> list[str]:
-    """The --vram-reserve-mib a worker gets under a VRAM limit: the card's size (the one CUDA numbers 0, else the
-    first) less the limit, or the reserve `args` ask already when that is more, so the expert cache stops at the
-    limit; [] without a limit, a card size or a card no larger than the limit.  With `free` (the agent at a worker's
+    """The --vram-reserve-mib a worker gets under a VRAM limit: the card's size (the one served_gpus picks) less the
+    limit, or the reserve `args` ask already when that is more, so the expert cache stops at the limit; [] without a
+    limit, a card size or a card no larger than the limit.  With `free` (the agent at a worker's
     start) the card's free VRAM counts instead of its size when gpu_info read it: the engine sizes its cache from the
     VRAM free after its weights, so the worker then takes at most the limit whatever else holds the card.  On
     `windows` it is instead the card's size less the lower of the limit and its free VRAM, with or without a limit,
     and only when that is above what `args` ask and the engine's own default (engine_reserve_mib).
     Why Windows differs: there the engine's own free reading misses most of what other programs hold, so what they
     hold has to be in the reserve.  A card that shares the system's memory keeps the rule by its size."""
-    card = next((g for g in gpus if g.get("cuda") == 0), gpus[0]) if gpus else {}
+    card = gpus[served_gpus(gpus)[0]] if gpus else {}
     asked = [int(v) for f, v in zip(args, args[1:]) if f == "--vram-reserve-mib" and str(v).isdigit()]
     seen = free and isinstance(card.get("free_mib"), int) and not card.get("shared")
     if seen and windows and card.get("vram_mib"):

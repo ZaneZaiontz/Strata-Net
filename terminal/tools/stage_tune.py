@@ -575,19 +575,10 @@ class Tuner:
             return [int(x) for x in self.cl["init_splits"]]
         # by VRAM: each stage's share of the bytes follows its card's free memory (the main process keeps ~1.5 GB
         # for the head, the drafter and the windows)
-        vram = [self.main_vram_mib() - 1500]
+        vram = [free_mib(stage_node.gpu_info(), main_cards(self.main.base), 10000) - 1500]
         for n in self.nodes:
-            g = (n.info.get("gpus") or [{}])[0]
-            vram.append(max(1000, g.get("free_mib", g.get("vram_mib", 8000)) - 500))
+            vram.append(max(1000, free_mib(n.info.get("gpus") or [], None, 8000) - 500))
         return self.split_by_cost([1.0 / v for v in vram])
-
-    def main_vram_mib(self) -> int:
-        try:
-            out = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
-                                 capture_output=True, text=True, timeout=20).stdout
-            return int(out.split()[0])
-        except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
-            return 10000
 
     def balanced(self, run: dict) -> list[int] | None:
         """The split that gives every stage the same prompt time, from the run's cost per byte of each stage."""
@@ -666,7 +657,8 @@ class Tuner:
             n.info = n.call("/info", timeout=30)
             if not n.info.get("ok"):
                 sys.exit(f"stage_tune: {n.name} ({n.agent}) does not answer: {n.info.get('error')}")
-            g = (n.info.get("gpus") or [{}])[0]
+            gpus = n.info.get("gpus") or [{}]
+            g = gpus[stage_node.served_gpus(gpus)[0]]
             say(f"  {n.name}: {g.get('name')} {g.get('vram_mib')} MiB ({g.get('free_mib')} free), PCIe gen "
                 f"{g.get('pcie_gen')} x{g.get('pcie_width')}, RAM {n.info.get('ram', {}).get('total_mib')} MiB, "
                 f"{n.info.get('cpus')} CPUs")
@@ -758,6 +750,23 @@ class Tuner:
         (self.outdir / "report.md").write_text("\n".join(lines), encoding="utf-8")
 
 
+def main_cards(cfg: dict) -> list[int]:
+    """The cards a main config runs its engine on, as nvidia-smi numbers them (the server's gpu_list: its "gpu", else
+    its "gpu_roles"); [] when it names none."""
+    root = str(Path(__file__).resolve().parents[1])
+    if root not in sys.path:
+        sys.path.append(root)
+    from serve.server_parts.engines import gpu_list
+    return gpu_list(cfg)
+
+
+def free_mib(gpus: list, cards: list | None, default: int) -> int:
+    """The free VRAM of the cards a PC uses (stage_node.served_gpus of `cards`), their size where a card gives no free
+    figure, or `default` without a card."""
+    used = [gpus[i] for i in stage_node.served_gpus(gpus, cards)]
+    return sum(g.get("free_mib") or g.get("vram_mib") or default for g in used) if used else default
+
+
 # ---------------------------------------------------------------- split facts for `strata --plan-split`
 def plan(cluster: dict, out: Path, facts_only: bool) -> None:
     """Writes the planner's facts - the model's from the main config's files, this PC's (the main) read here now,
@@ -767,14 +776,14 @@ def plan(cluster: dict, out: Path, facts_only: bool) -> None:
     nodes = [Node(n, ctx) for n in cluster["nodes"]]
     main, given = cluster["main"], cluster.get("plan", {})
     gpus, ram = stage_node.gpu_info(), stage_node.ram_info()
-    pcs = [("main", {"gpus": gpus, "idle": stage_node.idle_reading(gpus, ram)}, main)]
+    cfg = json.loads(Path(main["config"]).read_text(encoding="utf-8"))
+    pcs = [("main", {"gpus": gpus, "idle": stage_node.idle_reading(gpus, ram)}, {**main, "cards": main_cards(cfg)})]
     for n, spec in zip(nodes, cluster["nodes"]):
         info = n.call("/info", timeout=30)
         if not info.get("ok"):
             sys.exit(f"stage_tune: {n.name} ({n.agent}) does not answer: {info.get('error')}")
         pcs.append((n.name, info, spec))
     links = link_facts(measure_links(nodes))
-    cfg = json.loads(Path(main["config"]).read_text(encoding="utf-8"))
     known = {*given.get("facts", {}), *given.get("node_facts", {})}
     known |= {"vram_keep_main_mib"} if "vram_keep_mib" in main else set()
     known |= {"vram_keep_node_mib"} if all("vram_keep_mib" in n for n in cluster["nodes"]) else set()
@@ -784,9 +793,9 @@ def plan(cluster: dict, out: Path, facts_only: bool) -> None:
     rows = row_facts({**os.environ, **cfg.get("env", {})}, given.get("facts", {}))
     gathered = {**model_facts(cfg["args"]), **rows, **sizes}
     model = {**gathered, **given.get("facts", {}), **({"calib": given["calib"]} if given.get("calib") else {})}
-    nodes_facts = [{"name": name, **pc_facts(name, info, spec, keep["main" if spec is main else "node"]), **kv,
+    nodes_facts = [{"name": name, **pc_facts(name, info, spec, keep["node" if i else "main"]), **kv,
                     **given.get("node_facts", {}), **links.get(name, {}), **spec.get("facts", {})}
-                   for name, info, spec in pcs]
+                   for i, (name, info, spec) in enumerate(pcs)]
     try:
         out.write_text(facts_text(model, nodes_facts, {}, {}), encoding="utf-8")
     except ValueError as e:

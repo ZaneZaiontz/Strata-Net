@@ -105,14 +105,14 @@ class PureTest(unittest.TestCase):
         self.assertEqual((failed["why"], failed["mbit"], failed["tested_at"], failed["error"]),
                          ("never", [None, None], None, "refused"))
 
-    def test_a_pc_shows_only_the_card_its_engine_runs_on(self):
-        """The pool uses one card per PC: the main PC's is the server's own card, a member's the one CUDA numbers 0."""
+    def test_a_pc_shows_only_the_cards_the_pool_uses(self):
+        """The main PC's are the server's own cards, a member's the one CUDA numbers 0 until its entry names some."""
         two = {"gpus": [{"name": "RTX 3080", "cuda": 1}, {"name": "RTX 3070", "cuda": 0}], "ram_mib": 65536}
-        names = [[g["name"] for g in pool.pc_view("a", "Main PC", None, two, True, True, 0, card)["gpus"]]
-                 for card in (0, 1, None)]
-        self.assertEqual(names, [["RTX 3080"], ["RTX 3070"], ["RTX 3070"]])
-        self.assertEqual(pool.served_gpus([{"name": "RTX 5070"}], None), [{"name": "RTX 5070"}])
-        self.assertEqual(pool.served_gpus([], 0), [])
+        names = [[g["name"] for g in pool.pc_view("a", "Main PC", None, two, True, True, 0, spec)["gpus"]]
+                 for spec in ({"cards": [0]}, {"cards": [1]}, {"cards": [1, 0]}, {"cards": [5]}, None)]
+        self.assertEqual(names, [["RTX 3080"], ["RTX 3070"], ["RTX 3070", "RTX 3080"], ["RTX 3070"], ["RTX 3070"]])
+        self.assertEqual(sn.served_gpus([{"name": "RTX 5070"}]), [0])
+        self.assertEqual(sn.served_gpus([], [0]), [])
 
     def test_pools_json_or_the_serving_pool(self):
         serving = pool.serving_layout(["a", "b"], ["--layer-split", "30", "--remote-stage", "x:1"])
@@ -179,12 +179,15 @@ class PureTest(unittest.TestCase):
             self.assertIsNone(pool.typed_link(bad, {"a", "new-1"}), bad)
 
     def test_the_same_gpu_is_one_card_of_that_name_and_size(self):
-        """Name without nvidia and geforce, VRAM within 10%, exactly one GPU, approved; live facts before saved."""
+        """Name without nvidia and geforce, VRAM within 10%, exactly one GPU in use, approved; live facts before saved.
+        The main PC lists the RTX 5070 first and serves on its RTX 3080."""
         one = {"gpus": [{"name": "NVIDIA GeForce RTX 5070", "vram_mib": 12227}]}
         two = {"gpus": one["gpus"] + [{"name": "RTX 3080", "vram_mib": 10240}]}
-        g = {"pcs": [("a", "", None, True), ("b", "", {}, True), ("c", "", {}, False), ("d", "", {}, True)],
+        g = {"main": {"cards": [1]},
+             "pcs": [("a", "", None, True), ("b", "", {}, True), ("c", "", {}, False), ("d", "", {}, True)],
              "results": {"pcs": {"a": {"info": two}, "b": {"info": one}, "c": {"info": one}, "d": {"info": {}}}}}
         self.assertEqual(pool.same_gpu("RTX 5070", 12288, g, {}), ["b"])
+        self.assertEqual(pool.same_gpu("RTX 3080", 10240, g, {}), ["a"])
         self.assertEqual(pool.same_gpu("rtx  5070", 11200, g, {"d": one}), ["b", "d"])
         for gpu, vram in (("RTX 5070 Ti", 12288), ("RTX 5070", 16384), ("RTX 5070", 10900), ("NVIDIA", 12227)):
             self.assertEqual(pool.same_gpu(gpu, vram, g, {}), [], gpu)
@@ -255,8 +258,11 @@ class PureTest(unittest.TestCase):
 
     def test_free_now_is_the_agents_idle_reading(self):
         idle = {"free_mib": [4915, 900], "available_mib": 19456, "at": 1764201600.5}
-        self.assertEqual(pool.free_now({"idle": idle}), {"vram_mib": 4915, "ram_mib": 19456, "at": 1764201600.5})
-        self.assertEqual(pool.free_now({"idle": {"free_mib": []}}), {"vram_mib": None, "ram_mib": None, "at": None})
+        two = {"gpus": [{"name": "RTX 3070"}, {"name": "RTX 3080"}], "idle": idle}
+        self.assertEqual(pool.free_now(two), {"vram_mib": 4915, "ram_mib": 19456, "at": 1764201600.5})
+        self.assertEqual(pool.free_now(two, {"cards": [1]})["vram_mib"], 900)
+        self.assertEqual(pool.free_now({**two, "idle": {"free_mib": []}}),
+                         {"vram_mib": None, "ram_mib": None, "at": None})
         self.assertIsNone(pool.free_now({"ram_mib": 30623, "idle": None}))
 
     def test_free_ram_counts_in_the_room(self):
@@ -504,8 +510,9 @@ class AnswerTest(unittest.TestCase):
         second card, so that one is shown there; the member shows its first.  This PC's expert cache is its engine's;
         the member's agent runs no worker, so its is null.  A PC on standby gets no block."""
         idle = {**GPUS[0], "name": "RTX 3070", "vram_mib": 8192, "free_mib": 8188, "used_mib": 4}
-        self.engine.info, self.svc.gpu_index = {"expert_cache_mib": 4300}, 1
+        self.engine.info = {"expert_cache_mib": 4300}
         p = self.pool(self.agent(), RUN_3["facts"])
+        p.config["gpu"] = 1
         p.node_facts = RUN_3["node_facts"]
         with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(sn, "gpu_info", return_value=[idle, *GPUS]):
             p.view()
@@ -1054,6 +1061,28 @@ class MeasuredTest(unittest.TestCase):
             got = p.view()
         return got, log.getvalue()
 
+    def test_the_main_is_priced_by_the_card_it_serves_on(self):
+        """Server 1 lists its RTX 3070 first and serves on its RTX 3080 (its run config's card 1); the 3070 only holds
+        a helper cache, which the Monitor watches.  The serving pool and a draft both give the planner the 3080's VRAM
+        alone for it."""
+        p, texts = self.server(), []
+        p.config["gpu"], p.svc.gpu_indices = 1, [1, 0]
+        self.g["main"] = {"cards": p.main_cards()}
+        self.g["pools"].append({"name": "Pool B", "model": "m", "pcs": [S1, S2], "cuts": [32], "path": "chain"})
+        self.answer(p)
+
+        def planner(exe, path, timeout=None):
+            texts.append(Path(path).read_text(encoding="utf-8"))
+            return fake_planner(exe, path)
+        p.estimates, p.asked_at = {}, 0.0
+        self.answer(p, planner)
+        lines = [x for t in texts for x in t.splitlines()]
+        self.assertEqual(sorted({x for x in lines if x.startswith("at=")}), ["at=30", "at=32"])
+        mains = [x for x in lines if x.startswith(f"node={S1} ")]
+        self.assertTrue(mains)
+        for line in mains:
+            self.assertIn(f"vram_room={10240 * 2**20} ", line)
+
     def test_run_2_figures(self):
         """The figures match run 2 worked out by hand: the main 7.831 ms a row, the worker 3.40 + 0.816 ms a row through
         the samples of decode windows, the prompt fits of 19 chunk lines, the counts per kind, and what the pool itself
@@ -1316,10 +1345,11 @@ class MeasuredTest(unittest.TestCase):
         self.g["results"]["pcs"][S3] = {"name": S3, "at": self.now, "info": {**SAVED, "gpus": []}}
         self.assertEqual(self.what_if(p, row)[1]["estimates"][0]["why"], "needs test")
 
-    def test_no_figure_is_taken_without_a_matching_single_gpu_on_an_approved_pc(self):
+    def test_no_figure_is_taken_without_a_matching_gpu_in_use_on_an_approved_pc(self):
+        """A PC with two cards uses the one CUDA numbers 0, else its first: here the RTX 5070 Ti."""
         five, other = {"name": "RTX 5070", "vram_mib": 12227}, {"name": "RTX 5070 Ti", "vram_mib": 12227}
         for pc, change in ((S3, {"gpus": [other]}), (S3, {"gpus": [{**five, "vram_mib": 16384}]}),
-                           (S3, {"gpus": [five, five]}), (S2, {"gpus": [five, five]}), (S2, None)):
+                           (S3, {"gpus": [other, five]}), (S2, {"gpus": [other, five]}), (S2, None)):
             with self.subTest(pc=pc, change=change):
                 p = self.with_server_3()
                 if change is None:
@@ -1844,6 +1874,7 @@ class MemoryUseRun3Test(unittest.TestCase):
     def use(self, pc: str, span: tuple, main: bool, node_facts: dict | None = None, facts: dict | None = None,
             args: list | None = None, ctx: int | None = 262144) -> dict | None:
         info = RUN_3["check"]["pcs"][pc]["info"]
+        info = {**info, "gpus": pool.used_gpus(info, None)}
         return pool.memory_use(info, self.NOW, RUN_3["facts"] if facts is None else facts,
                                RUN_3["node_facts"] if node_facts is None else node_facts, args or self.ARGS, ctx,
                                span, main)

@@ -33,6 +33,7 @@ import time
 from pathlib import Path
 
 import pool_check
+import stage_node
 
 REFERENCE_COUNTS = {"prose": {"window_tokens": 1.846, "window_rows": 2.319},
                     "code": {"window_tokens": 3.750, "window_rows": 4.779}}
@@ -129,9 +130,10 @@ def row_facts(env: dict, given: dict | None = None) -> dict:
 
 
 def pc_facts(name: str, info: dict, spec: dict, keep: str | None = None) -> dict:
-    """A PC's own facts from its /info (this PC's read here) and its cluster.json entry: the free VRAM of CUDA's first
-    GPU and the available RAM while no worker ran, less the entry's vram_keep_mib (or `keep`, the engine's default,
-    said when used) and ram_keep_mib, and the GPU's layer_ms (unless the entry's "facts" give one)."""
+    """A PC's own facts from its /info (this PC's read here) and its cluster.json entry: the free VRAM of the cards it
+    uses (stage_node.served_gpus of the entry's "cards"), each less the entry's vram_keep_mib (or `keep`, the engine's
+    default, said when used), summed, and the available RAM less its ram_keep_mib, both read while no worker ran, and
+    the cards' layer_ms weighted by that free VRAM (unless the entry's "facts" give one)."""
     if keep and "vram_keep_mib" not in spec:
         say(f"{name}: no vram_keep_mib given, so the engine's default of {keep} MiB is used; it is high, so the "
             "estimate is pessimistic")
@@ -140,14 +142,16 @@ def pc_facts(name: str, info: dict, spec: dict, keep: str | None = None) -> dict
     if missing:
         sys.exit(f"stage_tune: {name}: cluster.json gives no {' or '.join(missing)}")
     gpus, idle = info.get("gpus") or [], info.get("idle")
-    gpu = next((g for g in gpus if g.get("cuda") == 0 and g.get("max_clock_mhz")), None)
-    if not idle or gpu is None:
+    use = stage_node.served_gpus(gpus, spec.get("cards"))
+    if not idle or not use or not all(gpus[i].get("sms") and gpus[i].get("max_clock_mhz") for i in use):
         sys.exit(f"stage_tune: {name}'s agent reports no " + ("idle memory" if not idle else "CUDA GPU speed")
                  + " (an agent older than this tool, or no NVIDIA driver): update it")
-    f = {"vram_room": int((idle["free_mib"][gpus.index(gpu)] - spec["vram_keep_mib"]) * 2**20),
+    free = {i: idle["free_mib"][i] - spec["vram_keep_mib"] for i in use}
+    f = {"vram_room": int(sum(free.values()) * 2**20),
          "ram_room": int((idle["available_mib"] - spec["ram_keep_mib"]) * 2**20)}
     if "layer_ms" not in spec.get("facts", {}):
-        f["layer_ms"] = layer_ms(gpu)
+        f["layer_ms"] = round(sum(layer_ms(gpus[i]) * max(free[i], 1) for i in use)
+                              / sum(max(v, 1) for v in free.values()), 4)
     return f
 
 
@@ -297,7 +301,7 @@ def needs_test(untested: list[str], band: str, why: str = "needs test") -> dict:
 
 
 def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict, now: int,
-             current: dict | None = None) -> dict:
+             current: dict | None = None, cards: dict | None = None) -> dict:
     """The estimate for exactly `layout` ({"pcs": chain order, "cuts": one fewer than the PCs, rising, "path"}), from
     check.json `results`, the model's facts and what runs measured.  Unless "cuts" is None (below), the planner never
     picks the members, their order or the cuts here: every run of a pool gives it the cuts.
@@ -324,7 +328,8 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     decode's range on a relayed link.  Those windows are not held against a PC's measured "rows": the rule is checked
     against the measured first tokens of 44- to 56-token prompts as a whole, and a shorter prompt carries about
     PROMPT_FIXED_S that it does not price.  The first token is the engine's time to read the prompt; a client sees a
-    little more.  Without rooms a PC gets its total VRAM and RAM from check.json, so a model that does not fit can look
+    little more.  Without rooms a PC gets its total RAM and the total VRAM of the cards it uses from check.json (those
+    `cards` names for it, {ID: [nvidia-smi numbers]}, by stage_node.served_gpus), so a model that does not fit can look
     as if it does and `needed` can then be missed; a ram_room of 0 means no limit to the planner.  `ok` is false, with
     `why`: "needs test" for a PC with no measured GPU time or no RAM figure, or a link with no measured number;
     BAD_CUTS; TWICE for a PC listed twice in the layout; FAILED when the planner gives no answer (its own message goes
@@ -401,8 +406,9 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     def nodes(rows: float) -> list[dict]:
         out = []
         for p in pcs:
-            gpus = infos[p].get("gpus") or [{}]
-            room = {"vram_room": int((gpus[0].get("vram_mib") or 0) * 2**20),
+            gpus = infos[p].get("gpus") or []
+            vram = sum(gpus[i].get("vram_mib") or 0 for i in stage_node.served_gpus(gpus, (cards or {}).get(p)))
+            room = {"vram_room": int(vram * 2**20),
                     "ram_room": int((infos[p].get("ram_mib") or 0) * 2**20)}
             given = {k: gpu_time[p][k] for k in NODE_KEYS if k in gpu_time[p]}
             a, b = gpu_time[p]["rows_ms"]
