@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <string_view>
 
 namespace strata::prefill::share_rules {
 
@@ -107,7 +108,7 @@ constexpr bool default_share_has_work(int64_t resident_slots, int64_t total_pair
 // Until 0.2.16 the default share was armed on one card only: a layer split left every prompt chunk below the staged-chunk limit to stream its experts over PCIe on each stage in turn, although
 // the stages already take the pool one at a time (prefill.cpp g_cpu_pool_busy).  Two RTX 5060 Ti 16 GB (PCIe 4.0 x8, 14.3 GB/s each, EPYC 7K62 with 48 cores, UD-Q4_K_XL, DFlash2, layer split auto K = 24),
 // prompt ms, STRATA_PREFILL_CPU_SHARE=auto against the split's own default (share off), median of 3 rounds: see phaseA-tests/bw/RESULTS-BW-F.md (BW-MG-small).
-// `later_stages`: the layer split's stages after the first (0: no split); `multi_gpu`: a layer split across devices; `env`: STRATA_SPLIT_CPU_SHARE as read (-1 unset, 0 off, 1 on).
+// `later_stages`: the layer split's stages after the first (0: no split); `multi_gpu`: a layer split across devices; `env`: STRATA_SPLIT_CPU_SHARE as read (-1 unset, 0 off, 1 on, `last` included).
 // One card as before; exactly one later stage (two cards) by the switch's default on a CUDA build (not measured on HIP or SYCL); three and four cards, and the helper caches, are not measured and stay off.
 inline constexpr bool kSplitShareDefault = true;
 constexpr bool default_share_layout(int later_stages, bool multi_gpu, int env, bool cuda = true) {
@@ -116,6 +117,9 @@ constexpr bool default_share_layout(int later_stages, bool multi_gpu, int env, b
     return false;
 }
 constexpr int split_share_env_of(const char* v) { return v == nullptr || v[0] == '\0' ? -1 : (v[0] == '0' ? 0 : 1); }
+/// STRATA_SPLIT_CPU_SHARE=last: the share is on, and only the split's last card gets the CPU pool (by default every card
+/// may take it, one chunk at a time).
+constexpr bool split_share_last_of(const char* v) { return v != nullptr && std::string_view(v) == "last"; }
 
 
 // ---- memory (0.1.41 report, RTX 5090, tight RAM: chats failed and the engine restarted until STRATA_PREFILL_CPU_SHARE=0) ----

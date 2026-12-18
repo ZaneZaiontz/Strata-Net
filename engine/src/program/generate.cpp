@@ -15643,6 +15643,7 @@ int main(int argc, char** argv) {
                     return remote_link.prefill_recv(out, row_f, T, skip, e);
                 };
             };
+            const bool pool_last_only = strata::prefill::share_rules::split_share_last_of(std::getenv("STRATA_SPLIT_CPU_SHARE"));
             for (size_t i = 0; i < stages.size(); ++i) {
                 GpuStage& st = *stages[i];
                 const bool tail = i + 1 == stages.size();
@@ -15661,7 +15662,7 @@ int main(int argc, char** argv) {
                 if (room_here) room_path = &st.sp;
                 st.sp.set_ring_room(room_here ? mtp_room_slots : 0);
                 st.sp.set_ring_room_base(room_here ? mtp.experts_base() : nullptr, room_here ? mtp.experts_bytes() : 0);
-                if (share_pool) st.sp.set_cpu_pool(&pool);   // one stage at a time takes it for a chunk (prefill.cpp)
+                if (share_pool && (tail || !pool_last_only)) st.sp.set_cpu_pool(&pool);   // one stage at a time takes it for a chunk (prefill.cpp)
                 if (!st.sp.init(st.wt, g, st.ss, srcp, &st.cache, host_res.data(), o.prefill_chunk, (void*) st.stream,
                                 err, sb, sbb, o.prefill_head_alias)) {
                     err = "layer split, CUDA" + std::to_string(st.dev) + " prompt path: " + err;
@@ -15682,7 +15683,7 @@ int main(int argc, char** argv) {
                 sp.remote_recv = nullptr;
                 sp.set_send_allowance(strata::net::io_timeout_s() + 150);   // as NextWorkerWait
             }
-            if (share_pool) sp.set_cpu_pool(&pool);
+            if (share_pool && (stages.empty() || !pool_last_only)) sp.set_cpu_pool(&pool);
             int cur_dev = 0;
             if (cudaGetDevice(&cur_dev) != cudaSuccess) { (void) cudaGetLastError(); cur_dev = 0; }   // the device this path is about to run on (dev -1: the current one)
             const bool room_here = mtp_room_slots > 0 && mtp.device() == cur_dev;
