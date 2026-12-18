@@ -13,6 +13,7 @@ const MAP_HEAD = "The main PC stays first: it holds the first layers.";
 const MAP_FEW = "A second ready PC is needed.";
 const MAP_BARE = "No model here";
 const MAP_NO_CARD = "No usable card";
+const MAP_ONE_CARD = "It can use one graphics card while the main PC keeps conversation checkpoints. To use two, remove <code>--prompt-cache</code> in Settings.";
 const MAP_OFF = "Out of use";
 const MAP_DRIVE = "Read from the drive when memory is short";
 const MAP_DRIVE_LATER = "Only the main PC reads from its drive, and only when it serves alone.";
@@ -52,8 +53,8 @@ let mapFast = {confirm: false, sending: false, stopping: false, seen: false, say
  * (with driveLine's line while the main PC serves alone short of memory or not known),
  * the first steps, the invite, the chain with its network outlines, the delay line, the layer strip with the memory notes, the draft bar and the lines on
  * the fastest setup, the shelf and the panel, lit up again for the
- * PC or link under the pointer or chosen. A PC's last graphics card ticked stays ticked, and a tick past GET pool's
- * "cards_per_pc" (1 when it sends none) unticks the others. Rows or Stops is the one chosen last. A draft, or the layout an apply loads,
+ * PC or link under the pointer or chosen. A PC's last graphics card ticked stays ticked, and a tick past what it may
+ * use (cardsMost) unticks the others. Rows or Stops is the one chosen last. A draft, or the layout an apply loads,
  * is drawn in place of the layout that serves, and the element in focus keeps it in its new copy. The delay line,
  * legend and strip leave out a PC the apply takes out. Estimates kept from earlier answers are dropped when
  * the server worked its own out again, and the ones the Map lacks are asked for.
@@ -109,7 +110,7 @@ function drawMap(p) {
     const box = e.target.dataset.limit && e.target.closest(".limit");
     const others = e.target.dataset.card ? [...box.querySelectorAll("[data-card]")].filter((x) => x.checked && x !== e.target) : [];
     if (e.target.dataset.card && !e.target.checked && !others.length) e.target.checked = true;
-    if (e.target.checked) others.slice(0, Math.max(0, others.length + 1 - (poolState?.cards_per_pc || 1))).forEach((x) => (x.checked = false));
+    if (e.target.checked) others.slice(0, Math.max(0, others.length + 1 - cardsMost(box.dataset.id))).forEach((x) => (x.checked = false));
     if (box) mapLimit = limitOf(box);
   };
   mapAskSoon(p);
@@ -655,8 +656,10 @@ function proseStat(pool) {
  * its controls in the chain or "Use this PC" on standby, and its actions. A waiting PC shows its code to compare, a PC
  * getting ready what it does, a PC in the chain the layers being copied to it, and a PC that holds no model that its
  * layers come when it is used. A PC with no card to use whose picked card its lender keeps out says to tick another.
- * A limit its worker does not run with yet says that it counts from the next load, with Load again. The main PC has its
- * drive switch (driveHtml), an approved member a line that only the main PC reads from its drive.
+ * A limit its worker does not run with yet, or graphics cards the main PC does not run on yet, says that it counts from
+ * the next load, with Load again. The main PC has its graphics card switches when it has two or more (limitHtml; a list
+ * without them from a server that sends no "checkpoints", as it takes no cards for the main PC) and its drive switch
+ * (driveHtml), an approved member a line that only the main PC reads from its drive.
  */
 function pcSide(p, pc) {
   const {model} = servingOf(p), rows = mapRows(p), i = mapIds.indexOf(pc.id), here = pc.id === p.self;
@@ -691,9 +694,9 @@ function pcSide(p, pc) {
     ${card ? `<p class="need">${(pc.cards || []).some((g) => g.owner_on && g.lender_off) && (pc.cards || []).some((g) => !g.lender_off)
       ? "Its lender keeps out the graphics card picked for it: tick another." : "It has no card its engine can use, so it cannot serve."}</p>` : bare && i < 0 && !pc.off ? `<p class="need">${MAP_BARE}: its layers are copied to it when it is used.</p>` : pc.room === 0 && !pc.off ? `<p class="need bad">Its ${pc.free?.sets_room ? "free RAM" : "RAM"} holds no layer of ${esc(model.name)}.</p>` : ""}${edit}
     <dl class="pool-specs">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
-    ${here && many ? `<div class="limit"><span class="small muted">Graphics cards</span>${cardsHtml(pc, null)}</div>` : ""}
-    ${!here && !waiting && pc.approved ? limitHtml(pc) : ""}${here ? driveHtml(pc) : !waiting && pc.approved ? `<p class="small muted">${MAP_DRIVE_LATER}</p>` : ""}${over > 0 ? `<p class="need bad">It holds ${over} layer${over > 1 ? "s" : ""} more than its new limit leaves room for. Move layers off it, or press Test and find the fastest setup.</p>`
-      : pc.stale_limit ? `<p class="need">Its new limit counts from the next load. ${reloadHtml(p, "Load again")}</p>` : ""}
+    ${here && many ? ("checkpoints" in p ? limitHtml(pc, true) : `<div class="limit"><span class="small muted">Graphics cards</span>${cardsHtml(pc, null)}</div>`) : ""}
+    ${!here && !waiting && pc.approved ? limitHtml(pc, false) : ""}${here ? driveHtml(pc) : !waiting && pc.approved ? `<p class="small muted">${MAP_DRIVE_LATER}</p>` : ""}${over > 0 ? `<p class="need bad">It holds ${over} layer${over > 1 ? "s" : ""} more than its new limit leaves room for. Move layers off it, or press Test and find the fastest setup.</p>`
+      : pc.stale_limit ? `<p class="need">${here ? "Its graphics cards change" : "Its new limit counts"} from the next load. ${reloadHtml(p, "Load again")}</p>` : ""}
     ${acts && `<div class="btns">${acts}</div>`}`;
 }
 
@@ -714,20 +717,24 @@ function limitText(lent, size) {
 }
 
 /**
- * Returns a member's limits in its panel: "Use at most" its VRAM and RAM in GB (empty for all of it), its graphics
- * cards with a switch each when it has more than one (cardsHtml; drawMap keeps the last one ticked from being
- * unticked, as "In use" is how a PC is taken out), "In use", and Save. What is typed stays across the Map's redraws
- * until it is saved (mapLimit).
+ * Returns a PC's limits in its panel: for a member "Use at most" its VRAM and RAM in GB (empty for all of it), then
+ * for any PC its graphics cards with a switch each when it has more than one (cardsHtml; drawMap keeps the last one
+ * ticked from being unticked, as "In use" is how a PC is taken out) with who picked them and, on a member that may use
+ * one while the main PC keeps conversation checkpoints, why; then a member's "In use", and Save. The main PC (`main`)
+ * has only its cards and Save. What is typed stays across the Map's redraws until it is saved (mapLimit).
  */
-function limitHtml(pc) {
+function limitHtml(pc, main) {
   const c = pc.cap || {}, gbOf = (mib) => (mib ? String(Math.round(mib / 102.4) / 10) : "");
   const v = mapLimit && mapLimit.id === pc.id ? mapLimit : {vram: gbOf(c.vram_mib), ram: gbOf(c.ram_mib), on: !pc.off,
     cards: (pc.cards || []).filter((g) => g.owner_on).map((g) => g.index)};
   const field = (key, word) => `<label>${word} <input class="st-input" type="number" min="0" step="any" placeholder="all" data-limit="${key}"
     value="${esc(v[key])}" aria-label="Most ${word} in GB"> GB</label>`;
-  return `<div class="limit" data-id="${esc(pc.id)}" data-was="${(pc.cards || []).filter((g) => g.owner_on).map((g) => g.index)}"><span class="small muted">Use at most</span>
-    ${field("vram", "VRAM")}${field("ram", "RAM")}${(pc.cards || []).length > 1 ? `<span class="small muted">Graphics cards</span>${cardsHtml(pc, v.cards || [])}` : ""}
-    <label><input type="checkbox" data-limit="on"${v.on ? " checked" : ""}> In use</label>
+  const by = {owner: ", picked by you", fastest: ", picked by the fastest test"}[pc.cards_by] || "";
+  const one = cardsMost(pc.id) < (poolState?.cards_per_pc || 1) ? `<span class="small muted">${MAP_ONE_CARD}</span>` : "";
+  return `<div class="limit" data-id="${esc(pc.id)}" data-was="${(pc.cards || []).filter((g) => g.owner_on).map((g) => g.index)}">${main ? ""
+    : `<span class="small muted">Use at most</span>${field("vram", "VRAM")}${field("ram", "RAM")}`}
+    ${(pc.cards || []).length > 1 ? `<span class="small muted">Graphics cards${by}</span>${cardsHtml(pc, v.cards || [])}${one}` : ""}
+    ${main ? "" : `<label><input type="checkbox" data-limit="on"${v.on ? " checked" : ""}> In use</label>`}
     <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-limits aria-disabled="${memberBlocked("limit")}">Save</button></div>`;
 }
 
@@ -750,9 +757,9 @@ function cardsHtml(pc, on) {
   }).join("")}</ul>`;
 }
 
-/** Returns the cards in use of a PC that each run their own part of its layers: none while they all run the same. */
+/** Returns the cards of a PC that each run their own part of its layers: none while they all run the same. */
 function cardRuns(pc) {
-  const runs = (pc.cards || []).filter((g) => g.use && g.layers);
+  const runs = (pc.cards || []).filter((g) => g.layers);
   return new Set(runs.map((g) => g.layers.join())).size > 1 ? runs : [];
 }
 
@@ -785,19 +792,29 @@ function driveHtml(pc) {
  */
 function limitOf(box) {
   const field = (key) => box.querySelector(`[data-limit="${key}"]`), cards = [...box.querySelectorAll("[data-card]")];
-  return {id: box.dataset.id, vram: field("vram").value, ram: field("ram").value, on: field("on").checked,
+  return {id: box.dataset.id, vram: field("vram")?.value, ram: field("ram")?.value, on: field("on")?.checked ?? true,
           cards: cards.length ? [...cards.filter((x) => x.checked), ...cards.filter((x) => "keep" in x.dataset)].slice(0, poolState?.cards_per_pc || 1)
             .map((x) => Number(x.dataset.card)) : null, was: box.dataset.was};
 }
 
 /**
  * Sends a PC's limits (limitOf's) as POST pool/members: GB as MiB, an empty field or 0 as no limit, "In use" as off,
- * and the graphics cards the owner wants when they differ from the ones he had on (never an empty list).
+ * and the graphics cards the owner wants when they differ from the ones he had on (never an empty list). The main PC
+ * has only cards, so it sends nothing while they are unchanged.
  */
 function saveLimits(v) {
   const mib = (text) => (Number(text) > 0 ? Math.round(Number(text) * 1024) : null);
+  const changed = v.cards?.length && [...v.cards].sort((a, b) => a - b).join() !== v.was;
   mapLimit = null;
-  sendMembers({limit: v.id, vram_mib: mib(v.vram), ram_mib: mib(v.ram), off: !v.on, ...(v.cards?.length && [...v.cards].sort((a, b) => a - b).join() !== v.was ? {cards: v.cards} : {})});
+  if (changed || v.id !== poolState?.self) sendMembers({limit: v.id, vram_mib: mib(v.vram), ram_mib: mib(v.ram), off: !v.on, ...(changed ? {cards: v.cards} : {})});
+}
+
+/**
+ * Returns how many graphics cards a PC may tick: GET pool's "cards_per_pc" (1 when it sends none), and one on a member
+ * while the main PC keeps conversation checkpoints ("checkpoints"), as Apply refuses a member on two cards then.
+ */
+function cardsMost(id) {
+  return poolState?.checkpoints && id !== poolState.self ? 1 : poolState?.cards_per_pc || 1;
 }
 
 /** Returns a PC's room in layers and what sets it: the whole model, else `by` (its RAM, its limit or its free RAM). */

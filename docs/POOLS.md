@@ -269,10 +269,13 @@ The Map shows the pool that serves now, on one page:
   nothing.
 - **Graphics cards:** a PC's panel shows each graphics card's slot and how fast data moved from RAM to it at the
   engine's last start there. A PC with two or more cards lists one per line, with each card's layers when they split
-  the PC's share; its box on the map shows the same. A member with two or more cards has a switch per card beside its
-  limits ([Limits](#limits)): ticking one unticks the others while a PC uses one card, and the last ticked card cannot
-  be unticked. A card its lender keeps out shows off and locked; when it is the one you picked, the panel says to tick
-  another.
+  the PC's share and the head on the card that holds it; its box on the map and its row on the Monitor show the same.
+  A PC with two or more cards has a switch per card, a member's beside its limits ([Limits](#limits)), and says
+  whether you or the fastest test picked them. A tick past the cards a PC may use unticks the others, and the last
+  ticked card cannot be unticked. While the main PC keeps conversation checkpoints (`--prompt-cache N`), a member may
+  use one card and its panel says so; the main PC's own cards are not held to that. A card its lender keeps out shows
+  off and locked; when it is the one you picked, the panel says to tick another. A pick the PC does not run yet counts
+  from the next load, with Load again.
 
 **Memory.** Each PC in the chain has a **Memory** drop-down: closed, one bar for its graphics card and one for its
 RAM; open, the size of each part. The graphics card splits into layers, cache, expert cache, other and free, the RAM

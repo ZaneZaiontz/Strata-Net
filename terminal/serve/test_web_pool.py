@@ -996,18 +996,19 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(boxes.count("pc__gpus"), 1)
         self.assertEqual(els["seen"]["same"], 0)
 
-    def switches(self, p: dict, steps: str) -> dict:
-        """PC 3's panel drawn from `p`, its switches read from the rendered panel, then `steps`: JavaScript that can
-        flip(i) a switch through the page's input handler and save(). The bodies sent, the ticks after each flip and
-        the panel."""
+    def switches(self, p: dict, steps: str, pid: str = PC3) -> dict:
+        """The panel of PC `pid` drawn from `p`, its switches and fields read from the rendered panel, then `steps`:
+        JavaScript that can flip(i) a switch through the page's input handler and save(). The bodies sent, the ticks
+        after each flip and the panel."""
         return self.map_page(f"""const sent = [], kept = [];
             globalThis.fetch = async (url, opts) => {{ if (url === 'pool') return {{ok: false, status: 500}};
               sent.push(JSON.parse(opts.body)); return {{ok: true, status: 200, json: async () => ({{ok: true, message: 'saved'}})}}; }};
-            mapChoose('pc:{PC3}'); const html = $('pool-map-side').innerHTML;
+            mapChoose('pc:{pid}'); const html = $('pool-map-side').innerHTML;
             const ticks = [...html.matchAll(/data-card="(\\d+)"([^>]*)>/g)].map(([, card, rest]) => ({{checked: / checked/.test(rest),
               dataset: {{limit: 'card', card, ...(rest.includes('data-keep') ? {{keep: ''}} : {{}})}}}}));
-            const fields = {{'[data-limit="vram"]': {{value: ''}}, '[data-limit="ram"]': {{value: ''}}, '[data-limit="on"]': {{checked: true}}}};
-            const box = {{dataset: {{id: '{PC3}', was: /data-was="([^"]*)"/.exec(html)[1]}}, querySelector: (q) => fields[q], querySelectorAll: () => ticks}};
+            const fields = html.includes('data-limit="vram"') ? {{'[data-limit="vram"]': {{value: ''}}, '[data-limit="ram"]': {{value: ''}},
+              '[data-limit="on"]': {{checked: true}}}} : {{}};
+            const box = {{dataset: {{id: '{pid}', was: /data-was="([^"]*)"/.exec(html)[1]}}, querySelector: (q) => fields[q], querySelectorAll: () => ticks}};
             const save = async () => {{ mapClick({{target: {{closest: (s) => (s === '[data-limits]' ? {{}} : s === '.limit' ? box : null)}}}}); await settle(); }};
             const flip = (i) => {{ ticks[i].checked = !ticks[i].checked; $('pool-page-map').oninput({{target: Object.assign(ticks[i], {{closest: () => box}})}});
               kept.push(ticks.map((x) => x.checked)); }};
@@ -1039,6 +1040,51 @@ class PoolTab(unittest.TestCase):
         p["pcs"][2]["cards"] = pools.cards_view({"gpus": [gpu("RTX 4060 Ti", 16384), gpu("RTX 3060", 12288), gpu("RTX 3050", 8192)],
                                                  "limit": {"cards": [1, 2]}}, {"cards": [0, 2]}, None, False)
         self.assertEqual(self.switches(p, "await save();")["innerHTML"], [{"limit": PC3, "vram_mib": None, "ram_mib": None, "off": False}])
+
+    def test_the_main_pc_picks_its_cards_and_says_who_picked_them(self):
+        """The main PC on two cards, each with its own layers and the head on the last, picked by the fastest test and
+        not run yet: it has switches and Save but no limits or In use, says its cards change from the next load, and
+        a second tick stays while checkpoints are on; Save sends nothing unchanged, then both cards in a body the
+        server takes."""
+        p = cards_state()
+        p.update(cards_per_pc=2, checkpoints=True)
+        p["pcs"][0].update(cards_by="fastest", stale_limit=True, cards=pools.cards_view(
+            {"gpus": [gpu("RTX 3070", 8192), gpu("RTX 3080", 10240)]}, {"cards": [1]}, [0, 30], True))
+        p["pcs"][0]["cards"][0]["layers"], p["pcs"][0]["cards"][1]["layers"] = [0, 12], [12, 30]
+        got = self.switches(p, "await save(); flip(0); await save();", S1)
+        side = " ".join(got["side"].split())
+        self.assertIn("Graphics cards, picked by the fastest test</span>", side)
+        self.assertIn("<span>Layers 0 to 11</span>", side)
+        self.assertIn("<span>Layers 12 to 29 and the head</span>", side)
+        self.assertIn("Its graphics cards change from the next load.", side)
+        for text in ("Use at most", 'data-limit="on"', "conversation checkpoints"):
+            self.assertNotIn(text, side)
+        self.assertEqual(got["kept"], [[True, True]])
+        self.assertEqual(got["innerHTML"], [{"limit": S1, "vram_mib": None, "ram_mib": None, "off": False, "cards": [0, 1]}])
+        self.assertEqual(members.members_body(got["innerHTML"][0]), ("limit", (S1, None, None, False, [0, 1])))
+
+    def test_a_member_keeps_one_card_while_checkpoints_are_on(self):
+        """With two cards per PC and checkpoints on, PC 3 (picked by its owner) says why it can use one card, and a
+        second tick unticks the first."""
+        p = one_pick()
+        p.update(cards_per_pc=2, checkpoints=True)
+        p["pcs"][2]["cards_by"] = "owner"
+        got = self.switches(p, "flip(2); await save();")
+        side = " ".join(got["side"].split())
+        self.assertIn("Graphics cards, picked by you</span>", side)
+        self.assertIn("It can use one graphics card while the main PC keeps conversation checkpoints. To use two, remove"
+                      " <code>--prompt-cache</code> in Settings.", side)
+        self.assertEqual(got["kept"], [[False, False, True]])
+        self.assertEqual([x["cards"] for x in got["innerHTML"]], [[2]])
+
+    def test_the_monitor_gives_each_cards_layers(self):
+        """The main PC's opened row on the Monitor gives each card's layers from GET /pool's "cards"."""
+        p = apply_state()
+        p["serving"].update(measured=dict(SEEN), workers={S2: "runs"}, line=None, not_serving=False)
+        p["pcs"][0]["cards"] = two_cards()
+        p["pcs"][0]["cards"][0]["layers"], p["pcs"][0]["cards"][1]["layers"] = [0, 12], [12, 30]
+        html = self.monitor(p, metrics(two_pc()), "monOpen = new Set(['here']);")["mon-pool-body"]["innerHTML"]
+        self.assertIn("layers 0–29 (GPU 0 0–11, GPU 1 12–29)", html)
 
     def test_a_member_whose_picked_card_is_kept_out_says_so(self):
         """The owner picked PC 3's second card and its lender keeps that card out: the PC cannot serve, its panel says
