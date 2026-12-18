@@ -556,6 +556,33 @@ class ApplyTest(Setup):
                          "4096")
         self.assertFalse(stale())
 
+    def test_a_changed_card_is_seen_and_a_member_with_none_is_refused(self):
+        """The owner picks Server 2's second card after its worker started on its first: GET /pool marks it
+        "stale_limit", and applying the layout that serves starts the worker on that card.  With no card left the
+        apply is refused in plain words."""
+        cards = [{"name": "GPU", "vram_mib": 12288, "cuda": 0}, {"name": "GPU", "vram_mib": 12288, "cuda": 1}]
+        self.agents.info["Server 2"], self.p.live[S2] = {"gpus": cards}, {"ram_mib": 65536, "gpus": cards}
+
+        def stale() -> bool:
+            return next(x["stale_limit"] for x in self.p.view()["pcs"] if x["id"] == S2)
+
+        def pick(chosen: list) -> None:
+            cluster = json.loads((self.tmp / "cluster.json").read_text())
+            cluster["nodes"][0]["cards"] = chosen
+            (self.tmp / "cluster.json").write_text(json.dumps(cluster))
+        self.assertFalse(stale())
+        pick([1])
+        self.assertTrue(stale())
+        self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30]), ("applied", "Pool A serves now."))
+        self.assertEqual(json.loads((self.tmp / "nodes.json").read_text())[0]["gpu"], [1])
+        self.assertFalse(stale())
+        self.p.live[S2] = {"ram_mib": 65536, "gpus": []}
+        self.assertFalse(stale())
+        self.p.live[S2] = {"ram_mib": 65536, "gpus": cards}
+        pick([])
+        self.assertEqual(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool A"), serves_ok=True)[0],
+                         pool_apply.NO_CARD.format(pc="Server 2"))
+
     def test_a_remote_stage_swaps_dflash2_for_the_run_configs_mtp(self):
         """DFlash2 does not run beside a remote stage: a first layout from a main PC that runs it starts the MTP of the
         run config instead, with its --spec; without a remote stage the drafter stays."""

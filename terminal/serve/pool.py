@@ -1337,9 +1337,11 @@ class Pool:
         return {"workers": out, "line": " ".join(x for x in lines if x) or None, "not_serving": bool(gone) or broken}
 
     def stale_limits(self, g: dict) -> set[str]:
-        """The PCs of the serving layout whose worker runs with another --vram-reserve-mib than an apply would start
-        it with now (stage_node.vram_reserve of the owner's VRAM limit, as stage_tune.prepare adds it, against the
-        nodes.json beside the run config): a limit changed since the load.  Empty without that file."""
+        """The PCs of the serving layout whose worker runs with another --vram-reserve-mib or on other cards than an
+        apply would start it with now (stage_node.vram_reserve of the owner's VRAM limit and the cards in use, as
+        stage_tune.prepare adds them, against the nodes.json beside the run config; an entry without "gpu" ran on the
+        default card, and facts that list no card at the moment do not count): a limit or the cards changed since the
+        load.  Empty without that file."""
         try:
             nodes = json.loads((self.run_config.parent / "nodes.json").read_text(encoding="utf-8"))
             agents = {stage_node.agent_url(str(spec.get("agent") or "")): (pid, spec) for pid, _, spec, _ in g["pcs"]
@@ -1350,9 +1352,12 @@ class Pool:
                 if spec is None:
                     continue
                 info = self.live.get(pid) or (g["results"]["pcs"].get(pid) or {}).get("info") or {}
-                extra = list(spec.get("extra") or [])
-                want = extra + stage_node.vram_reserve(extra, spec.get("max_vram_mib"), info.get("gpus") or [])
-                if flags(s.get("extra")).get("--vram-reserve-mib") != flags(want).get("--vram-reserve-mib"):
+                extra, cards = list(spec.get("extra") or []), cards_in_use(info, spec)
+                want = extra + stage_node.vram_reserve(extra, spec.get("max_vram_mib"), info.get("gpus") or [],
+                                                       cards=cards)
+                ran = s.get("gpu") or stage_node.served_gpus(info.get("gpus") or [])
+                if flags(s.get("extra")).get("--vram-reserve-mib") != flags(want).get("--vram-reserve-mib") \
+                        or info.get("gpus") and ran != cards:
                     out.add(pid)
             return out
         except (OSError, ValueError, TypeError, AttributeError):

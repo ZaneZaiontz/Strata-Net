@@ -1455,15 +1455,18 @@ def expert_cache_mib(text: str) -> int | None:
 
 def worker_cards(req: dict, gpus: list, allowed: list | None) -> list[int]:
     """The cards a /start runs its worker on, as nvidia-smi numbers them: its "gpu" list, else the one served_gpus
-    picks.  ValueError for a "gpu" that is not a list of this PC's card numbers, each once, or when a card is not one
-    of `allowed` (node.json "cards", the cards this PC lends; None lends every card)."""
+    picks (CUDA 0's, or the first card `allowed` lends).  ValueError for a "gpu" that is not a list of this PC's card
+    numbers, each once, or when a card is not one of `allowed` (node.json "cards", the cards this PC lends; None lends
+    every card) or it lends none."""
     asked = req.get("gpu")
     if asked is not None and (not isinstance(asked, list) or not asked
                               or not all(type(c) is int and 0 <= c < len(gpus) for c in asked)
                               or len(set(asked)) != len(asked)):
         raise ValueError(f"gpu must list this PC's cards by number, each once ({len(gpus)} found)")
-    cards = served_gpus(gpus) if asked is None else asked
-    if allowed is not None and not set(cards) <= set(allowed):
+    cards = served_gpus(gpus, None, allowed) if asked is None else asked
+    if allowed == []:
+        raise ValueError("this PC lends no graphics card (node.json cards)")
+    if allowed is not None and (not cards or not set(cards) <= set(allowed)):
         raise ValueError(f"this PC lends only the cards {allowed} (node.json cards): name them in gpu")
     return cards
 
@@ -1807,7 +1810,7 @@ class Workers:
         args = [c["exe"], "--serve", "--stage-worker", str(port), "--stage-begin", str(int(req["begin"]))]
         if req.get("end") is not None:
             args += ["--stage-end", str(int(req["end"])), "--stage-next", str(req["next"])]
-        if req.get("gpu") is not None:
+        if req.get("gpu") is not None or lent(c)["cards"] is not None:
             args += ["--gpu", ",".join(map(str, cards))]
         args += ["--pack", m["pack"], "--native", m["native"]] + (["--ple-gguf", m["ple_gguf"]] if m["ple_gguf"] else [])
         args += ["--expert-profile", m["expert_profile"], "--expert-cache", str(req.get("cache", "auto")),
