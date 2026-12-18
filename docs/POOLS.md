@@ -343,6 +343,10 @@ A PC's panel has **Use at most** VRAM and RAM in GB (empty for all of it), **In 
 can set the same on their side with the join tool, and the lower of the two counts. A limited PC shows it where its
 memory shows ("8 of 12 GB").
 
+- **Cards**: the pool uses one graphics card on each PC for now (the main PC's is its run config's `"gpu"`, a
+  member's is CUDA's device 0) until you pick a member's card and apply the pool again (`"cards"` in `POST
+  /pool/members`; an empty list is no card). A lender can keep cards out with `"cards"` in its node.json; a card
+  kept out is never used, even when you picked it, and a PC with no card left takes no layers.
 - **VRAM**: its workers start with `--vram-reserve-mib`, so the engine's automatic expert cache stops at the limit.
   Under the lender's limit that is the card's free VRAM at the worker's start less the limit, so the worker takes at
   most the limit even while other programs hold part of the card; under yours alone it is the card's size less it.
