@@ -135,6 +135,13 @@ class PureTest(unittest.TestCase):
         self.assertEqual(sn.served_gpus([{"name": "RTX 5070"}]), [0])
         self.assertEqual(sn.served_gpus([], [0]), [])
 
+    def test_a_pcs_span_is_cut_between_its_cards(self):
+        self.assertEqual(pool.card_spans([0, 30], [0, 1], [12]), {0: [0, 12], 1: [12, 30]})
+        self.assertEqual(pool.card_spans([30, 48], [1], []), {1: [30, 48]})
+        self.assertEqual(pool.card_spans([0, 30], [0, 1], []), {0: [0, 30], 1: [0, 30]})
+        self.assertEqual([pool.checkpoints(a) for a in (["--prompt-cache", "3"], ["--prompt-cache", "0"], [],
+                                                        ["--prompt-cache"])], [True, False, False, False])
+
     def test_pools_json_or_the_serving_pool(self):
         serving = pool.serving_layout(["a", "b"], ["--layer-split", "30", "--remote-stage", "x:1"])
         self.assertEqual(serving, {"pcs": ["a", "b"], "cuts": [30], "path": "chain"})
@@ -1152,6 +1159,27 @@ class MeasuredTest(unittest.TestCase):
         self.assertEqual(got[S2], [{"index": 0, "name": "RTX 5070", "vram_mib": 12227, "pcie_gen": None,
                                     "pcie_width": None, "pcie_width_max": None, **none, **on,
                                     "layers": [30, 48], "head": False}])
+
+    def test_each_card_shows_the_layers_it_runs(self):
+        """Server 1 runs layers 0-11 on its RTX 3070 and 12-29 with the head on its RTX 3080 (its run config's "gpu" and
+        --layer-split 12,30), Server 2 its layers on the card nodes.json names.  Server 1 is stale while its pick is
+        one card, and not once its pick is both.  The engine asks for checkpoints."""
+        args = [*ENGINE_ARGS[:9], "12,30", "--split-device", "1", *ENGINE_ARGS[10:], "--prompt-cache", "3"]
+        p = self.server(args=args)
+        p.config["gpu"], p.run_config = [0, 1], Path(self.tmp, "main.json")
+        Path(self.tmp, "nodes.json").write_text(json.dumps([{"agent": "https://192.0.2.12:7840", "gpu": [0]}]))
+        x4 = {**GPUS[0], "name": "RTX 3070", "vram_mib": 8192, "pcie_width": "4"}
+        self.g["pcs"][1] = (S2, "Server 2", {"agent": "https://192.0.2.12:7840"}, True)
+        self.g["runs"] = p.runs(S1, args, {S1: {"gpus": [x4, GPUS[0]]}, S2: {"gpus": [GPUS[0]]}}, self.g["pcs"])
+        self.assertEqual(self.g["runs"], {S1: ([0, 1], [12]), S2: ([0], [])})
+        for pick, stale in (([1], True), ([0, 1], False)):
+            self.g["main"] = {"cards": pick}
+            with mock.patch.object(sn, "gpu_info", return_value=[x4, GPUS[0]]):
+                got, _ = self.answer(p)
+            main = got["pcs"][0]
+            self.assertEqual([(c["layers"], c["head"]) for c in main["cards"]], [([0, 12], False), ([12, 30], True)])
+            self.assertEqual((main["stale_limit"], got["checkpoints"]), (stale, True))
+        self.assertEqual([c["layers"] for c in got["pcs"][1]["cards"]], [[30, 48]])
 
     def test_the_main_pcs_transfer_speed_comes_from_its_engine_log(self):
         """Server 1's engine runs on its card 1 and printed its probe at its start: GET /pool gives it on that card,

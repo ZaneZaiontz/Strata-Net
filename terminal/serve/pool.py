@@ -236,6 +236,18 @@ def flags(args) -> dict:
             for i, a in enumerate(args) if a.startswith("--")}
 
 
+def split_values(args) -> list[int]:
+    """The cuts of the engine's last --layer-split (the engine keeps a flag's last value), [] without one."""
+    split = ([str(v) for f, v in zip(args, args[1:]) if f == "--layer-split"] or [""])[-1]
+    return [int(k) for k in split.split(",") if k.strip().isdigit()]
+
+
+def checkpoints(args) -> bool:
+    """Whether the engine's args ask for conversation checkpoints: --prompt-cache N with N above 0."""
+    value = str(flags(args).get("--prompt-cache"))
+    return value.isdigit() and int(value) > 0
+
+
 def args_differ(args, saved) -> list:
     """The engine flags whose values differ between `args` and `saved` (the args the model's facts were read with,
     "pool_args"), sorted, the layout flags (LAYOUT) left out."""
@@ -496,10 +508,21 @@ def used_gpus(info: dict, spec) -> list[dict]:
     return [info["gpus"][i] for i in cards_in_use(info, spec)]
 
 
-def cards_view(info: dict, spec, span: list | None, main: bool) -> list[dict]:
+def card_spans(span: list, cards: list[int], cuts: list[int]) -> dict[int, list]:
+    """The layers [FIRST, END) of a PC's `span` each of its `cards` (in the order they run) holds, cut between them at
+    `cuts`; every card the whole span when the cuts do not fit the cards (an engine that splits by itself)."""
+    if len(cuts) != len(cards) - 1:
+        return {c: span for c in cards}
+    edges = [span[0], *cuts, span[1]]
+    return {c: [a, b] for c, a, b in zip(cards, edges, edges[1:])}
+
+
+def cards_view(info: dict, spec, span: list | None, main: bool, ran: list | None = None,
+               cuts: list | None = None) -> list[dict]:
     """GET /pool's "cards" of a PC: every card of its facts `info`, in nvidia-smi order, with its facts, its free VRAM
     as its agent last read it idle (None when not read), whether the pool uses it (stage_node.served_gpus), the
-    layers [FIRST, END) of `span` on the cards it uses, the output head on the main PC's last one, where the engine
+    layers [FIRST, END) of `span` each card it runs on holds (`ran`, in the order they run, cut at `cuts`, Pool.runs;
+    else the cards in use, each the whole span), the output head on the main PC's last one, where the engine
     keeps it, and the transfer speed from RAM its engine last measured on it, with when ("link_gbps", "link_at").
     "owner_on" is the owner's own choice (the entry's "cards", else the default card), kept apart from "use"
     (owner_on and not lender_off).  "lender_off" is a card the lending PC keeps out (its "limit"'s
@@ -507,12 +530,13 @@ def cards_view(info: dict, spec, span: list | None, main: bool) -> list[dict]:
     gpus = info.get("gpus") if isinstance(info.get("gpus"), list) else []
     use, owner = cards_in_use(info, spec), stage_node.served_gpus(gpus, cards_of(spec))
     free = (info.get("idle") or {}).get("free_mib") or []
-    lent = stage_node.lent_cards(info)
+    lent, run = stage_node.lent_cards(info), use if ran is None else ran
+    layers = card_spans(span, run, cuts or []) if span else {}
     return [{"index": i, **{k: g.get(k) for k in ("name", "vram_mib", "pcie_gen", "pcie_width", "pcie_width_max",
                                                   "link_gbps", "link_at")},
              "free_mib": free[i] if i < len(free) else None, "owner_on": i in owner,
              "use": i in use, "lender_off": lent is not None and i not in lent,
-             "layers": span if i in use else None, "head": main and use[-1:] == [i]}
+             "layers": layers.get(i), "head": main and run[-1:] == [i]}
             for i, g in enumerate(gpus) if isinstance(g, dict)]
 
 
@@ -546,8 +570,7 @@ def serving_layout(ids: list[str], args: list, cuts: list | None = None) -> dict
     as stage_tune.py start writes them) while their first is the engine's split, else the engine's last --layer-split
     (the engine keeps a flag's last value), so a split edited by hand after start wins.  Beside a --remote-stage only
     that split's last cut is the pool's: the ones before it are between this PC's own cards."""
-    split = ([str(v) for f, v in zip(args, args[1:]) if f == "--layer-split"] or [""])[-1]
-    at = [int(k) for k in split.split(",") if k.strip().isdigit()]
+    at = split_values(args)
     at = at[-1:] if "--remote-stage" in args else at
     return {"pcs": ids, "cuts": cuts if isinstance(cuts, list) and cuts[:1] == at[:1] else at, "path": "chain"}
 
@@ -1187,7 +1210,8 @@ class Pool:
         without a fingerprint.  The engine's arguments, the run config's members and the cuts are read together
         under self.lock, which an apply holds while it switches them (pool_apply.switch), so a look never mixes two
         layouts.  "main" is the cluster file's "main" block, its "cards" the owner's choice there, else this PC's own
-        (main_cards), and each PC's cards in use go to self.card_sets (cards_in_use), which key reads."""
+        (main_cards).  "runs" is what each PC of the serving layout runs on (runs), and self.card_sets, which key
+        reads, holds those cards, or a PC's cards in use (cards_in_use) when it serves in no layout."""
         with self.lock:
             (_, args, env, _), members, cuts = self.spawn(), self.config.get("pool_members"), self.cuts
         try:
@@ -1230,16 +1254,40 @@ class Pool:
         main = cluster.get("main") if isinstance(cluster.get("main"), dict) else {}
         main = stage_node.member_cards({**main, "cards": main["cards"] if isinstance(main.get("cards"), list)
                                         else self.main_cards()})
-        self.card_sets = {pid: cards_in_use(self.live.get(pid) or (results["pcs"].get(pid) or {}).get("info") or {},
-                                            main if spec is None else spec) for pid, _, spec, _ in pcs}
+        infos = {pid: self.live.get(pid) or (results["pcs"].get(pid) or {}).get("info") or {} for pid, *_ in pcs}
+        runs = self.runs(here, args, infos, [p for p in pcs if p[0] in serving["pcs"]])
+        self.card_sets = {pid: runs[pid][0] if pid in runs else cards_in_use(infos[pid], main if spec is None else spec)
+                          for pid, _, spec, _ in pcs}
         return {"keys": str(keys), "here": here, "main": main, "pcs": pcs,
                 "serving": serving, "pools": pools, "standby": standby, "approved": {p[0] for p in pcs if p[3]},
-                "results": results}
+                "results": results, "runs": runs}
+
+    def runs(self, here: str, args, infos: dict, serving: list) -> dict[str, tuple[list, list]]:
+        """The cards each PC runs its layers on, in the order they run, and the cuts between them, by id: this PC's from
+        its engine's `args` (main_ran, and the --layer-split values before the pool's cut), each member of `serving`
+        (Pool.gather's PCs that serve) from its entry in the nodes.json beside the run config ("gpu", else the card its
+        agent picks by its facts in `infos`, and "split").  A member that file does not name is left out."""
+        mine = infos.get(here, {}).get("gpus")
+        out = {here: (self.main_ran(mine if isinstance(mine, list) else []),
+                      split_values(args)[:-1] if "--remote-stage" in args else [])}
+        try:
+            nodes = json.loads((self.run_config.parent / "nodes.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError, AttributeError):
+            nodes = []
+        agents = {stage_node.agent_url(str(spec.get("agent") or "")): pid for pid, _, spec, _ in serving if spec}
+        for s in [s for s in nodes if isinstance(s, dict)] if isinstance(nodes, list) else []:
+            pid = agents.get(stage_node.agent_url(str(s.get("agent") or "")))
+            if pid:
+                gpus = infos[pid].get("gpus") if isinstance(infos[pid].get("gpus"), list) else []
+                ran = s["gpu"] if isinstance(s.get("gpu"), list) else \
+                    stage_node.served_gpus(gpus, None, stage_node.lent_cards(infos[pid]))
+                out[pid] = (ran, s["split"] if isinstance(s.get("split"), list) else [])
+        return out
 
     def main_links(self, gpus: list) -> dict[str, list]:
         """stage_node.card_links of this PC (its cards `gpus`), kept beside the cluster file, with the transfer speeds
         its engine printed at the start of its current run (the first LINK_HEAD bytes of its log from where the run
-        began) added: CUDA n is the nth card it runs on (main_cards, else CUDA 0's).  A run is read until they are
+        began) added: CUDA n is the nth card it runs on (main_ran).  A run is read until they are
         found, its first LINK_HEAD bytes are written or the engine is up (it prints them before)."""
         e = self.svc.engine
         run = (getattr(e, "log_path", None), getattr(e, "log_start", None))
@@ -1249,13 +1297,16 @@ class Pool:
                 with open(run[0], "rb") as f:
                     f.seek(run[1])
                     head = f.read(LINK_HEAD)
-                found = stage_node.probe_links(head.decode("utf-8", "replace"),
-                                               [i for i in self.main_cards() or [] if 0 <= i < len(gpus)]
-                                               or stage_node.served_gpus(gpus))
+                found = stage_node.probe_links(head.decode("utf-8", "replace"), self.main_ran(gpus))
             except OSError:
                 pass
             self.links_run = run if found or len(head) == LINK_HEAD or self.svc.loaded() else None
         return stage_node.card_links(self.file.parent / stage_node.LINKS_FILE, found, gpus)
+
+    def main_ran(self, gpus: list) -> list[int]:
+        """The cards of `gpus` (this PC's) its engine runs on, CUDA's order: its run config's "gpu" as written
+        (main_cards), the numbers this PC has; else CUDA 0's card (stage_node.served_gpus)."""
+        return [i for i in self.main_cards() or [] if 0 <= i < len(gpus)] or stage_node.served_gpus(gpus)
 
     def main_cards(self) -> list[int] | None:
         """The cards this PC's engine runs on, as nvidia-smi numbers them: its run config's "gpu" (engines.gpu_list);
@@ -1350,12 +1401,16 @@ class Pool:
         apply would start it with now (stage_node.vram_reserve of the owner's VRAM limit and the cards in use, as
         stage_tune.prepare adds them, against the nodes.json beside the run config; an entry without "gpu" ran on the
         default card, and facts that list no card at the moment do not count): a limit or the cards changed since the
-        load.  Empty without that file."""
+        load.  This PC too when the cards it runs on (Pool.runs) are not its pick (the "main" block's).  Only this PC
+        without that file."""
+        here, ran = g["here"], (g.get("runs") or {}).get(g["here"])
+        info = self.live.get(here) or (g["results"]["pcs"].get(here) or {}).get("info") or {}
+        main = {here} if ran and info.get("gpus") and ran[0] != cards_in_use(info, g.get("main")) else set()
         try:
             nodes = json.loads((self.run_config.parent / "nodes.json").read_text(encoding="utf-8"))
             agents = {stage_node.agent_url(str(spec.get("agent") or "")): (pid, spec) for pid, _, spec, _ in g["pcs"]
                       if spec is not None and pid in g["serving"]["pcs"]}
-            out = set()
+            out = set(main)
             for s in nodes:
                 pid, spec = agents.get(stage_node.agent_url(str(s.get("agent") or "")), (None, None))
                 if spec is None:
@@ -1370,7 +1425,7 @@ class Pool:
                     out.add(pid)
             return out
         except (OSError, ValueError, TypeError, AttributeError):
-            return set()
+            return main
 
     def fresh(self) -> bool:
         """Whether the agents' last look may judge the workers: no apply runs, the look began after the last apply
@@ -1399,7 +1454,8 @@ class Pool:
 
     def view(self, live: bool = False) -> dict | None:
         """The answer of GET /pool, None when there is no pool data.  "cards_per_pc" is how many graphics cards a PC
-        may use in a pool (stage_node.CARDS_PER_PC).  "serving" is the layout that serves now, in a
+        may use in a pool (stage_node.CARDS_PER_PC), "checkpoints" whether the engine keeps conversation checkpoints
+        (checkpoints), which a member on several cards cannot serve.  "serving" is the layout that serves now, in a
         pool's shape without a name, also when no saved pool equals it, with what the members' agents say of its
         workers (workers).  Each PC's "room" is room's, from its facts now (its agent's last answer, else its
         check.json facts, as pc_view shows them), so a check's verdict does not outlive the facts it was made from,
@@ -1440,10 +1496,12 @@ class Pool:
         others = [{"name": m["name"], "layers": m["layers"], "bytes": m["bytes"],
                    "rooms": {pid: room(*f, {"layers": m["layers"], "layer_arena_bytes": m["arena"]}, {}, pid != here)
                              for pid, f in facts.items()} if m["arena"] else None} for m in self.others]
-        return {"v": 1, "self": here, "cards_per_pc": stage_node.CARDS_PER_PC, "check": dict(self.check),
+        return {"v": 1, "self": here, "cards_per_pc": stage_node.CARDS_PER_PC,
+                "checkpoints": checkpoints(self.spawn()[1]), "check": dict(self.check),
                 "pcs": [{**pc_view(pid, name, g["results"]["pcs"].get(pid), live.get(pid), ok,
                                    pid == here or live.get(pid) is not None, now, facts[pid][1]),
-                         "cards": cards_view(*facts[pid], spans.get(pid), pid == here),
+                         "cards": cards_view(*facts[pid], spans.get(pid), pid == here,
+                                             *(g.get("runs") or {}).get(pid, (None, None))),
                          "room": room(*facts[pid], *self.room_facts(), pid != here),
                          **({"holds": self.holds[pid]} if self.holds.get(pid) is not None else {}),
                          **({"use": uses[pid]} if uses.get(pid) is not None else {}),
