@@ -1053,7 +1053,7 @@ class PoolTab(unittest.TestCase):
         p["pcs"][0]["cards"][0]["layers"], p["pcs"][0]["cards"][1]["layers"] = [0, 12], [12, 30]
         got = self.switches(p, "await save(); flip(0); await save();", S1)
         side = " ".join(got["side"].split())
-        self.assertIn("Graphics cards, picked by the fastest test</span>", side)
+        self.assertIn("Graphics cards, left to the fastest test</span>", side)
         self.assertIn("<span>Layers 0 to 11</span>", side)
         self.assertIn("<span>Layers 12 to 29 and the head</span>", side)
         self.assertIn("Its graphics cards change from the next load.", side)
@@ -1062,6 +1062,24 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(got["kept"], [[True, True]])
         self.assertEqual(got["innerHTML"], [{"limit": S1, "vram_mib": None, "ram_mib": None, "off": False, "cards": [0, 1]}])
         self.assertEqual(members.members_body(got["innerHTML"][0]), ("limit", (S1, None, None, False, [0, 1])))
+
+    def test_an_owners_pick_can_be_handed_to_the_fastest_test(self):
+        """PC 3's cards picked by its owner show "Leave to the fastest test"; it sends "cards": null with PC 3's saved
+        limits as they are, which the server reads as the hand-back.  Picked by the fastest test, there is no link."""
+        p = one_pick()
+        p.update(cards_per_pc=2)
+        p["pcs"][2].update(cards_by="owner", cap={"vram_mib": 6144, "ram_mib": None})
+        click = """mapClick({target: {closest: (s) => (s === '[data-cards-back]' ? {} : s === '.limit' ? box : null)}});
+            await settle();"""
+        got = self.switches(p, click)
+        self.assertIn('data-cards-back', got["side"])
+        self.assertIn(">Leave to the fastest test</button>", " ".join(got["side"].split()))
+        body = {"limit": PC3, "vram_mib": 6144, "ram_mib": None, "off": False, "cards": None}
+        self.assertEqual(got["innerHTML"], [body])
+        self.assertEqual(members.members_body(got["innerHTML"][0]),
+                         ("limit", (PC3, 6144, None, False, members.pool_members.HAND_BACK)))
+        p["pcs"][2]["cards_by"] = "fastest"
+        self.assertNotIn("data-cards-back", self.switches(p, "")["side"])
 
     def test_a_member_keeps_one_card_while_checkpoints_are_on(self):
         """With two cards per PC and checkpoints on, PC 3 (picked by its owner) says why it can use one card, and a

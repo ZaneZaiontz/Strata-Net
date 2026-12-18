@@ -3078,12 +3078,36 @@ class MembersTest(unittest.TestCase):
             entry = json.loads(self.cluster.read_text())["nodes"][0]
             self.assertEqual((entry["cards"], entry["cards_by"]), (kept, "owner"))
         self.assertEqual(next(x for x in self.look(p)["pcs"] if x["id"] == self.id["a"])["cards_by"], "owner")
-        for bad in ([0, 0], [-1], [True], "0", None, [0.5]):
+        for bad in ([0, 0], [-1], [True], "0", [0.5]):
             self.assertEqual(self.act(p, {**body, "cards": bad})[0], 400, bad)
         cluster = json.loads(self.cluster.read_text())
         cluster["nodes"][0]["cards"] = [2, 1, 0]
         self.cluster.write_text(json.dumps(cluster))
         self.assertEqual(next(s for pid, _, s, _ in p.gather()["pcs"] if pid == self.id["a"])["cards"], [2, 1])
+
+    def test_cards_null_hands_the_owners_pick_to_the_fastest_test(self):
+        """"cards": null keeps a PC's cards and makes them the fastest test's: on a member and on the main PC; a PC with
+        no pick is left as it is (no "main" block is written) and the answer says nothing changed.  Nothing goes
+        stale."""
+        p, body = self.pool(["a"]), {"limit": self.id["a"], "vram_mib": None, "ram_mib": None, "off": False}
+        main = {**body, "limit": self.here}
+        name = json.loads(self.cluster.read_text())["nodes"][0]["name"]
+        self.assertEqual([self.act(p, {**x, "cards": None})[1]["message"] for x in (body, main)],
+                         [f"Nothing changed on {name}.", members.MAIN_SAME])
+        cluster = json.loads(self.cluster.read_text())
+        self.assertNotIn("cards", cluster["nodes"][0])
+        self.assertNotIn("main", cluster)
+        for asked in ({**body, "cards": [0, 1]}, {**main, "cards": [1, 0]}):
+            self.assertEqual(self.act(p, asked)[0], 200)
+        self.assertEqual(self.act(p, {**body, "cards": None})[1]["message"],
+                         f"The fastest test may change {name}'s graphics cards now.")
+        said = "The fastest test may change the main PC's graphics cards now."
+        self.assertEqual(self.act(p, {**main, "cards": None}), (200, {"ok": True, "message": said}))
+        cluster = json.loads(self.cluster.read_text())
+        self.assertEqual((cluster["nodes"][0]["cards"], cluster["nodes"][0]["cards_by"], cluster["main"]),
+                         ([0, 1], "fastest", {"cards": [1, 0], "cards_by": "fastest"}))
+        self.assertEqual([(x["cards_by"], x["stale_limit"]) for x in self.look(p)["pcs"][:2]],
+                         [("fastest", False), ("fastest", False)])
 
     def test_the_main_pcs_cards_are_kept_in_the_main_block(self):
         """The main PC's id takes "cards" alone, one at least, into the cluster file's "main" block, which then is its
