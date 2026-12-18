@@ -12,6 +12,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import types
 import unittest
 from pathlib import Path
 
@@ -351,7 +353,29 @@ class PoolTab(unittest.TestCase):
         self.assertEqual((cells[5], cells[7], cells[8], cells[9]), ("–", "–", "–", "–"))
         self.assertNotIn("°C", row(html, "Server 2"))
 
+    def test_a_worker_on_two_cards_shows_them_as_this_pcs_tiles_do(self):
+        """A worker's cards in use as one on its row (mean load, VRAM summed, the hottest, power summed), and each card
+        under its opened row's figures."""
+        p = apply_state()
+        p["serving"].update(measured=dict(SEEN), workers={S2: "runs"}, line=None, not_serving=False)
+        gpus = [{"index": 0, "name": "RTX 3070", "vram_mib": 8192, "used_mib": 7168, "util": 80, "temp": 61, "power": 150},
+                {"index": 1, "name": "RTX 3080", "vram_mib": 10240, "used_mib": 9216, "util": 90, "temp": 70, "power": 250}]
+        html = self.monitor(p, metrics(two_pc(gpu=gpus[0], gpus=gpus)), f"monOpen = new Set(['{S2}']);")["mon-pool-body"]["innerHTML"]
+        for text in (">85%<", ">16.0 / 18 GB<", ">70 °C<", ">400 W<", "RTX 3070 + RTX 3080 · layers 30–47",
+                     "<span>GPU 0 80%</span> · <span>GPU 1 90%</span>", "<span>GPU 0 7.0 GB</span> · <span>GPU 1 9.0 GB</span>", "<span>GPU 0 61°</span> · <span>GPU 1 70°</span>", "<span>GPU 0 150 W</span> · <span>GPU 1 250 W</span>"):
+            self.assertIn(text, html)
 
+    def test_a_pc_on_standby_with_two_cards_shows_them_as_one(self):
+        """PC 3 on standby uses two cards: its "now" from the server's now_view gives each, and its row sums them."""
+        p = apply_state()
+        info, spec = {"gpus": [gpu("RTX 4060 Ti", 16384), gpu("RTX 3060", 12288)]}, {"cards": [0, 1]}
+        live = {"gpus": [{"util": 10, "temp": 50, "power": 30, "used_mib": 1024},
+                         {"util": 20, "temp": 55, "power": 20, "used_mib": 2048}], "cpu_load": 3, "ram": {"total_mib": 32768}}
+        p["pcs"][2].update(cards=pools.cards_view(info, spec, None, False),
+                           now=pools.now_view(types.SimpleNamespace(lives={PC3: (time.time(), live)}), PC3, time.time(), info, spec))
+        html = self.monitor(p, metrics(two_pc()), f"monOpen = new Set(['{PC3}']);")["mon-pool-body"]["innerHTML"]
+        for text in (">15%<", ">3.0 / 28 GB<", ">55 °C<", ">50 W<", "RTX 4060 Ti + RTX 3060", "<span>GPU 0 10%</span> · <span>GPU 1 20%</span>"):
+            self.assertIn(text, row(html, "PC 3") + html[html.index("mon-open"):])
 
     def test_the_monitor_shows_a_remote_stage_without_a_pool_in_a_plain_block(self):
         m = json.dumps(metrics(two_pc(worker_ms=None, link_ms=None)))

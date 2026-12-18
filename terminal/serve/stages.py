@@ -633,10 +633,12 @@ class Agent:
             running = [int(p) for p in info.get("workers") or [] if str(p).lstrip("-").isdigit()]
             run = self.port in running if self.port is not None else None
             self.seen_running = self.seen_running or bool(run)
+            port = (info.get("ports") or {}).get(str(self.port)) if isinstance(info.get("ports"), dict) else None
             self.info = {"host": info.get("host"), "gpus": [{**{k: g.get(k) for k in ("name", "vram_mib", "used_mib")},
                                                               **({"shared": True} if g.get("shared") else {})}
                                                              for g in gpus if isinstance(g, dict)], "running": run,
-                         "ram": ram_view(info.get("ram"))}
+                         "ram": ram_view(info.get("ram")),
+                         "cards": port.get("gpu") if isinstance(port, dict) and isinstance(port.get("gpu"), list) else None}
             if self.port is not None and log:
                 # the agent starts each worker's log anew (tools/stage_node.py): a tail that holds the last read's
                 # end goes on from it, any other is a new worker's log (or more than a tail was written since)
@@ -880,22 +882,26 @@ class StageMonitor:
                 "provisional": log["behind"] > 0, "workers": workers}
 
     def worker_view(self, i: int, addr: str, chain: list[str], engine, log: dict, on: bool) -> dict:
-        """One worker of the chain, with "live" its agent's last /live as the judge reads it (and when it was read).
-        What its agent (and the one before it, for the link) said more than FRESH_S ago is not known any more: no
-        figures, a link state of "unknown" past the first, and the agent's "ok" None.  The facts of a worker's log
-        count only while the log was read within FRESH_S (a page's read does; the server's own check does not)."""
+        """One worker of the chain, with "live" its agent's last /live as the judge reads it (and when it was read), and
+        "gpus" the cards it runs on with their nvidia-smi "index" (those its port names in /info that it lists, else
+        the first), "gpu" the first of them.  What its agent (and the one before it, for the link) said more than
+        FRESH_S ago is not known any more: no figures, a link state of "unknown" past the first, and the agent's "ok"
+        None.  The facts of a worker's log count only while the log was read within FRESH_S (a page's read does; the
+        server's own check does not)."""
         now = time.time()
         a = self.agents.get(addr) if on else None
         fresh = a is not None and a.at is not None and now - a.at <= FRESH_S
         f = a.facts if fresh and a.ok and a.log_at and now - a.log_at <= FRESH_S else {}
         info = a.info if fresh and a.ok else None
         live = (a.live if fresh and a.ok and a.live_at and now - a.live_at <= FRESH_S else None) or {}
-        gpu = (info.get("gpus") or [None])[0] if info else None
-        if live:
-            gpu = {**(gpu or {}), **live["gpu"]}
+        have, seen = (info or {}).get("gpus") or [], live.get("gpus") or []
+        n = max(len(have), len(seen))
+        picks = [k for k in (info or {}).get("cards") or [] if type(k) is int and 0 <= k < n] or [0][:n]
+        gpus = [{**(have[k:k + 1] or [{}])[0], **(seen[k:k + 1] or [{}])[0]} for k in picks]
         w = {"address": addr, "host": info.get("host") if info else None,
              "agent": {**a.view(), **({} if fresh else {"ok": None})} if a else None,
-             "gpu": gpu, "cpu_load": live.get("cpu_load"), "ram": live.get("ram") or (info or {}).get("ram"),
+             "gpu": gpus[0] if gpus else None, "gpus": [{**g, "index": k} for k, g in zip(picks, gpus)],
+             "cpu_load": live.get("cpu_load"), "ram": live.get("ram") or (info or {}).get("ram"),
              "live": {**live, "at": a.live_at} if live else None,
              "version": f.get("version"), "cache_slots": f.get("cache_slots"),
              "cache_gib": f.get("cache_gib"), "own_ms": f.get("own_ms"), "relay_to": f.get("next"),

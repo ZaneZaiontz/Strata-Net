@@ -428,6 +428,7 @@
 .pmap .gcard > .small:empty { display: none; }
 .pmap .gcard > .small > span { white-space: nowrap; }
 .pmap .gcard.off b { color: var(--st-ink-muted); }
+.mon-cards .st-metric__sub > span { white-space: nowrap; }
 .pmap .big-code { font: 700 18px var(--st-font-mono); color: var(--st-ink); overflow-wrap: anywhere; }
 .pmap .stat { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .pmap .stat strong { font-size: var(--st-fs-stat); line-height: 1; color: var(--st-ink); }

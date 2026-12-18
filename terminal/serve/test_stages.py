@@ -663,12 +663,29 @@ class MonitorTest(LogCase):
                          {"util": 87, "temp": 64, "power": 182.5, "used_mib": 10164})
         self.assertEqual(w["cpu_load"], 12.5)
         self.assertGreater(w["ram"]["total_mib"], 0)
+        self.assertEqual([(g["index"], g["util"]) for g in w["gpus"]], [(0, 87)])
         ag.live = False
         stages.gate_of(mon.agents["10.10.10.2:7841"].url)["at"] = 0.0
         w = view_now(mon, e)["workers"][0]
         self.assertEqual((w["state"], w["error"], w["agent"]["ok"], w["cpu_load"]), ("connected", None, True, None))
         self.assertEqual(w["gpu"], {"name": "NVIDIA GeForce RTX 2080 Ti", "vram_mib": 11264, "used_mib": 10164})
         self.assertGreater(w["ram"]["total_mib"], 0)
+
+    def test_a_worker_on_two_cards(self):
+        """A worker whose port names its cards in /info shows each of them, by nvidia-smi index, in "gpus"."""
+        ag = self.agent(WORKER_LOG, gpus=[{**GPU[0], "util": 87}, {**GPU[0], "name": "NVIDIA GeForce RTX 3070", "util": 60},
+                                          {**GPU[0], "name": "NVIDIA GeForce RTX 3060", "util": 0}])
+        ag.workers.ports = lambda: {"7841": {"gpu": [2, 1]}}
+        self.append(STARTED + MAIN_RUN)
+        mon = stages.StageMonitor()
+        mon.agents_cfg = {"10.10.10.2:7841": ag.url}
+        w = view_now(mon, RemoteEngine(self.tok, self.log))["workers"][0]
+        self.assertEqual([(g["index"], g["name"], g["util"]) for g in w["gpus"]],
+                         [(2, "NVIDIA GeForce RTX 3060", 0), (1, "NVIDIA GeForce RTX 3070", 60)])
+        self.assertEqual(w["gpu"]["name"], "NVIDIA GeForce RTX 3060")
+        ag.workers.ports = lambda: {"7841": {"gpu": [7, True]}}
+        w = view_now(mon, RemoteEngine(self.tok, self.log))["workers"][0]
+        self.assertEqual([(g["index"], g["name"]) for g in w["gpus"]], [(0, "NVIDIA GeForce RTX 2080 Ti")])
 
     def test_agent_tail_and_restart(self):
         ag = self.agent(WORKER_LOG)
