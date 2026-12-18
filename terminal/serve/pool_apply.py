@@ -206,8 +206,9 @@ def member_node(g: dict, spec: dict) -> pool_check.Node:
 
 def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
             local: bool = False) -> tuple[str | None, dict | None]:
-    """Why the saved pool `pool` cannot be applied by the server of `p` (a Pool; `g` its gather()), checked in this
-    order, the first that holds: a ring; a first PC that is not this PC; already serving (not while the last apply's
+    """Why the saved pool `pool` cannot be applied by the server of `p` (a Pool; `g` its gather()), its "cards" ({ID:
+    [CARD, ...]}, the fastest test's own layouts) taking the place of those PCs' picks, checked in this order, the
+    first that holds: a ring; a first PC that is not this PC; already serving (not while the last apply's
     "down" stands, see shown: its files still name the old layout, which does not serve; nor while a worker of it is
     gone, Pool.workers, so applying it again starts that worker, nor while one runs with an older limit,
     Pool.stale_limits, so applying it again starts it with the new one; never with `serves_ok`, for a
@@ -247,15 +248,19 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     agents are only asked, each call for at most
     ASK_S seconds; nothing is started or stopped, and nothing is written but what neighbours hands out once every other
     check passed.  After "already serving", a pool of this PC alone is one_pc's to check."""
+    over = pool.get("cards") or {}
     names = {pid: name for pid, name, _, _ in g["pcs"]}
-    specs = {pid: spec for pid, _, spec, _ in g["pcs"]}
+    specs = {pid: {**spec, "cards": over[pid]} if pid in over and spec else spec for pid, _, spec, _ in g["pcs"]}
+    g = {**g, "main": {**g["main"], "cards": over[g["here"]], "picked": True}} if g["here"] in over else g
     members, alone = pool["pcs"][1:], not g["serving"]["pcs"][1:]
     if pool["path"] != "chain":
         return RING, None
     if pool["pcs"][:1] != [g["here"]]:
         return HEAD, None
-    if not serves_ok and p.applied(pool, g) and shown(p)["result"] != "down" \
-            and "gone" not in p.workers(g)["workers"].values() and not p.stale_limits(g):
+    ran = {pid: set(cards) for pid, (cards, _) in (g.get("runs") or {}).items()}
+    if not serves_ok and p.applied(pool, g) and all(set(c) == ran.get(pid) for pid, c in over.items()) \
+            and shown(p)["result"] != "down" and "gone" not in p.workers(g)["workers"].values() \
+            and not p.stale_limits(g):
         return SERVES, None
     if p.config.get("backend") in ("hip", "sycl") and g["here"] in p.stale_limits(g):
         return MAIN_BACKEND, None
@@ -302,6 +307,12 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     outdir = p.run_config.parent
     try:
         cluster = json.loads(p.file.read_text(encoding="utf-8"))
+        for n in cluster.get("nodes") or []:
+            fp = str(n.get("fingerprint") or "").lower()[:16] if isinstance(n, dict) else None
+            if fp in over:
+                n["cards"] = over[fp]
+        if g["here"] in over:
+            cluster["main"] = {**(cluster.get("main") or {}), "cards": over[g["here"]]}
         cfg, reqs = stage_tune.prepare(cluster, outdir, ",".join(map(str, pool["cuts"])), str(p.run_config), p.file,
                                        ",".join(names[pid] for pid in members), ASK_S,
                                        lambda s: pinned_node(g["keys"], s))
@@ -557,8 +568,8 @@ def claim(p, req, inside: dict | None = None, own: bool = False,
     (p.occupy) and sets svc.applying unless `inside` is the token of what the pool is busy with: a caller that holds it
     runs the apply inside that, keeps its own words in svc.applying and clears them itself.  With `inside`, `own` takes
     the layout of `req` as it is, the serving model's chain, without looking it up among the saved pools (a comparison's
-    layouts are its own), and a Settings save is waited for up to HELD_WAIT_S.  The plan's "from" is the PCs that serve
-    now, in chain order, for GET /pool's "apply"."""
+    layouts are its own, with their "cards" when given), and a Settings save is waited for up to HELD_WAIT_S.  The
+    plan's "from" is the PCs that serve now, in chain order, for GET /pool's "apply"."""
     g = p.gather()
     if g is None:
         return (404, {"error": {"message": "no pool data"}}), None
@@ -566,7 +577,8 @@ def claim(p, req, inside: dict | None = None, own: bool = False,
             or not isinstance(req.get("pcs"), list) or not all(type(x) is str for x in req["pcs"]) \
             or not isinstance(req.get("cuts"), list) or not all(type(x) is int for x in req["cuts"]):
         return (400, {"error": {"message": BAD_APPLY}}), None
-    pool = {"name": req["name"], "model": p.svc.model, "pcs": req["pcs"], "cuts": req["cuts"], "path": "chain"} \
+    pool = {"name": req["name"], "model": p.svc.model, "pcs": req["pcs"], "cuts": req["cuts"], "path": "chain",
+            **({"cards": req["cards"]} if req.get("cards") else {})} \
         if own and inside is not None else next((x for x in g["pools"] if x["name"] == req["name"]), None)
     if pool is None:
         return (404, {"error": {"message": NO_POOL}}), None
@@ -619,11 +631,12 @@ def start(p, req, local: bool = False) -> tuple[int, dict]:
 
 
 def apply(p, name: str, pcs: list, cuts: list, inside: dict | None = None, own: bool = False,
-          local: bool = False) -> tuple[str, str]:
+          local: bool = False, cards: dict | None = None) -> tuple[str, str]:
     """The saved pool `name` (with those PCs and cuts) applied by the server of `p`, waited for: how it ended,
-    ("applied", "back", "down" or "unchanged", its fixed line).  A refusal is "unchanged" with its line.  `inside` and
-    `own`: see claim."""
-    answer, plan = claim(p, {"name": name, "pcs": pcs, "cuts": cuts}, inside, own, local)
+    ("applied", "back", "down" or "unchanged", its fixed line).  A refusal is "unchanged" with its line.  `inside`,
+    `own` and `cards` (an own layout's cards by PC): see claim."""
+    answer, plan = claim(p, {"name": name, "pcs": pcs, "cuts": cuts, **({"cards": cards} if cards else {})}, inside,
+                         own, local)
     return ("unchanged", answer[1]["error"]["message"]) if answer else run(p, plan)
 
 

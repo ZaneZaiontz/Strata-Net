@@ -29,8 +29,11 @@ import time
 
 import pool_check
 import pool_estimate
+import pool_members
+import stage_node
 import stage_tune
 from serve import members, pool as pools, pool_apply, pool_bench, pool_copy
+from serve.server_parts.engines import gpu_list
 
 NAME = "Fastest setup"
 BEFORE = "The layout from before"
@@ -40,6 +43,9 @@ FILE = "fastest.json"
 RECORD = "fastest-run.json"
 LAST = "fastest-end.json"
 KEEP = 1.02
+PROMPT_FIGURES = ("first_token_s", "prompt_4k_s", "prompt_30k_s")
+CARD_CODES = {pool_apply.NOT_NVIDIA: "not_nvidia", pool_apply.RELAY_CARDS: "relay_cards",
+              pool_apply.AGENT_CARDS: "agent_cards", pool_apply.CHECKPOINT_CARDS: "checkpoint_cards"}
 SHORTCUT = 4
 TRY = "Setup {n} of {of}"
 PAIR = "{main} and {pc}"
@@ -64,6 +70,7 @@ MORE = {0: " There was no other setup to try.", 1: " There was only one other se
 NOT_RECORDED = f"Nothing was run: {RECORD} could not be written beside the cluster file."
 CUT_OFF = ("A search for the fastest setup was cut off or could not put back what served before it. What serves now "
            "is a layout it tried, not the one from before.")
+CARDS_BACK = " Apply {pool} to put the main PC back on the graphics cards it ran on before."
 ONE_FROM = f" The layout from before was {{pool}}: its run config is kept as \"main\" in {RECORD} beside the cluster " \
            "file."
 STILL = "{pool} is still the fastest: {was} tok/s against {new} for the best one tried."
@@ -142,8 +149,11 @@ def start(p, req, local: bool = False) -> tuple[int, dict]:
         p.free(token)
         return answer
     run = pool_bench.Run(token)
+    run.before, run.flipped = {pid: cards for pid, (cards, _) in (g.get("runs") or {}).items()
+                               if pid in kept["pcs"]}, False
     try:
-        pool_check.write_results(p.file.parent / RECORD, {"v": 1, "from": kept, "at": int(run.started),
+        pool_check.write_results(p.file.parent / RECORD, {"v": 1, "from": {**kept, "cards": run.before},
+                                                          "at": int(run.started),
                                                           **({"main": p.written} if alone else {})})
     except OSError as e:
         log(f"{RECORD} cannot be written: {e}")
@@ -182,7 +192,8 @@ def job(p, run: pool_bench.Run, kept: dict) -> None:
             return tried(p, run, found, part["measured"], kept, start)
         except Down as e:
             if not run.alone or run.serves is kept or pool_apply.NO_RESTART in e.args[0]:
-                return ended(p, "not restored", FAILED.format(step=p.fastest_state["step"], why=e.args[0]))
+                return ended(p, "not restored", FAILED.format(step=p.fastest_state["step"], why=e.args[0])
+                             + cards_back(p, kept, run.before if run.flipped else None))
             why = unserved(e.args[0])
         except Stop as e:
             why = e.args[0]
@@ -193,7 +204,8 @@ def job(p, run: pool_bench.Run, kept: dict) -> None:
             stopped(p, run, kept, why)
         except Exception as e:
             log(f"the layout from before could not be put back: {e!r}")
-            ended(p, "not restored", BROKEN_BACK.format(pool=kept["name"]))
+            ended(p, "not restored", BROKEN_BACK.format(pool=kept["name"])
+                  + cards_back(p, kept, run.before if run.flipped else None))
     finally:
         if p.fastest_state["result"] != "not restored":
             try:
@@ -330,8 +342,10 @@ def loaded(p, run: pool_bench.Run, name: str, layout: dict) -> None:
     when nothing serves after it, Stop with apply's line when it was refused or the layout before serves again (the
     main PC alone, after a first layout), or Stop(None) when the job was cancelled while it copied layers or loaded
     (the layout before serves again then)."""
+    cards = {**{pid: c for pid, c in run.before.items() if pid in layout["pcs"] and run.flipped},
+             **(layout.get("cards") or {})}
     result, line = pool_apply.apply(p, name, layout["pcs"], layout["cuts"], inside=run.token, own=True,
-                                    local=run.local)
+                                    local=run.local, cards=cards or None)
     if result == "down":
         raise Down(line)
     if result in ("unchanged", "back") and run.cancel.is_set():
@@ -340,6 +354,7 @@ def loaded(p, run: pool_bench.Run, name: str, layout: dict) -> None:
         raise Stop(line.replace(pool_apply.OLD_SERVES, "").replace(pool_apply.ALONE_SERVES, ""))
     if result == "applied":
         run.serves = {"name": name, **layout}
+        run.flipped = run.flipped or bool(layout.get("cards"))
 
 
 def worked_out(p, run: pool_bench.Run) -> dict:
@@ -351,8 +366,8 @@ def worked_out(p, run: pool_bench.Run) -> dict:
     figure; a row that is not ok is left out, a tie keeps nearest's order) as (layout, estimate, own), and what reasons
     reads: "choice" (choice), "ready" (the ready PCs step 2 did not leave out), "left" (run.left), "rows" (each ready
     PC outside the pick: the estimate of its row of nearest), "rooms" (theirs and the left out ones', pool.room's),
-    "speeds" (each tested pair: its slower way in Mbit/s, None without both) and "layers" (the model's)}.  Stop with
-    the planner's reason when it gives no setup."""
+    "speeds" (each tested pair: its slower way in Mbit/s, None without both), "layers" (the model's), "flips" and
+    "cards_now" (flips') and "here" (this PC's id)}.  Stop with the planner's reason when it gives no setup."""
     pool_bench.collected(p)
     g, now, pcs = p.gather(), int(time.time()), [pid for pid in run.ready if pid not in run.left]
     with pool_bench.alone(p), p.estimating:
@@ -368,14 +383,44 @@ def worked_out(p, run: pool_bench.Run) -> dict:
     rows = body["estimates"]
     order = sorted((i for i, r in enumerate(rows) if r["ok"]), key=lambda i: -rows[i]["prose_tok_s"][0])
     outside = {x["pcs"][-1]: r for x, r in zip(listed, rows) if x["pcs"][-1] not in pick["pcs"]}
+    flipped, now, skipped = flips(p, g, pick)
     return {"pick": pick, "est": est, "own": pool_bench.own_lines(p, g, pick),
             "near": [(listed[i], rows[i], pool_bench.own_lines(p, g, listed[i])) for i in order[:2]],
+            "flips": flipped, "cards_now": now, "skipped": skipped, "here": g["here"],
             "choice": choice(g), "left": run.left,
             "ready": pcs, "rows": outside, "speeds": pool_copy.speeds(p, g), "layers": p.facts.get("layers"),
             "rooms": {pid: pools.room((g["results"]["pcs"].get(pid) or {}).get("info") or {},
                                       g.get("main") if spec is None else spec, p.facts, p.node_facts, True)
                       for pid, _, spec, _ in g["pcs"]
                       if pid in outside or pid in run.left}}
+
+
+def flips(p, g: dict, pick: dict) -> tuple[list[dict], dict, dict]:
+    """The pick with one PC's cards flipped, one setup for each PC of it that may use two cards: two allowed cards that
+    can share its layers (pool_apply.several, so not a relay, an agent that takes "split", and for a member no
+    conversation checkpoints on the main), its cards picked by no one or by this test ("cards_by" absent or
+    "fastest"); on two cards now it is tried on the larger alone, on one card on its two largest.  Nothing for a pick
+    of one PC, which runs on one card whatever is picked.  Returns those setups, the cards each of those PCs runs in
+    the pick, and for a PC that several() keeps from two cards {"code": its CARD_CODES name, "line": its line}, by
+    id."""
+    asked, out, now, skipped = pools.checkpoints(p.spawn()[1]), [], {}, {}
+    if len(pick["pcs"]) < 2:
+        return out, now, skipped
+    names = {pid: name for pid, name, _, _ in g["pcs"]}
+    for i, pid in enumerate(pick["pcs"]):
+        spec = next((g.get("main") if s is None else s for q, _, s, _ in g["pcs"] if q == pid), None) or {}
+        info = p.live.get(pid) or (g["results"]["pcs"].get(pid) or {}).get("info") or {}
+        gpus = info.get("gpus") if isinstance(info.get("gpus"), list) else []
+        two = stage_node.served_gpus(gpus, list(range(len(gpus))), stage_node.lent_cards(info))[-2:]
+        if len(two) < 2 or spec.get("cards_by") not in (None, "fastest"):
+            continue
+        line = pool_apply.several(info, two, pid != g["here"], i + 1 < len(pick["pcs"]), asked)
+        if line:
+            skipped[pid] = {"code": CARD_CODES[line], "line": line.format(pc=names.get(pid, pid))}
+            continue
+        now[pid] = pools.cards_in_use(info, spec)
+        out.append({**pick, "cards": {pid: now[pid][-1:] if len(now[pid]) > 1 else two}})
+    return out, now, skipped
 
 
 def nearest(pick: dict, pcs: list[str]) -> list[dict]:
@@ -388,18 +433,30 @@ def nearest(pick: dict, pcs: list[str]) -> list[dict]:
 
 
 def tried(p, run: pool_bench.Run, found: dict, measured: dict, kept: dict, start: dict) -> None:
-    """Step 6 and the job's end: each setup of found["near"] (worked_out's) loaded and benchmarked as steps 4 and 5
-    do, "trying" in GET /pool's "fastest_run" naming it ("n" of "of", the pick being 1); then the best of them (won)
-    against the layout from before, `kept`, as step 1 measured it (`start`): the best wins only when it is more than
-    KEEP (2%) faster, and is then loaded as NAME unless it serves already (a cancel meanwhile is still seen).  Else
-    `kept` is put back (back_to) and the end says so with both prose figures, STILL or CLOSE.  The result is kept in
-    FILE (keep) with "before" (`kept` and its prose) and "end": "new", "before_faster" or "before_within_2pct".
-    `measured` is what step 5 measured of the pick."""
-    pick, of = found["pick"], len(found["near"]) + 1
+    """Step 6 and the job's end: each setup of found["near"] (worked_out's), then of found["flips"] (the pick with a
+    PC's cards flipped, flips), loaded and benchmarked as steps 4 and 5 do, "trying" in GET /pool's "fastest_run"
+    naming it ("n" of "of", the pick being 1); then the best of them (won) against the layout from before, `kept`, as
+    step 1 measured it (`start`): the best wins only when it is more than KEEP (2%) faster, and is then loaded as NAME
+    unless it serves already (a cancel meanwhile is still seen); a winner with "cards" then has them written on those
+    PCs with "cards_by": "fastest" (pool_members.set_cards).  A card trial that Apply refuses is skipped, its line in
+    the reasons.  After a trial ran, every layout loaded, the layout from before too, carries the cards each PC ran
+    before the job (run.before), so a trial's "gpu" never stays in the run config.  Else `kept` is put back (back_to)
+    and the end says so with both prose figures, STILL or CLOSE.  The result is kept in FILE (keep) with "before"
+    (`kept` and its prose) and "end": "new", "before_faster" or "before_within_2pct".  `measured` is what step 5
+    measured of the pick."""
+    pick, trials = found["pick"], found["near"] + [(x, None, False) for x in found.get("flips", [])]
+    of = len(trials) + 1
     setups, figures = [{"pcs": pick["pcs"], "cuts": pick["cuts"], "prose_tok_s": measured["prose_tok_s"]}], [measured]
-    for n, (layout, est, own) in enumerate(found["near"], 2):
+    found["refused"] = {}
+    for n, (layout, est, own) in enumerate(trials, 2):
         p.fastest_state = {**p.fastest_state, "trying": {"n": n, "of": of}}
-        loaded(p, run, TRY.format(n=n, of=of), layout)
+        try:
+            loaded(p, run, TRY.format(n=n, of=of), layout)
+        except Stop as e:
+            if e.args[0] is None or not layout.get("cards"):
+                raise
+            found["refused"].update(dict.fromkeys(layout["cards"], e.args[0]))
+            continue
         got = benchmarked(p, run, TRY.format(n=n, of=of), layout, est, own)["measured"]
         setups.append({**layout, "prose_tok_s": got["prose_tok_s"]})
         figures.append(got)
@@ -409,21 +466,25 @@ def tried(p, run: pool_bench.Run, found: dict, measured: dict, kept: dict, start
               "search": "shortcut" if len(found["ready"]) >= SHORTCUT else "every", "tried": setups, "before": before}
     new, was = setups[best]["prose_tok_s"] or 0, start["prose_tok_s"] or 0
     if new > was * KEEP:
-        setup = {"pcs": setups[best]["pcs"], "cuts": setups[best]["cuts"]}
-        if {"pcs": run.serves["pcs"], "cuts": run.serves["cuts"]} != setup:
+        keys = ("pcs", "cuts", "cards")
+        setup = {k: setups[best][k] for k in keys if k in setups[best]}
+        if {k: run.serves.get(k) for k in keys} != {k: setup.get(k) for k in keys}:
             loaded(p, run, NAME, setup)
         if run.cancel.is_set():
             raise Stop(None)
+        for pid, cards in (setup.get("cards") or {}).items():
+            pool_members.set_cards(p.file, None if pid == found["here"] else pid, cards, "fastest")
         keep(p, {**result, "end": "new", "setup": {**setup, "path": "chain"}, "measured": figures[best],
-                 "reasons": reasons(found, setups, best)})
+                 "reasons": reasons(found, setups, best, figures=figures)})
         return ended(p, "ok", DONE + MORE[len(found["near"])], setup, figures[best])
     line = (STILL if was >= new else CLOSE).format(pool=kept["name"], was=f"{was:.1f}", new=f"{new:.1f}")
     ok, said = back_to(p, run, kept)
     if not ok:
-        return ended(p, "not restored", line + said)
+        return ended(p, "not restored", line + said + cards_back(p, kept, run.before if run.flipped else None))
     setup = {"pcs": kept["pcs"], "cuts": kept["cuts"]}
     keep(p, {**result, "end": "before_faster" if was >= new else "before_within_2pct",
-             "setup": {**setup, "path": "chain"}, "measured": start, "reasons": reasons(found, setups, 0, before)})
+             "setup": {**setup, "path": "chain"}, "measured": start,
+             "reasons": reasons(found, setups, 0, before, figures)})
     ended(p, "ok", line, setup, start)
 
 
@@ -435,7 +496,8 @@ def won(setups: list[dict]) -> int:
     return best if prose[best] > prose[0] * KEEP else 0
 
 
-def reasons(found: dict, setups: list[dict], best: int, before: dict | None = None) -> dict:
+def reasons(found: dict, setups: list[dict], best: int, before: dict | None = None,
+            figures: list[dict] | None = None) -> dict:
     """One reason per PC of found["choice"] (worked_out's), {"code", "figure", "pc"}, from what step 3 read and what
     step 6 measured (`setups`, the winner at `best`).  When the layout from before stays, `before` (its "pcs", "cuts"
     and measured "prose_tok_s") is the winner, and the setups are weighed against it as against the pick.  "pc" names
@@ -451,7 +513,13 @@ def reasons(found: dict, setups: list[dict], best: int, before: dict | None = No
     the setup with it does not fit; figure: its room, pool.room's), "too_small" (step 2 could not measure it alone with
     the main PC, whose room cannot hold the rest; figure: its room), "no_figure" (the setup with it has no estimate: a
     figure or a link test is missing, or its run in step 2 failed; no figure), "not_answering" (approved, but its agent
-    did not answer at step 1's look; no figure)."""
+    did not answer at step 1's look; no figure).  A PC that a setup of step 6 tried on other cards (flips) also gets
+    "cards": {"tried": [its cards in the pick, the other cards], "prose": [the pick's measured prose tok/s, that
+    setup's], "kept": the cards it serves on now}, with "first_token_s", "prompt_4k_s" and "prompt_30k_s" in the same
+    order from `figures` (each setup's measured figures); one whose trial Apply refused gets {"tried", "code":
+    "apply_refused", "refused": its line}, and one several() kept from two cards {"code", "skipped": its line}
+    (found's "refused" and "skipped"; the codes are for the page, the lines for the log)."""
+    tried, first = list(zip(setups, figures or [{}] * len(setups))), setups[0]["prose_tok_s"]
     if before:
         setups, best = [before, *setups], 0
     setup, prose = setups[best], [s["prose_tok_s"] or 0 for s in setups]
@@ -488,6 +556,17 @@ def reasons(found: dict, setups: list[dict], best: int, before: dict | None = No
             else:
                 code = "no_figure"
         out[pid] = {"code": code, "figure": figure, "pc": other}
+    for s, fig in tried:
+        for pid, cards in (s.get("cards") or {}).items():
+            was = found["cards_now"][pid]
+            out[pid]["cards"] = {"tried": [was, cards], "prose": [first, s["prose_tok_s"]],
+                                 "kept": (setup.get("cards") or {}).get(pid, was),
+                                 **{k: [tried[0][1].get(k), fig.get(k)] for k in PROMPT_FIGURES if fig}}
+    for pid, line in (found.get("refused") or {}).items():
+        out[pid]["cards"] = {"tried": [found["cards_now"][pid], next(
+            x["cards"][pid] for x in found["flips"] if pid in x["cards"])], "code": "apply_refused", "refused": line}
+    for pid, why in (found.get("skipped") or {}).items():
+        out[pid]["cards"] = {"code": why["code"], "skipped": why["line"]}
     return out
 
 
@@ -505,14 +584,15 @@ def keep(p, result: dict) -> None:
 
 def saved(p) -> dict | None:
     """GET /pool's "fastest": FILE as keep wrote it, or None when it is missing or of another version or shape (its
-    PCs and setup text ids, its cuts one fewer whole numbers, "at" a whole number, "measured" and "reasons" objects,
-    "tried" a list)."""
+    PCs and setup text ids, its cuts one fewer whole numbers, its "cards" when it has them whole numbers by a PC of
+    it, "at" a whole number, "measured" and "reasons" objects, "tried" a list)."""
     try:
         x = json.loads((p.file.parent / FILE).read_text(encoding="utf-8"))
         s = x["setup"]
         if x["v"] == 1 and type(x["at"]) is int and pools.kept(x["pcs"], str) == x["pcs"] \
                 and pools.kept(s["pcs"], str) == s["pcs"] and pools.kept(s["cuts"], int) == s["cuts"] \
                 and len(s["cuts"]) == len(s["pcs"]) - 1 and s["path"] == "chain" \
+                and all(k in s["pcs"] and pools.kept(v, int) == v for k, v in (s.get("cards") or {}).items()) \
                 and all(isinstance(x[k], t) for k, t in (("measured", dict), ("reasons", dict), ("tried", list))):
             return x
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -547,7 +627,8 @@ def stopped(p, run: pool_bench.Run, kept: dict, why: str | None = None) -> None:
     result, said = ("cancelled", CANCELLED.format(step=step)) if why is None else \
         ("failed", FAILED.format(step=step, why=why))
     ok, now = back_to(p, run, kept)
-    ended(p, result if ok else "not restored", said + now)
+    ended(p, result if ok else "not restored",
+          said + now + ("" if ok else cards_back(p, kept, run.before if run.flipped else None)))
 
 
 def back_to(p, run: pool_bench.Run, kept: dict) -> tuple[bool, str]:
@@ -558,7 +639,8 @@ def back_to(p, run: pool_bench.Run, kept: dict) -> tuple[bool, str]:
     if serves is not kept:
         p.fastest_state = {**p.fastest_state, "doing": PUTTING_BACK}
         got, line = pool_apply.undone(p, *run.alone) if run.alone else pool_apply.apply(
-            p, kept["name"], kept["pcs"], kept["cuts"], inside=run.token, own=True, local=run.local)
+            p, kept["name"], kept["pcs"], kept["cuts"], inside=run.token, own=True, local=run.local,
+            cards=run.before if run.flipped else None)
         if got == "down" or got == "back" and run.alone:
             return got == "back", f" {line}"
         if got != "applied" and line != pool_apply.SERVES:
@@ -584,9 +666,10 @@ def cut_off(p) -> dict:
     the server stopped, or ended "not restored", so a layout it tried may serve; its line says so (CUT_OFF) and names
     the layout from before (pool_bench.left_from; ONE_FROM for the main PC alone, whose run config the record keeps),
     as one line of the log does, and "from" gives that layout's "pcs" and "cuts" (None when the record cannot be
-    read), so the page can offer it as a draft.  Nothing is applied and no other file is changed.  When the layout
-    from before serves, nothing is said and the record is removed; the last run's result, line and time (LAST) are
-    shown then, when there are any."""
+    read), so the page can offer it as a draft.  Nothing is applied; when the record names the main PC's cards from
+    before and it runs others, those cards become its pick (cards_back), so the page marks it and an Apply of that
+    layout puts them back.  When the layout from before serves, nothing is said and the record is removed; the last
+    run's result, line and time (LAST) are shown then, when there are any."""
     path = p.file.parent / RECORD
     words = pool_bench.left_from(p, path, ONE_FROM)
     if words is None:
@@ -597,13 +680,28 @@ def cut_off(p) -> dict:
         except (OSError, ValueError, KeyError, TypeError):
             pass
         return dict(NO_RUN)
-    log(f"{RECORD} was left by a run: {CUT_OFF + words} Nothing was changed.")
     try:
         was = json.loads(path.read_text(encoding="utf-8"))["from"]
         layout = {"pcs": was["pcs"], "cuts": was["cuts"]}
-    except (OSError, ValueError, KeyError, TypeError):
+        mine = (was.get("cards") or {}).get(was["pcs"][0])
+        words += cards_back(p, was, was.get("cards") if mine and set(mine) != set(gpu_list(p.config)) else None)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         layout = None
+    log(f"{RECORD} was left by a run: {CUT_OFF + words}")
     return {**NO_RUN, "result": "cut off", "line": CUT_OFF + words, "at": int(time.time()), "from": layout}
+
+
+def cards_back(p, kept: dict, before: dict | None) -> str:
+    """For a job that may leave the main PC on a card trial's cards: the main PC's cards from `before` (each PC's
+    cards before the job) written as its pick ("cards_by": "fastest", pool_members.set_cards), unless the owner
+    picked its cards, so GET /pool marks it and an Apply of `kept`, the layout from before, puts them back; with the
+    words that say so (CARDS_BACK).  "" without `before` or the main PC's cards in it."""
+    main = (before or {}).get(kept["pcs"][0])
+    block = json.loads(p.file.read_text(encoding="utf-8")).get("main") if main else None
+    if not main or isinstance(block, dict) and block.get("cards_by") == "owner":
+        return ""
+    pool_members.set_cards(p.file, None, main, "fastest")
+    return CARDS_BACK.format(pool=kept["name"])
 
 
 def cancel(p) -> tuple[int, dict]:

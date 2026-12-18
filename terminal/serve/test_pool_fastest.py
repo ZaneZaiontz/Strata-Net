@@ -616,6 +616,144 @@ class NearTest(Job):
                           "c": why("won", 60.0, "b")})
 
 
+class CardsTest(Job):
+    """Step 6 also tries each PC of the pick that may use two cards with its cards flipped.  The main PC is an RTX 3070
+    as card 0 and an RTX 3080 as card 1, its run config naming card 1."""
+
+    RTX_3070 = {"name": "RTX 3070", "vram_mib": 8192, "sms": 46, "max_clock_mhz": 2100, "cuda": 1}
+    RTX_3080 = {"name": "RTX 3080", "vram_mib": 10240, "sms": 68, "max_clock_mhz": 2100, "cuda": 0}
+
+    def setUp(self):
+        super().setUp()
+        self.cards, self.gain, self.on_both = [self.RTX_3070, self.RTX_3080], 1.11, None
+        self.p.live[HERE] = {"ram_mib": 65536, "gpus": self.cards}
+        self.p.written = self.p.config = {**self.p.written, "gpu": [1]}
+        self.p.run_config.write_text(json.dumps(self.p.written, indent=1))
+        patch = mock.patch.object(pool_fastest.stage_node, "gpu_info", side_effect=lambda: self.cards)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def measured(self, part: dict) -> dict:
+        """The main PC on both cards measures `gain` times its RTX 3080 alone on answers; `on_both` runs then."""
+        both = len(self.p.gather()["runs"][HERE][0]) > 1
+        if both and self.on_both:
+            self.on_both()
+        prose = self.start_prose if self.p.fastest_state["step"] == 1 else 74.1 * (self.gain if both else 1.0)
+        return {**part, "measured": {**part["measured"], "prose_tok_s": round(prose, 2)}}
+
+    def main(self) -> tuple:
+        """The main PC's run config "gpu", --layer-split and --split-device, and its engine's CUDA_VISIBLE_DEVICES."""
+        written = json.loads(self.p.run_config.read_text())
+        flags = pool.flags(written["args"])
+        return (written.get("gpu"), flags["--layer-split"], flags["--split-device"],
+                self.engine.spawn[4].get("CUDA_VISIBLE_DEVICES"))
+
+    def test_the_main_pcs_second_card_is_tried_and_kept_when_faster(self):
+        """The pick runs the main PC on its RTX 3080; the setup with both its cards is 11% faster, so it serves at the
+        end, its cards written as the test's, the reasons (prose and prompt figures) and the benchmark row naming
+        them."""
+        got = self.found()
+        both = {"pcs": [HERE, S3], "cuts": [30], "cards": {HERE: [0, 1]}}
+        self.assertEqual((got["result"], got["setup"]), ("ok", both))
+        main = json.loads((self.tmp / "cluster.json").read_text())["main"]
+        self.assertEqual(main, {"cards": [0, 1], "cards_by": "fastest"})
+        reason = pool_fastest.saved(self.p)["reasons"][HERE]["cards"]
+        self.assertEqual(reason, {"tried": [[1], [0, 1]], "prose": [74.1, 82.25], "kept": [0, 1],
+                                  **{k: [EXPECTED[k]] * 2 for k in pool_fastest.PROMPT_FIGURES}})
+        self.assertEqual([r["cards"][HERE] for r in StepsTest.rows_saved(self)][-1], [0, 1])
+        self.assertEqual(self.main(), ([0, 1], "12,30", "1", "0,1"))
+
+    def test_a_card_trial_that_loses_puts_the_old_cards_back(self):
+        """The setup with both cards is slower, and so is everything against the layout from before: that layout comes
+        back on the RTX 3080 alone, its run config and engine as before the test, and no pick is written."""
+        self.gain, self.start_prose = 0.9, 90.0
+        before = self.main()
+        got = self.found()
+        self.assertEqual((got["result"], self.main()), ("ok", (*before[:3], "1")))
+        self.assertNotIn("main", json.loads((self.tmp / "cluster.json").read_text()))
+        self.assertEqual(pool_fastest.saved(self.p)["reasons"][HERE]["cards"]["kept"], [1])
+
+    def test_a_cancel_or_a_server_stop_during_a_card_trial(self):
+        """Cancelled while both cards are measured, the layout from before comes back on its card.  A server started
+        on the files of that moment says the run was cut off and writes the RTX 3080 as the main PC's pick, so the
+        layout it offers runs the main PC on that card alone again (main_split: "gpu" [1], no cut between cards)."""
+        before, seen = self.main(), []
+
+        def stopped():
+            copy = Path(tempfile.mkdtemp())
+            self.addCleanup(shutil.rmtree, copy, True)
+            shutil.copytree(self.tmp, copy, dirs_exist_ok=True)
+            seen.append(copy)
+            pool_fastest.cancel(self.p)
+        self.on_both = stopped
+        got = self.found()
+        self.assertEqual((got["result"], self.main()), ("cancelled", (*before[:3], "1")))
+        copy = seen[0]
+        cfg = json.loads((copy / self.p.run_config.name).read_text())
+        q = pool.Pool(self.svc, copy / "cluster.json", self.p.facts, cfg.get("pool_cuts"), cfg, cfg,
+                      copy / self.p.run_config.name)
+        self.assertEqual((q.fastest_state["result"], q.fastest_state["from"]),
+                         ("cut off", {"pcs": [HERE, S2], "cuts": [30]}))
+        self.assertTrue(q.fastest_state["line"].endswith(pool_fastest.CARDS_BACK.format(pool="Pool A")),
+                        q.fastest_state["line"])
+        self.assertEqual(json.loads((copy / "cluster.json").read_text())["main"],
+                         {"cards": [1], "cards_by": "fastest"})
+        block = json.loads((copy / "cluster.json").read_text())["main"]
+        self.assertEqual(stage_tune.main_split(block, cfg, 30), {"cuts": [], "cards": [1]})
+
+    def test_a_way_back_that_fails_after_a_card_trial_says_what_to_do(self):
+        """Cancelled during the trial on both cards, and the main engine does not start on the way back: the end is
+        "not restored", the RTX 3080 is written as the main PC's pick, and the line says to apply the layout from
+        before."""
+        def stopped():
+            self.engine.fail = 1
+            pool_fastest.cancel(self.p)
+        self.on_both = stopped
+        got = self.found()
+        self.assertEqual(got["result"], "not restored")
+        self.assertTrue(got["line"].endswith(pool_fastest.CARDS_BACK.format(pool="Pool A")), got["line"])
+        self.assertEqual(json.loads((self.tmp / "cluster.json").read_text())["main"],
+                         {"cards": [1], "cards_by": "fastest"})
+
+    def test_a_card_trial_that_apply_refuses_is_skipped(self):
+        """Apply cannot make the run config of the trial on both cards: the trial is skipped, the test goes on and ends
+        on the pick, the reason naming the refusal."""
+        split = stage_tune.main_split
+
+        def refused(block, base, cut):
+            if (block or {}).get("cards"):
+                raise SystemExit("stage_tune: the main PC: cannot cut")
+            return split(block, base, cut)
+        with mock.patch.object(stage_tune, "main_split", side_effect=refused):
+            got = self.found()
+        self.assertEqual(got["result"], "ok")
+        reason = pool_fastest.saved(self.p)["reasons"][HERE]["cards"]
+        self.assertEqual(reason, {"tried": [[1], [0, 1]], "code": "apply_refused", "refused": pool_apply.NOT_MADE})
+
+    def test_who_may_be_tried_on_other_cards(self):
+        """An owner's pick is never tried otherwise, nor the main PC alone; a member is tried only when its agent takes
+        "split", it is last and the main keeps no conversation checkpoints, else the reason says why; cards that are
+        not NVIDIA are never tried."""
+        g = self.p.gather()
+        pick = {"pcs": [HERE, S2], "cuts": [30]}
+        self.assertEqual(pool_fastest.flips(self.p, g, pick), ([{**pick, "cards": {HERE: [0, 1]}}], {HERE: [1]}, {}))
+        self.assertEqual(pool_fastest.flips(self.p, g, {"pcs": [HERE], "cuts": []}), ([], {}, {}))
+        owner = {**g, "main": {**g["main"], "cards": [1], "cards_by": "owner"}}
+        self.assertEqual(pool_fastest.flips(self.p, owner, pick), ([], {}, {}))
+        self.p.live[S2] = {"ram_mib": 65536, "gpus": self.cards, "start_split": True}
+        self.assertEqual(pool_fastest.flips(self.p, owner, pick)[0], [{**pick, "cards": {S2: [0, 1]}}])
+        self.assertEqual(pool_fastest.flips(self.p, owner, {"pcs": [HERE, S2, S3], "cuts": [20, 34]})[2],
+                         {S2: {"code": "relay_cards", "line": pool_apply.RELAY_CARDS.format(pc="Server 2")}})
+        exe, args, *rest = self.engine.spawn
+        self.engine.spawn = (exe, [*args, "--prompt-cache", "3"], *rest)
+        self.assertEqual(pool_fastest.flips(self.p, owner, pick)[0::2],
+                         ([], {S2: {"code": "checkpoint_cards",
+                                    "line": pool_apply.CHECKPOINT_CARDS.format(pc="Server 2")}}))
+        self.assertEqual(len(pool_fastest.flips(self.p, g, pick)[0]), 1)
+        self.p.live[HERE]["gpus"] = [{k: v for k, v in c.items() if k != "sms"} for c in self.cards]
+        self.assertEqual(pool_fastest.flips(self.p, g, pick)[0], [])
+
+
 class RefusalTest(Job):
     """A start that is refused starts nothing and writes nothing."""
 

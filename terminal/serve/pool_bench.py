@@ -587,16 +587,19 @@ def cut_off(p) -> dict:
 
 def left_from(p, path: Path, one: str = "") -> str | None:
     """What the record of a run at `path` (BENCH_FILE, or the fastest setup's) says at the server's start of the layout
-    it names as "from": None without a record, or when that layout is the one the run config serves (the record is
-    then removed); else the words that name it, CUT_FROM with its PCs as the cluster file names them now (`one` with
-    its name for a layout of one PC), or "" when the record or the cluster file cannot be read."""
+    it names as "from": None without a record, or when that layout is the one the run config serves, on the main PC
+    cards its "cards" name when it has them (the record is then removed); else the words that name it, CUT_FROM with
+    its PCs as the cluster file names them now (`one` with its name for a layout of one PC), or "" when the record or
+    the cluster file cannot be read."""
     if not path.exists():
         return None
     try:
         was = json.loads(path.read_text(encoding="utf-8"))["from"]
         now = pools.serving_layout([*was["pcs"][:1], *(m.lower() for m in p.config.get("pool_members") or [])],
                                    p.spawn()[1], p.cuts)
-        if [now["pcs"], now["cuts"]] == [was["pcs"], was["cuts"]]:
+        mine, cards = gpu_list(p.config), (was.get("cards") or {}).get(was["pcs"][0])
+        same = not mine or not cards or set(mine) == set(cards)
+        if [now["pcs"], now["cuts"]] == [was["pcs"], was["cuts"]] and same:
             path.unlink()
             return None
         if len(was["pcs"]) < 2:
