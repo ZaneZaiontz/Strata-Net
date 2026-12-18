@@ -101,6 +101,18 @@ int main() {
         in.drafter = false;
         check(reserve_mib(in) == 1800 + 96, "custom drafter_mib ignored when drafter is false");
     }
+    {
+        Inputs in;
+        in.base_reserve_mib = 700;
+        in.later = true;
+        in.drafter = true;
+        in.head_stage = true;
+        check(reserve_mib(in) == 700 + 1000, "a remote main's last GPU books no window term, as a one-card main");
+        in.drafter = false;
+        check(reserve_mib(in) == 700, "the cache step on that GPU (drafter false) keeps the base alone");
+        in.prompt_buffers_mib = 2112;
+        check(reserve_mib(in) == 700 + 2112, "and its own prompt buffers when it keeps them");
+    }
     std::printf("stage_reserve_test: %ld cases, %s\n", cases, g_fail ? "FAIL" : "PASS");
     return g_fail ? 1 : 0;
 }

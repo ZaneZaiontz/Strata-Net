@@ -19403,6 +19403,7 @@ int main(int argc, char** argv) {
                     rin.prompt_buffers_mib = split_pf_mib;
                     rin.later = true;
                     rin.pipe_window_mib = kPipeWindowMib;
+                    rin.head_stage = remote_main && stp == stages.back();
                     const std::string why = strata::program::gpu_report::planned_vs_free_text(
                         strata::program::stage_reserve::reserve_mib(rin), sf_mib);
                     if (!why.empty()) std::fprintf(stderr, "strata serve: CUDA%d: %s\n", stp->dev, why.c_str());
