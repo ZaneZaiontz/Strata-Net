@@ -1271,7 +1271,9 @@ bytes and has grown past it is not seen as one.
 
 Each row also shows the PC's GPU load, temperature and power, its VRAM, its CPU load, the RAM in use and its expert
 cache. This PC's figures are those of its own metric cards (with several cards: the mean load, the hottest card and
-the total power). A worker with several cards shows its first card, as for VRAM. A worker's GPU, VRAM, expert cache,
+the total power). A worker with several cards shows the same over the cards its agent names for its port in
+`GET /info` "ports" ("gpu"): VRAM summed, and each card's own figures in its opened row. An agent that names none
+shows the first card. A worker's GPU, VRAM, expert cache,
 engine version and own time per window come from that PC's node agent (`GET /info` and `GET /log`), and its GPU load,
 temperature, power, VRAM in use and CPU load from the agent's `GET /live`. An agent too old to have `/live` shows "–"
 for GPU and CPU, but its RAM still shows. The chain's agents are asked only when the run config says so:

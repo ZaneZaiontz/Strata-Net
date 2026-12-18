@@ -12,6 +12,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import types
 import unittest
 from pathlib import Path
 
@@ -126,6 +128,42 @@ def members_state(**kw) -> dict:
     p.update(waiting=[{"id": W4, "name": "PC 4", "at": 1764201600}], invite={"until": UNTIL},
              protection=["tls", "control", "invite"])
     return {**p, **kw}
+
+
+def gpu(name: str, vram_mib: int, **kw) -> dict:
+    """One card as an agent's /info lists it: on PCIe 4 x16, never measured."""
+    return {"name": name, "vram_mib": vram_mib, "pcie_gen": "4", "pcie_width": "16", "pcie_width_max": "16", **kw}
+
+
+def two_cards() -> list:
+    """The server's "cards" (cards_view) of a main PC serving layers 0 to 29 on an RTX 3070 in an x4 slot and an RTX
+    3080, both measured."""
+    return pools.cards_view({"gpus": [gpu("NVIDIA GeForce RTX 3070", 8192, pcie_width="4", link_gbps=6.24, link_at=1764201600),
+                                      gpu("NVIDIA GeForce RTX 3080", 10240, link_gbps=24.1, link_at=1764201600)]},
+                            {"cards": [0, 1]}, [0, 30], True)
+
+
+def cards_state() -> dict:
+    """members_state() with no PC waiting and each PC's "cards" from the server's cards_view: Server 1 has two_cards(),
+    split here 0 to 3 and 4 to 29 (the server gives each card the PC's whole span until the engine reports its own
+    split), Server 2 one card, and PC 3 three cards never measured: one in use, one its lender keeps out that the
+    owner had on, and one the owner has off."""
+    p = members_state(waiting=[])
+    p["pcs"][0]["cards"] = two_cards()
+    p["pcs"][0]["cards"][0]["layers"], p["pcs"][0]["cards"][1]["layers"] = [0, 4], [4, 30]
+    p["pcs"][1]["cards"] = pools.cards_view({"gpus": [gpu("RTX 5070", 12288, pcie_gen="5", pcie_width="8", link_gbps=24.1,
+                                                          link_at=1764201600)]}, None, [30, 48], False)
+    p["pcs"][2]["cards"] = pools.cards_view({"gpus": [gpu("RTX 4060 Ti", 16384), gpu("RTX 3060", 12288), gpu("RTX 3050", 8192)],
+                                             "limit": {"cards": [0, 2]}}, {"cards": [0, 1]}, None, False)
+    return p
+
+
+def one_pick() -> dict:
+    """cards_state() with PC 3's owner on its first card only, as a server with one card per PC keeps it."""
+    p = cards_state()
+    p["pcs"][2]["cards"] = pools.cards_view({"gpus": [gpu("RTX 4060 Ti", 16384), gpu("RTX 3060", 12288), gpu("RTX 3050", 8192)],
+                                             "limit": {"cards": [0, 2]}}, {"cards": [0]}, None, False)
+    return p
 
 
 NO_FAST = {"running": False, "step": None, "doing": None, "skipped": [], "measuring": None, "trying": None, "seconds": None,
@@ -314,6 +352,30 @@ class PoolTab(unittest.TestCase):
         cells = re.findall(r"<td[^>]*>(.*?)</td>", row(html, "Server 2"), re.S)
         self.assertEqual((cells[5], cells[7], cells[8], cells[9]), ("–", "–", "–", "–"))
         self.assertNotIn("°C", row(html, "Server 2"))
+
+    def test_a_worker_on_two_cards_shows_them_as_this_pcs_tiles_do(self):
+        """A worker's cards in use as one on its row (mean load, VRAM summed, the hottest, power summed), and each card
+        under its opened row's figures."""
+        p = apply_state()
+        p["serving"].update(measured=dict(SEEN), workers={S2: "runs"}, line=None, not_serving=False)
+        gpus = [{"index": 0, "name": "RTX 3070", "vram_mib": 8192, "used_mib": 7168, "util": 80, "temp": 61, "power": 150},
+                {"index": 1, "name": "RTX 3080", "vram_mib": 10240, "used_mib": 9216, "util": 90, "temp": 70, "power": 250}]
+        html = self.monitor(p, metrics(two_pc(gpu=gpus[0], gpus=gpus)), f"monOpen = new Set(['{S2}']);")["mon-pool-body"]["innerHTML"]
+        for text in (">85%<", ">16.0 / 18 GB<", ">70 °C<", ">400 W<", "RTX 3070 + RTX 3080 · layers 30–47",
+                     "<span>GPU 0 80%</span> · <span>GPU 1 90%</span>", "<span>GPU 0 7.0 GB</span> · <span>GPU 1 9.0 GB</span>", "<span>GPU 0 61°</span> · <span>GPU 1 70°</span>", "<span>GPU 0 150 W</span> · <span>GPU 1 250 W</span>"):
+            self.assertIn(text, html)
+
+    def test_a_pc_on_standby_with_two_cards_shows_them_as_one(self):
+        """PC 3 on standby uses two cards: its "now" from the server's now_view gives each, and its row sums them."""
+        p = apply_state()
+        info, spec = {"gpus": [gpu("RTX 4060 Ti", 16384), gpu("RTX 3060", 12288)]}, {"cards": [0, 1]}
+        live = {"gpus": [{"util": 10, "temp": 50, "power": 30, "used_mib": 1024},
+                         {"util": 20, "temp": 55, "power": 20, "used_mib": 2048}], "cpu_load": 3, "ram": {"total_mib": 32768}}
+        p["pcs"][2].update(cards=pools.cards_view(info, spec, None, False),
+                           now=pools.now_view(types.SimpleNamespace(lives={PC3: (time.time(), live)}), PC3, time.time(), info, spec))
+        html = self.monitor(p, metrics(two_pc()), f"monOpen = new Set(['{PC3}']);")["mon-pool-body"]["innerHTML"]
+        for text in (">15%<", ">3.0 / 28 GB<", ">55 °C<", ">50 W<", "RTX 4060 Ti + RTX 3060", "<span>GPU 0 10%</span> · <span>GPU 1 20%</span>"):
+            self.assertIn(text, row(html, "PC 3") + html[html.index("mon-open"):])
 
     def test_the_monitor_shows_a_remote_stage_without_a_pool_in_a_plain_block(self):
         m = json.dumps(metrics(two_pc(worker_ms=None, link_ms=None)))
@@ -885,7 +947,7 @@ class PoolTab(unittest.TestCase):
             mapChoose('pc:{PC3}'); els.out = {{innerHTML: $('pool-map-side').innerHTML}};
             els.shelf = {{innerHTML: $('pool-shelf-groups').innerHTML}}; els.totals = {{innerHTML: $('pool-map-totals').innerHTML}};
             const fields = {{'[data-limit="vram"]': {{value: '6'}}, '[data-limit="ram"]': {{value: ''}}, '[data-limit="on"]': {{checked: false}}}};
-            const box = {{dataset: {{id: '{S2}'}}, querySelector: (q) => fields[q]}};
+            const box = {{dataset: {{id: '{S2}'}}, querySelector: (q) => fields[q], querySelectorAll: () => []}};
             mapClick({{target: {{closest: (s) => (s === '[data-limits]' ? {{}} : s === '.limit' ? box : null)}}}}); await settle();
             els.sent = {{innerHTML: sent}}; mapEdit([['{S1}', 24], ['{PC3}', 24]]); els.block = {{innerHTML: mapBlock(poolState)}};""", p)
         side, out = (" ".join(els[k]["innerHTML"].split()) for k in ("side", "out"))
@@ -900,6 +962,97 @@ class PoolTab(unittest.TestCase):
         self.assertIn(">2 PCs · 26 GB VRAM · 78 GB RAM · 104 GB in all", els["totals"]["innerHTML"])
         self.assertEqual(els["sent"]["innerHTML"], [{"limit": S2, "vram_mib": 6144, "ram_mib": None, "off": True}])
         self.assertEqual(els["block"]["innerHTML"], "PC 3 is out of use.")
+
+    def test_each_pc_shows_its_graphics_cards(self):
+        """A PC with two cards lists each in its panel with its slot, layers, the head and its speed from RAM, and its
+        box on the map names each card's layers; one card adds its slot and speed as facts; a card the lender keeps out
+        is off and locked; a card never measured gives no speed; cards that all run the PC's whole span show no split."""
+        p = cards_state()
+        p["pcs"][0]["cards"][0]["name"] = 3070
+        els = self.map_page(f"""const seen = [];
+            for (const id of ['{S1}', '{S2}', '{PC3}']) {{ mapChoose('pc:' + id); seen.push($('pool-map-side').innerHTML); }}
+            els.map = {{innerHTML: $('pool-map-chain').innerHTML}};
+            els.seen = {{innerHTML: seen, same: cardRuns({{cards: {json.dumps(two_cards())}}}).length}};""", p)
+        s1, s2, pc3 = [" ".join(x.split()) for x in els["seen"]["innerHTML"]]
+        self.assertNotIn("<dt>Card</dt>", s1)
+        self.assertIn("Graphics cards", s1)
+        self.assertIn("<b>3070 8 GB</b>", s1)
+        self.assertRegex(s1, r"<span>PCIe 4, x4</span><span>Layers 0 to 3</span><span>RAM to card 6\.2 GB/s, \d+ days ago</span>")
+        self.assertIn("<span>Layers 4 to 29 and the head</span><span>RAM to card 24.1 GB/s", s1)
+        self.assertNotIn("data-card", s1)
+        self.assertIn("<dt>Card</dt><dd>RTX 5070 12 GB</dd>", s2)
+        self.assertIn("<dt>Slot</dt><dd>PCIe 5, x8</dd>", s2)
+        self.assertRegex(s2, r"<dt>RAM to card</dt><dd>24\.1 GB/s, \d+ days ago</dd>")
+        self.assertNotIn("gcards", s2)
+        self.assertIn('Graphics cards</span><ul class="gcards">', pc3)
+        self.assertIn('data-card="0" checked aria-label="RTX 4060 Ti in use"> <b>RTX 4060 Ti 16 GB</b></label>', pc3)
+        self.assertIn('data-card="1" disabled data-keep aria-label="RTX 3060 in use"', pc3)
+        self.assertIn('data-card="2" aria-label="RTX 3050 in use"', pc3)
+        self.assertIn("<span>PCIe 4, x16</span><span>Picked, kept out by its lender</span>", pc3)
+        self.assertNotIn("RAM to card", pc3)
+        boxes = els["map"]["innerHTML"]
+        self.assertIn('<span class="pc__gpus"><span>3070 · 0 to 3</span><span>RTX 3080 · 4 to 29</span></span>', boxes)
+        self.assertEqual(boxes.count("pc__gpus"), 1)
+        self.assertEqual(els["seen"]["same"], 0)
+
+    def switches(self, p: dict, steps: str) -> dict:
+        """PC 3's panel drawn from `p`, its switches read from the rendered panel, then `steps`: JavaScript that can
+        flip(i) a switch through the page's input handler and save(). The bodies sent, the ticks after each flip and
+        the panel."""
+        return self.map_page(f"""const sent = [], kept = [];
+            globalThis.fetch = async (url, opts) => {{ if (url === 'pool') return {{ok: false, status: 500}};
+              sent.push(JSON.parse(opts.body)); return {{ok: true, status: 200, json: async () => ({{ok: true, message: 'saved'}})}}; }};
+            mapChoose('pc:{PC3}'); const html = $('pool-map-side').innerHTML;
+            const ticks = [...html.matchAll(/data-card="(\\d+)"([^>]*)>/g)].map(([, card, rest]) => ({{checked: / checked/.test(rest),
+              dataset: {{limit: 'card', card, ...(rest.includes('data-keep') ? {{keep: ''}} : {{}})}}}}));
+            const fields = {{'[data-limit="vram"]': {{value: ''}}, '[data-limit="ram"]': {{value: ''}}, '[data-limit="on"]': {{checked: true}}}};
+            const box = {{dataset: {{id: '{PC3}', was: /data-was="([^"]*)"/.exec(html)[1]}}, querySelector: (q) => fields[q], querySelectorAll: () => ticks}};
+            const save = async () => {{ mapClick({{target: {{closest: (s) => (s === '[data-limits]' ? {{}} : s === '.limit' ? box : null)}}}}); await settle(); }};
+            const flip = (i) => {{ ticks[i].checked = !ticks[i].checked; $('pool-page-map').oninput({{target: Object.assign(ticks[i], {{closest: () => box}})}});
+              kept.push(ticks.map((x) => x.checked)); }};
+            {steps}
+            els.sent = {{innerHTML: sent, kept, side: html}};""", p)["sent"]
+
+    def test_card_switches_pick_up_to_cards_per_pc(self):
+        """Save on PC 3's rendered switches (its first card picked) sends no "cards" while nothing changed, and never an
+        empty list; with one card per PC (a server that sends no "cards_per_pc") a tick unticks the others and sends
+        that card alone, the last card ticked stays, and each body is one the server takes; with two per PC a second
+        tick sends both."""
+        got = self.switches(one_pick(), "await save(); flip(2); await save(); flip(2); poolState.cards_per_pc = 2; flip(0); await save();"
+                                        " ticks.forEach((x) => (x.checked = false)); await save();")
+        plain, one, two, empty = got["innerHTML"]
+        self.assertEqual(plain, {"limit": PC3, "vram_mib": None, "ram_mib": None, "off": False})
+        self.assertEqual(members.members_body(plain), ("limit", (PC3, None, None, False, None)))
+        self.assertEqual(one, {**plain, "cards": [2]})
+        self.assertEqual(members.members_body(one), ("limit", (PC3, None, None, False, [2])))
+        self.assertEqual(two, {**plain, "cards": [0, 2]})
+        self.assertEqual(empty, plain)
+        self.assertIn("<span>PCIe 4, x16</span><span>Kept out by its lender</span>", got["side"])
+        self.assertEqual(got["kept"], [[False, False, True], [False, False, True], [True, False, True]])
+
+    def test_an_unchanged_pick_of_two_is_not_sent_again(self):
+        """With two cards per PC and the owner on PC 3's first card (kept out by its lender) and third, an unchanged
+        Save sends no "cards", although the page lists the ticked card first."""
+        p = cards_state()
+        p["cards_per_pc"] = 2
+        p["pcs"][2]["cards"] = pools.cards_view({"gpus": [gpu("RTX 4060 Ti", 16384), gpu("RTX 3060", 12288), gpu("RTX 3050", 8192)],
+                                                 "limit": {"cards": [1, 2]}}, {"cards": [0, 2]}, None, False)
+        self.assertEqual(self.switches(p, "await save();")["innerHTML"], [{"limit": PC3, "vram_mib": None, "ram_mib": None, "off": False}])
+
+    def test_a_member_whose_picked_card_is_kept_out_says_so(self):
+        """The owner picked PC 3's second card and its lender keeps that card out: the PC cannot serve, its panel says
+        to tick another card and which card was picked, and a tick on the first sends that card alone."""
+        p = cards_state()
+        info = {"gpus": [gpu("RTX 4060 Ti", 16384), gpu("RTX 3060", 12288)], "limit": {"cards": [0]}}
+        p["pcs"][2].update(online=True, room=0, gpus=pools.used_gpus(info, {"cards": [1]}),
+                           cards=pools.cards_view(info, {"cards": [1]}, None, False))
+        got = self.switches(p, "flip(0); await save();")
+        side = " ".join(got["side"].split())
+        self.assertIn("Cannot serve", side)
+        self.assertIn("Its lender keeps out the graphics card picked for it: tick another.", side)
+        self.assertIn('data-card="1" disabled data-keep', side)
+        self.assertIn("<span>Picked, kept out by its lender</span>", side)
+        self.assertEqual([x["cards"] for x in got["innerHTML"]], [[0]])
 
     def test_the_drive_switch_sits_in_the_main_pcs_panel(self):
         """The main PC's panel has the switch and sends it; a member's says it cannot read from its drive yet."""

@@ -1,11 +1,12 @@
 const HERE_STATE = {generating: ["st-badge--generating", "Generating"], reading: ["st-badge--reading", "Reading prompt"],
                     idle: ["", "Idle"], unloaded: ["", "Unloaded"]};
 
-// Each PC of the pool as a row: name, GPU memory in bytes, GPU load, temperature and power, CPU load, RAM in bytes,
-// layers, state badge, its link to the next PC, and the Monitor's figures: own layers' ms a window, since when the
-// link has its state, reconnects, expert cache and last error. This PC's figures come from the tiles. A worker goes by
-// its PC's name from GET /pool, never by its host name or address; `label` is what the Monitor names it by when no
-// pool holds it (GPU, else host, else address). `key` stays with the PC while the page is open.
+// Each PC of the pool as a row: name, GPU memory in bytes, GPU load, temperature and power (a worker's cards as one,
+// cardsAsOne), CPU load, RAM in bytes, layers, state badge, its link to the next PC, and the Monitor's figures: own
+// layers' ms a window, since when the link has its state, reconnects, expert cache and last error. This PC's figures
+// come from the tiles. A worker goes by its PC's name from GET /pool, never by its host name or address; `label` is
+// what the Monitor names it by when no pool holds it (GPU, else host, else address). `key` stays with the PC while
+// the page is open.
 function poolPCs(m) {
   const s = m.stages, ws = (s && s.workers) || [], hw = m.hardware || {}, eng = m.engine || {};
   const [cls, text] = HERE_STATE[(m.live || {}).state] || HERE_STATE.idle;
@@ -17,11 +18,9 @@ function poolPCs(m) {
   const stages = ws.map((w, i) => {
     const g = w.gpu || {}, ram = w.ram || {};
     const [c, t, tip] = WK_STATE[w.state] || WK_STATE.unknown;
-    return {key: w.address, name: stageName(i + 1, ws.length), label: g.name || w.host || w.address, card: g.name,
+    return {key: w.address, name: stageName(i + 1, ws.length), label: g.name || w.host || w.address,
             state: w.state, agentOk: w.agent ? w.agent.ok : null,
-            sub: w.version ? `v${w.version}` : "",
-            used: g.used_mib == null ? null : g.used_mib * MIB, total: g.vram_mib ? g.vram_mib * MIB : null,
-            util: g.util, temp: g.temp, power: g.power, cpu: w.cpu_load,
+            sub: w.version ? `v${w.version}` : "", ...cardsAsOne(w.gpus && w.gpus.length ? w.gpus : [g]), cpu: w.cpu_load,
             ramUsed: ram.total_mib && ram.available_mib != null ? (ram.total_mib - ram.available_mib) * MIB : null,
             ramTotal: ram.total_mib ? ram.total_mib * MIB : null, layers: w.layers, cls: c, text: t, tip,
             own: w.state === "connected" ? w.own_ms : null, since: w.since, reconnects: w.reconnects,
@@ -29,6 +28,20 @@ function poolPCs(m) {
   });
   return [here, ...stages].map((pc, i) => ({...pc, link: ws[i] && ws[i].state === "connected" ? ws[i].round_trip_ms : null,
                                          work: ws[i] ? ws[i].worker_ms : null, net: ws[i] ? ws[i].link_ms : null}));
+}
+
+/**
+ * Returns a PC's cards in use as one, as this PC's tiles show several: their names, VRAM used and in all in bytes
+ * (in all of the cards that report their use, when any does), the mean load, the hottest card and the total power,
+ * with the cards themselves (`cards`) when there are two or more.
+ */
+function cardsAsOne(gs) {
+  const has = (k) => gs.filter((g) => g[k] != null), sum = (k) => has(k).reduce((a, g) => a + g[k], 0);
+  const size = (has("used_mib").length ? has("used_mib") : gs).reduce((a, g) => a + (g.vram_mib || 0), 0);
+  return {card: gs.map((g) => g.name).filter(Boolean).join(" + "), cards: gs.length > 1 ? gs : null,
+          used: has("used_mib").length ? sum("used_mib") * MIB : null, total: size ? size * MIB : null,
+          util: has("util").length ? sum("util") / has("util").length : null,
+          temp: has("temp").length ? Math.max(...has("temp").map((g) => g.temp)) : null, power: has("power").length ? sum("power") : null};
 }
 
 /**
@@ -253,8 +266,9 @@ function poolBadge(p, live) {
 
 /**
  * Returns a pool's section: its PCs in chain order, each with its live figures when s (GET metrics' stages) matches
- * them one to one, else only this PC's; its PCs on standby with the figures GET pool read from their agents ("now"),
- * offline when neither the pool's read nor its /live answered; its rate, measured else estimated; and its notes.
+ * them one to one, else only this PC's; its PCs on standby with the figures GET pool read from their agents ("now",
+ * the cards in use as one, cardsAsOne), offline when neither the pool's read nor its /live answered; its rate,
+ * measured else estimated; and its notes.
  */
 function poolSection(p, pool, live, s, m) {
   const sv = p.serving || {}, {ok} = poolLinks(pool, p.pcs, "chain"), ranges = layerRanges(pool, p.models || [], ok);
@@ -268,9 +282,9 @@ function poolSection(p, pool, live, s, m) {
     const n = pc.now || {}, ram = n.ram || {}, total = ram.total_mib || pc.ram_mib;
     const why = n.error ? (n.error === "HTTP 404" ? "Its agent is too old to send live figures." : `Its agent sent no live figures (${n.error}).`)
       : pc.now ? "" : "No live figures from its agent yet.";
+    const gs = n.gpus && n.gpus.length ? n.gpus.map((x) => ({...((pc.cards || []).find((c) => c.index === x.index) || g(pc)), ...x})) : [{...g(pc), ...n}];
     return {key: pc.id, id: pc.id, at: null, name: pc.name, standby: true, off: pc.online || pc.now ? "On standby" : "Offline", prev: {}, why,
-            pc: {card: g(pc).name, total: g(pc).vram_mib ? g(pc).vram_mib * MIB : null, used: n.used_mib == null ? null : n.used_mib * MIB,
-                 util: n.util, temp: n.temp, power: n.power, cpu: n.cpu_load, ramTotal: total ? total * MIB : null,
+            pc: {...cardsAsOne(gs), cpu: n.cpu_load, ramTotal: total ? total * MIB : null,
                  ramUsed: ram.total_mib && ram.available_mib != null ? (ram.total_mib - ram.available_mib) * MIB : null}};
   });
   const out = andList(others.filter((pc) => pc.off).map((pc) => esc(pc.name)));
@@ -440,7 +454,7 @@ function monitorTable(x, m) {
   return `<div class="table-wrap"><table class="st-table mon-table"><thead><tr><th>PC</th><th class="mon-wide">Layers</th><th>State</th>
     <th class="num mon-wide" title="Time per verify window of this PC's layers and the head, or of a worker's own layers from its log (mean of the last 64 windows)">Own layers</th>
     <th class="num mon-wide" title="Network time per window to this PC, or the whole round trip when the split is not known">Link</th>
-    <th class="num mon-wide" title="GPU load. For this PC with several cards: the mean load, the hottest card and the total power, as on its cards. For a worker with several cards: its first card, as in VRAM">GPU</th>
+    <th class="num mon-wide" title="GPU load. For this PC with several cards: the mean load, the hottest card and the total power, as on its cards. A worker with several cards: the same, with VRAM summed">GPU</th>
     <th class="mon-wide">VRAM</th><th class="num mon-wide">Temp</th><th class="num mon-wide">Power</th><th class="num mon-wide">CPU</th>
     <th class="num mon-wide">RAM</th><th class="num mon-wide" title="Expert cache slots on the PC's GPU, and their size">Expert cache</th><th class="mon-worst"></th></tr></thead>
     <tbody>${body}${monTotalsHtml(x.rows)}</tbody></table></div>`;
@@ -484,11 +498,13 @@ function openHtml(r, n, m) {
       <svg class="st-metric__spark" id="${id}" viewBox="0 0 100 32" preserveAspectRatio="none"${tone}><path class="area" fill="currentColor" opacity=".12"/><path class="line" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg></div></div>`;
   };
   const linkMs = prev.net ?? prev.link;
+  const per = (f) => (pc.cards ? pc.cards.map((g) => `<span>GPU ${g.index} ${f(g)}</span>`).join(" · ") : "");
   return `<tr class="mon-open"><td colspan="${MON_COLS}">${head}<div class="metrics mon-cards">
-    ${card("util", "GPU load", "gpu", pc.util == null ? null : fmt(pc.util), "%", esc(pc.card || ""), 100)}
-    ${card("used", "VRAM", "layers", pc.used == null ? null : gb(pc.used), pc.total ? `/ ${gb(pc.total, 0)} GB` : "GB", pc.slots == null ? "" : `${fmt(pc.slots)} experts cached${pc.cache_gib ? ` · ${fmt(pc.cache_gib, 1)} GB` : ""}`, pc.total)}
-    ${card("temp", "GPU temp", "thermometer", pc.temp == null ? null : fmt(pc.temp), "°C", "", 90, ' data-tone="warn"')}
-    ${card("power", "Power", "bolt", pc.power == null ? null : fmt(pc.power), "W", "")}
+    ${card("util", "GPU load", "gpu", pc.util == null ? null : fmt(pc.util), "%", per((g) => (g.util == null ? "–" : `${fmt(g.util)}%`)) || esc(pc.card || ""), 100)}
+    ${card("used", "VRAM", "layers", pc.used == null ? null : gb(pc.used), pc.total ? `/ ${gb(pc.total, 0)} GB` : "GB", per((g) => (g.used_mib == null ? "–" : `${gb(g.used_mib * MIB)} GB`))
+      || (pc.slots == null ? "" : `${fmt(pc.slots)} experts cached${pc.cache_gib ? ` · ${fmt(pc.cache_gib, 1)} GB` : ""}`), pc.total)}
+    ${card("temp", "GPU temp", "thermometer", pc.temp == null ? null : fmt(pc.temp), "°C", per((g) => (g.temp == null ? "–" : `${fmt(g.temp)}°`)), 90, ' data-tone="warn"')}
+    ${card("power", "Power", "bolt", pc.power == null ? null : fmt(pc.power), "W", per((g) => (g.power == null ? "–" : `${fmt(g.power)} W`)))}
     ${card("cpu", "CPU", "cpu", pc.cpu == null ? null : fmt(pc.cpu), "%", "", 100)}
     ${card("ram", "RAM", "layers", pc.ramUsed == null ? null : gb(pc.ramUsed), pc.ramTotal ? `/ ${gb(pc.ramTotal, 0)} GB` : "GB", "")}
     ${card("own", "Own layers", "gauge", pc.own == null ? null : fmt(pc.own, 1), "ms", r.layers ? `layers ${monLayers(r.layers)}` : "")}
