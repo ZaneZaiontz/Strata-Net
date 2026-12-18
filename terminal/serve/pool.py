@@ -485,9 +485,9 @@ def pc_cards(g: dict) -> dict[str, list | None]:
 
 def cards_in_use(info: dict, spec) -> list[int]:
     """The cards the pool uses on a PC by its facts `info` (its "gpus", as /info lists them) and its entry `spec`, by
-    nvidia-smi number (stage_node.served_gpus)."""
+    nvidia-smi number (stage_node.served_gpus): those its owner has on and its lender lends."""
     gpus = info.get("gpus") if isinstance(info.get("gpus"), list) else []
-    return stage_node.served_gpus(gpus, cards_of(spec))
+    return stage_node.served_gpus(gpus, cards_of(spec), stage_node.lent_cards(info))
 
 
 def used_gpus(info: dict, spec) -> list[dict]:
@@ -499,15 +499,17 @@ def cards_view(info: dict, spec, span: list | None, main: bool) -> list[dict]:
     """GET /pool's "cards" of a PC: every card of its facts `info`, in nvidia-smi order, with its facts, its free VRAM
     as its agent last read it idle (None when not read), whether the pool uses it (stage_node.served_gpus), the
     layers [FIRST, END) of `span` on the cards it uses and the output head on the main PC's last one, where the
-    engine keeps it.  "owner_on" is the owner's own choice, kept apart from "use" (owner_on and not lender_off); both
-    follow the card in use until the owner can switch cards.  A lending PC cannot keep a card out yet, and no transfer
-    speed is read yet."""
+    engine keeps it.  No transfer speed is read yet.  "owner_on" is the owner's own choice, kept apart from "use"
+    (owner_on and not lender_off); it follows the cards in use until the owner can switch cards.  "lender_off" is a
+    card the lending PC keeps out (its "limit"'s "cards", stage_node.lent)."""
     gpus = info.get("gpus") if isinstance(info.get("gpus"), list) else []
-    use = cards_in_use(info, spec)
+    use, owner = cards_in_use(info, spec), stage_node.served_gpus(gpus, cards_of(spec))
     free = (info.get("idle") or {}).get("free_mib") or []
+    lent = stage_node.lent_cards(info)
     return [{"index": i, **{k: g.get(k) for k in ("name", "vram_mib", "pcie_gen", "pcie_width", "pcie_width_max")},
-             "free_mib": free[i] if i < len(free) else None, "owner_on": i in use, "use": i in use, "lender_off": False,
-             "layers": span if i in use else None, "head": main and i == use[-1], "link_gbps": None, "link_at": None}
+             "free_mib": free[i] if i < len(free) else None, "owner_on": i in owner,
+             "use": i in use, "lender_off": lent is not None and i not in lent,
+             "layers": span if i in use else None, "head": main and use[-1:] == [i], "link_gbps": None, "link_at": None}
             for i, g in enumerate(gpus) if isinstance(g, dict)]
 
 
@@ -673,7 +675,8 @@ def reserve(info: dict, spec, node_facts: dict, main: bool = False) -> dict:
     stage_node.FREE_KEEP_MIB, the worker's 3.7 GiB beside its layers and 0.8 GiB to spare: the PC's own system, which
     the keep of the total also covers, is not in the available RAM, so an idle PC keeps the room it had.  vram_room is
     also at most the reading's free VRAM of its cards, except on a card that shares the system's memory ("shared").  Its
-    cards are those the pool uses there (used_gpus), their sizes and free VRAM summed.  The planner sizes only the
+    cards are those the pool uses there (used_gpus), their sizes and free VRAM summed, and 0 when it lists cards but
+    uses none.  The planner sizes only the
     expert cache from it, and the estimates price no cache misses, so it moves no estimate."""
     keep = spec.get("ram_keep_mib") if isinstance(spec, dict) else None
     keep = keep if number(keep) else MAIN_KEEP_MIB if main else RAM_KEEP_MIB
@@ -685,6 +688,7 @@ def reserve(info: dict, spec, node_facts: dict, main: bool = False) -> dict:
     shared = any(g.get("shared") for g in gpus)
     spare = free.get("vram_mib") if number(free.get("vram_mib")) and not shared else None
     vram = min([v for v in (most["vram_mib"], card, spare) if v is not None], default=None)
+    vram = 0 if info.get("gpus") and not gpus else vram
     return {**node_facts, **({"vram_room": int(vram * 2**20)} if vram is not None else {}),
             **({"ram_room": max(1, int((min(ram - keep, most["ram_mib"] or math.inf, avail)) * 2**20))}
                if number(ram, 1) else {})}
@@ -704,10 +708,11 @@ def room(info: dict, spec, facts: dict, node_facts: dict, member: bool) -> int |
     the most layers L such that any run of L layers fits, each layer its experts' arena (`facts`' layer_arena_bytes)
     plus, on a layer_kv layer, kv_copies of its pinned K/V copy (`node_facts`' kv_host_layer), within reserve's
     ram_room.  A Windows `member` may pin about half its RAM (stage_split.hpp pin_room), so that caps it too.  0 for a
-    member whose agent lists no card its engine can use (its "gpus" empty), as no worker can start there, and for a
+    member with no card in use (its agent lists none its engine can use, or its lender keeps them out: cards_in_use),
+    as no worker can start there, and for a
     member out of use (off).  The RAM limit counts through reserve.  None without a RAM figure or without the model's
     layers and layer_arena_bytes."""
-    if member and (info.get("gpus") == [] or off(spec)):
+    if member and (isinstance(info.get("gpus"), list) and not cards_in_use(info, spec) or off(spec)):
         return 0
     r, n = reserve(info, spec, node_facts, not member), facts.get("layers")
     sizes = layer_sizes(r, facts)
@@ -837,12 +842,12 @@ def now_view(p, pid: str, now: float, info: dict | None = None, spec=None) -> di
         return {"error": str(live["error"])}
     gpus, ram = live.get("gpus"), live.get("ram") if isinstance(live.get("ram"), dict) else {}
     gpus = gpus if isinstance(gpus, list) else []
-    use = cards_in_use(info or {}, spec) or [0]
+    use = cards_in_use(info or {}, spec) if (info or {}).get("gpus") else [0]
 
     def card(i: int) -> dict:
         gpu = gpus[i] if i < len(gpus) and isinstance(gpus[i], dict) else {}
         return {k: health.num(gpu.get(k)) for k in ("util", "temp", "power", "used_mib")}
-    return {**card(use[0]), "gpus": [{"index": i, **card(i)} for i in use],
+    return {**card(use[0] if use else len(gpus)), "gpus": [{"index": i, **card(i)} for i in use],
             "cpu_load": health.num(live.get("cpu_load")),
             "ram": {k: health.num(ram.get(k)) for k in ("total_mib", "available_mib")}}
 

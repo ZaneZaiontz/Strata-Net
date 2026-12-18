@@ -105,6 +105,22 @@ class PureTest(unittest.TestCase):
         self.assertEqual((failed["why"], failed["mbit"], failed["tested_at"], failed["error"]),
                          ("never", [None, None], None, "refused"))
 
+    def test_a_card_the_lender_keeps_out_is_not_in_use(self):
+        """The owner picked card 0, the lending PC lends card 1 only: no card is in use, and none holds layers.  With
+        both picked, card 1 is the one in use."""
+        info = {"gpus": [{"name": "RTX 3070"}, {"name": "RTX 3080"}], "limit": {"cards": [1]}}
+        got = [{k: c[k] for k in ("owner_on", "use", "lender_off", "layers")}
+               for c in pool.cards_view(info, {"cards": [0]}, [30, 48], False)]
+        self.assertEqual(pool.used_gpus(info, {"cards": [0]}), [])
+        self.assertEqual(pool.used_gpus(info, {"cards": [0, 1]}), [info["gpus"][1]])
+        self.assertEqual(sn.served_gpus([{}, {"cuda": 0}], [0], [1]), [])
+        self.assertEqual(pool.reserve({**info, "ram_mib": 30623}, {"cards": [0]}, {})["vram_room"], 0)
+        self.assertEqual(pool.room(info, {"cards": [0]}, {}, {}, True), 0)
+        p = types.SimpleNamespace(lives={"b": (100.0, {"gpus": [{"util": 5}, {"util": 9}], "ram": {}})})
+        self.assertEqual(pool.now_view(p, "b", 101, info, {"cards": [0]})["gpus"], [])
+        self.assertEqual(got, [{"owner_on": True, "use": False, "lender_off": True, "layers": None},
+                               {"owner_on": False, "use": False, "lender_off": False, "layers": None}])
+
     def test_a_pc_shows_only_the_cards_the_pool_uses(self):
         """The main PC's are the server's own cards, a member's the one CUDA numbers 0 until its entry names some."""
         two = {"gpus": [{"name": "RTX 3080", "cuda": 1}, {"name": "RTX 3070", "cuda": 0}], "ram_mib": 65536}

@@ -342,7 +342,8 @@ def known(d, keys) -> dict | None:
 def pc_entry(info: dict, now: int) -> dict:
     """A `pcs` entry (its "name" aside) from an agent's /info: what a result rests on, never the PC's host name.  A
     member sent it, so only the shapes /info really has are kept (checked by number and text), anything else is None.
-    "limit" is the most VRAM and RAM the PC's lender lends (stage_node.lent), None from an agent too old to say.
+    "limit" is the most VRAM and RAM the PC's lender lends and the cards it lends (stage_node.lent), None from an
+    agent too old to say.
     "idle" is the free VRAM per card and the available RAM its agent last read while none of its workers ran, with
     when (stage_node.idle_reading), None until it read them or from an agent too old to say.  Each card keeps its
     place in /info's list as "index" (nvidia-smi's number) and the CARD facts /info gives (its CUDA number, SMs, top
@@ -363,7 +364,9 @@ def pc_entry(info: dict, now: int) -> dict:
                                 "ram_mib": number(ram.get("total_mib")) if isinstance(ram, dict) else None,
                                 "drive": {**known(drive, DRIVE), "read": known(drive.get("read"), DRIVE_READ)}
                                 if isinstance(drive, dict) else None,
-                                "limit": {k: number(lent.get(k)) for k in ("vram_mib", "ram_mib")}
+                                "limit": {**{k: number(lent.get(k)) for k in ("vram_mib", "ram_mib")},
+                                          "cards": [c for c in lent["cards"] if type(c) is int]
+                                          if isinstance(lent.get("cards"), list) else None}
                                 if isinstance(lent, dict) else None,
                                 "idle": {"free_mib": [number(v) for v in idle["free_mib"]]
                                          if isinstance(idle.get("free_mib"), list) else [],
