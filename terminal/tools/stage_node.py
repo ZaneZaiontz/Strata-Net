@@ -905,13 +905,41 @@ def served_gpus(gpus: list, cards: list | None = None, allowed: list | None = No
     PC's lender keeps that one out the first card it lends.  The engine's --gpu and a run config's "gpu" number cards
     as nvidia-smi does (by PCI bus); CUDA's own order may differ and is read only from a card's "cuda".  A card not in
     `allowed` (the cards the PC's lender lends, lent_cards; None lends every card) is never in use, and no other card
-    takes the place of one the owner chose."""
+    takes the place of one the owner chose.  They come in the order an engine runs them: by VRAM, then SMs x top
+    clock, then number, so the largest card is last (on a main PC it holds the head)."""
     def ok(i) -> bool:
         return type(i) is int and 0 <= i < len(gpus) and (allowed is None or i in allowed)
+
+    def size(i: int) -> tuple:
+        g = gpus[i] if isinstance(gpus[i], dict) else {}
+        return g.get("vram_mib") or 0, (g.get("sms") or 0) * (g.get("max_clock_mhz") or 0), i
     if cards is None:
         first = next((i for i, g in enumerate(gpus) if isinstance(g, dict) and g.get("cuda") == 0), 0)
         cards = [first] if ok(first) else [i for i in range(len(gpus)) if ok(i)][:1]
-    return [i for i in dict.fromkeys(cards) if ok(i)]
+    return sorted((i for i in dict.fromkeys(cards) if ok(i)), key=size)
+
+
+def card_cuts(begin: int, end: int, cards: list[dict]) -> list[int]:
+    """The cuts between a PC's cards over its layers `begin` to `end` (not included), `cards` being its cards as /info
+    lists them, in the order they run (served_gpus): each card but the last gets its share of the layers by SMs x top
+    clock, rounded down, at most its share by VRAM and at least one; the last card takes the rest.  [] for one card.
+    ValueError when a card gives no SMs, top clock or VRAM (a split was only run on NVIDIA cards), or the layers are
+    too few for the cards."""
+    if len(cards) < 2:
+        return []
+    keys = ("sms", "max_clock_mhz", "vram_mib")
+    if not all(type(c.get(k)) in (int, float) and c[k] > 0 for c in cards for k in keys):
+        raise ValueError("several graphics cards can share a PC's layers only when each gives its SMs, top clock and "
+                         "VRAM (NVIDIA cards)")
+    speed = sum(c["sms"] * c["max_clock_mhz"] for c in cards)
+    room = sum(c["vram_mib"] for c in cards)
+    cuts, at = [], begin
+    for c in cards[:-1]:
+        at += max(1, int((end - begin) * min(c["sms"] * c["max_clock_mhz"] / speed, c["vram_mib"] / room)))
+        cuts.append(at)
+    if at >= end:
+        raise ValueError(f"layers {begin} to {end - 1} are too few for {len(cards)} graphics cards")
+    return cuts
 
 
 def member_cards(spec: dict) -> dict:
@@ -1455,15 +1483,15 @@ def expert_cache_mib(text: str) -> int | None:
 
 def worker_cards(req: dict, gpus: list, allowed: list | None) -> list[int]:
     """The cards a /start runs its worker on, as nvidia-smi numbers them: its "gpu" list, else the one served_gpus
-    picks (CUDA 0's, or the first card `allowed` lends).  ValueError for a "gpu" that is not a list of this PC's card
-    numbers, each once, or when a card is not one of `allowed` (node.json "cards", the cards this PC lends; None lends
-    every card) or it lends none."""
+    picks (CUDA 0's, or the first card `allowed` lends), in served_gpus' order.  ValueError for a "gpu" that is not a
+    list of this PC's card numbers, each once, or when a card is not one of `allowed` (node.json "cards", the cards
+    this PC lends; None lends every card) or it lends none."""
     asked = req.get("gpu")
     if asked is not None and (not isinstance(asked, list) or not asked
                               or not all(type(c) is int and 0 <= c < len(gpus) for c in asked)
                               or len(set(asked)) != len(asked)):
         raise ValueError(f"gpu must list this PC's cards by number, each once ({len(gpus)} found)")
-    cards = served_gpus(gpus, None, allowed) if asked is None else asked
+    cards = served_gpus(gpus, asked, allowed if asked is None else None)
     if allowed == []:
         raise ValueError("this PC lends no graphics card (node.json cards)")
     if allowed is not None and (not cards or not set(cards) <= set(allowed)):

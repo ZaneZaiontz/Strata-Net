@@ -410,6 +410,8 @@ class LentTest(unittest.TestCase):
             argv = self.argv_of(self.workers(**self.node(max_vram_gb=11)), {"begin": 40, "gpu": [1, 2]})
             self.assertEqual(argv[4:8], ["--stage-begin", "40", "--gpu", "1,2"])
             self.assertEqual(argv[-4:], ["--vram-reserve-mib", "5120", "--vram-reserve-later-mib", "6144"])
+            self.assertEqual(self.argv_of(self.workers(**self.node()), {"begin": 40, "gpu": [2, 0]})[6:8],
+                             ["--gpu", "0,2"])
             self.assertEqual(self.argv_of(self.workers(**self.node(cards=[2])), {"begin": 40})[6:8], ["--gpu", "2"])
             w = self.workers(**self.node(cards=[1]))
             self.assertEqual(self.argv_of(w, {"begin": 40})[6:8], ["--gpu", "1"])
@@ -500,6 +502,38 @@ class LentTest(unittest.TestCase):
         with mock.patch.object(sn.subprocess, "Popen", side_effect=AssertionError("started")):
             self.assertIn("lends at most 6 GB of VRAM (node.json max_vram_gb), so its expert cache must be auto, not 8",
                           w.start({"begin": 0, "cache": 8})["error"])
+
+
+class CardCutsTest(unittest.TestCase):
+    """The order a PC's cards run in and the cuts the pool gives between them."""
+
+    RTX_3070 = {"name": "RTX 3070", "vram_mib": 8192, "sms": 46, "max_clock_mhz": 2100, "cuda": 1}
+    RTX_3080 = {"name": "RTX 3080", "vram_mib": 10240, "sms": 68, "max_clock_mhz": 2100, "cuda": 0}
+
+    def test_the_largest_card_runs_last(self):
+        """By VRAM, then SMs x clock, then number; one card, the default card and the lender's list as before."""
+        gpus = [self.RTX_3080, self.RTX_3070]
+        self.assertEqual(sn.served_gpus(gpus, [0, 1]), [1, 0])
+        self.assertEqual(sn.served_gpus([{"vram_mib": 8192, "sms": 46}, {"vram_mib": 8192, "sms": 68}], [1, 0]), [0, 1])
+        self.assertEqual(sn.served_gpus([{}, {}], [1, 0]), [0, 1])
+        self.assertEqual([sn.served_gpus(gpus, c) for c in ([1], None, [])], [[1], [0], []])
+        self.assertEqual(sn.served_gpus(gpus, None, [1]), [1])
+
+    def test_a_pcs_layers_are_shared_by_speed_within_memory(self):
+        """The main PC's 30 layers: 12 on the RTX 3070 by SMs (13 by VRAM), the rest on the RTX 3080; a worker's 18
+        from layer 30; a fast card with little VRAM stops at its VRAM share; one card has no cut."""
+        self.assertEqual(sn.card_cuts(0, 30, [self.RTX_3070, self.RTX_3080]), [12])
+        self.assertEqual(sn.card_cuts(30, 48, [self.RTX_3070, self.RTX_3080]), [37])
+        small = {**self.RTX_3080, "vram_mib": 2048, "sms": 136}
+        self.assertEqual(sn.card_cuts(0, 30, [small, self.RTX_3070]), [6])
+        self.assertEqual(sn.card_cuts(0, 30, [self.RTX_3080]), [])
+        self.assertEqual(sn.card_cuts(0, 3, [self.RTX_3070, self.RTX_3070, self.RTX_3070]), [1, 2])
+
+    def test_cards_that_cannot_share_are_refused(self):
+        for cards, end in (([{"name": "RX 7900", "vram_mib": 24576}, self.RTX_3080], 30),
+                           ([{**self.RTX_3070, "sms": None}, self.RTX_3080], 30), ([self.RTX_3070, self.RTX_3080], 1)):
+            with self.subTest(end=end), self.assertRaises(ValueError):
+                sn.card_cuts(0, end, cards)
 
 
 @unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")

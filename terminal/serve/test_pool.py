@@ -130,7 +130,7 @@ class PureTest(unittest.TestCase):
         two = {"gpus": [{"name": "RTX 3080", "cuda": 1}, {"name": "RTX 3070", "cuda": 0}], "ram_mib": 65536}
         names = [[g["name"] for g in pool.pc_view("a", "Main PC", None, two, True, True, 0, spec)["gpus"]]
                  for spec in ({"cards": [0]}, {"cards": [1]}, {"cards": [1, 0]}, {"cards": [5]}, {"cards": []}, None)]
-        self.assertEqual(names, [["RTX 3080"], ["RTX 3070"], ["RTX 3070", "RTX 3080"], [], [], ["RTX 3070"]])
+        self.assertEqual(names, [["RTX 3080"], ["RTX 3070"], ["RTX 3080", "RTX 3070"], [], [], ["RTX 3070"]])
         self.assertEqual(sn.served_gpus([{"cuda": 0}, {"cuda": 1}], None, [1]), [1])
         self.assertEqual(sn.served_gpus([{"name": "RTX 5070"}]), [0])
         self.assertEqual(sn.served_gpus([], [0]), [])
@@ -1103,6 +1103,21 @@ class MeasuredTest(unittest.TestCase):
         self.assertTrue(mains)
         for line in mains:
             self.assertIn(f"vram_room={10240 * 2**20} ", line)
+
+    def test_the_main_pc_on_its_larger_second_card_is_as_before(self):
+        """An RTX 3070 8 GB as card 0 and an RTX 3080 10 GB as card 1, only card 1 in use (CUDA numbers it 0): the
+        default card, the first card's VRAM reserve, the "gpu" the pool sends and the results key are one card's,
+        as before the order rule."""
+        p = self.server()
+        p.config["gpu"] = 1
+        gpus = [{**GPUS[0], "name": "RTX 3070", "vram_mib": 8192, "sms": 46, "cuda": 1},
+                {**GPUS[0], "sms": 68, "cuda": 0}]
+        self.assertEqual([sn.served_gpus(gpus), sn.served_gpus(gpus, p.main_cards()), sn.served_gpus(gpus, [1], [1]),
+                          sn.worker_cards({"gpu": [1]}, gpus, None)], [[1]] * 4)
+        self.assertEqual(sn.vram_reserve([], 6144, gpus, cards=[1]), ["--vram-reserve-mib", "4096"])
+        before = p.key(S1, "main")
+        p.card_sets = {S1: pool.cards_in_use({"gpus": gpus}, {"cards": p.main_cards()})}
+        self.assertEqual((p.card_sets[S1], p.key(S1, "main")), ([1], before))
 
     def test_a_figure_counts_only_for_the_card_set_it_was_measured_on(self):
         """Server 2 measured run 2 on one card; once it uses two its key names them and run 2's figure is not its
