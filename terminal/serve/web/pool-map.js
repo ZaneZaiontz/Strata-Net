@@ -147,6 +147,11 @@ function mapClick(e) {
     saveJoinFile(save.dataset.save);
   } else if (t.closest("[data-limits]")) {
     if (!memberBlocked("limit")) saveLimits(limitOf(t.closest(".limit")));
+  } else if (t.closest("[data-cards-back]")) {
+    const pc = poolState.pcs.find((x) => x.id === t.closest(".limit").dataset.id), c = pc.cap || {};
+    if (!memberBlocked("limit")) {
+      sendMembers({limit: pc.id, vram_mib: c.vram_mib ?? null, ram_mib: c.ram_mib ?? null, off: !!pc.off, cards: null});
+    }
   } else if (drive) {
     if (memberBlocked("drive")) e.preventDefault();
     else sendMembers({drive: drive.checked});
@@ -738,9 +743,11 @@ function limitText(lent, size) {
 /**
  * Returns a PC's limits in its panel: for a member "Use at most" its VRAM and RAM in GB (empty for all of it), then
  * for any PC its graphics cards with a switch each when it has more than one (cardsHtml; drawMap keeps the last one
- * ticked from being unticked, as "In use" is how a PC is taken out) with who picked them and, on a member that may use
- * one while the main PC keeps conversation checkpoints, why; then a member's "In use", and Save. The main PC (`main`)
- * has only its cards and Save. What is typed stays across the Map's redraws until it is saved (mapLimit).
+ * ticked from being unticked, as "In use" is how a PC is taken out) with who picked them (the owner's pick with a
+ * link that hands it to the fastest test: POST pool/members "cards": null, its saved limits sent as they are) and, on
+ * a member that may use one while the main PC keeps conversation checkpoints, why; then a member's "In use", and Save.
+ * The main PC (`main`) has only its cards and Save. What is typed stays across the Map's redraws until it is saved
+ * (mapLimit).
  */
 function limitHtml(pc, main) {
   const c = pc.cap || {}, gbOf = (mib) => (mib ? String(Math.round(mib / 102.4) / 10) : "");
@@ -748,11 +755,13 @@ function limitHtml(pc, main) {
     cards: (pc.cards || []).filter((g) => g.owner_on).map((g) => g.index)};
   const field = (key, word) => `<label>${word} <input class="st-input" type="number" min="0" step="any" placeholder="all" data-limit="${key}"
     value="${esc(v[key])}" aria-label="Most ${word} in GB"> GB</label>`;
-  const by = {owner: ", picked by you", fastest: ", picked by the fastest test"}[pc.cards_by] || "";
+  const by = {owner: ", picked by you", fastest: ", left to the fastest test"}[pc.cards_by] || "";
+  const back = pc.cards_by === "owner" ? ` <button class="linkish" type="button" data-cards-back
+    aria-disabled="${memberBlocked("limit")}">Leave to the fastest test</button>` : "";
   const one = cardsMost(pc.id) < (poolState?.cards_per_pc || 1) ? `<span class="small muted">${MAP_ONE_CARD}</span>` : "";
   return `<div class="limit" data-id="${esc(pc.id)}" data-was="${(pc.cards || []).filter((g) => g.owner_on).map((g) => g.index)}">${main ? ""
     : `<span class="small muted">Use at most</span>${field("vram", "VRAM")}${field("ram", "RAM")}`}
-    ${(pc.cards || []).length > 1 ? `<span class="small muted">Graphics cards${by}</span>${cardsHtml(pc, v.cards || [])}${one}` : ""}
+    ${(pc.cards || []).length > 1 ? `<span class="small muted">Graphics cards${by}</span>${back}${cardsHtml(pc, v.cards || [])}${one}` : ""}
     ${main ? "" : `<label><input type="checkbox" data-limit="on"${v.on ? " checked" : ""}> In use</label>`}
     <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-limits aria-disabled="${memberBlocked("limit")}">Save</button></div>`;
 }
