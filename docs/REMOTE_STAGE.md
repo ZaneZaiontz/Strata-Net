@@ -186,11 +186,14 @@ card order (nvidia-smi numbers): the last card holds the head and the draft laye
 cut.
 
 ```
-strata generate: remote stage: conversation checkpoints, parking, session files and --pipeline-windows are off (not supported on several GPUs yet)
+strata generate: remote stage: parking, session files and --pipeline-windows are off (not supported on several GPUs yet)
 strata serve: layer split: layers 0-7 (CUDA0), 8-29 (CUDA1), 30-47 (192.0.2.11:7841), the head (CUDA1), one hand-off per window
 ```
 
-- Off on such a main, with that line: conversation checkpoints, parking, session files and `--pipeline-windows`.
+- Off on such a main, with that line: parking, session files and `--pipeline-windows`. Conversation checkpoints work as
+  with one card (`--prompt-cache N`): each card keeps its own layers' part, as on a plain layer split, and the worker
+  keeps its part. With parking off, a switch to another conversation reads that conversation from token 0. A worker on
+  several cards keeps no checkpoints yet, so it refuses a main with `--prompt-cache N`.
   Refused at start: `--layer-split auto`, `STRATA_SPLIT_OVERLAP` and `--loop-adapter`.
 - The last card's reserve is the one a one-card main keeps on its card. `--vram-reserve-later-mib N` sets the reserve
   of every card after the first by hand (default: `--vram-reserve-mib`). On the last card N is the whole floor, as

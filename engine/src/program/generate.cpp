@@ -5712,20 +5712,21 @@ int main(int argc, char** argv) {
         // conversation checkpoints hold only this process's layers: every prompt is read from token 0, unless the main
         // process is given --prompt-cache: then the worker keeps its layers' part of each checkpoint, saved at the
         // prompt's synchronous cut points only (docs/remote-stage/CHECKPOINTS.md)
-        if (!remote_main || !o.prompt_cache_explicit || multi_gpu) o.prompt_cache = 0;
+        if (!remote_main || !o.prompt_cache_explicit) o.prompt_cache = 0;
         if (remote_main && multi_gpu) {
-            std::fprintf(stderr, "strata generate: remote stage: conversation checkpoints, parking, session files and "
-                                 "--pipeline-windows are off (not supported on several GPUs yet)\n");
+            std::fprintf(stderr, "strata generate: remote stage: parking, session files and --pipeline-windows are off "
+                                 "(not supported on several GPUs yet)\n");
             o.pipeline_windows = 0;
-        } else if (remote_main && o.prompt_cache == 0)
+        }
+        if (remote_main && o.prompt_cache == 0)
             std::fprintf(stderr, "strata generate: remote stage: conversation checkpoints are off, every prompt is read "
                                  "from token 0 (--prompt-cache N on the main process turns them on)\n");
         // parked conversations (docs/remote-stage/PARKING.md): only when --conversation-cache-mib N is given (never the
         // automatic size of a one-GPU server) with checkpoints on; the worker keeps its half, when its hello says it
         // can (read at every connection)
-        remote_park_asked = remote_main && o.prompt_cache > 0 && o.conversation_cache_mib > 0 &&
+        remote_park_asked = remote_main && !multi_gpu && o.prompt_cache > 0 && o.conversation_cache_mib > 0 &&
                                        o.conversation_cache_slots > 0;
-        if (remote_main && o.conversation_cache_mib > 0 && !remote_park_asked)
+        if (remote_main && !multi_gpu && o.conversation_cache_mib > 0 && !remote_park_asked)
             std::fprintf(stderr, "strata generate: remote stage: conversation parking is off (%s)\n",
                          o.prompt_cache > 0 ? "--conversation-cache-slots is 0"
                                             : "--conversation-cache-mib needs --prompt-cache N on the main process");
