@@ -3016,7 +3016,7 @@ class MembersTest(unittest.TestCase):
         self.assertEqual((pc["cap"], pc["limit"]["vram_mib"], pc["off"]),
                          ({"vram_mib": 6144, "ram_mib": None}, 6144, True))
         self.assertEqual(p.pairs_to_test({}, p.gather()), set())
-        self.assertEqual(self.act(p, {"limit": self.here, "vram_mib": None, "ram_mib": None, "off": False})[0], 409)
+        self.assertEqual(self.act(p, {"limit": self.here, "vram_mib": 6144, "ram_mib": None, "off": False})[0], 409)
         for bad in ({"limit": self.id["a"], "vram_mib": 0, "ram_mib": None, "off": False},
                     {"limit": self.id["a"], "vram_mib": None, "ram_mib": None, "off": 1}):
             self.assertEqual(self.act(p, bad)[0], 400, bad)
@@ -3025,20 +3025,36 @@ class MembersTest(unittest.TestCase):
         self.assertEqual((entry.get("max_vram_mib"), entry["max_ram_mib"], "off" in entry), (None, 8192, False))
 
     def test_the_owners_cards_are_kept_on_the_member(self):
-        """"cards" is kept as given, [] too (no card of the PC); a save without it keeps the entry's; a card number
-        twice, below 0 or not a whole number is refused, and more than GET /pool's "cards_per_pc" with its own line."""
+        """"cards" is kept as given, [] too (no card of the PC), with "cards_by": "owner"; a save without it keeps the
+        entry's; a card number twice, below 0 or not a whole number is refused, and more than GET /pool's
+        "cards_per_pc" with its own line."""
         p, body = self.pool(["a"]), {"limit": self.id["a"], "vram_mib": None, "ram_mib": None, "off": False}
-        self.assertEqual(self.look(p)["cards_per_pc"], 1)
-        self.assertEqual(self.act(p, {**body, "cards": [0, 1]}), (400, {"error": {"message": members.ONE_CARD}}))
-        for cards, kept in (([1], [1]), ([], []), (None, [])):
+        self.assertEqual(self.look(p)["cards_per_pc"], 2)
+        self.assertEqual(self.act(p, {**body, "cards": [0, 1, 2]}), (400, {"error": {"message": members.ONE_CARD}}))
+        for cards, kept in (([0, 1], [0, 1]), ([1], [1]), ([], []), (None, [])):
             self.assertEqual(self.act(p, body if cards is None else {**body, "cards": cards})[0], 200)
-            self.assertEqual(json.loads(self.cluster.read_text())["nodes"][0]["cards"], kept)
+            entry = json.loads(self.cluster.read_text())["nodes"][0]
+            self.assertEqual((entry["cards"], entry["cards_by"]), (kept, "owner"))
+        self.assertEqual(next(x for x in self.look(p)["pcs"] if x["id"] == self.id["a"])["cards_by"], "owner")
         for bad in ([0, 0], [-1], [True], "0", None, [0.5]):
             self.assertEqual(self.act(p, {**body, "cards": bad})[0], 400, bad)
         cluster = json.loads(self.cluster.read_text())
-        cluster["nodes"][0]["cards"] = [1, 0]
+        cluster["nodes"][0]["cards"] = [2, 1, 0]
         self.cluster.write_text(json.dumps(cluster))
-        self.assertEqual(next(s for pid, _, s, _ in p.gather()["pcs"] if pid == self.id["a"])["cards"], [1])
+        self.assertEqual(next(s for pid, _, s, _ in p.gather()["pcs"] if pid == self.id["a"])["cards"], [2, 1])
+
+    def test_the_main_pcs_cards_are_kept_in_the_main_block(self):
+        """The main PC's id takes "cards" alone, one at least, into the cluster file's "main" block, which then is its
+        pick; without "cards" nothing changes; limits, "off" or no card are refused with one line."""
+        p, body = self.pool(["a"]), {"limit": self.here, "vram_mib": None, "ram_mib": None, "off": False}
+        self.assertEqual(self.act(p, {**body, "cards": [1, 0]})[0], 200)
+        self.assertEqual(json.loads(self.cluster.read_text())["main"], {"cards": [1, 0], "cards_by": "owner"})
+        self.assertEqual((p.gather()["main"]["cards"], self.look(p)["pcs"][0]["cards_by"]), ([1, 0], "owner"))
+        self.assertEqual(self.act(p, body), (200, {"ok": True, "message": members.MAIN_SAME}))
+        self.assertEqual(json.loads(self.cluster.read_text())["main"], {"cards": [1, 0], "cards_by": "owner"})
+        for bad in ({**body, "cards": []}, {**body, "vram_mib": 4096, "cards": [0]},
+                    {**body, "off": True, "cards": [0]}):
+            self.assertEqual(self.act(p, bad), (409, members.refused(members.MAIN_CARDS)), bad)
 
 
 class ReadyLineTest(unittest.TestCase):

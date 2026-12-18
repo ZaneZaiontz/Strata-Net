@@ -59,7 +59,9 @@ KEYS = ("This PC's key folder is not the cluster file's \"tls_dir\" (STRATA_STAG
         "config's \"env\"): make both the same folder, so an approval trusts a PC in the folder its join was checked "
         "in.")
 NOT_SAVED = "The members could not be changed: the server's log says why."
-ONE_CARD = "A pool uses one graphics card per PC for now: pick one card."
+ONE_CARD = f"A pool uses at most {stage_node.CARDS_PER_PC} graphics cards per PC: pick fewer."
+MAIN_CARDS = "The main PC takes no limits here, only its graphics cards, at least one."
+MAIN_SAME = "Nothing changed on the main PC."
 REMOVED = ("{} removed. Engines started before now still accept it until they restart. It can rejoin only with a new "
            "key.")
 AGAIN = "then run the download command its approval gave."
@@ -355,7 +357,8 @@ def members_body(req) -> tuple[str, object] | None:
     names the network of those PCs (pool_members.name_network); {"limit": ID, "vram_mib": N or null, "ram_mib": N or
     null, "off": true or false, "cards"?: [CARD, ...]} sets the owner's limits on a member and, with "cards", the cards
     the pool may use there (nvidia-smi numbers, each once, below MAX_CARDS; [] none; act refuses more than
-    stage_node.CARDS_PER_PC, as long as the engine runs a worker on one card) (pool_members.set_limit);
+    stage_node.CARDS_PER_PC) (pool_members.set_limit); for the main PC's id it takes only "cards", one at least
+    (pool_members.set_main_cards), and changes nothing without it;
     {"drive": true or false} lets the main PC alone read from its drive or not (pool_members.set_drive)."""
     if not isinstance(req, dict):
         return None
@@ -447,6 +450,9 @@ def act(p, req) -> tuple[int, dict]:
             ok, said = pool_members.remove(p.file, keys, arg, set(g["serving"]["pcs"]))
         elif kind == "network":
             ok, said = pool_members.name_network(p.file, keys, *arg)
+        elif kind == "limit" and arg[0].lower() == g["here"]:
+            ok, said = (False, MAIN_CARDS) if arg[1:4] != (None, None, False) or arg[4] == [] else \
+                (True, MAIN_SAME) if arg[4] is None else pool_members.set_main_cards(p.file, arg[4])
         elif kind == "limit":
             ok, said = pool_members.set_limit(p.file, *arg)
         elif kind == "drive":

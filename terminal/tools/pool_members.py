@@ -396,8 +396,8 @@ def set_limit(cluster: Path, pc_id: str, vram_mib: int | None, ram_mib: int | No
               cards: list | None = None) -> tuple[bool, str]:
     """The owner's limits on a member, on its cluster entry: "max_vram_mib" and "max_ram_mib", the most VRAM and RAM
     the pool may use there (None takes one away), "off", true while the PC is out of use (no layers, no test), and
-    "cards", the cards the pool may use there (nvidia-smi numbers; [] none; None keeps the entry's).  Refused for an
-    id that is no member's."""
+    "cards", the cards the pool may use there (nvidia-smi numbers; [] none; None keeps the entry's), with "cards_by":
+    "owner".  Refused for an id that is no member's."""
     with locked(cluster):
         cl = json.loads(cluster.read_text(encoding="utf-8"))
         nodes = stage_join.cluster_nodes(cl)
@@ -410,10 +410,22 @@ def set_limit(cluster: Path, pc_id: str, vram_mib: int | None, ram_mib: int | No
             else:
                 entry[key] = value
         if cards is not None:
-            entry["cards"] = cards
+            entry.update(cards=cards, cards_by="owner")
         stage_join.write_json(cluster, cl)
     name = entry.get("name") or pc_id
     return True, f"{name} is out of use now." if off else f"{name}'s limits are saved."
+
+
+def set_main_cards(cluster: Path, cards: list) -> tuple[bool, str]:
+    """The cards the pool may use on the main PC (nvidia-smi numbers), as "cards" in the cluster file's "main" block,
+    with "cards_by": "owner"."""
+    with locked(cluster):
+        cl = json.loads(cluster.read_text(encoding="utf-8"))
+        if not isinstance(cl.get("main"), dict):
+            cl["main"] = {}
+        cl["main"].update(cards=cards, cards_by="owner")
+        stage_join.write_json(cluster, cl)
+    return True, "The main PC's graphics cards are saved."
 
 
 def set_drive(cluster: Path, on: bool) -> tuple[bool, str]:

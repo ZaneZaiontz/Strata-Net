@@ -1186,8 +1186,8 @@ class Pool:
         when the cluster file or this PC's key folder cannot be read.  A node that is not an object reads as one
         without a fingerprint.  The engine's arguments, the run config's members and the cuts are read together
         under self.lock, which an apply holds while it switches them (pool_apply.switch), so a look never mixes two
-        layouts.  "main" is the cluster file's "main" block with "cards", this PC's own (main_cards), and each PC's
-        cards in use go to self.card_sets (cards_in_use), which key reads."""
+        layouts.  "main" is the cluster file's "main" block, its "cards" the owner's choice there, else this PC's own
+        (main_cards), and each PC's cards in use go to self.card_sets (cards_in_use), which key reads."""
         with self.lock:
             (_, args, env, _), members, cuts = self.spawn(), self.config.get("pool_members"), self.cuts
         try:
@@ -1228,7 +1228,8 @@ class Pool:
             if now != saved and any([*(now or {}).values(), *(saved or {}).values()]):
                 entry["info"] = {**entry["info"], "limit": now}
         main = cluster.get("main") if isinstance(cluster.get("main"), dict) else {}
-        main = {**main, "cards": self.main_cards()}
+        main = stage_node.member_cards({**main, "cards": main["cards"] if isinstance(main.get("cards"), list)
+                                        else self.main_cards()})
         self.card_sets = {pid: cards_in_use(self.live.get(pid) or (results["pcs"].get(pid) or {}).get("info") or {},
                                             main if spec is None else spec) for pid, _, spec, _ in pcs}
         return {"keys": str(keys), "here": here, "main": main, "pcs": pcs,
@@ -1416,7 +1417,8 @@ class Pool:
         absent on a PC that holds none or when it is not known.  "other_models" are the other models this PC holds
         (held), with each PC's room for one by the same rule from its experts' sizes alone (no pinned K/V copies), or
         "rooms" null when its file does not give those.  A PC's "stale_limit" is true when its worker of the serving
-        layout runs with an older limit (stale_limits).  This PC also has "drive_read" (drive_read) and "memory"
+        layout runs with an older limit (stale_limits).  "cards_by" says who picked its cards: "owner", "fastest" or
+        None (the default card).  This PC also has "drive_read" (drive_read) and "memory"
         (memory).  "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's shown)
         and "fastest" is the setup it last found, or None (its saved)."""
         from serve import pool_apply, pool_bench, pool_fastest
@@ -1451,6 +1453,7 @@ class Pool:
                          "network": network(facts[pid][1]), "has_model": spec is None or bool(spec.get("model")),
                          "fetch": members.fetch_view(self, pid), "copy": self.copies.get(pid),
                          "stale_limit": pid in stale, "now": now_view(self, pid, now, *facts[pid]),
+                         "cards_by": (facts[pid][1] or {}).get("cards_by"),
                          **({"drive_read": drive_read(g.get("main")),
                              "memory": memory(*facts[pid], *self.room_facts())} if pid == here else {})}
                         for pid, name, spec, ok in g["pcs"]],

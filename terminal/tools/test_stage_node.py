@@ -2821,8 +2821,9 @@ class StartTest(unittest.TestCase):
             base.write_text(json.dumps({"exe": "/e/strata", "args": ["--native", "m.gguf"]}))
             node = {"name": "w", "agent": "https://192.0.2.12:7840", "host": "192.0.2.12", "fingerprint": "ab" * 32}
             gpus = [{"vram_mib": 8192, "cuda": 1}, {"vram_mib": 10240, "cuda": 0}]
-            for entry, lent, want in (({}, None, None), ({"cards": [1, 0]}, None, [1]), ({}, [0], [0]),
-                                      ({"cards": [1]}, [1], [1]), ({"cards": [0, 1]}, [1], "no card")):
+            for entry, lent, want in (({}, None, None), ({"cards": [1, 0]}, None, [0, 1]), ({}, [0], [0]),
+                                      ({"cards": [1]}, [1], [1]), ({"cards": [0, 1]}, [1], [1]),
+                                      ({"cards": [0]}, [1], "no card")):
                 info = {"ok": True, "gpus": gpus, **({"limit": {"cards": lent}} if lent else {})}
                 cluster = {"tls_dir": t, "nodes": [{**node, **entry}]}
                 with mock.patch.object(st.Node, "call", return_value=info), \
