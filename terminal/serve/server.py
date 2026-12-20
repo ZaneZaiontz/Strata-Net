@@ -6813,6 +6813,7 @@ class Service:
                     try:
                         if self.vision is not None:
                             if retained is not None and isinstance(self.vision, Vision):
+                                # Begin retention in FIFO order without holding the encoder lock between phases.
                                 retained.enter_context(self.vision.retain_cache())
                                 retained = None
                             self._vision_up()         # an elastic encoder is not running until a picture needs it
