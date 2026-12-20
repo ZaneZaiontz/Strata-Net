@@ -274,8 +274,8 @@ The Map shows the pool that serves now, on one page:
   whether you picked them or left them to the fastest test. A tick past the cards a PC may use unticks the others, and
   the last ticked card cannot be unticked. While the main PC keeps conversation checkpoints (`--prompt-cache N`), a
   member may use one card and its panel says so; the main PC's own cards are not held to that. A card its lender keeps
-  out shows off and locked; when it is the one you picked, the panel says to tick another. A pick the PC does not run
-  yet counts from the next load, with Load again.
+  out shows off and locked; when it is the one you picked, the panel says to tick another. A pick or a default the PC
+  does not run yet counts from the next load, with Load again.
 
 **Memory.** Each PC in the chain has a **Memory** drop-down: closed, one bar for its graphics card and one for its
 RAM; open, the size of each part. The graphics card splits into layers, cache, expert cache, other and free, the RAM
@@ -354,17 +354,33 @@ A PC's panel has **Use at most** VRAM and RAM in GB (empty for all of it), **In 
 can set the same on their side with the join tool, and the lower of the two counts. A limited PC shows it where its
 memory shows ("8 of 12 GB").
 
-- **Cards**: the pool uses one graphics card on each PC (the main PC's is its run config's `"gpu"`, a member's is
-  CUDA's device 0) until you pick others, two at most, and apply the pool again (`"cards"` in `POST /pool/members`,
-  also for the main PC; an empty list is no card on a member). Two cards share the PC's layers by SMs and top clock,
-  each within its share of the VRAM, the larger card last (on the main PC it holds the head). Apply refuses two cards
-  when they are not NVIDIA cards, on a member that passes layers on to another PC, on a member whose agent is older,
-  and on a member while the main PC keeps conversation checkpoints (`--prompt-cache N`). The main PC serving alone
-  runs on one card, the larger of two you picked; both cards with no pool is a Settings start. **Test and find the
-  fastest setup** also tries the PCs that may use two cards on their other card set and keeps the faster, but never
-  changes cards you picked. **Leave to the fastest test** beside your pick (`"cards": null` in `POST /pool/members`)
-  keeps the cards as they are, and the test may then change them. A lender can keep cards out with `"cards"` in its
-  node.json; a card kept out is never used, even when you picked it, and a PC with no card left takes no layers.
+- **Cards**: in a pool, every usable graphics card of a PC is on unless you switch it off on the Map, two per PC at
+  most. Usable means an NVIDIA card of 3.5 GB or more that its lender lends. In a pool the Map's switches decide each
+  PC's cards, the main PC's too; the card choice in Settings applies when the PC serves outside a pool. A PC with one
+  usable card uses it as before (the main PC its run config's `"gpu"`, a member CUDA's device 0). Untick a card to
+  leave it out (`"cards"` in `POST /pool/members`, also for the main PC; an empty list is no card on a member), then
+  apply the pool again. Nothing moves before an apply or a test: a PC that would run on other cards shows the change
+  as pending. Two cards share the PC's layers by SMs and top clock, each within its share of the VRAM, the larger card
+  last (on the main PC it holds the head), and no cut comes before layer 2. Where a second card cannot run, the PC
+  stays on one and its panel says why: a member that passes layers on to another PC, a member whose agent is older, a
+  member while the main PC keeps conversation checkpoints (`--prompt-cache N`), a main PC that parks conversations,
+  keeps session files (`slot_save_path`), or uses `--pipeline-windows`, `--loop-adapter`, `STRATA_SPLIT_OVERLAP`,
+  `STRATA_ADAPT_OVERLAP`, `STRATA_PCIE_BALANCE` or `STRATA_HC_REQ8`, and a PC that holds too few layers to cut. Two
+  cards you picked are refused at Apply on a member in one of those cases, on any PC that holds too few layers to cut,
+  and when they are not NVIDIA cards. Two cards you picked on a main PC that uses one of those features are applied,
+  those features are off there, and its panel says so. When a start fails with a card that was on by default, the line
+  names that card. The main PC serving alone runs on one card, the larger of two you picked; with nothing picked it
+  shows its usable cards on but no pending change, and moves to them at its first Apply with a member. Both cards with
+  no pool is a Settings start. **Test and find the fastest setup** also tries each PC that may use two cards on its
+  other card set, and a PC whose two cards are still pending on both. A setup is kept only when it wins by the test's
+  2% bar, and a winner's cards are stored as the test's choice; otherwise a pending default stays pending. The test
+  never changes cards you picked, does not try a main PC on two cards while it uses one of those features, and ends
+  each PC on cards it measured in that test or on what it ran before; a comparison also loads a PC with pending cards
+  on what it ran. If the server stops in the middle of a card trial, the card the main PC ran before is stored as the
+  test's choice, so its second card stays off until you switch it on or a later test keeps both. **Leave to the
+  fastest test** beside your pick (`"cards": null` in `POST /pool/members`) keeps the cards as they are, and the test
+  may then change them. A lender can keep cards out with `"cards"` in its node.json; a card kept out is never used,
+  even when you picked it, and a PC with no card left takes no layers.
 - **VRAM**: its workers start with `--vram-reserve-mib`, so the engine's automatic expert cache stops at the limit.
   Under the lender's limit that is the card's free VRAM at the worker's start less the limit, so the worker takes at
   most the limit even while other programs hold part of the card; under yours alone it is the card's size less it.

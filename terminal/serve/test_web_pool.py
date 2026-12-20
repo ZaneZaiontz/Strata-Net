@@ -1081,6 +1081,18 @@ class PoolTab(unittest.TestCase):
         p["pcs"][2]["cards_by"] = "fastest"
         self.assertNotIn("data-cards-back", self.switches(p, "")["side"])
 
+    def test_a_pc_left_on_one_card_by_default_says_why_beside_the_card_left_out(self):
+        """PC 3 has no pick and two cards cannot run there: the reason sits once, beside its card left out (not the one
+        its lender keeps out), in place of the checkpoint line."""
+        p = one_pick()
+        p.update(cards_per_pc=2, checkpoints=True)
+        why = "PC 3 runs an older pool agent that cannot use two graphics cards: update it, or turn its other card off."
+        p["pcs"][2]["cards_why"] = why
+        side = " ".join(self.switches(p, "")["side"].split())
+        self.assertEqual(side.count(why), 1)
+        self.assertGreater(side.index(why), side.index("RTX 3050"))
+        self.assertNotIn("while the main PC keeps conversation checkpoints", side)
+
     def test_a_member_keeps_one_card_while_checkpoints_are_on(self):
         """With two cards per PC and checkpoints on, PC 3 (picked by its owner) says why it can use one card, and a
         second tick unticks the first."""
@@ -2136,7 +2148,8 @@ class PoolTab(unittest.TestCase):
         p = fastest_state()
         p["pcs"][1]["stale_limit"] = True
         els = self.fast_page(f"mapChoose('pc:{S2}'); seen('panel'); press('[data-fast]', {{fast: 'reload'}}); await settle(20);", p)
-        self.assertIn('<p class="need">Its new limit counts from the next load. <button', els["panel"]["side"])
+        self.assertIn('<p class="need">Its new limit or graphics cards count from the next load. <button',
+                      els["panel"]["side"])
         self.assertIn('data-fast="reload" aria-disabled="false">Load again</button>', els["panel"]["side"])
         self.assertEqual(els["sent"]["innerHTML"][-1], ["pool/apply", {"name": "Pool A", "pcs": [S1, S2], "cuts": [30]}])
         p["pcs"][1]["room"] = 12

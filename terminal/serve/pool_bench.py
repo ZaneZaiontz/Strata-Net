@@ -335,11 +335,28 @@ def collected(p) -> None:
 
 class Run:
     """A benchmark that runs: the pool's busy token it holds, its cancel, the request that runs now (its cancel
-    event) and when it started."""
+    event), when it started, and the cards it holds a pending default to (held)."""
 
     def __init__(self, token: dict):
         self.token, self.cancel, self.request, self.started = token, threading.Event(), None, time.time()
-        self.local = False
+        self.local, self.held = False, {}
+
+
+def held(g: dict) -> dict[str, list]:
+    """The cards each PC of the serving layout runs (g["runs"]) while its default is not applied yet (its entry's or
+    the "main" block's "cards" another set, "picked" false: Pool.defaults), by id: a comparison or a fastest test
+    loads those PCs on them, so a pending default moves only on an Apply or as a test's card trial."""
+    out = {}
+    for pid, _, spec, _ in g["pcs"]:
+        entry, ran = g["main"] if spec is None else spec, (g.get("runs") or {}).get(pid, (None,))[0]
+        if ran is not None and entry.get("picked") is False and set(entry.get("cards") or ran) != set(ran):
+            out[pid] = ran
+    return out
+
+
+def mine(run: Run, x: dict) -> dict | None:
+    """The cards of run.held for the PCs of the layout `x`, as apply's `cards`; None without any."""
+    return {pid: c for pid, c in run.held.items() if pid in x["pcs"]} or None
 
 
 def refused(kind: str, line: str) -> tuple[int, dict]:
@@ -441,14 +458,15 @@ def start(p, req, local: bool = False) -> tuple[int, dict]:
         answer = refused("settings_saving", pool_apply.SAVING)
     else:
         try:
-            answer = (checked(p, g, layouts, local) if many else None) or flagged(p, not many)
+            answer = (checked(p, g, [{**x, "cards": held(g)} for x in layouts], local) if many else None) or \
+                flagged(p, not many)
         finally:
             p.svc.config_lock.release()
     if answer:
         p.free(token)
         return answer
     run, path = Run(token), p.file.parent / BENCH_FILE
-    run.local = local
+    run.local, run.held = local, held(g)
     try:
         path.unlink(missing_ok=True)
         if many:
@@ -504,7 +522,7 @@ def compare(p, run: Run, layouts: list[dict]) -> None:
             p.bench_state = {**p.bench_state, "step": "apply", "pool": x["name"], "layout": i + 1, "request": 0,
                              "requests": 0}
             result, line = pool_apply.apply(p, x["name"], x["pcs"], x["cuts"], inside=run.token, own=True,
-                                            local=run.local)
+                                            local=run.local, cards=mine(run, x))
             if line == pool_apply.DRAINING:
                 return ended(p, "cut off", CUT_OFF)
             g = p.gather()
@@ -556,7 +574,7 @@ def restored(p, run: Run, kept: dict, serves: str) -> bool:
     restored" (NOT_BACK, naming `serves`)."""
     p.bench_state = {**p.bench_state, "step": "restore", "pool": kept["name"], "request": 0, "requests": 0}
     result, line = pool_apply.apply(p, kept["name"], kept["pcs"], kept["cuts"], inside=run.token, own=True,
-                                    local=run.local)
+                                    local=run.local, cards=mine(run, kept))
     if line == pool_apply.DRAINING:
         ended(p, "cut off", CUT_OFF)
     elif result == "down":

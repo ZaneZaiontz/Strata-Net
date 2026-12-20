@@ -37,7 +37,7 @@ import stage_tune
 from serve.members import held_certs, node as pinned_node, report
 from serve import pool as pools, pool_copy
 from serve.server_parts.engines import gpu_list, monitored_gpu
-from strata_control import drafting
+from strata_control import drafting, gpu_fit
 
 WORDS = "The pool is changing its layout. Try again in a minute or two."
 WAIT_S = 300.0
@@ -124,6 +124,22 @@ MAIN_BACKEND = (f"{pool_check.MAIN}'s graphics cards can be changed here only on
                 "Settings, or tick its old card again.")
 CHECKPOINT_CARDS = ("{pc} cannot use two graphics cards while the main PC keeps conversation checkpoints: turn its "
                     "other card off, or remove --prompt-cache in Settings.")
+MAIN_KEEPS = ("{pc} stays on the cards its run config names, because two graphics cards turn off {what}. To use "
+              "two, turn that off first.")
+MAIN_OFF = "{pc} runs on the two graphics cards you picked, which turn off {what}."
+FEW_LAYERS = "{pc} holds too few layers in this layout to share them between two graphics cards."
+DEFAULT_OFF = " {cards} came on by default and may be the cause: switch {it} off on the Map and apply again."
+DEFAULT_WHY = {RELAY_CARDS: ("{pc} stays on one graphics card: it passes layers on to another PC, which it cannot do "
+                             "on two yet. To use two, put it last in the chain."),
+               AGENT_CARDS: "{pc} stays on one graphics card: its pool agent is older. To use two, update it.",
+               CHECKPOINT_CARDS: ("{pc} stays on one graphics card while the main PC keeps conversation "
+                                  "checkpoints. To use two, remove --prompt-cache in Settings.")}
+KEEPS = ("--conversation-cache-mib", "--pipeline-windows", "--loop-adapter")
+KEEP_NAMES = {"--conversation-cache-mib": "parking (--conversation-cache-mib)",
+              "--pipeline-windows": "pipelined windows (--pipeline-windows)",
+              "--loop-adapter": "the loop adapter (--loop-adapter)"}
+KEEPS_ENV = ("STRATA_SPLIT_OVERLAP", "STRATA_ADAPT_OVERLAP", "STRATA_PCIE_BALANCE", "STRATA_HC_REQ8")
+SESSIONS = "session files (slot_save_path)"
 FLAGS = ("{pc}'s agent would refuse {flags}: add each to extra_allow in its node.json, or take it out of the "
          "cluster file.")
 NOT_HELD = "{pc} does not hold layers {layers} on its drive, and they cannot be copied there: the server's log says why."
@@ -250,7 +266,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     check passed.  After "already serving", a pool of this PC alone is one_pc's to check."""
     over = pool.get("cards") or {}
     names = {pid: name for pid, name, _, _ in g["pcs"]}
-    specs = {pid: {**spec, "cards": over[pid]} if pid in over and spec else spec for pid, _, spec, _ in g["pcs"]}
+    specs = {pid: {**spec, "cards": over[pid], "picked": True} if pid in over and spec else spec
+             for pid, _, spec, _ in g["pcs"]}
     g = {**g, "main": {**g["main"], "cards": over[g["here"]], "picked": True}} if g["here"] in over else g
     members, alone = pool["pcs"][1:], not g["serving"]["pcs"][1:]
     if pool["path"] != "chain":
@@ -270,6 +287,20 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     line = several(here, pools.cards_in_use(here, g["main"]) if (g.get("main") or {}).get("picked") else [])
     if line:
         return line.format(pc=pool_check.MAIN), None
+    (_, args, env, _), defaults, added = p.spawn(), {}, []
+    edges = [0, *pool["cuts"], p.file_layers]
+    spans = dict(zip(pool["pcs"], zip(edges, edges[1:]))) if len(pool["cuts"]) == len(members) else {}
+
+    def by_default(pid: str, name: str, info: dict, cards: list, one: list) -> None:
+        if cards != one:
+            defaults[pid] = cards
+            added.extend(f"{name}'s {info['gpus'][i].get('name') or 'card'}" for i in cards if i not in one)
+
+    one = (g.get("runs") or {}).get(g["here"], ([], []))[0]
+    if not (g.get("main") or {}).get("picked") and p.config.get("backend") not in ("hip", "sycl"):
+        cards = default_cards(here, one, pool_check.MAIN, False, args, main_keeps(p, args, env),
+                              span=spans.get(g["here"]))[0]
+        by_default(g["here"], pool_check.MAIN, here, cards, one)
     for pid in members:
         if pid not in g["approved"]:
             return NOT_APPROVED.format(pc=names.get(pid, pid)), None
@@ -293,6 +324,11 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
         if info.get("engine") != mine:
             theirs = info["engine"] if pool_check.RELEASE.fullmatch(str(info.get("engine") or "")) else "unknown"
             return RELEASE.format(pc=names[pid], theirs=theirs, mine=mine or "unknown"), None
+        if not isinstance(specs[pid].get("cards"), list) or specs[pid].get("picked") is False:
+            one = stage_node.served_gpus(info.get("gpus") or [], None, stage_node.lent_cards(info))
+            cards = default_cards(info, one, names[pid], True, args, relay=pid != members[-1], span=spans.get(pid))[0]
+            specs[pid] = {**specs[pid], "cards": cards}
+            by_default(pid, names[pid], info, cards, one)
         if info.get("gpus") and not pools.cards_in_use(info, specs[pid]):
             return NO_CARD.format(pc=names[pid]), None
         line = several(info, pools.cards_in_use(info, specs[pid]), True, pid != members[-1],
@@ -307,12 +343,13 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     outdir = p.run_config.parent
     try:
         cluster = json.loads(p.file.read_text(encoding="utf-8"))
+        given = {**defaults, **over}
         for n in cluster.get("nodes") or []:
             fp = str(n.get("fingerprint") or "").lower()[:16] if isinstance(n, dict) else None
-            if fp in over:
-                n["cards"] = over[fp]
-        if g["here"] in over:
-            cluster["main"] = {**(cluster.get("main") or {}), "cards": over[g["here"]]}
+            if fp in given:
+                n["cards"] = given[fp]
+        if g["here"] in given:
+            cluster["main"] = {**(cluster.get("main") or {}), "cards": given[g["here"]]}
         cfg, reqs = stage_tune.prepare(cluster, outdir, ",".join(map(str, pool["cuts"])), str(p.run_config), p.file,
                                        ",".join(names[pid] for pid in members), ASK_S,
                                        lambda s: pinned_node(g["keys"], s))
@@ -437,7 +474,53 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
         spawn[4].update({k: cfg["env"][k] for k in ("STRATA_STAGE_TLS", "STRATA_REMOTE_TIMING")})
     return None, {"pool": pool, "cfg": cfg, "reqs": reqs, "old": old, "strays": strays, "ctx": ctx, "outdir": outdir,
                   "node": lambda s: member_node(g, s), "spawn": spawn, "probe": not facts, "copies": copies,
-                  "gone": gone}
+                  "gone": gone, "defaults": added}
+
+
+def usable(info: dict) -> list[int]:
+    """The cards of a PC's facts `info` a default may run it on, in the order they run (stage_node.served_gpus): of
+    those its lender lends, the largest CARDS_PER_PC that can share its layers (SMs and a top clock, NVIDIA's) and have
+    at least gpu_fit.MIN_CARD_GB of VRAM."""
+    gpus = info.get("gpus") if isinstance(info.get("gpus"), list) else []
+    fit = [i for i, c in enumerate(gpus) if isinstance(c, dict) and c.get("sms") and c.get("max_clock_mhz")
+           and (c.get("vram_mib") or 0) >= gpu_fit.MIN_CARD_GB * 1024]
+    return stage_node.served_gpus(gpus, fit, stage_node.lent_cards(info))[-stage_node.CARDS_PER_PC:]
+
+
+def main_keeps(p, args, env: dict | None) -> str | None:
+    """What the main PC of `p` (a Pool) uses that its engine turns off on two cards, by its engine's `args` and `env`:
+    parking, --pipeline-windows or --loop-adapter (KEEPS, given a value other than 0, named by KEEP_NAMES), an env
+    switch of KEEPS_ENV other than 0, or session files (SESSIONS: the server's or the run config's slot_save_path,
+    which session_on_unload needs too); None when it uses none of them."""
+    on, env = pools.flags(args), env or {}
+    keeps = [KEEP_NAMES[f] for f in KEEPS if on.get(f, "0") != "0"] + \
+        [k for k in KEEPS_ENV if str(env.get(k) or "0") != "0"] + \
+        [SESSIONS] * bool(getattr(p.svc, "slot_save_path", None) or p.config.get("slot_save_path"))
+    return keeps[0] if keeps else None
+
+
+def default_cards(info: dict, one: list, name: str, member: bool, args, keeps: str | None = None,
+                  relay: bool = False, span: tuple | None = None) -> tuple[list[int], str | None]:
+    """The cards a PC with no pick (its facts `info`, its `name`) runs on: its usable two when it has them and this
+    layout can run it on them, else `one`, what it runs without a default (served_gpus' card for a `member`, what the
+    main PC's run config runs for it); with the line that says why it stays on `one` although two could serve, None
+    else.  Why: DEFAULT_WHY of several()'s line for a member (a `relay`, an older agent, or the main's engine `args`
+    asking for checkpoints); MAIN_KEEPS when the main PC `keeps` something its engine turns off on two cards
+    (main_keeps); FEW_LAYERS when its layers `span` (FIRST, END) cannot be cut between them (stage_node.card_cuts).
+    An END that is not known (None) keeps `one`, unsaid."""
+    two = usable(info)
+    if len(two) < 2:
+        return one, None
+    line = DEFAULT_WHY.get(several(info, two, True, relay, pools.checkpoints(args))) if member else \
+        MAIN_KEEPS if keeps else None
+    if not line and span is not None:
+        if span[1] is None:
+            return one, None
+        try:
+            stage_node.card_cuts(span[0], span[1], [info["gpus"][i] for i in two])
+        except ValueError:
+            line = FEW_LAYERS
+    return (one, line.format(pc=name, what=keeps)) if line else (two, None)
 
 
 def several(info: dict, cards: list, member: bool = False, relay: bool = False, asked: bool = False) -> str | None:
@@ -1020,7 +1103,9 @@ def back(p, plan: dict, started: list, old_spawn: tuple, why: str, workers: bool
             p.svc.engine.unload()
         except Exception as e:
             log(f"the engine could not be ended: {e}")
-    still = LEFT.format(pcs=", ".join(left)) if left else ""
+    tried = plan.get("defaults") or []
+    still = (LEFT.format(pcs=", ".join(left)) if left else "") + (DEFAULT_OFF.format(
+        cards=" and ".join(tried), it="it" if len(tried) == 1 else "them") if tried else "")
     stuck = not restart
     if not failed and restart:
         got = main_started(p.svc, old_spawn)

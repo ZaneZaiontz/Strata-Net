@@ -618,7 +618,7 @@ class NearTest(Job):
 
 class CardsTest(Job):
     """Step 6 also tries each PC of the pick that may use two cards with its cards flipped.  The main PC is an RTX 3070
-    as card 0 and an RTX 3080 as card 1, its run config naming card 1."""
+    as card 0 and an RTX 3080 as card 1, its run config naming card 1 and parking no conversations."""
 
     RTX_3070 = {"name": "RTX 3070", "vram_mib": 8192, "sms": 46, "max_clock_mhz": 2100, "cuda": 1}
     RTX_3080 = {"name": "RTX 3080", "vram_mib": 10240, "sms": 68, "max_clock_mhz": 2100, "cuda": 0}
@@ -627,7 +627,9 @@ class CardsTest(Job):
         super().setUp()
         self.cards, self.gain, self.on_both = [self.RTX_3070, self.RTX_3080], 1.11, None
         self.p.live[HERE] = {"ram_mib": 65536, "gpus": self.cards}
-        self.p.written = self.p.config = {**self.p.written, "gpu": [1]}
+        args = pool_apply.without(self.engine.spawn[1], ("--conversation-cache-mib",))
+        self.engine.spawn = (self.engine.spawn[0], args, *self.engine.spawn[2:])
+        self.p.written = self.p.config = {**self.p.written, "gpu": [1], "args": args}
         self.p.run_config.write_text(json.dumps(self.p.written, indent=1))
         patch = mock.patch.object(pool_fastest.stage_node, "gpu_info", side_effect=lambda: self.cards)
         patch.start()
@@ -663,6 +665,51 @@ class CardsTest(Job):
         self.assertEqual([r["cards"][HERE] for r in StepsTest.rows_saved(self)][-1], [0, 1])
         self.assertEqual(self.main(), ([0, 1], "12,30", "1", "0,1"))
 
+    def test_a_pending_default_is_the_main_pcs_card_trial(self):
+        """The main PC runs its RTX 3080 and its default, both cards, is not applied yet: the pick runs on the RTX 3080
+        and both cards are its trial.  Both winning, they serve and are written as the test's; the layout from before
+        winning, the main PC ends on the RTX 3080 it ran before and nothing is written, the default still pending."""
+        for start, ends, block in ((40.0, [0, 1], {"cards": [0, 1], "cards_by": "fastest"}), (90.0, [1], None)):
+            with self.subTest(start=start):
+                self.setUp()
+                self.start_prose = start
+                self.p.written = self.p.config = {k: v for k, v in self.p.written.items() if k != "gpu"}
+                self.p.run_config.write_text(json.dumps(self.p.written, indent=1))
+                got = self.found()
+                self.assertEqual(got["result"], "ok")
+                self.assertEqual(pool_fastest.saved(self.p)["reasons"][HERE]["cards"]["tried"], [[1], [0, 1]])
+                self.assertEqual((self.main()[3], json.loads((self.tmp / "cluster.json").read_text()).get("main")),
+                                 (",".join(map(str, ends)), block))
+                self.doCleanups()
+
+    def test_a_cancel_puts_a_pending_default_back_on_the_card_that_ran(self):
+        """The main PC's default is not applied yet and the job is cancelled while the pick is measured: the layout
+        from before comes back with the main PC on the RTX 3080 it ran, not on its default."""
+        self.p.written = self.p.config = {k: v for k, v in self.p.written.items() if k != "gpu"}
+        self.p.run_config.write_text(json.dumps(self.p.written, indent=1))
+        self.cancel_at = 5
+        got = self.found()
+        self.assertEqual((got["result"], self.main()[3]), ("cancelled", "1"))
+
+    def test_a_main_that_names_no_card_is_recorded_on_the_card_it_runs(self):
+        """A run config that names no card: the record of the layout from before names the card the main PC runs
+        (CUDA 0's, the RTX 3080), not nothing."""
+        self.p.written = self.p.config = {k: v for k, v in self.p.written.items() if k != "gpu"}
+        self.p.run_config.write_text(json.dumps(self.p.written, indent=1))
+        seen = []
+        self.hooks[("measure",)] = lambda: seen.append(json.loads((self.tmp / pool_fastest.RECORD).read_text()))
+        self.found()
+        self.assertEqual(seen[0]["from"]["cards"][HERE], [1])
+
+    def test_a_main_that_parks_conversations_is_not_tried_on_two_cards(self):
+        """Parking is off on two cards: the main PC is not tried on them, and the reason says why."""
+        args = [*self.engine.spawn[1], "--conversation-cache-mib", "2048"]
+        self.engine.spawn = (self.engine.spawn[0], args, *self.engine.spawn[2:])
+        self.found()
+        what = "parking (--conversation-cache-mib)"
+        self.assertEqual(pool_fastest.saved(self.p)["reasons"][HERE]["cards"],
+                         {"code": "main_keeps", "skipped": pool_apply.MAIN_KEEPS.format(pc="Main PC", what=what)})
+
     def test_a_card_trial_that_loses_puts_the_old_cards_back(self):
         """The setup with both cards is slower, and so is everything against the layout from before: that layout comes
         back on the RTX 3080 alone, its run config and engine as before the test, and no pick is written."""
@@ -680,7 +727,7 @@ class CardsTest(Job):
         split = stage_tune.main_split
 
         def refused(block, base, cut):
-            if (block or {}).get("cards"):
+            if len((block or {}).get("cards") or []) > 1:
                 raise SystemExit("stage_tune: the main PC: cannot cut")
             return split(block, base, cut)
         rows = [(1.11, None,
@@ -771,7 +818,7 @@ class CardsTest(Job):
         split = stage_tune.main_split
 
         def refused(block, base, cut):
-            if (block or {}).get("cards"):
+            if len((block or {}).get("cards") or []) > 1:
                 raise SystemExit("stage_tune: the main PC: cannot cut")
             return split(block, base, cut)
         with mock.patch.object(stage_tune, "main_split", side_effect=refused):
@@ -786,7 +833,9 @@ class CardsTest(Job):
         not NVIDIA are never tried."""
         g = self.p.gather()
         pick = {"pcs": [HERE, S2], "cuts": [30]}
-        self.assertEqual(pool_fastest.flips(self.p, g, pick), ([{**pick, "cards": {HERE: [0, 1]}}], {HERE: [1]}, {}))
+        self.assertEqual(pool_fastest.flips(self.p, g, pick), ([{**pick, "cards": {HERE: [1]}}], {HERE: [0, 1]}, {}))
+        self.assertEqual(pool_fastest.flips(self.p, g, pick, {HERE: [1]}),
+                         ([{**pick, "cards": {HERE: [0, 1]}}], {HERE: [1]}, {}))
         self.assertEqual(pool_fastest.flips(self.p, g, {"pcs": [HERE], "cuts": []}), ([], {}, {}))
         owner = {**g, "main": {**g["main"], "cards": [1], "cards_by": "owner"}}
         self.assertEqual(pool_fastest.flips(self.p, owner, pick), ([], {}, {}))

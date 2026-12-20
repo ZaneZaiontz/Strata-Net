@@ -29,6 +29,7 @@ import pool_estimate  # noqa: E402
 import pool_members  # noqa: E402
 import stage_node as sn  # noqa: E402
 import stage_ship  # noqa: E402
+import stage_tune  # noqa: E402
 
 TEMPLATE = Path(__file__).parent / "chat_template.jinja"
 HERE, S2, S3 = "9f2c41d07a3be118", "40c1e2aa90b7d355", "77aa00bb11cc22dd"
@@ -1264,6 +1265,168 @@ class ApplyTest(Setup):
         self.assertEqual(pool_apply.respawned(spawn, self.cfg)[4], {"A": "1"})
         cfg = {**self.cfg, "env": {"STRATA_REMOTE_ROWS": "bf16"}}
         self.assertEqual(pool_apply.respawned(spawn[:4] + ({},) + spawn[5:], cfg)[4], {"STRATA_REMOTE_ROWS": "bf16"})
+
+
+class DefaultTest(Setup):
+    """A PC with no pick runs on its two usable cards: the main PC an RTX 3070 (card 0) and an RTX 3080 (card 1, CUDA
+    0), its run config without parking and with --prompt-cache 3; Server 2 the same two cards."""
+
+    RTX_3070 = {"name": "RTX 3070", "vram_mib": 8192, "sms": 46, "max_clock_mhz": 2100, "cuda": 1}
+    RTX_3080 = {"name": "RTX 3080", "vram_mib": 10240, "sms": 68, "max_clock_mhz": 2100, "cuda": 0}
+
+    def setUp(self):
+        super().setUp()
+        self.cards = [self.RTX_3070, self.RTX_3080]
+        self.p.live[HERE] = {"ram_mib": 65536, "gpus": self.cards}
+        args = [*pool_apply.without(ARGS, ["--conversation-cache-mib"]), "--prompt-cache", "3"]
+        self.p.written = self.p.config = {**self.cfg, "args": args}
+        (self.tmp / "main.json").write_text(json.dumps(self.p.written, indent=1))
+        self.engine.spawn = (self.engine.spawn[0], args, *self.engine.spawn[2:])
+        patch = mock.patch.object(sn, "gpu_info", side_effect=lambda: self.cards)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def pick(self, main=None, member=None) -> None:
+        """The owner's pick of the main PC's and Server 2's cards in the cluster file (None: no pick)."""
+        cluster = json.loads((self.tmp / "cluster.json").read_text())
+        cluster.pop("main", None)
+        cluster["nodes"][0].pop("cards", None)
+        cluster.update({"main": {"cards": main, "cards_by": "owner"}} if main else {})
+        cluster["nodes"][0].update({"cards": member, "cards_by": "owner"} if member else {})
+        (self.tmp / "cluster.json").write_text(json.dumps(cluster))
+
+    def pc(self, pid: str) -> dict:
+        return next(x for x in self.p.view()["pcs"] if x["id"] == pid)
+
+    def main_json(self) -> str:
+        """The run config as written, this test's folder named alike in every run."""
+        return (self.tmp / "main.json").read_text().replace(json.dumps(str(self.tmp))[1:-1], "TMP")
+
+    def test_a_two_card_main_with_no_pick_moves_only_on_apply_as_a_tick_moves_it(self):
+        """Before Apply the main PC shows both cards on and a pending change, and nothing is written; Apply writes the
+        run config an owner's tick of both writes, byte for byte, with --prompt-cache 3 kept."""
+        before = self.main_json()
+        main = self.pc(HERE)
+        self.assertEqual(([c["owner_on"] for c in main["cards"]], main["stale_limit"], main.get("cards_by")),
+                         ([True, True], True, None))
+        self.assertEqual((self.main_json(), "main" in json.loads((self.tmp / "cluster.json").read_text())),
+                         (before, False))
+        self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30]), ("applied", "Pool A serves now."))
+        by_default = self.main_json()
+        written = json.loads(by_default)
+        self.assertEqual((written["gpu"], pool.flags(written["args"])["--layer-split"],
+                          pool.flags(written["args"])["--split-device"], pool.flags(written["args"])["--prompt-cache"],
+                          self.pc(HERE)["stale_limit"]), ([0, 1], "12,30", "1", "3", False))
+        self.doCleanups()
+        self.setUp()
+        self.pick(main=[0, 1])
+        self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30])[0], "applied")
+        self.assertEqual(self.main_json(), by_default)
+
+    def test_one_usable_card_changes_nothing(self):
+        """A 2 GB second card is not usable: with no pick the main PC and Server 2 run as before, no "gpu" written
+        for either, no pending change."""
+        small = {**self.RTX_3070, "vram_mib": 2048}
+        self.cards = [small, self.RTX_3080]
+        self.p.live[HERE]["gpus"] = self.cards
+        self.agents.info["Server 2"] = {"gpus": self.cards, "start_split": True}
+        self.p.live[S2] = {"ram_mib": 65536, "gpus": self.cards, "start_split": True}
+        self.assertEqual([self.pc(pid)["stale_limit"] for pid in (HERE, S2)], [False, False])
+        self.assertEqual(pool_apply.apply(self.p, "Pool B", [HERE, S2], [32])[0], "applied")
+        written, nodes = json.loads(self.main_json()), json.loads((self.tmp / "nodes.json").read_text())
+        self.assertEqual(("gpu" in written, pool.flags(written["args"])["--split-device"], "gpu" in nodes[0]),
+                         (False, "0", False))
+
+    def test_a_two_card_member_gets_both_and_an_untick_takes_one_off(self):
+        """Server 2 with no pick, the main keeping no checkpoints: both cards on and a pending change; Apply starts its
+        worker on both with a cut between them.  Unticked to its RTX 3080, Apply starts it on that card alone."""
+        (self.tmp / "m.gguf").write_bytes(b"")
+        args = [*pool_apply.without(ARGS, ("--conversation-cache-mib", "--native")),
+                "--native", str(self.tmp / "m.gguf")]
+        self.p.written = self.p.config = {**self.cfg, "args": args}
+        self.p.file_layers = 48
+        patch = mock.patch.object(stage_tune, "model_layers", return_value=(48, [1] * 48))
+        patch.start()
+        self.addCleanup(patch.stop)
+        (self.tmp / "main.json").write_text(json.dumps(self.p.written, indent=1))
+        self.engine.spawn = (self.engine.spawn[0], args, *self.engine.spawn[2:])
+        self.agents.info["Server 2"] = {"gpus": self.cards, "start_split": True}
+        self.p.live[S2] = {"ram_mib": 65536, "gpus": self.cards, "start_split": True}
+        self.pick(main=[1])
+        member = self.pc(S2)
+        self.assertEqual(([c["owner_on"] for c in member["cards"]], member["stale_limit"]), ([True, True], True))
+        self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30])[0], "applied")
+        entry = json.loads((self.tmp / "nodes.json").read_text())[0]
+        self.assertEqual((entry["gpu"], entry["split"], self.pc(S2)["stale_limit"]), ([0, 1], [37], False))
+        self.pick(main=[1], member=[1])
+        self.assertTrue(self.pc(S2)["stale_limit"])
+        self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30])[0], "applied")
+        self.assertEqual(json.loads((self.tmp / "nodes.json").read_text())[0]["gpu"], [1])
+
+    def test_the_default_falls_back_to_one_card_and_says_why(self):
+        """Where two cards cannot run, the default stays on one card, Apply goes through and the page says why: a
+        member whose agent is older, a relay, checkpoints on the main, a main that parks conversations, too few
+        layers.  The same cases picked by the owner are refused as before."""
+        self.agents.info["Server 2"] = {"gpus": self.cards}
+        self.p.live[S2] = {"ram_mib": 65536, "gpus": self.cards}
+        self.pick(main=[1])
+        self.assertEqual(self.pc(S2)["cards_why"], pool_apply.DEFAULT_WHY[pool_apply.AGENT_CARDS].format(pc="Server 2"))
+        self.assertEqual(pool_apply.apply(self.p, "Pool B", [HERE, S2], [32])[0], "applied")
+        self.assertNotIn("gpu", json.loads((self.tmp / "nodes.json").read_text())[0])
+        info = {"gpus": self.cards, "start_split": True}
+        for relay, args, line in ((True, [], pool_apply.RELAY_CARDS),
+                                  (False, ["--prompt-cache", "3"], pool_apply.CHECKPOINT_CARDS)):
+            self.assertEqual(pool_apply.default_cards(info, [1], "Server 2", True, args, relay=relay),
+                             ([1], pool_apply.DEFAULT_WHY[line].format(pc="Server 2")))
+        self.assertEqual(pool_apply.default_cards(info, [1], "Server 2", True, [], span=(30, 48)), ([0, 1], None))
+        self.assertEqual(pool_apply.default_cards(info, [1], "Main PC", False, [], span=(0, 2)),
+                         ([1], pool_apply.FEW_LAYERS.format(pc="Main PC")))
+        parking = "parking (--conversation-cache-mib)"
+        self.assertEqual(pool_apply.default_cards(info, None, "Main PC", False, ARGS, parking),
+                         (None, pool_apply.MAIN_KEEPS.format(pc="Main PC", what=parking)))
+        self.assertEqual([pool_apply.main_keeps(self.p, a, e) for a, e in (([], {"STRATA_HC_REQ8": "1"}), ([], {}),
+                                                                         (["--pipeline-windows", "0"], {}))],
+                         ["STRATA_HC_REQ8", None, None])
+        self.p.config["slot_save_path"] = "sessions"
+        self.assertEqual(pool_apply.main_keeps(self.p, [], {}), pool_apply.SESSIONS)
+        del self.p.config["slot_save_path"]
+        self.pick()
+        self.p.written = self.p.config = {**self.cfg}
+        (self.tmp / "main.json").write_text(json.dumps(self.p.written, indent=1))
+        self.engine.spawn = (self.engine.spawn[0], ARGS, *self.engine.spawn[2:])
+        self.assertEqual(self.pc(HERE)["cards_why"],
+                         pool_apply.MAIN_KEEPS.format(pc="Main PC", what="parking (--conversation-cache-mib)"))
+        self.pick(member=[0, 1])
+        self.assertEqual(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool A"), serves_ok=True)[0],
+                         pool_apply.AGENT_CARDS.format(pc="Server 2"))
+
+    def test_two_cards_picked_on_a_main_that_parks_are_applied_and_said(self):
+        """The owner picks both cards on a main PC that parks conversations: Apply writes them as before, and the panel
+        says parking is off there."""
+        self.p.written = self.p.config = {**self.cfg}
+        (self.tmp / "main.json").write_text(json.dumps(self.p.written, indent=1))
+        self.engine.spawn = (self.engine.spawn[0], ARGS, *self.engine.spawn[2:])
+        self.pick(main=[0, 1])
+        self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30])[0], "applied")
+        self.assertEqual((json.loads(self.main_json())["gpu"], self.pc(HERE)["cards_why"]),
+                         ([0, 1], pool_apply.MAIN_OFF.format(pc="Main PC", what="parking (--conversation-cache-mib)")))
+
+    def test_a_main_serving_alone_shows_its_default_without_a_pending_change(self):
+        """Serving alone, the main PC's switches show both cards on, so the owner can switch one off before a pool
+        moves it; alone it stays as its run config says, so nothing is pending."""
+        self.pools.append({"name": "Pool M", "model": "m", "pcs": [HERE], "cuts": [], "path": "chain"})
+        self.save_pools()
+        self.assertEqual(pool_apply.apply(self.p, "Pool M", [HERE], [])[0], "applied")
+        main = self.pc(HERE)
+        self.assertEqual(([c["owner_on"] for c in main["cards"]], main["stale_limit"]), ([True, True], False))
+
+    def test_a_start_that_fails_on_a_default_card_names_it(self):
+        """The engine does not start on both main PC cards: the old layout comes back, and the line names the card the
+        default turned on and says how to turn it off."""
+        self.engine.fail = 1
+        got = pool_apply.apply(self.p, "Pool A", [HERE, S2], [30])
+        self.assertEqual(got[0], "back")
+        self.assertTrue(got[1].endswith(pool_apply.DEFAULT_OFF.format(cards="Main PC's RTX 3070", it="it")), got[1])
 
 
 class OnePcTest(Setup):
