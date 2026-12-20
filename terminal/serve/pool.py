@@ -242,6 +242,13 @@ def split_values(args) -> list[int]:
     return [int(k) for k in split.split(",") if k.strip().isdigit()]
 
 
+def engine_cards(cards: list, args) -> list:
+    """The cards of `cards` (a run config's, in the order they run) its engine runs on with `args`: beside a remote
+    stage one per --layer-split cut, the first ones, so a "gpu" that lists more cards than the split runs only on its
+    first; else all of them."""
+    return cards[:max(1, len(split_values(args)))] if "--remote-stage" in args else cards
+
+
 def checkpoints(args) -> bool:
     """Whether the engine's args ask for conversation checkpoints: --prompt-cache N with N above 0."""
     value = str(flags(args).get("--prompt-cache"))
@@ -1217,8 +1224,9 @@ class Pool:
         without a fingerprint.  The engine's arguments, the run config's members and the cuts are read together
         under self.lock, which an apply holds while it switches them (pool_apply.switch), so a look never mixes two
         layouts.  "main" is the cluster file's "main" block, its "cards" the owner's choice there ("picked" true), else
-        this PC's own (main_cards).  "runs" is what each PC of the serving layout runs on (runs), and self.card_sets,
-        which key reads, holds those cards, or a PC's cards in use (cards_in_use) when it serves in no layout."""
+        the cards its engine runs on (main_runs).  "runs" is what each PC of the serving layout runs on (runs), and
+        self.card_sets, which key reads, holds those cards, or a PC's cards in use (cards_in_use) when it serves in no
+        layout."""
         with self.lock:
             (_, args, env, _), members, cuts = self.spawn(), self.config.get("pool_members"), self.cuts
         try:
@@ -1258,11 +1266,11 @@ class Pool:
             now, saved = self.live[pid].get("limit"), entry["info"].get("limit")
             if now != saved and any([*(now or {}).values(), *(saved or {}).values()]):
                 entry["info"] = {**entry["info"], "limit": now}
-        main = cluster.get("main") if isinstance(cluster.get("main"), dict) else {}
-        main = stage_node.member_cards({**main, "cards": main["cards"] if isinstance(main.get("cards"), list)
-                                        else self.main_cards(), "picked": isinstance(main.get("cards"), list)})
         infos = {pid: self.live.get(pid) or (results["pcs"].get(pid) or {}).get("info") or {} for pid, *_ in pcs}
         runs = self.runs(here, args, infos, [p for p in pcs if p[0] in serving["pcs"]])
+        main = cluster.get("main") if isinstance(cluster.get("main"), dict) else {}
+        main = stage_node.member_cards({**main, "cards": main["cards"] if isinstance(main.get("cards"), list)
+                                        else self.main_runs(args), "picked": isinstance(main.get("cards"), list)})
         self.card_sets = {pid: runs[pid][0] if pid in runs else cards_in_use(infos[pid], main if spec is None else spec)
                           for pid, _, spec, _ in pcs}
         return {"keys": str(keys), "here": here, "main": main, "pcs": pcs,
@@ -1271,11 +1279,12 @@ class Pool:
 
     def runs(self, here: str, args, infos: dict, serving: list) -> dict[str, tuple[list, list]]:
         """The cards each PC runs its layers on, in the order they run, and the cuts between them, by id: this PC's from
-        its engine's `args` (main_ran, and the --layer-split values before the pool's cut), each member of `serving`
-        (Pool.gather's PCs that serve) from its entry in the nodes.json beside the run config ("gpu", else the card its
-        agent picks by its facts in `infos`, and "split").  A member that file does not name is left out."""
+        its engine's `args` (main_ran cut to the cards its split runs, engine_cards, and the --layer-split values before
+        the pool's cut), each member of `serving` (Pool.gather's PCs that serve) from its entry in the nodes.json beside
+        the run config ("gpu", else the card its agent picks by its facts in `infos`, and "split").  A member that file
+        does not name is left out."""
         mine = infos.get(here, {}).get("gpus")
-        out = {here: (self.main_ran(mine if isinstance(mine, list) else []),
+        out = {here: (engine_cards(self.main_ran(mine if isinstance(mine, list) else []), args),
                       split_values(args)[:-1] if "--remote-stage" in args else [])}
         try:
             nodes = json.loads((self.run_config.parent / "nodes.json").read_text(encoding="utf-8"))
@@ -1314,6 +1323,11 @@ class Pool:
         """The cards of `gpus` (this PC's) its engine runs on, CUDA's order: its run config's "gpu" as written
         (main_cards), the numbers this PC has; else CUDA 0's card (stage_node.served_gpus)."""
         return [i for i in self.main_cards() or [] if 0 <= i < len(gpus)] or stage_node.served_gpus(gpus)
+
+    def main_runs(self, args) -> list[int] | None:
+        """The cards this PC's engine runs on with `args`: its run config's (main_cards) cut to those its split runs
+        (engine_cards); None when it names none."""
+        return engine_cards(self.main_cards() or [], args) or None
 
     def main_cards(self) -> list[int] | None:
         """The cards this PC's engine runs on, as nvidia-smi numbers them: its run config's "gpu" (engines.gpu_list);

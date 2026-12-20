@@ -1195,6 +1195,16 @@ class MeasuredTest(unittest.TestCase):
             self.assertEqual((main["stale_limit"], got["checkpoints"]), (stale, True))
         self.assertEqual([c["layers"] for c in got["pcs"][1]["cards"]], [[30, 48]])
 
+    def test_a_pool_main_runs_only_the_cards_its_split_names(self):
+        """A two-card main whose run config's "gpu" lists both cards serves a pool with --layer-split 30 and no
+        --split-device: its engine runs on its first card alone, so that is what it runs and what keys its figures."""
+        p = self.server()
+        p.config["gpu"] = [0, 1]
+        x4 = {**GPUS[0], "name": "RTX 3070", "vram_mib": 8192}
+        self.assertEqual(p.runs(S1, ENGINE_ARGS, {S1: {"gpus": [x4, GPUS[0]]}}, [])[S1], ([0], []))
+        self.assertEqual(p.runs(S1, [*ENGINE_ARGS[:9], "12,30", "--split-device", "1", *ENGINE_ARGS[10:]],
+                                {S1: {"gpus": [x4, GPUS[0]]}}, [])[S1], ([0, 1], [12]))
+
     def test_the_main_pcs_transfer_speed_comes_from_its_engine_log(self):
         """Server 1's engine runs on its card 1 and printed its probe at its start: GET /pool gives it on that card,
         and the file beside the cluster file keeps it."""
@@ -3116,6 +3126,12 @@ class MembersTest(unittest.TestCase):
         self.assertEqual(self.act(p, {**body, "cards": [1, 0]})[0], 200)
         self.assertEqual(json.loads(self.cluster.read_text())["main"], {"cards": [1, 0], "cards_by": "owner"})
         self.assertEqual((p.gather()["main"]["cards"], self.look(p)["pcs"][0]["cards_by"]), ([1, 0], "owner"))
+        self.cluster.write_text(json.dumps({**json.loads(self.cluster.read_text()), "main": {}}))
+        p.config["gpu"] = [0, 1]
+        self.engine.spawn = ("strata", ["--layer-split", "30", "--remote-stage", "x:1"], *self.engine.spawn[2:])
+        self.assertEqual(p.gather()["main"]["cards"], [0])
+        self.cluster.write_text(json.dumps({**json.loads(self.cluster.read_text()), "main": {"cards": [1, 0],
+                                                                                             "cards_by": "owner"}}))
         self.assertEqual(self.act(p, body), (200, {"ok": True, "message": members.MAIN_SAME}))
         self.assertEqual(json.loads(self.cluster.read_text())["main"], {"cards": [1, 0], "cards_by": "owner"})
         for bad in ({**body, "cards": []}, {**body, "vram_mib": 4096, "cards": [0]},
