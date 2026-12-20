@@ -687,9 +687,10 @@ def cut_off(p) -> dict:
     the layout from before (pool_bench.left_from; ONE_FROM for the main PC alone, whose run config the record keeps),
     as one line of the log does, and "from" gives that layout's "pcs" and "cuts" (None when the record cannot be
     read), so the page can offer it as a draft.  Nothing is applied; when the record names the main PC's cards from
-    before and it runs others, those cards become its pick (cards_back), so the page marks it and an Apply of that
-    layout puts them back.  When the layout from before serves, nothing is said and the record is removed; the last
-    run's result, line and time (LAST) are shown then, when there are any."""
+    before and its run config runs others (pool.engine_cards; one that names none runs the card it ran before), those
+    cards become its pick (cards_back), so the page marks it and an Apply of that layout puts them back.  When the
+    layout from before serves, nothing is said and the record is removed; the last run's result, line and time (LAST)
+    are shown then, when there are any."""
     path = p.file.parent / RECORD
     words = pool_bench.left_from(p, path, ONE_FROM)
     if words is None:
@@ -704,7 +705,8 @@ def cut_off(p) -> dict:
         was = json.loads(path.read_text(encoding="utf-8"))["from"]
         layout = {"pcs": was["pcs"], "cuts": was["cuts"]}
         mine = (was.get("cards") or {}).get(was["pcs"][0])
-        words += cards_back(p, was, was.get("cards") if mine and set(mine) != set(gpu_list(p.config)) else None)
+        now = pools.engine_cards(gpu_list(p.config), p.config.get("args") or [])
+        words += cards_back(p, was, was.get("cards") if mine and now and set(mine) != set(now) else None)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         layout = None
     log(f"{RECORD} was left by a run: {CUT_OFF + words}")

@@ -740,6 +740,17 @@ class CardsTest(Job):
         block = json.loads((copy / "cluster.json").read_text())["main"]
         self.assertEqual(stage_tune.main_split(block, cfg, 30), {"cuts": [], "cards": [1]})
 
+    def test_a_cut_off_test_writes_no_pick_for_a_main_whose_run_config_names_no_card(self):
+        """The record of a cut-off test names the card the main PC ran before it; a run config that names no card runs
+        that card still, so no pick is written and the line does not ask to put cards back."""
+        self.p.written = self.p.config = {k: v for k, v in self.p.written.items() if k != "gpu"}
+        record = {"name": "Pool A", "pcs": [HERE, S3], "cuts": [30], "cards": {HERE: [1]}}
+        (self.tmp / pool_fastest.RECORD).write_text(json.dumps({"v": 1, "from": record, "at": 1}))
+        got = pool_fastest.cut_off(self.p)
+        self.assertEqual(got["result"], "cut off")
+        self.assertNotIn(pool_fastest.CARDS_BACK.format(pool="Pool A"), got["line"])
+        self.assertNotIn("main", json.loads((self.tmp / "cluster.json").read_text()))
+
     def test_a_way_back_that_fails_after_a_card_trial_says_what_to_do(self):
         """Cancelled during the trial on both cards, and the main engine does not start on the way back: the end is
         "not restored", the RTX 3080 is written as the main PC's pick, and the line says to apply the layout from
