@@ -435,6 +435,21 @@ class CompareTest(Route):
                           (self.tmp / "bench.json").exists(), self.svc.applying, self.p.doing),
                          ([30], self.pools, False, None, None))
 
+    def test_a_pending_default_is_held_to_the_card_that_ran(self):
+        """The main PC runs its RTX 3080 and its default, both cards, is not applied yet: every layout of the comparison
+        loads it on the RTX 3080, and it ends there."""
+        cards = [{"name": "RTX 3070", "vram_mib": 8192, "sms": 46, "max_clock_mhz": 2100, "cuda": 1},
+                 {"name": "RTX 3080", "vram_mib": 10240, "sms": 68, "max_clock_mhz": 2100, "cuda": 0}]
+        self.p.live[HERE] = {"ram_mib": 65536, "gpus": cards}
+        args = pool_apply.without(self.engine.spawn[1], ("--conversation-cache-mib",))
+        self.engine.spawn = (self.engine.spawn[0], args, *self.engine.spawn[2:])
+        self.p.written = self.p.config = {**self.p.config, "args": args}
+        (self.tmp / "main.json").write_text(json.dumps(self.p.written, indent=1))
+        with mock.patch.object(pool_apply.stage_node, "gpu_info", return_value=cards):
+            self.assertEqual(pool_bench.held(self.p.gather()), {HERE: [1]})
+            self.assertEqual(self.compared([WIDE, OTHER])["result"], "ok")
+        self.assertEqual({c[2][1].get("CUDA_VISIBLE_DEVICES") for c in self.calls if c[1] == "restart"}, {"1"})
+
     def test_the_serving_layout_named_in_the_request_goes_last(self):
         got = self.compared([{**SERVING, "name": "Now"}, WIDE])
         self.assertEqual((got["result"], self.ends()), ("ok", [("Wide", "ok", None), ("Now", "ok", None)]))
