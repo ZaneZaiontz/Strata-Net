@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const root = join(import.meta.dirname, '..');
+// A Windows checkout may be CRLF (core.autocrlf): functionSource below looks for the LF-only end of a function, so read the file with LF.
 const card = readFileSync(join(root, 'src/components/NativeModels.tsx'), 'utf8').replace(/\r\n/g, '\n');
 
 function functionSource(name) {
