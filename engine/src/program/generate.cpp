@@ -9464,7 +9464,7 @@ int main(int argc, char** argv) {
         // then "prefill: device buffers ... do not fit" at the first prompt, or "session state allocation failed" at 1M.  When the whole K/V would take more than a
         // quarter of the card's free memory, only the newest pages stay on the card and the older ones live in pinned RAM (--kv-resident, the streamed K/V; the same
         // values, read back over PCIe).  A --kv-resident or an elastic K/V of the person's is kept; STRATA_KV_AUTO_RESIDENT=0 keeps the old behavior.
-        if (o.kv_resident <= 0 && !strata::core::qsa_kv_elastic() && !multi_gpu && o.batch == 0 && main_skv_ptr == nullptr && o.max_context >= 65536) {
+        if (o.kv_resident <= 0 && !strata::core::qsa_kv_elastic() && !multi_gpu && !remote_main && !stage_worker && o.batch == 0 && main_skv_ptr == nullptr && o.max_context >= 65536) {
             const char* auto_kv = std::getenv("STRATA_KV_AUTO_RESIDENT");
             if (!(auto_kv != nullptr && auto_kv[0] == '0')) {
                 const uint64_t sess_full = strata::core::session_bytes(g, o.max_context, K, lo0, hi0, main_skv_ptr);
