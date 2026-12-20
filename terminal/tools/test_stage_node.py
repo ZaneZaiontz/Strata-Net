@@ -555,11 +555,13 @@ class CardCutsTest(unittest.TestCase):
         small = {**self.RTX_3080, "vram_mib": 2048, "sms": 136}
         self.assertEqual(sn.card_cuts(0, 30, [small, self.RTX_3070]), [6])
         self.assertEqual(sn.card_cuts(0, 30, [self.RTX_3080]), [])
-        self.assertEqual(sn.card_cuts(0, 3, [self.RTX_3070, self.RTX_3070, self.RTX_3070]), [1, 2])
+        self.assertEqual(sn.card_cuts(0, 4, [self.RTX_3070, self.RTX_3070, self.RTX_3070]), [2, 3])
+        self.assertEqual([sn.card_cuts(0, k, [self.RTX_3070, self.RTX_3080]) for k in (3, 4)], [[2], [2]])
 
     def test_cards_that_cannot_share_are_refused(self):
         for cards, end in (([{"name": "RX 7900", "vram_mib": 24576}, self.RTX_3080], 30),
-                           ([{**self.RTX_3070, "sms": None}, self.RTX_3080], 30), ([self.RTX_3070, self.RTX_3080], 1)):
+                           ([{**self.RTX_3070, "sms": None}, self.RTX_3080], 30), ([self.RTX_3070, self.RTX_3080], 2),
+                           ([self.RTX_3070] * 3, 3)):
             with self.subTest(end=end), self.assertRaises(ValueError):
                 sn.card_cuts(0, end, cards)
 

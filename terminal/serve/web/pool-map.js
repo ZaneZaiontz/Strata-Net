@@ -43,7 +43,7 @@ const MAP_WHY = {
 };
 const MAP_CARDS_SKIP = {not_nvidia: "only NVIDIA cards can share layers", relay_cards: "it passes layers on to another PC",
                         agent_cards: "it runs an older pool agent", checkpoint_cards: "the main PC keeps conversation checkpoints",
-                        apply_refused: "Apply refused it"};
+                        main_keeps: "its run config uses a feature two cards turn off", apply_refused: "Apply refused it"};
 const MAP_END_WHY = {
   new: (now, was) => `Faster than before: ${now} against ${was} tok/s`,
   before_faster: (best, was) => `Kept: ${was} tok/s, best tried ${best}`,
@@ -720,7 +720,7 @@ function pcSide(p, pc) {
     <dl class="pool-specs">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
     ${here && many ? ("checkpoints" in p ? limitHtml(pc, true) : `<div class="limit"><span class="small muted">Graphics cards</span>${cardsHtml(pc, null)}</div>`) : ""}
     ${!here && !waiting && pc.approved ? limitHtml(pc, false) : ""}${here ? driveHtml(pc) : !waiting && pc.approved ? `<p class="small muted">${MAP_DRIVE_LATER}</p>` : ""}${over > 0 ? `<p class="need bad">It holds ${over} layer${over > 1 ? "s" : ""} more than its new limit leaves room for. Move layers off it, or press Test and find the fastest setup.</p>`
-      : pc.stale_limit ? `<p class="need">${here ? "Its graphics cards change" : "Its new limit counts"} from the next load. ${reloadHtml(p, "Load again")}</p>` : ""}
+      : pc.stale_limit ? `<p class="need">${here ? "Its graphics cards change" : "Its new limit or graphics cards count"} from the next load. ${reloadHtml(p, "Load again")}</p>` : ""}
     ${acts && `<div class="btns">${acts}</div>`}`;
 }
 
@@ -758,10 +758,10 @@ function limitHtml(pc, main) {
   const by = {owner: ", picked by you", fastest: ", left to the fastest test"}[pc.cards_by] || "";
   const back = pc.cards_by === "owner" ? ` <button class="linkish" type="button" data-cards-back
     aria-disabled="${memberBlocked("limit")}">Leave to the fastest test</button>` : "";
-  const one = cardsMost(pc.id) < (poolState?.cards_per_pc || 1) ? `<span class="small muted">${MAP_ONE_CARD}</span>` : "";
+  const one = cardsMost(pc.id) < (poolState?.cards_per_pc || 1) && !pc.cards_why ? `<span class="small muted">${MAP_ONE_CARD}</span>` : "";
   return `<div class="limit" data-id="${esc(pc.id)}" data-was="${(pc.cards || []).filter((g) => g.owner_on).map((g) => g.index)}">${main ? ""
     : `<span class="small muted">Use at most</span>${field("vram", "VRAM")}${field("ram", "RAM")}`}
-    ${(pc.cards || []).length > 1 ? `<span class="small muted">Graphics cards${by}</span>${back}${cardsHtml(pc, v.cards || [])}${one}` : ""}
+    ${(pc.cards || []).length > 1 ? `<span class="small muted">Graphics cards${by}</span>${back}${cardsHtml(pc, v.cards || [])}${one}${pc.cards_why && !(pc.cards || []).some((g) => !g.owner_on && !g.lender_off) ? `<span class="small muted">${esc(pc.cards_why)}</span>` : ""}` : ""}
     ${main ? "" : `<label><input type="checkbox" data-limit="on"${v.on ? " checked" : ""}> In use</label>`}
     <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-limits aria-disabled="${memberBlocked("limit")}">Save</button></div>`;
 }
@@ -771,13 +771,14 @@ function limitHtml(pc, main) {
  * PC's layers and the head where it holds it (cardRuns), and how fast data moved from RAM to it when last measured.
  * With `on` (the indices the owner ticked) each name is the label of its switch, off and locked when the PC's lender
  * keeps the card out, which then keeps the owner's choice for Save (data-keep) and says when it was the one picked;
- * without it a card the pool does not use says so.
+ * without it a card the pool does not use says so.  A card left off on a PC with no pick says why (its "cards_why").
  */
 function cardsHtml(pc, on) {
   const runs = cardRuns(pc);
   return `<ul class="gcards">${pc.cards.map((g) => {
     const part = runs.includes(g) ? `Layers ${g.layers[0]} to ${g.layers[1] - 1}${g.head ? " and the head" : ""}` : "";
-    const says = [slotText(g), ...(g.lender_off ? [on && on.includes(g.index) ? "Picked, kept out by its lender" : "Kept out by its lender"] : !g.use && !on ? ["Not in use"] : [part, speedText(g) && `RAM to card ${speedText(g)}`])];
+    const says = [slotText(g), ...(g.lender_off ? [on && on.includes(g.index) ? "Picked, kept out by its lender" : "Kept out by its lender"] : !g.use && !on ? ["Not in use"] : [part, speedText(g) && `RAM to card ${speedText(g)}`]),
+      !g.owner_on && !g.lender_off && pc.cards_why ? esc(pc.cards_why) : ""];
     const box = on ? `<input type="checkbox" data-limit="card" data-card="${g.index}"${g.lender_off ? ` disabled${on.includes(g.index) ? " data-keep" : ""}`
       : on.includes(g.index) ? " checked" : ""} aria-label="${esc(g.name || "GPU")} in use"> ` : "";
     return `<li class="gcard${g.use ? "" : " off"}"><label>${box}<b>${gpuText(g)}</b></label>

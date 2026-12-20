@@ -922,7 +922,8 @@ def served_gpus(gpus: list, cards: list | None = None, allowed: list | None = No
 def card_cuts(begin: int, end: int, cards: list[dict]) -> list[int]:
     """The cuts between a PC's cards over its layers `begin` to `end` (not included), `cards` being its cards as /info
     lists them, in the order they run (served_gpus): each card but the last gets its share of the layers by SMs x top
-    clock, rounded down, at most its share by VRAM and at least one; the last card takes the rest.  [] for one card.
+    clock, rounded down, at most its share by VRAM and at least one, and no cut comes before layer 2 (the engine
+    refuses a --layer-split cut below 2); the last card takes the rest.  [] for one card.
     ValueError when a card gives no SMs, top clock or VRAM (a split was only run on NVIDIA cards), or the layers are
     too few for the cards."""
     if len(cards) < 2:
@@ -935,7 +936,7 @@ def card_cuts(begin: int, end: int, cards: list[dict]) -> list[int]:
     room = sum(c["vram_mib"] for c in cards)
     cuts, at = [], begin
     for c in cards[:-1]:
-        at += max(1, int((end - begin) * min(c["sms"] * c["max_clock_mhz"] / speed, c["vram_mib"] / room)))
+        at = max(2, at + max(1, int((end - begin) * min(c["sms"] * c["max_clock_mhz"] / speed, c["vram_mib"] / room))))
         cuts.append(at)
     if at >= end:
         raise ValueError(f"layers {begin} to {end - 1} are too few for {len(cards)} graphics cards")
