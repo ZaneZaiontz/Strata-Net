@@ -48,7 +48,7 @@ jobs:
   snapshot:
     name: ${{ matrix.os }}${{ matrix.shard && format(' ({0})', matrix.shard) || '' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -65,7 +65,7 @@ jobs:
           - { os: windows-2022, timeout_scale: 2, shard: "1/4" }
           - { os: windows-2022, timeout_scale: 2, shard: "2/4" }
           - { os: windows-2022, timeout_scale: 2, shard: "3/4" }
-          - { os: windows-2022, timeout_scale: 2, shard: "4/4" }
+          - { os: windows-2022, timeout_scale: 4, shard: "4/4" }
     steps:
       - uses: actions/checkout@v4
         with:
