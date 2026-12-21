@@ -20315,7 +20315,7 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "strata serve: CpuMoeMissPool: dormant (pool_frac=%.1f%%, 0 CPU-miss threads launched, 0 overhead)\n",
                          100.0 * moe_pool_frac);
         } else {
-            if (!pcie_given && o.peer_device < 0 && (n_stages == 1 || pcie_auto_split_ok())) {
+            if (!pcie_given && o.peer_device < 0 && (n_stages == 1 || (pcie_auto_split_ok() && !remote_main))) {
                 const char* ps = ::strata::program::RuntimeConfig::value("STRATA_PCIE_START");
                 const bool keep_old_start = (ps != nullptr && std::strcmp(ps, "old") == 0);
                 if (!keep_old_start) {
