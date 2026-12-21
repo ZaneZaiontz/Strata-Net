@@ -260,7 +260,7 @@ class TheMove(Fixture):
 
     def test_pictures_stay_on_with_the_reader_of_the_engine_and_the_1024_budget(self):
         with declares(*TIER_ENGINE), self.fake_prepare():
-            res = self.move()
+            res = self.move(vram_gib=24.0)
         self.assertTrue(res["moved"], res)
         out = self.read()
         mp = F.main_paths(self.folder, "Compact")
