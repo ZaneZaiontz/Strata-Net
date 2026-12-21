@@ -9793,7 +9793,7 @@ int main(int argc, char** argv) {
         strata::program::kv_auto_spill::AutoKvSpillInput ki{};
         ki.auto_enabled = kve3_explicit || strata::program::kv_auto_spill::auto_resident_enabled(auto_kv_env);
         ki.is_unified_or_metal = is_uma_or_metal;
-        ki.single_gpu = !multi_gpu && stages.empty() && o.peer_device < 0 && !any_remote;
+        ki.single_gpu = !multi_gpu && stages.empty() && o.peer_device < 0 && !any_remote && !remote_main && !stage_worker;
         ki.split_same = split_same;
         ki.auto_cache = (o.expert_cache < 0);
         ki.kv_grow_effective = kv_grow_eff;
