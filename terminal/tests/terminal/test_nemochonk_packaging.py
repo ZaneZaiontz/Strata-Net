@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
+import zipfile
 from pathlib import Path
 
 from strata_control import components, engine_component as ec, feed as feedmod, shape_engine, updater
@@ -653,6 +654,23 @@ class VerifyPackage(unittest.TestCase):
         notes: list[str] = []
         self.assertEqual(verify.check(folder, run=True, notes=notes), [], notes)
         self.assertTrue(any(n.startswith("--doctor: backend_mode=cuda") for n in notes), notes)
+
+
+class ReleaseZip(unittest.TestCase):
+    def test_the_release_zip_holds_what_the_install_accepts(self):
+        """tools/make_release.py's zip for each system against the file names strata_net_join.install_nemochonk takes."""
+        release = load("nemochonk_release_builds", REPO / "tools" / "test_make_release.py")
+        join = load("nemochonk_strata_net_join", ROOT / "tools" / "strata_net_join.py")
+        for system, engine in (("linux", "strata"), ("windows", "strata.exe")):
+            with self.subTest(system), tempfile.TemporaryDirectory(prefix="strata-ncrel-") as tmp:
+                made = release.quiet(release.make_release.pack_nemochonk, release.nemochonk_build(Path(tmp) / "build", platform=system),
+                                     Path(tmp), system, release.LINK, None)
+                with zipfile.ZipFile(made) as z:
+                    packed = set(z.namelist())
+                with unittest.mock.patch.object(join.stage_join, "default_exe", return_value=Path(engine)):
+                    accepted = {join.nemochonk_program().name, *join.NEMOCHONK_TEXTS}
+                self.assertEqual(packed, accepted, f"only make_release.py's zip has {sorted(packed - accepted)}, "
+                                                   f"only strata_net_join.py's list has {sorted(accepted - packed)}")
 
 
 class FeedRoundTrip(unittest.TestCase):
