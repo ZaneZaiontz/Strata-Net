@@ -543,7 +543,10 @@ def main_keeps(p, args, env: dict | None) -> str | None:
     """What the main PC of `p` (a Pool) uses that its engine turns off on two cards, by its engine's `args` and `env`:
     parking, --pipeline-windows or --loop-adapter (KEEPS, given a value other than 0, named by KEEP_NAMES), an env
     switch of KEEPS_ENV other than 0, or session files (SESSIONS: the server's or the run config's slot_save_path,
-    which session_on_unload needs too); None when it uses none of them."""
+    which session_on_unload needs too); None when it uses none of them, and for an engine that takes_tier, which has
+    none of these features on one card either."""
+    if stage_tune.takes_tier(p.config):
+        return None
     on, env = pools.flags(args), env or {}
     keeps = [KEEP_NAMES[f] for f in KEEPS if on.get(f, "0") != "0"] + \
         [k for k in KEEPS_ENV if str(env.get(k) or "0") != "0"] + \

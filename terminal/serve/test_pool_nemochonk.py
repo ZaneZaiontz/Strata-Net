@@ -542,6 +542,19 @@ class TierTest(Nemochonk):
         self.applied(2)
         self.assertEqual(self.runs()[::2], ([1, 0], self.chain(2) + TIER))
 
+    def test_flash_next_settings_keep_the_tier(self):
+        """What makes a Flash Next main PC stay on one card (pool_apply.main_keeps) does nothing in this engine."""
+        for key, value in (("env", {**self.cfg["env"], "STRATA_ADAPT_OVERLAP": "1"}), ("slot_save_path", "sessions")):
+            with self.subTest(key=key):
+                self.doCleanups()
+                self.setUp()
+                self.p.written = self.p.config = {**self.cfg, key: value}
+                (self.tmp / "main.json").write_text(json.dumps(self.p.written))
+                self.engine.spawn[4].update(self.p.written["env"])
+                self.applied(22)
+                self.assertEqual(self.runs(), ([1, 0], "1,0", self.chain(22) + TIER))
+                self.assertNotIn("cards_why", self.main())
+
     def test_layers_shared_by_both_cards_are_a_pending_change(self):
         """A layout from before the rule: applying it again moves every layer to the RTX 3080."""
         shared = [*self.args[:6], "--layer-split", "13,23", "--split-device", "1", *self.args[-2:]]

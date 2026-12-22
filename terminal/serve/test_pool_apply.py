@@ -1418,6 +1418,21 @@ class DefaultTest(Setup):
         self.assertEqual(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool A"), serves_ok=True)[0],
                          pool_apply.AGENT_CARDS.format(pc="Server 2"))
 
+    def test_overlap_or_session_files_keep_a_flash_next_main_on_one_card(self):
+        for key, value, what in (("env", {**self.cfg["env"], "STRATA_ADAPT_OVERLAP": "1"}, "STRATA_ADAPT_OVERLAP"),
+                                 ("slot_save_path", "sessions", pool_apply.SESSIONS)):
+            with self.subTest(key=key):
+                self.doCleanups()
+                self.setUp()
+                self.p.written = self.p.config = {**self.p.config, key: value}
+                (self.tmp / "main.json").write_text(json.dumps(self.p.written, indent=1))
+                self.engine.spawn[4].update(self.p.written["env"])
+                self.assertEqual(pool_apply.apply(self.p, "Pool B", [HERE, S2], [32])[0], "applied")
+                written = json.loads(self.main_json())
+                self.assertEqual(("gpu" in written, pool.flags(written["args"])["--layer-split"],
+                                  self.pc(HERE)["cards_why"]),
+                                 (False, "32", pool_apply.MAIN_KEEPS.format(pc="Main PC", what=what)))
+
     def test_two_cards_picked_on_a_main_that_parks_are_applied_and_said(self):
         """The owner picks both cards on a main PC that parks conversations: Apply writes them as before, and the panel
         says parking is off there."""
