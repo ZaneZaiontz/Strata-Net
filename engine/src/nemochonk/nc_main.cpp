@@ -826,8 +826,8 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts, NcStageMain* stage) {
             const auto& st = eng.stats();
             std::printf("DONE %d %zu %.2f %.2f %s %llu %llu %d %llu %llu\n",
                         gen_cnt, effective_prompt_tokens, pp_ms, tg_ms, finish,
-                        (unsigned long long)st.mtp_accepted,
-                        (unsigned long long)st.mtp_drafted,
+                        (unsigned long long)(st.mtp_accepted + st.lookup_accepted),
+                        (unsigned long long)(st.mtp_drafted + st.lookup_drafted),
                         reused,
                         (unsigned long long)(st.vram_expert_hits + st.peer_expert_hits),
                         (unsigned long long)st.total_expert_lookups);
