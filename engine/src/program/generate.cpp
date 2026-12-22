@@ -4875,6 +4875,7 @@ int main(int argc, char** argv) {
         else parsed = false;
         }
         if (!parsed) {
+        parsed = true;
         if (a == "--turn-token") o.turn_token = std::atoll(next("--turn-token"));
         else if (a == "--tail-role-token") o.tail_role_token = std::atoll(next("--tail-role-token"));
         else if (a == "--short-read") { o.short_read = std::max(0LL, std::atoll(next("--short-read"))); o.short_read_set = true; }

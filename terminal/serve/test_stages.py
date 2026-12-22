@@ -1604,5 +1604,16 @@ class EngineWiring(unittest.TestCase):
         self.assertIn(b"\nloading 45%\r\n" if os.name == "nt" else b"\nloading 45%\n", log)
 
 
+class FlagChainTest(unittest.TestCase):
+    def test_middle_parts_set_parsed_again(self):
+        """The flag parser is one else-if chain cut into parts for MSVC's nesting limit. A flag matched in a middle
+        part that does not set parsed again ends as "unknown argument"."""
+        src = (Path(__file__).resolve().parents[2] / "engine" / "src" / "program" / "generate.cpp").read_text(
+            encoding="utf-8", errors="replace")
+        chain = src[src.index("bool parsed = true;"):src.index('"unknown argument: %s')]
+        for part in chain.split("if (!parsed) {")[1:-1]:
+            self.assertTrue(part.lstrip().startswith("parsed = true;"), part.strip().splitlines()[0])
+
+
 if __name__ == "__main__":
     unittest.main()
