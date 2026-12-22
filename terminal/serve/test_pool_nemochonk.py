@@ -19,6 +19,7 @@ import pool_check
 import pool_estimate
 import stage_node as sn
 import stage_ship
+import stage_tune
 
 ARGS = ["--native", "m.gguf", "--prefill", "2944", "--max-context", "131072", "--layer-split", "23", "--split-device", "0",
         "--remote-stage", "192.0.2.12:7841"]
@@ -585,6 +586,34 @@ class TierTest(Nemochonk):
         flash = {**self.p.config, "exe": "strata"}
         self.assertEqual(pool.layout_flags(flash), pool.LAYOUT)
         self.assertNotEqual(pool.settings(TIER, {}, pool.layout_flags(flash)), pool.settings([], {}))
+
+    def test_layers_that_only_fit_shared_are_refused(self):
+        """300 MiB a layer and 4096 MiB beside them: 20 layers fit the RTX 3080's 10240 MiB, 21 do not, though both
+        cards have 18432.  Apply and the estimates say so, for Main PC alone too, and nothing is stopped."""
+        self.p.facts = {**FACTS, "session_layer_bytes": str(300 * 2**20), "vram_keep_main_mib": "4096"}
+        why = "Main PC's RTX 3080 cannot hold layers 0 to {} and the head ({} GiB needed, 10.0 GiB of VRAM), and the " \
+              "other card only holds experts"
+        self.assertEqual(pool_apply.apply(self.p, "Cut 21", [HERE, S2], [21]),
+                         ("unchanged", pool_apply.NO_FIT.format(why=why.format(20, "10.2"))))
+        self.assertEqual([x["why"] for x in self.row(20, 21)], ["needs test", why.format(20, "10.2")])
+        self.pick(0, 1)
+        self.assertEqual(pool_apply.apply(self.p, "Alone", [HERE], []),
+                         ("unchanged", pool_apply.NO_FIT.format(why=why.format(39, "15.7"))))
+        self.assertEqual({c[1] for c in self.calls} - {"/info", "/ranges", "/fetch"}, set())
+        self.pools[0].update(name="Cut 20", cuts=[20])
+        self.save_pools()
+        self.applied(20)
+
+    def test_the_facts_say_what_the_engine_keeps_on_the_main_card(self):
+        """Only for a model without a pack, and never in the planner's own text."""
+        sizes = {"session_base_bytes": "0", "session_layer_bytes": "2", "kv_host_layer": "0",
+                 "vram_keep_main_mib": "1658"}
+        for own, kept in (({"layers": 40, "rows": ROWS}, "1658"), ({"layers": 48}, None)):
+            with mock.patch.object(stage_tune, "model_facts", return_value=own), \
+                    mock.patch.object(stage_tune, "engine_facts", return_value=sizes):
+                got = stage_tune.pool_facts({"args": [], "exe": "nc"})[0]
+            self.assertEqual(got.get("vram_keep_main_mib"), kept)
+            self.assertNotIn("vram_keep", pool_estimate.facts_text(got, [], {}, {}))
 
 
 class SwitchTest(Nemochonk):

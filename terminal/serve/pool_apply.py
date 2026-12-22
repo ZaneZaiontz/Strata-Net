@@ -259,7 +259,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     layout without a RAM figure in check.json; a layout that does not fit, or whose fit the planner could not tell
     (pool.probed, keep and limits: one without a speed yet passes), counted with each PC's newest reading of what is
     free (Pool.live's, as GET /pool counts room), its line naming every PC whose free RAM lowered its room and how
-    much is free (FREE_NOW); a neighbour link never tested; a before_load command or model_control on this server; a
+    much is free (FREE_NOW), or one whose layers this PC's larger card cannot hold alone (pool.tier_short); a
+    neighbour link never tested; a before_load command or model_control on this server; a
     member with a download running, or whose agent does not answer for it; no old nodes.json or a run config that is
     not a pool's; a run config whose file changed since the server started; last, two neighbouring members that do not
     hold each other in their peers/ (neighbours, which hands them the certificates when `local`).  The new run config
@@ -478,6 +479,9 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
                  if rooms[pid].get("ram_room") != room_of(pid, {**current[pid], "idle": None}).get("ram_room")]
         return NO_FIT.format(why=pools.with_names(why, names)) + "".join(
             FREE_NOW.format(pc=names[pid], gb=current[pid]["idle"]["available_mib"] / 1024) for pid in tight), None
+    short = pools.tier_short(p.config, here, g.get("main"), facts, pool["cuts"][0])
+    if short:
+        return NO_FIT.format(why=short), None
     latest = {frozenset((e["a"], e["b"])): e for e in p.links(g)}
     for a, b in zip(pool["pcs"], pool["pcs"][1:]):
         e = latest.get(frozenset((a, b)))
@@ -595,7 +599,8 @@ def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None
     """refusal for a pool of this PC alone: OLD_CONFIG while a pool of more PCs serves without its run config's
     "pool_members" or its nodes.json; with the cluster file's "main" block turning reading from the drive off
     (pool.drive_read) or an engine that never reads from it, NO_RAM when this PC's memory for the model is not known
-    (pool.memory) and NO_DRIVE, or NO_TIER for such an engine, when it is short; HOOKS and CHANGED as for any pool.
+    (pool.memory) and NO_DRIVE, or NO_TIER for such an engine, when it is short; NO_FIT when two picked cards cannot
+    run it (pool.tier_short); HOOKS and CHANGED as for any pool.
     Else run's plan: the old workers (none while this PC serves alone, as after an apply that ended "down"), those
     whose agent does not answer as "gone", the workers an unfinished first layout may have left that still run as
     "strays", no new worker, the run config less POOL_KEYS and the layout flags
@@ -612,6 +617,10 @@ def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None
         short = NO_TIER if nemochonk_kind.is_nemochonk(p.config) else NO_DRIVE
         return (NO_RAM.format(pc=pool_check.MAIN) if held is None else
                 short.format(held=held[0] // 2**30, needed=round(held[1] / 2**30))), None
+    facts, picked = p.room_facts()[0], (g.get("main") or {}).get("picked")
+    short = picked and pools.tier_short(p.config, info, g.get("main"), facts, facts.get("layers"))
+    if short:
+        return NO_FIT.format(why=short), None
     if getattr(p.svc, "before_load", None) or getattr(p.svc, "model_control", None):
         return HOOKS, None
     if changed(p):
@@ -625,7 +634,7 @@ def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None
     gone = [s for s in old if not member_node(g, s).call("/info", timeout=ASK_S).get("ok")]
     strays = [s for s in pools.first_left(outdir) if runs(member_node(g, s).call("/info", timeout=ASK_S), s["port"])]
     cfg = {k: v for k, v in p.written.items() if k not in POOL_KEYS}
-    cards = pools.cards_in_use(info, g.get("main")) if (g.get("main") or {}).get("picked") else []
+    cards = pools.cards_in_use(info, g.get("main")) if picked else []
     layout, tier = pools.layout_flags(cfg), len(cards) > 1 and stage_tune.takes_tier(cfg)
     cfg["args"] = without(cfg["args"], layout if cards else pools.LAYOUT) + (stage_tune.TIER_ARGS if tier else [])
     cards = cards[::-1] if tier else cards[-1:]

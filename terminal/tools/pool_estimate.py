@@ -70,6 +70,7 @@ NODE_KEYS = ("vram_room", "ram_room", "kv_host_layer", "pf_layer_ms", "pf_layer_
 SIZE_KEYS = {"session_base_bytes", "session_layer_bytes", "kv_host_layer", "vram_keep_main_mib", "vram_keep_node_mib"}
 NO_PACK_KEYS = {"layers", "experts", "slot_bytes", "layer_arena_bytes", "row_bytes", "prompt_row_bytes", "drafter_rows"}
 CACHE_KEY = "cache_token_bytes"
+KEEP_KEY = "vram_keep_main_mib"
 
 
 def say(msg: str) -> None:
@@ -267,14 +268,14 @@ def plan_sizes(exe: str, cfg: dict, keys: set, more: set = frozenset()) -> dict:
 def facts_text(model: dict, pcs: list[dict], links: dict[str, dict], counts: dict, path: str = "chain",
                split_uplink: int = 0, pairs: list[dict] = ()) -> str:
     """The FACTS text: `model`'s facts as key=value lines in their order (its "calib" as the calib line after them, its
-    "rows", "requests" and "cache_token_bytes" left out: the planner does not take them), then the counts of a
-    workload (window_tokens and window_rows; rows that are not whole go in as one row of row_bytes times the rows, as
-    the planner's tests give them; without `counts` a model with "rows" gets NOT_DRAFTED for the ones its facts leave
+    "rows", "requests", "cache_token_bytes" and "vram_keep_main_mib" left out: the planner does not take them), then
+    the counts of a workload (window_tokens and window_rows; rows that are not whole go in as one row of row_bytes
+    times the rows, as the planner's tests give them; without `counts` a model with "rows" gets NOT_DRAFTED for the ones its facts leave
     out, as the planner's defaults are Flash Next's), ring=1 for a "ring" `path`, split_uplink=1 when asked, one node
     line per PC of `pcs` in chain order, each PC's facts followed by its `links` facts, and one link line per hop of
     `pairs` (link_hop's, with "lan" true for a LAN link), with that pair's own rates and delay.  Names go in through
     facts_name; raises ValueError when a PC would get none or two PCs the same one."""
-    f = {k: v for k, v in model.items() if k not in ("calib", "rows", "requests", CACHE_KEY)}
+    f = {k: v for k, v in model.items() if k not in ("calib", "rows", "requests", CACHE_KEY, KEEP_KEY)}
     if "rows" in model:
         for k, v in NOT_DRAFTED.items():
             f.setdefault(k, v)

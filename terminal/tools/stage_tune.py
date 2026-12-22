@@ -100,7 +100,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pool_check  # noqa: E402
 from pool_check import LINK_TIMEOUT_S, Node  # noqa: E402
-from pool_estimate import (Program, arg_value, engine_env, engine_facts, facts_text, link_facts,  # noqa: E402
+from pool_estimate import (KEEP_KEY, Program, arg_value, engine_env, engine_facts, facts_text, link_facts,  # noqa: E402
                            model_facts, pc_facts, plan_split, row_facts, say)
 import pool_members  # noqa: E402
 import stage_join  # noqa: E402
@@ -1070,12 +1070,14 @@ def pool_facts(cfg: dict) -> tuple[dict, dict]:
     line saying why when they cannot be read.  They are read here, before the server starts: `strata --plan-sizes`
     runs the engine's PCIe probe first, which takes a CUDA context and 256 MiB of VRAM, and that must not happen
     beside a serving engine.  With a pack the model's own files are read first, so a config they refuse never pays for
-    that run; without one model_facts makes such a run itself."""
+    that run; without one model_facts makes such a run itself, and the facts also hold what the engine keeps free on the
+    main PC's card beside its layers (KEEP_KEY: work buffers, head and reserve), for pool.tier_short."""
     try:
         model = model_facts(cfg["args"], cfg)
         sizes = engine_facts(cfg["exe"], cfg, set())
         return ({**model, **row_facts({**os.environ, **cfg.get("env", {})}, model),
-                 **{k: sizes[k] for k in ("session_base_bytes", "session_layer_bytes")}},
+                 **{k: sizes[k] for k in ("session_base_bytes", "session_layer_bytes")},
+                 **({KEEP_KEY: sizes[KEEP_KEY]} if "rows" in model else {})},
                 {"kv_host_layer": sizes["kv_host_layer"]})
     except (SystemExit, OSError, ValueError, AttributeError, IndexError) as e:
         say(f"no model facts for the Pools page's estimates: {e}")

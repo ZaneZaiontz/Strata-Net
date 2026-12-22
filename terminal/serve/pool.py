@@ -92,6 +92,8 @@ BAD_ESTIMATE = ('send {"rows": [{"pcs": [IDS], "cuts": [CUTS]}], "new": [{"id", 
 ESTIMATING = "An estimate is already being worked out."
 NO_FACTS = 'the run config has no "pool_facts" until stage_tune.py start writes it'
 SAME_GPU, TYPED_LINK = "same GPU", "typed link"
+TIER_SHORT = ("{pc}'s {card} cannot hold layers 0 to {last} and the head ({need:.1f} GiB needed, {size:.1f} GiB of "
+              "VRAM), and the other card only holds experts")
 MAX_POOLS, NAME_MAX = 8, pool_members.NAME_MAX
 BAD_LAYOUT = ('send {"v": 1, "pools": [{"name", "model", "pcs": [IDS], "cuts": [CUTS], "path"}], "standby": [IDS]}: '
               '1 to 8 pools, each named once in 1 to 32 characters, with 1 to 8 PCs, rising cuts inside the model '
@@ -809,6 +811,23 @@ def memory(info: dict, spec, facts: dict, node_facts: dict) -> list[int] | None:
     r = reserve(info, spec, node_facts, True)
     sizes = layer_sizes(r, facts)
     return None if "ram_room" not in r or sizes is None else [min(r["ram_room"], sum(sizes)), sum(sizes)]
+
+
+def tier_short(config: dict, info: dict, spec, facts: dict, end: int) -> str | None:
+    """Why the main PC (its facts `info`, its entry `spec`) cannot run layers [0, `end`) on two cards when the engine of
+    the run config `config` takes_tier: its larger card then holds them all, and the layers (`facts`' session_base_bytes
+    and session_layer_bytes) and what the engine keeps beside them (KEEP_KEY, 0 in facts saved without it) need more
+    than its VRAM.  The planner misses this, as it adds up a PC's cards and sizes only the expert cache from them.  None
+    when they fit, with one card, for any other engine, and without those facts or the card's size."""
+    cards = used_gpus(info, spec)
+    sizes = per_layer(facts.get("session_layer_bytes"), facts.get("layers"))
+    if len(cards) < 2 or not stage_tune.takes_tier(config) or sizes is None or not number(cards[-1].get("vram_mib"), 1):
+        return None
+    need = (int(facts.get("session_base_bytes") or 0) + sum(sizes[:end])) / 2**30 + \
+        int(facts.get(pool_estimate.KEEP_KEY) or 0) / 1024
+    size = cards[-1]["vram_mib"] / 1024
+    return TIER_SHORT.format(pc=pool_check.MAIN, card=cards[-1].get("name") or "larger card", last=end - 1, need=need,
+                             size=size) if need > size else None
 
 
 def reading(info: dict, spec=None, port=None) -> dict:
@@ -2226,7 +2245,8 @@ class Pool:
             facts = self.facts if self.applied(pool, g) else self.facts_for(layout, g, off)
             inputs = json.dumps([layout, facts, g["results"], got, current, now // 3600, self.applied(pool, g),
                                  [p for p in layout["pcs"] if members.getting(self, p)],
-                                 [s for pid, _, s, _ in g["pcs"] if pid in layout["pcs"]]], sort_keys=True)
+                                 [s for pid, _, s, _ in g["pcs"] if pid in layout["pcs"]], g.get("main")],
+                                sort_keys=True)
             if self.estimates.get(key, (None,))[0] == inputs or not layout["pcs"]:
                 continue
             try:
@@ -2318,7 +2338,8 @@ class Pool:
         (the serving layout's row too): its GPU entry in "working" then reads "assumed" with "like" naming
         that PC, and "assumed" gets SAME_GPU; a typed link between neighbours adds TYPED_LINK.  Every PC of a row
         holds a keep and the K/V copies in its RAM (reserve), and a row with no GPU time for a PC is asked again for
-        whether it fits (probed), except the serving layout with nothing made up: that row is GET /pool's estimate,
+        whether it fits (probed) and whether this PC's larger card can hold its layers alone (tier_short), except the
+        serving layout with nothing made up: that row is GET /pool's estimate,
         the planner's no-fit included.  Every pair of any other row must have a link with numbers (gaps), else it reads "needs
         test", and so does any row with a PC that is getting the model (members.getting), with that PC in
         "untested".  A best row (cuts None) is searched by pool_estimate.estimate, which checks every pair itself and
@@ -2404,7 +2425,11 @@ class Pool:
             elif not best:
                 est = probed(run, facts, layout, results, est, rooms, now, current, pc_cards(g))
             failed = failed or est["why"] == pool_estimate.FAILED
-            kept = est.get("layout", layout)["pcs"]
+            kept, cuts = (est.get("layout", layout)[k] for k in ("pcs", "cuts"))
+            if not plain and cuts is not None and kept[0] == g["here"] and not pool_estimate.unfit({"estimate": est}):
+                info = self.live.get(kept[0]) or (results["pcs"].get(kept[0]) or {}).get("info") or {}
+                short = tier_short(self.config, info, g.get("main"), facts, (cuts or [facts.get("layers")])[0])
+                est = {**est, **pool_estimate.needs_test(est["untested"], est["band"], short)} if short else est
             donors = assumed_gpus(est, got, kept)
             neighbours = pairs & set(map(frozenset, zip(kept, kept[1:])))
             words = [w for w, why in ((SAME_GPU, donors), (TYPED_LINK, neighbours)) if why and est["ok"]]
