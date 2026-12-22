@@ -392,6 +392,26 @@ class FetcherTest(unittest.TestCase):
             "dir": "owner--Model-GGUF", "native": "Model-Q4-00001-of-00002.gguf", "pack": "p1"})
         self.assertEqual(out.getvalue().count("did not finish there"), 3)
 
+    def test_a_model_without_a_pack_is_named_by_its_shards(self):
+        """--cluster without --pack: a NemoChonk GGUF's member gets its folder and first shard, any other files are
+        refused before an agent is asked."""
+        shards = [f"MXFP4/NemoChonk-x-0000{i}-of-00002.gguf" for i in (1, 2)]
+        argv = ["stage_fetch.py", "start", "--agent", "https://a:7840", "--cluster", "c.json", REPO, "*"]
+        for files, named in ((shards, True), (FILES, False), ([*shards, "Q3/NemoChonk-y-00001-of-00001.gguf"], False)):
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(sf, "resolve", return_value=(REPO, REV, files)), \
+                    mock.patch.object(sf, "call", return_value={"ok": True}) as asked, \
+                    mock.patch.object(sn, "client_context"), mock.patch.object(sn, "tls_dir"), \
+                    mock.patch.object(sf, "watch", return_value={}), mock.patch.object(sf, "record_models") as record, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                if not named:
+                    with self.assertRaisesRegex(SystemExit, "--cluster needs --pack"):
+                        sf.main()
+                    asked.assert_not_called()
+                    continue
+                sf.main()
+            self.assertEqual(sf.member_model(record.call_args.args[2]),
+                             {"dir": "owner--Model-GGUF", "native": "NemoChonk-x-00001-of-00002.gguf"})
+
     def test_ctrl_c_writes_no_model_and_says_what_a_rerun_does(self):
         argv = ["stage_fetch.py", "start", "--agent", "https://a:7840", "--cluster", "c.json", REPO, "Q4/*",
                 "--pack", "p1"]

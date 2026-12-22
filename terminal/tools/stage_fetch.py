@@ -26,7 +26,7 @@ is refused before anything is written.
 --pack NAME builds the engine's pack in DIR/packs/NAME once every file has passed its check, with this install's
 tools/iq_pack.py from shard 1 (setup's step; numpy needed), and --compat-bf16 is passed on to it.  --profile NAME
 copies this install's data/NAME to DIR/data/NAME.  With both, a /start can name the model (the "model" line at the
-end).  A second `get` into the same folder while one runs (one an agent left
+end); a NemoChonk GGUF needs neither.  A second `get` into the same folder while one runs (one an agent left
 running when it was killed) stops at once.
 
 `start`, `status` and `cancel` run on the admin's PC and drive the agents' /fetch (tools/stage_node.py, which runs
@@ -34,7 +34,7 @@ running when it was killed) stops at once.
 ('UD-IQ4_XS/*.gguf') matched against the repository's files here; each agent gets the exact list and checks it
 again.  Without @COMMIT the commit is setup's pin for the repository (what setup installs on this PC), else the
 repository's current one.  `start` then follows the agents until none is downloading; Ctrl+C stops following, not
-the downloads.  With --cluster (tools/stage_tune.py's cluster file) and --pack, each agent whose download finished gets
+the downloads.  With --cluster (tools/stage_tune.py's cluster file) and --pack (not for a NemoChonk GGUF), each agent whose download finished gets
 the model as its member's "model" there (tools/pool_members.py set_model: only an approved member's entry).
 --jsonl writes setup's JSON events on stdout, plus a "file" event each time a file moves on (downloading, checking,
 ok).
@@ -286,8 +286,15 @@ def watch(agents: list[str], ctx) -> dict:
 
 
 def model_entry(repo: str, files: list[str], pack: str | None, profile: str | None) -> dict:
-    """The "model" a /start names for these files once they are fetched with this pack and profile."""
-    native = stage_node.first_shard([f.split("/")[-1] for f in files]) if pack else None
+    """The "model" a /start names for these files once they are fetched with this pack and profile; its "native" is
+    None for files that are no whole model: neither built into a pack nor one NemoChonk GGUF, which runs without."""
+    from serve.nemochonk_kind import is_nemochonk_model_path
+
+    names = [f.split("/")[-1] for f in files]
+    try:
+        native = stage_node.first_shard(names) if pack or all(map(is_nemochonk_model_path, names)) else None
+    except ValueError:
+        native = None
     return {"dir": model_dir(Path(), repo).name, "native": native, "pack": pack, "profile": profile}
 
 
@@ -344,7 +351,8 @@ def main() -> None:
     start.add_argument("source", help="REPO or REPO@COMMIT")
     start.add_argument("files", nargs="+", help="a .gguf path or pattern in the repository")
     start.add_argument("--cluster", type=Path, help="once a download is done, write its model into that agent's "
-                                                    "member entry of this cluster file (needs --pack)")
+                                                    "member entry of this cluster file (needs --pack, except "
+                                                    "for a NemoChonk GGUF)")
     for p in (get, start):
         p.add_argument("--pack", help="build the pack data_dir/packs/PACK after the download")
         p.add_argument("--profile", help="copy the install's data/PROFILE to data_dir/data/")
@@ -360,12 +368,13 @@ def main() -> None:
     ctx = stage_node.client_context(stage_node.tls_dir(a.tls_dir, "stage_fetch"), "stage_fetch")
     body = {"cancel": True} if a.cmd == "cancel" else None
     if a.cmd == "start":
-        if a.cluster and not a.pack:
-            sys.exit("stage_fetch: --cluster needs --pack: a member's model is named by its pack")
         try:
             body = start_body(a.source, a.files, a.pack, a.pack_args, a.profile)
         except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException) as e:
             sys.exit(f"stage_fetch: {printable(e)}")
+        if a.cluster and "native" not in member_model(body):
+            sys.exit("stage_fetch: --cluster needs --pack: a member's model is named by its pack (only a NemoChonk GGUF "
+                     "runs without one)")
         print(f"{body['repo']} at {body['revision']}: {', '.join(body['files'])}")
     if a.cmd == "start" or getattr(a, "watch", False):
         for u in a.agent if body else []:
