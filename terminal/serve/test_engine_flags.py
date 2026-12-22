@@ -37,7 +37,7 @@ OTHER_ENGINES = {"--context", "--cpu", "--ctx", "--device", "--draft-max", "--ds
                  "--max-ctx", "--model", "--parallel", "--reasoning-effort", "--threads", "--vision-device", "--vision-max-pixels",
                  "--vision-shard", "--vram-reserve"}
 PICTURE_READER = {"--max-tokens", "--min-tokens", "--mmproj"}
-BEFORE_THE_PARSER = {"--export-tokenizer", "--info", "--list-devices", "--plan-split"}
+BEFORE_THE_PARSER = {"--export-tokenizer", "--info", "--list-devices", "--plan-split", "--version"}
 OTHER_PROGRAMS = {"--always", "--api-key", "--compat-bf16", "--config", "--data-dir", "--engine", "--facts-only", "--ff-only", "--host", "--json",
                   "--jsonl", "--members", "--porcelain", "--port", "--rollback-engine", "--root", "--src", "--tags", "--update"}
 FROM_SETUP = {"--embd-gguf", "--peer-reserve-mib", "--remote-expert-opt"}
