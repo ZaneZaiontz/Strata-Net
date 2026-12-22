@@ -834,6 +834,32 @@ class ModelTest(ToolCase):
             f"stratanet: {self.config()} is there already and names {self.gguf}, not {other}, so nothing was written. "
             "Move that folder away, or rename the model file."))
 
+    def test_a_name_that_makes_no_folder_of_its_own_is_refused(self):
+        both = {"..-00001-of-00002.gguf": "", "-00001-of-00001.gguf": "", ".-00001-of-00001.gguf": "", " .gguf": "",
+                "..\\up.gguf": "", "model.gguf": "model", "v1.5-00001-of-00002.gguf": "v1.5", "a. .gguf": "a",
+                "console.gguf": "console", "com10.gguf": "com10"}
+        windows = {"CON-00001-of-00002.gguf": "CON", "aux.v2.gguf": "aux.v2", "Lpt1.gguf": "Lpt1", "a:b.gguf": "a:b"}
+        for on in (True, False):
+            for file, name in {**both, **(dict.fromkeys(windows, "") if on else windows)}.items():
+                with self.subTest(file, windows=on), self.windows(on):
+                    if name:
+                        self.assertEqual(snj.model_name(PurePosixPath(file)), name)
+                        continue
+                    with self.assertRaises(SystemExit) as e:
+                        snj.model_name(PurePosixPath(file))
+                    self.assertEqual(str(e.exception), f"stratanet: no folder can be named after {file}, so nothing was "
+                                                       "written. Rename the model file, then run this again.")
+        for name in ("..", ""):
+            with self.subTest(name):
+                self.assertIn("no folder can be named after", self.refuses(str(self.shards(self.root / "odd", name))))
+        self.assertEqual(list(self.root.glob("strata-*")) + list(self.root.glob("tokenizer-serve")), [])
+
+    def test_a_name_that_ends_in_a_dot_does_not_share_a_folder(self):
+        for name in ("a", "a."):
+            write_gguf(self.gguf.with_name(f"{name}.gguf"), (), {"general.architecture": "nemochonk"})
+        self.main("model", str(self.gguf.with_name("a.gguf")))
+        self.assertIn(f"{self.config('a')} is there already and names", self.refuses(str(self.gguf.with_name("a..gguf"))))
+
     def test_a_second_run_keeps_the_owners_settings_and_drops_old_facts(self):
         self.main("model", str(self.gguf))
         config = self.config()

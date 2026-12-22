@@ -78,6 +78,7 @@ NEMOCHONK_BUILD = "BUILD-nemochonk.json"
 NEMOCHONK_TEXTS = ("BUILD.json", "LICENSE", "NOTICE-nemochonk-gguf.txt")
 MODEL_CONTEXT = 65536
 MODEL_CHUNK = 1024
+NO_WINDOWS_FOLDER = re.compile(r"(con|prn|aux|nul|com\d|lpt\d)\s*(\..*)?|.*:.*", re.IGNORECASE)
 SERVER_KEYS = ("host", "port", "api_key", "allowed_hosts", "trusted_origins", "cors_origins")
 WORDS = ("join", "limit", "pause", "resume", "leave", "status", "update", "model")
 
@@ -551,6 +552,17 @@ def new_model_config(name: str, first: Path, folder: Path) -> dict:
             "log": str(folder / f"strata-{name}.log")}
 
 
+def model_name(first: Path) -> str:
+    """The name of the model whose first shard is `first`, which names its folder beside CLUSTER: the file's, without
+    the shard number and the dots and spaces at its end, which Windows drops from a folder's name.  SystemExit when
+    that is no plain folder name on this system (empty, "..", a separator, one Windows keeps for a device)."""
+    name = re.sub(r"-00001-of-\d{5}$", "", first.stem).rstrip(". ")
+    if not name or "/" in name or "\\" in name or WINDOWS and NO_WINDOWS_FOLDER.fullmatch(name):
+        sys.exit(f"stratanet: no folder can be named after {first.name}, so nothing was written. Rename the model file, "
+                 "then run this again.")
+    return name
+
+
 def changes(old: dict, cfg: dict) -> str:
     """What `cfg` sets or changes in the run config `old`, as JSON, for a dry run.  The server's API key is not shown,
     and neither is a setting of the owner's that stays: it can hold a key too ("mcp_servers")."""
@@ -574,7 +586,7 @@ def model(dry: bool, node: Path, file: Path, context: int | None) -> None:
         sys.exit(f"stratanet: this model takes at most {nemochonk_family.MAX_CONTEXT} tokens of context.")
     program, lib_dirs = model_engine(node)
     first = stage_join.stage_node.model_shards(file)[0]
-    name = re.sub(r"-00001-of-\d{5}$", "", first.stem)
+    name = model_name(first)
     folder = CLUSTER.parent / name
     out = folder / f"strata-{name}.json"
     old, listens = build_facts(out), ""
