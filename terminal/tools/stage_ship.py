@@ -5,7 +5,8 @@ loads its own layers, the dense weights come from the pack).  This sends, from t
   - every shard's header and the tensors of layers lo..hi-1, at their own offsets in files of the shards' sizes
     (sparse on the node: the other layers are holes), plus the small non-layer tensors (token embedding, output);
     the per-layer token embeddings (the PLE, ~27 GB) only to a node that runs layer 1 - a worker never does;
-  - the pack directory, the expert profile and (optional) the engine's directory, whole.
+  - the pack directory, the expert profile and (optional) the engine's directory, whole.  A NemoChonk GGUF has
+    neither pack nor profile: leave --pack-dir and --profile out.
 What the node has already (its /ranges) is not sent again, and every piece's sha256 is compared on arrival.
 --tls-dir (or STRATA_STAGE_TLS) is this PC's key folder: the agent takes the connection only with this PC's
 certificate in its peers/, and the agent's certificate must be in this folder's (docs/REMOTE_STAGE.md, "Keys").
@@ -104,10 +105,11 @@ def subtract(want: list[list[int]], have: list[list[int]]) -> list[list[int]]:
     return out
 
 
-def gguf_items(model_dir: Path, lo: int, hi: int) -> list[Item]:
-    """Every shard: its header, layers [lo, hi), the non-layer tensors but the PLE (unless layer 1 is in range)."""
+def gguf_items(model_dir: Path, lo: int, hi: int, shards: list[Path] | None = None) -> list[Item]:
+    """Every shard (`shards`, else each *.gguf of `model_dir`): its header, layers [lo, hi), the non-layer tensors but
+    the PLE (unless layer 1 is in range)."""
     items = []
-    for path in sorted(model_dir.glob("*.gguf")):
+    for path in shards or sorted(model_dir.glob("*.gguf")):
         g = GGUFFile(path)
         rs = [[0, min(g.data_start, path.stat().st_size)]]
         for t in g.tensors:
@@ -128,15 +130,18 @@ def gguf_items(model_dir: Path, lo: int, hi: int) -> list[Item]:
     return items
 
 
-def covers(ask, native: Path, pack_dir: Path, profile: Path, model: dict, lo: int, hi: int) -> list[str]:
+def covers(ask, native: Path, pack_dir: Path | None, profile: Path | None, model: dict, lo: int,
+           hi: int) -> list[str]:
     """What a node lacks to run layers [lo, hi) of this PC's model (the shards beside `native`, only their headers
-    read here, the pack `pack_dir`, the expert profile `profile`) from the files its /start's `model` names: one
+    read here, the pack `pack_dir`, the expert profile `profile`, both None for a model without a pack, which `model`
+    must then not name either) from the files its /start's `model` names: one
     line for each file it does not hold, [] when it holds them all.  `ask(rel)` is the node's /ranges answer for
     data_dir/rel.  A file is held when its size is this PC's and, if the node "recorded" it as a shipped part, it is
     from the same source (fp) and its ranges cover every byte those layers need (all of a pack or profile file)."""
     if not isinstance(model, dict) or model.get("native") != native.name or \
-            not all(isinstance(model.get(k), str) for k in ("dir", "pack")):
-        return [f"its model {json.dumps(model)} is not this PC's {native.name} with a \"dir\" and a \"pack\""]
+            not isinstance(model.get("dir"), str) or isinstance(model.get("pack"), str) != (pack_dir is not None):
+        return [f"its model {json.dumps(model)} is not this PC's {native.name} with a \"dir\" and "
+                f"{'no' if pack_dir is None else 'a'} \"pack\""]
     try:
         items = wanted(native, pack_dir, profile, model, lo, hi)
     except (SystemExit, OSError, ValueError) as e:
@@ -163,17 +168,20 @@ def covers(ask, native: Path, pack_dir: Path, profile: Path, model: dict, lo: in
     return out
 
 
-def wanted(native: Path, pack_dir: Path, profile: Path, model: dict, lo: int, hi: int) -> list[Item]:
+def wanted(native: Path, pack_dir: Path | None, profile: Path | None, model: dict, lo: int, hi: int) -> list[Item]:
     """What a node needs to run layers [lo, hi) of this PC's model (the shards beside `native`, the pack `pack_dir`,
     the expert profile `profile`), each Item's rel the path under the node's data_dir that its /start's `model`
-    names.  ValueError when this PC has no shard or no pack folder."""
-    items = gguf_items(native.parent, lo, hi)
+    names.  Without a pack (`pack_dir` None) that is `native`'s own shards alone, no other file of its folder.
+    ValueError when this PC has no shard or no pack folder."""
+    items = gguf_items(native.parent, lo, hi, None if pack_dir else stage_node.model_shards(native))
     if not items:
         raise ValueError(f"no *.gguf beside {native}")
-    if not pack_dir.is_dir():
-        raise ValueError(f"no pack folder {pack_dir}")
     for it in items:
         it.rel = f"models/{model['dir']}/{it.local.name}"
+    if pack_dir is None:
+        return items
+    if not pack_dir.is_dir():
+        raise ValueError(f"no pack folder {pack_dir}")
     packs = tree_items(pack_dir, "packs")
     for it in packs:
         it.rel = f"packs/{model['pack']}/{it.local.relative_to(pack_dir).as_posix()}"
@@ -413,10 +421,11 @@ def ship(agent: Agent, items: list[Item], say=print, parallel: int = 4, stop_whe
     return sent
 
 
-def plan(model_dir: Path, pack_dir: Path, profile: Path, bin_dir: Path | None, lo: int, hi: int) -> list[Item]:
+def plan(model_dir: Path, pack_dir: Path | None, profile: Path | None, bin_dir: Path | None, lo: int,
+         hi: int) -> list[Item]:
     items = gguf_items(model_dir, lo, hi)
-    items += tree_items(pack_dir, "packs")
-    items += tree_items(profile, "data")
+    if pack_dir is not None:
+        items += tree_items(pack_dir, "packs") + tree_items(profile, "data")
     if bin_dir is not None:
         items += [Item(p, f"bin/{p.name}") for p in sorted(bin_dir.iterdir()) if p.is_file()]
     return items
@@ -440,23 +449,25 @@ def main() -> None:
     ap.add_argument("--agent", required=True, help="https://HOST:PORT (an http:// one is taken as https://)")
     ap.add_argument("--tls-dir", help="this PC's key folder (strata --stage-keygen; default: STRATA_STAGE_TLS)")
     ap.add_argument("--model-dir", required=True, type=Path)
-    ap.add_argument("--pack-dir", required=True, type=Path)
-    ap.add_argument("--profile", required=True, type=Path)
+    ap.add_argument("--pack-dir", type=Path, help="with --profile; leave both out for a NemoChonk GGUF")
+    ap.add_argument("--profile", type=Path)
     ap.add_argument("--bin-dir", type=Path)
     ap.add_argument("--layers", required=True, help="LO-HI, both included (the node's first and last layer)")
-    ap.add_argument("--data-dir", help="the node's data_dir: print the node.json paths for what was shipped")
+    ap.add_argument("--data-dir", help="the node's data_dir: print the node.json paths for a model with a pack")
     ap.add_argument("--parallel", type=int, default=4,
                     help="pieces in flight at once, each on its own connection (default 4; 1: one at a time)")
     a = ap.parse_args()
     if a.parallel < 1:
         ap.error("--parallel: 1 or more")
+    if (a.pack_dir is None) != (a.profile is None):
+        ap.error("--pack-dir and --profile go together")
     ctx = stage_node.client_context(stage_node.tls_dir(a.tls_dir, "ship"), "ship")
     lo, hi = (int(x) for x in a.layers.split("-"))
     items = plan(a.model_dir, a.pack_dir, a.profile, a.bin_dir, lo, hi + 1)
     t0 = time.time()
     sent = ship(Agent(a.agent, ctx), items, parallel=a.parallel)
     print(f"ship: {sent / 2**30:.2f} GiB in {time.time() - t0:.0f} s")
-    if a.data_dir:
+    if a.data_dir and a.pack_dir:
         print("node.json paths:", json.dumps(node_paths(a.data_dir, a.model_dir, a.pack_dir, a.profile), indent=1))
 
 

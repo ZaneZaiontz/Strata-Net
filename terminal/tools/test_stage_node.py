@@ -2214,6 +2214,58 @@ class CoversTest(unittest.TestCase):
         self.assertIn("cannot read its own model files", self.covers()[0])
 
 
+class PacklessCopyTest(unittest.TestCase):
+    """A model without a pack, two shards of blocks 0-3 and 4-7 beside another quant and an mmproj: what a member lacks
+    for its blocks and what a copy sends it, against a real Store as its agent."""
+
+    MODEL = {"dir": "nc", "native": "nc-00001-of-00002.gguf"}
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.here = Path(tmp.name, "here")
+        self.here.mkdir()
+        self.native, self.second = self.here / self.MODEL["native"], self.here / "nc-00002-of-00002.gguf"
+        write_gguf(self.native, ("token_embd.weight", *(f"blk.{b}.a" for b in range(4))), {"nemochonk.block_count": 8})
+        write_gguf(self.second, tuple(f"blk.{b}.a" for b in range(4, 8)))
+        write_gguf(self.here / "nc-Q3-00001-of-00001.gguf", ("blk.0.a",))
+        (self.here / "mmproj.gguf").write_bytes(b"not read")
+        self.store = sn.Store({"data_dir": str(Path(tmp.name, "node")), "drop_cache": False})
+
+    def lacks(self, lo: int, hi: int, model: dict | None = None) -> list[str]:
+        return ss.covers(self.store.ranges, self.native, None, None, model or self.MODEL, lo, hi)
+
+    def copy(self, lo: int, hi: int) -> list[tuple[str, list]]:
+        """What to_send picks for blocks [lo, hi), put into the member's store."""
+        items = ss.to_send(self.store.ranges, ss.wanted(self.native, None, None, self.MODEL, lo, hi))
+        for it in items:
+            data = it.local.read_bytes()
+            for off, n in it.ranges:
+                self.store.put(it.rel, off, it.total, io.BytesIO(data[off:off + n]), n, None, it.fp)
+        return [(it.rel, it.ranges) for it in items]
+
+    def test_a_copy_sends_the_missing_blocks_of_its_own_shards(self):
+        """Blocks 6-7: both headers, the tensor outside the blocks and the two blocks.  Then 3-7 adds what is new."""
+        one, two = (f"models/nc/{p.name}" for p in (self.native, self.second))
+        start = {p: ss.GGUFFile(p).data_start for p in (self.native, self.second)}
+        self.assertEqual(self.lacks(6, 8), [f"{one} is not there", f"{two} is not there"])
+        self.assertEqual(self.copy(6, 8), [(one, [[0, start[self.native] + 32]]),
+                                           (two, [[0, start[self.second]], [start[self.second] + 64, 64]])])
+        self.assertEqual(self.lacks(6, 8), [])
+        self.assertEqual(self.lacks(3, 8), [one + ss.LACKS, two + ss.LACKS])
+        self.assertEqual(self.copy(3, 8), [(one, [[start[self.native] + 128, 32]]), (two, [[start[self.second], 64]])])
+        self.assertEqual(self.lacks(3, 8), [])
+
+    def test_a_model_named_with_a_pack_is_another_one(self):
+        self.assertIn('with a "dir" and no "pack"', self.lacks(6, 8, {**self.MODEL, "pack": "pk"})[0])
+        self.assertIn('with a "dir" and a "pack"', ss.covers(self.store.ranges, self.native, self.here, self.native,
+                                                             self.MODEL, 6, 8)[0])
+
+    def test_a_missing_shard_here_is_one_line(self):
+        self.second.unlink()
+        self.assertIn("this PC cannot read its own model files", self.lacks(6, 8)[0])
+
+
 class NodePathsTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -2803,6 +2855,40 @@ class StartTest(unittest.TestCase):
             self.assertIn("w: its model is set in its own node.json, so this PC cannot check that its drive holds "
                           "its layers", [c.args[0] for c in say.call_args_list])
             self.assertEqual(calls[-1], "/start")
+
+    def test_a_model_without_a_pack_starts_on_the_members_cards(self):
+        """The main's NemoChonk run config names --native alone: the member gets that model's names, its two cards with
+        their cut, and of the main's flags only --kv; one that lacks its blocks is not started."""
+        with tempfile.TemporaryDirectory() as t:
+            native = Path(t, "owner--nc", "nc-00001-of-00001.gguf")
+            native.parent.mkdir()
+            write_gguf(native, tuple(f"blk.{b}.a" for b in range(40)), {"nemochonk.block_count": 40})
+            base = Path(t, "run.json")
+            base.write_text(json.dumps({"exe": "/e/strata-nemochonk", "args": [
+                "--native", str(native), "--kv", "bf16", "--prefill", "1024", "--max-context", "65536"]}))
+            cluster = {"tls_dir": t, "nodes": [{"name": "w", "agent": "https://192.0.2.12:7840", "host": "192.0.2.12",
+                                                "cards": [0, 1]}]}
+            info = {"ok": True, "host": "w", "gpus": [self.RTX_3070, self.RTX_3080], "start_split": True,
+                    "extra_allow": sn.allowed_flags({}), "seconds": 1}
+            calls, held = [], {"ok": True, "size": native.stat().st_size, "recorded": False, "ranges": []}
+
+            def call(node, path, body=None, timeout=900, **kw):
+                calls.append((path, body))
+                return held if path.startswith("/ranges") else info
+
+            with mock.patch.object(st.Node, "call", call), mock.patch.object(st.stage_node, "client_context"), \
+                    mock.patch.object(st.stage_node, "tls_dir", return_value=Path(t)), mock.patch.object(st, "say"):
+                st.start(cluster, Path(t, "out"), "23", str(base))
+                self.assertEqual(calls[-1], ("/start", {
+                    "begin": 23, "port": 7841, "prefill": 1024, "cache": "auto",
+                    "extra": ["--max-context", "65536", "--kv", "bf16"],
+                    "model": {"dir": "owner--nc", "native": native.name}, "gpu": [0, 1], "split": [29]}))
+                self.assertEqual(sn.refused_flags(calls[-1][1]["extra"], sn.NEMOCHONK_ALLOWED), [])
+                calls.clear()
+                held["size"] = None
+                with self.assertRaisesRegex(SystemExit, "w not started on layers 23-39: .* is not there"):
+                    st.start(cluster, Path(t, "out"), "23", str(base))
+            self.assertNotIn("/start", [path for path, _ in calls])
 
     def test_names_the_cluster_file_and_the_model_facts_for_the_pool_page(self):
         with tempfile.TemporaryDirectory() as t:

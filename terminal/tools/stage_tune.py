@@ -859,15 +859,13 @@ def apply(cluster: dict, outdir: Path, checked: bool = False) -> None:
     say(f"the workers run; serve {config} (serve/server.py --engine strata --config ...)")
 
 
-def model_files(cfg: dict) -> tuple[Path, Path, Path]:
-    """The main's --native, --pack and --expert-profile in the run config `cfg`, from its working folder; SystemExit
-    when one is not named."""
-    files = [arg_value(cfg["args"], f) for f in ("--native", "--pack", "--expert-profile")]
-    if None in files:
+def model_files(cfg: dict) -> tuple[Path, Path | None, Path | None]:
+    """The main's model files in the run config `cfg` (stage_join.model_files); SystemExit when it does not name them."""
+    files = stage_join.model_files(cfg)
+    if files is None:
         sys.exit("stage_tune: the main's run config names no --native, --pack or --expert-profile, so the "
                  "members' files cannot be checked")
-    native, pack, profile = (Path(cfg.get("cwd") or ".") / f for f in files)
-    return native, pack, profile
+    return files
 
 
 def check_held(ctx, cfg: dict, nodes: list[dict], timeout: float = 60, node_of=None) -> None:
@@ -1058,7 +1056,8 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
     "max_vram_mib") as stage_node.vram_reserve's reserve flags, the cards it runs on as "gpu" (stage_node.served_gpus
     of its entry's "cards" and its lender's) when either names any, the cuts between two cards or more as "split"
     (stage_node.card_cuts; for the last node only, whose agent must take "split": its /info's "start_split") and a
-    node entry's "model" (a model in its data folder, named as /start names one); the main's own cards and cuts are
+    node entry's "model" (a model in its data folder, named as /start names one; for a model without a pack the main's
+    own names when the entry has none, as an agent's node.json cannot name one); the main's own cards and cuts are
     main_split's.  The main config is cluster.json's "main" block, or `config` (a run config of its own, a pool's
     main.json too: its saved facts and Settings edits, parking included, are kept).  With
     `cluster_file` (the file `cluster` was read from), main.json also names it as "pool" and holds every cut of the
@@ -1093,6 +1092,8 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
     cfg = {**main.config(splits, chunk, nodes[0], True, max_context, park=True,
                          **main_split(cluster.get("main"), main.base, splits[0])),
            "stage_agents": {n.stage_addr: n.agent for n in nodes}}
+    files = stage_join.model_files(cfg)
+    plain = files is not None and files[1] is None
     if cfg["env"].get("STRATA_REMOTE_ROWS") == cfg.pop("pool_rows", None):
         cfg["env"].pop("STRATA_REMOTE_ROWS", None)
     if off_lan_rows(cfg["env"], [n.host for n in nodes]):
@@ -1106,7 +1107,7 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
     reqs = []
     for i, (n, spec, lo) in enumerate(zip(nodes, specs, splits)):
         extra = n.extra + ["--max-context", str(max_context)] \
-            + agreed_flags(main.base["args"], infos[i].get("extra_allow"))
+            + agreed_flags(main.base["args"], None if plain else infos[i].get("extra_allow"))
         gpus, lent = infos[i].get("gpus") or [], stage_node.lent_cards(infos[i])
         cards = stage_node.served_gpus(gpus, spec.get("cards"), lent)
         if gpus and not cards:
@@ -1125,8 +1126,8 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
         req = {"name": n.name, "agent": n.agent, "begin": lo, "port": n.port, "prefill": chunk, "cache": n.cache,
                "extra": extra + stage_node.vram_reserve(extra, spec.get("max_vram_mib"), gpus, cards=cards),
                **({"gpu": cards} if "cards" in spec or lent is not None else {}), **({"split": inner} if inner else {})}
-        if spec.get("model"):
-            req["model"] = spec["model"]
+        if spec.get("model") or plain:
+            req["model"] = spec.get("model") or {"dir": files[0].parent.name, "native": files[0].name}
         reqs.append({**req, "end": splits[i + 1], "next": nodes[i + 1].stage_addr} if i + 1 < len(nodes) else req)
     return cfg, reqs
 
