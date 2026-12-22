@@ -600,7 +600,7 @@ def limits_text(cfg: dict) -> str:
 def status(node: Path) -> None:
     """Says this PC's part in a pool, read from this PC alone and without writing anything: whether it is a pool's
     main PC (CLUSTER), node.json and the main PC's certificate, the agent and its start at login (and lingering on
-    Linux), the limits, downloads, the data folder and the engine.  No key."""
+    Linux), the limits, downloads, the data folder, the engine and the NemoChonk engine node.json names.  No key."""
     cfg, d, _ = stage_join.node_paths(node)
     if CLUSTER.exists():
         print(f"Pool: this PC is the main PC of the pool in {CLUSTER}.")
@@ -625,6 +625,10 @@ def status(node: Path) -> None:
             print(f"Files for the pool go in {folder}, where this PC cannot write: choose another folder with "
                   f"{tool()} join LINE --data-dir DIR.")
     print(engine_line(node))
+    if (cfg or {}).get("nemochonk"):
+        runs = {**cfg, **cfg["nemochonk"]}
+        version = stage_join.stage_node.program_version(runs["exe"], runs.get("lib_dirs", []))
+        print(f"NemoChonk engine: {version or runs['exe'] + ' does not start'}")
 
 
 def engine_line(node: Path) -> str:

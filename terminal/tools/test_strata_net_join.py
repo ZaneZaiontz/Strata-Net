@@ -529,6 +529,7 @@ class NemoChonkTest(ToolCase):
                          {"BUILD-nemochonk.json", "BUILD.json", "LICENSE", self.program.name, self.exe.name})
         self.files.clear()
         self.assertEqual(self.get(), "")
+        self.assertIn("\nNemoChonk engine: 0.1.90-net.1\n", self.main("status"))
 
     def test_nothing_changes_without_the_zip_a_release_or_a_release_engine(self):
         self.release("0.1.91-net.1", nemochonk=False)
@@ -543,6 +544,7 @@ class NemoChonkTest(ToolCase):
         self.node.write_text(json.dumps({**self.before, "exe": str(self.root / "own" / "strata")}))
         before = self.state()
         self.assertEqual((self.get(), self.state()), ("", before))
+        self.assertNotIn("NemoChonk", self.main("status"))
 
     def test_a_wrong_zip_is_refused_and_the_old_engine_stays(self):
         self.get()
