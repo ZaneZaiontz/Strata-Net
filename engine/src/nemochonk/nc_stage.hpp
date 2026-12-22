@@ -6,6 +6,7 @@
 #include "nc_config.hpp"
 #include "strata/net/stage_link.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -23,6 +24,12 @@ namespace strata::nemochonk {
 
 /// The most rows of one decode window: the last token and up to five drafted ones.
 constexpr int kNcMaxWindow = 6;
+
+/// Whether an engine at position `pos` can run `T` rows and return those from `skip` on.  A drafted window has at most
+/// kNcMaxWindow rows because the rollback history holds no more.
+inline bool nc_rows_fit(int T, int skip, bool drafted, int pos, int max_chunk, int max_ctx) {
+    return T > 0 && T <= (drafted ? std::min(max_chunk, kNcMaxWindow) : max_chunk) && skip >= 0 && skip <= T && pos + T <= max_ctx;
+}
 
 /// The most prefix checkpoints a worker keeps its part of: the four of the main process and one that is being saved.
 constexpr int kNcMaxCheckpointParts = 5;

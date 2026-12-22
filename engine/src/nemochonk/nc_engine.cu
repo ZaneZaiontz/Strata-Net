@@ -4679,10 +4679,10 @@ bool NcEngine::run_remote_blocks(const int* token_ids, int chunk, bool head, std
 }
 
 bool NcEngine::forward_rows(const float* rows, int T, int skip, bool drafted, float* out, std::string& err) {
-    if (T <= 0 || T > opts_.max_chunk || skip < 0 || skip > T || cur_pos_ + T > opts_.max_ctx) {
-        err = "forward_rows: " + std::to_string(T) + " rows at position " + std::to_string(cur_pos_) +
-              " do not fit the chunk (" + std::to_string(opts_.max_chunk) + ") or the context (" +
-              std::to_string(opts_.max_ctx) + ")";
+    if (!nc_rows_fit(T, skip, drafted, cur_pos_, opts_.max_chunk, opts_.max_ctx)) {
+        err = "forward_rows: " + std::to_string(T) + (drafted ? " drafted" : "") + " rows at position " + std::to_string(cur_pos_) +
+              " do not fit the chunk (" + std::to_string(opts_.max_chunk) + "), the context (" +
+              std::to_string(opts_.max_ctx) + ") or a drafted window (" + std::to_string(kNcMaxWindow) + ")";
         return false;
     }
     if (!impl_->ensure_kv_mapped(cur_pos_ + T, cfg_, opts_, stats_, err)) return false;

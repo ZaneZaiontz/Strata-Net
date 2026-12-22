@@ -411,6 +411,13 @@ void test_card_flags() {
     check(nc_card_flags_refusal("--split", "").empty() && nc_card_flags_refusal("", "--gpu").empty(), "either way alone is not");
 }
 
+/// The limits on the rows of one engine pass.
+void test_rows_fit() {
+    check(nc_rows_fit(6, 0, true, 0, 64, 1024) && !nc_rows_fit(7, 0, true, 0, 64, 1024), "a drafted window has 6 rows at most");
+    check(nc_rows_fit(64, 64, false, 960, 64, 1024) && !nc_rows_fit(65, 0, false, 0, 64, 1024) &&
+              !nc_rows_fit(64, 0, false, 961, 64, 1024), "a prompt chunk fits the chunk and the context");
+}
+
 /// A GGUF with one F32 tensor of 2,048 values in each of blocks 0 and 1, filled with `a` and `b`.
 std::string write_gguf(const std::string& name, float a, float b) {
     const std::string path = g_dir + "/" + name + ".gguf";
@@ -800,6 +807,7 @@ int main(int argc, char** argv) {
     std::filesystem::create_directories(g_dir);
     test_layer_split();
     test_card_flags();
+    test_rows_fit();
     test_model_hash();
     if (net::stage_tls_available()) {
         std::string fingerprint, err;
