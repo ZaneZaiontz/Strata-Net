@@ -435,8 +435,8 @@ def figure(line: dict, role: str, one_row: bool = False) -> tuple[dict | None, s
     which takes `one_row`), each from MODEL_WINDOWS windows or more, and the prompt chunk fit (two chunk sizes, the
     larger at least twice the smaller, B > 0 and A >= 0); a main on several cards also its wait for a prompt's first
     chunk of T tokens, "prompt_first_ms": [A, B] for A + B·T ms (stages.MainLog.main_chunk; [mean, 0] from one size,
-    or when the fit falls with T or goes below 0), and, but with `one_row`, whether it reads short prompts as windows
-    ("short_reads")."""
+    or when the fit falls with T or goes below 0), and whether it reads short prompts as windows ("short_reads"), when
+    such prompts were counted."""
     s, layers = line["sums"], line["layers"]
     try:
         fig = {"role": role, "layers": layers}
@@ -461,7 +461,7 @@ def figure(line: dict, role: str, one_row: bool = False) -> tuple[dict | None, s
         if f:
             fig["prompt_first_ms"] = [round(fa, 4), round(fb, 4)] if fb >= 0 and fa + fb * f["lo"] >= 0 else \
                 [round(f["y"] / f["n"], 1), 0.0]
-        if role == "main" and s.get("short_prompts") and not one_row:
+        if role == "main" and s.get("short_prompts"):
             fig["short_reads"] = s.get("short_chunks", 0) < s["short_prompts"]
         return fig, ""
     except (KeyError, TypeError, ArithmeticError):
@@ -2046,10 +2046,11 @@ class Pool:
         "counts" and "prompts" (see sums), "short_prompts" (the prompts without pictures
         that read MainLog.SHORT_CHUNK tokens) and "short_chunks" (the main's chunk lines of that size: figure says
         such prompts were read as windows when there were fewer of them than prompts; neither is counted from a look
-        that scanned lines past); for the worker "samples"; for both "chunks" and "deepest".  The main's part needs
-        the worker's line (its newest lines of the layers it holds now, and these samples) and the planner's network:
-        without them the requests count for everything else.  No address, path, name, prompt or answer goes into a
-        line."""
+        that scanned lines past, nor for a model without a pack, whose engine cuts a prompt at the last turn's end, so
+        that such a prompt can leave no chunk line of its size); for the worker "samples"; for both "chunks" and
+        "deepest".  The main's part needs the worker's line (its newest lines of the layers it holds now, and these
+        samples) and the planner's network: without them the requests count for everything else.  No address, path,
+        name, prompt or answer goes into a line."""
         exe, _, env, _ = self.spawn()
         engine = self.svc.engine
         path, now = self.file.parent / RESULTS, int(time.time())
@@ -2089,7 +2090,7 @@ class Pool:
         part = {"windows": sum(w for _, w in use)}
         own = sums(new, self.request_sizes(), self.code_ids)
         lo, hi = stages.MainLog.SHORT_CHUNK
-        if not t["skipped"]:
+        if not t["skipped"] and "rows" not in self.facts:
             own["short_prompts"] = sum(r.get("pictures") == 0 and type(r.get("prompt_read")) is int
                                        and lo <= r["prompt_read"] <= hi for r in new)
             own["short_chunks"] = t["short_chunks"]

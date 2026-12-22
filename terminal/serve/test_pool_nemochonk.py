@@ -175,14 +175,21 @@ class MeasuredTest(Nemochonk):
             return list(pool.sums([row], code=code)["counts"])
         self.assertEqual((kinds(180), kinds(0), kinds(0, {"r"})), (["code"], ["prose"], ["code"]))
 
-    def test_a_short_prompt_without_a_chunk_of_its_size_was_not_read_as_windows(self):
-        """This engine cuts a prompt at the last turn's end, so 60 tokens can leave no chunk line of 50 to 64."""
-        line = {"layers": 23, "sums": {"main": {"w": 300, "ms": 3000.0, "rows": 300, "lo": 1.0, "hi": 1.0},
-                                       "chunks": {"n": 2, "x": 3000, "y": 1200.0, "xx": 5000000, "xy": 2000000.0,
-                                                  "lo": 1000, "hi": 2000}, "short_prompts": 1, "short_chunks": 0}}
-        got, why = pool.figure(line, "main", True)
-        self.assertEqual((why, got.get("short_reads")), ("", None))
-        self.assertIs(pool.figure(line, "main")[0]["short_reads"], True)
+    def test_a_short_prompt_is_never_counted_as_read_in_windows(self):
+        """This engine cuts a prompt at the last turn's end, with drafts on (no "window_rows" in the facts) as without,
+        so 60 tokens can leave no chunk line of 50 to 64."""
+        drafting = {k: v for k, v in FACTS.items() if k not in ("window_tokens", "window_rows")}
+        for facts in (FACTS, drafting):
+            with self.subTest(drafts=facts is drafting):
+                self.p.facts, self.p.counted = facts, set()
+                self.svc.history.clear()
+                self.svc.history.append({"id": "60", "finish": "stop", "gen": 1, "output_tokens": 9,
+                                         "drafts_accepted": 0, "drafts_offered": 0, "decode_ms": 180.0,
+                                         "prompt_read": 60, "prompt_ms": 500.0, "pictures": 0})
+                self.served()
+                main = [x["sums"] for x in self.p.lines if x["key"]["role"] == "main"][-1]
+                self.assertIn("counts", main)
+                self.assertNotIn("short_prompts", main)
 
     def test_a_cut_is_moved_or_does_not_fit(self):
         self.served()
