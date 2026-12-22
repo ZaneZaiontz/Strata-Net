@@ -1844,8 +1844,9 @@ the engine holds, so the next turn of a chat reads its prompt again.
 
 **The figures**, with the page's own arithmetic, from the benchmark's own history rows (each found by its request's
 id): decode tok/s per kind pooled over the requests with 32 decode windows or more (an answer counts as code at 2.8
-tokens a window or more, so the short questions count as prose; the benchmark's code requests also count as code when
-no draft was offered), and the median engine prompt time of the prompts within 10% of 50, 3,804 and 30,137 tokens read
+tokens a window or more, so the short questions count as prose; for a model with one-row windows the
+benchmark's own code requests count as code), and the median engine prompt time of the prompts within 10% of 50, 3,804
+and 30,137 tokens read
 (the model's own sizes, as above). One request may take at most 300 s and the whole benchmark at most
 900 s. The benchmark stops at the first request that fails, hits a cap or is cancelled, and keeps the figures of the
 requests that finished.

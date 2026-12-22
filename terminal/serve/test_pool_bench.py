@@ -154,6 +154,17 @@ class MeasureTest(Setup):
         again = {x[0].split(".")[0] for x in self.requests.asked}
         self.assertEqual((len(first), len(again), first & again), (12, 12, set()))
 
+    def test_code_requests_without_drafts_count_as_prose_unless_a_window_has_one_row(self):
+        """Flash Next with drafting off has no code figure; the benchmark's own marks are for a model that never drafts."""
+        times = {**TIMES, 400: (300, 0, 0, 6000.0, 30, 40.0), 500: (500, 0, 0, 12500.0, 35, 40.0),
+                 200: (10, 0, 0, 200.0, 50, 500.0)}
+        with mock.patch.dict(TIMES, times):
+            got = pool_bench.measure(self.p, self.run, False)["measured"]
+            self.assertEqual((got["prose_tok_s"], got["code_tok_s"], self.p.code_ids), (43.24, None, set()))
+            self.p.facts = {**self.p.facts, "window_rows": 1}
+            got = pool_bench.measure(self.p, self.run, False)["measured"]
+        self.assertEqual((got["prose_tok_s"], got["code_tok_s"]), (50.0, 40.0))
+
     def test_no_30k_prompt_off_a_lan_or_past_the_context(self):
         relayed = [{**e, "kind": "relayed"} for e in self.links]
         (self.tmp / "check.json").write_text(json.dumps({"v": 1, "pcs": self.facts, "links": relayed}))
