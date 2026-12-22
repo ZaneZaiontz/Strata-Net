@@ -46,7 +46,7 @@ fi
 if [[ ! -f "$b/build.ninja" ]]; then
   cmake -S "$repo/engine/sycl" -B "$b" -G Ninja -DCMAKE_C_COMPILER=icx -DCMAKE_CXX_COMPILER=icpx \
     -DSTRATA_SYCL_AOT="${AOT:-}" -DSTRATA_SYCL_SPIN_MAX="${SPIN_MAX:-}" -DSTRATA_SYCL_I8_ESIMD="${I8_ESIMD:-AUTO}" -DSTRATA_SYCL_IQ_DECODE_FAST="${IQ_DECODE_FAST:-ON}" \
-    -DSTRATA_SYCL_TLA_DIR="${TLA_DIR:-}" "${geometry_args[@]}" 2>&1 | tail -15 || exit "$?"
+    -DSTRATA_SYCL_TLA_DIR="${TLA_DIR:-}" ${geometry_args[@]+"${geometry_args[@]}"} 2>&1 | tail -15 || exit "$?"
 elif [[ -n "${STRATA_GEOMETRY:-}" ]]; then
   cmake -S "$repo/engine/sycl" -B "$b" "${geometry_args[@]}" 2>&1 | tail -15 || exit "$?"
 fi
