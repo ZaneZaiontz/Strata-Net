@@ -4,6 +4,7 @@
 #include "nc_tekken.hpp"
 #include "nc_http_server.hpp"
 #include "nc_row_files.hpp"
+#include "nc_plan.hpp"
 #include "nc_sampling.hpp"
 
 #include <algorithm>
@@ -100,6 +101,8 @@ void print_usage() {
         "strata-nemochonk %s - Native Strata engine for Mistral 5 NemoChonk (Nano-95B & Flash-422B)\n\n"
         "Usage:\n"
         "  strata-nemochonk --info --model DIR\n"
+        "  strata-nemochonk --plan-sizes --model GGUF [options]\n"
+        "  strata-nemochonk --plan-split FACTS\n"
         "  strata-nemochonk --model DIR (--chat TEXT | --prompt TEXT | --ids 1,2,3) [--gen N] [options]\n"
         "  strata-nemochonk --model DIR --bench [--pp 512,2048,4096] [--tg 128] [--repeats 1] [options]\n"
         "  strata-nemochonk --model DIR --serve [options]\n"
@@ -162,6 +165,8 @@ void print_usage() {
         "  --port N               Run OpenAI-compatible HTTP+SSE server on port N (Strata Web UI & bench)\n"
         "  --host ADDR            Bind address for --port server (default: 127.0.0.1)\n"
         "  --served-model-name S  Model ID advertised by /v1/models (default: basename of --model)\n"
+        "  --plan-sizes           Print the sizes the pool's planner needs, from the GGUF header alone (no GPU)\n"
+        "  --plan-split FACTS     Print the split the pool's planner picks for a facts file (no GPU)\n"
         "  --version              Print version\n",
         NEMOCHONK_VERSION);
 }
@@ -810,7 +815,7 @@ int main(int argc, char** argv) {
     float temp = 0.0f, top_p = 1.0f, min_p = 0.005f;
     int top_k = 0;
     uint64_t seed = 42;
-    bool do_info = false, do_bench = false, do_serve = false;
+    bool do_info = false, do_plan_sizes = false, do_bench = false, do_serve = false;
     NcHttpServerConfig http_cfg;
     int http_port = 0;
 
@@ -823,6 +828,8 @@ int main(int argc, char** argv) {
         if (a == "--help" || a == "-h") { print_usage(); return 0; }
         else if (a == "--version") { std::printf("strata-nemochonk %s\n", NEMOCHONK_VERSION); return 0; }
         else if (a == "--info") do_info = true;
+        else if (a == "--plan-sizes") do_plan_sizes = true;
+        else if (a == "--plan-split") return nc_plan_split(nx());
         else if (a == "--bench") do_bench = true;
         else if (a == "--serve") do_serve = true;
         else if (a == "--port") http_port = std::atoi(nx().c_str());
@@ -908,6 +915,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (do_info) return run_info(opts.model_dir);
+    if (do_plan_sizes) return nc_plan_sizes(opts);
     if (replay_dir.empty() && (opts.block_begin > 0 || (opts.block_end >= 0 && opts.dump_rows_dir.empty()))) {
         std::fprintf(stderr, "ERROR: --stage-begin and --stage-end load a part of the model: they need --replay-rows "
                              "(or --stage-end alone --dump-rows)\n");
