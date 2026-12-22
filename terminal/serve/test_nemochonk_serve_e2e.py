@@ -573,5 +573,53 @@ class NemochonkServeE2E(unittest.TestCase):
         self.assertIn('nemochonk_engine", False) is True', inspect.getsource(server.Service.v1_status))
 
 
+class RemoteStageE2E(unittest.TestCase):
+    """The first PC of a pool: the run config names the model and the other PC's layers as a Flash-Next one does."""
+    ADDR = "127.0.0.1:7841"
+    TEXT = "0123456789 and the rest of the answer"
+
+    def serve(self, td: str) -> Harness:
+        """The server on a run config with the pool's names and no "arch"."""
+        tmp = Path(td)
+        self.lose = tmp / "lose-link"
+        model = "NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE-00001-of-00002.gguf"
+        args = ["--native", str(tmp / model), "--prefill", "1024", "--max-context", "32768", "--layer-split", "23", "--split-device", "0", "--remote-stage", self.ADDR,
+                "--script", str(tmp / "scripts.json"), "--record", str(tmp / "gens.log"), "--lose-link", str(self.lose)]
+        return Harness(tmp, [self.TEXT + EOS], model_file_name=model,
+                       cfg_extra={"arch": None, "args": args, "log": str(tmp / "engine.log"), "recover_wait_s": 30, "env": {"STRATA_REMOTE_TIMING": "1"}})
+
+    def ask(self, h: Harness) -> list[dict]:
+        """One streamed chat turn's events; the answer has to be whole."""
+        events = post_sse(f"{h.base}/v1/chat/completions", {"messages": [{"role": "user", "content": "go"}]})
+        self.assertFalse([e for e in events if "error" in e], events)
+        self.assertEqual("".join(e["choices"][0]["delta"].get("content") or "" for e in events if e.get("choices")), self.TEXT)
+        return events
+
+    def test_link_times_layers_and_the_prompt_read_are_shown(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td, self.serve(td) as h:
+            self.ask(h)
+            m = get_json(f"{h.base}/metrics?workers=1")
+            self.assertEqual((m["engine"]["max_context"], m["engine"]["nemochonk"]["experts"]["vram"]), (32768, 6468))
+            self.assertEqual((m["stages"]["local_layers"], m["stages"]["rows"], m["stages"]["chunk"], m["stages"]["gap_ms"]), ([0, 22], "fp32", 1024, 11.5))
+            (w,) = m["stages"]["workers"]
+            self.assertEqual((w["state"], w["layers"], w["round_trip_ms"], w["worker_ms"], w["link_ms"]), ("connected", [23, 43], 9.2, 8.0, 1.2))
+            self.assertEqual(m["requests"][0]["prompt_read"], len(h.gens()[0][2]))
+
+    def test_an_answer_goes_on_after_the_link_is_lost(self):
+        """Kept: the same process connects again.  Ended: the worker's own error ends it, and it is started again."""
+        for how in ("kept", "ended"):
+            with self.subTest(how), tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td, self.serve(td) as h:
+                gen = get_json(f"{h.base}/metrics")["engine"]["gen"]
+                self.lose.write_text(f"{how} 5", encoding="utf-8")
+                events = self.ask(h)
+                self.assertTrue([e for e in events if (e.get("strata_status") or {}).get("state") == "recovering"])
+                first, again = (ids for _, _, ids in h.gens())
+                self.assertEqual(again, first + h.tok.encode(self.TEXT, parse_special=True)[:5])
+                m = get_json(f"{h.base}/metrics?workers=1")
+                (w,) = m["stages"]["workers"]
+                self.assertEqual((w["state"], w["reconnects"], m["engine"]["gen"] - gen), ("connected", 1, int(how == "ended")))
+                self.ask(h)
+
+
 if __name__ == "__main__":
     unittest.main()

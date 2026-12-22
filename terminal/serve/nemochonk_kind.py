@@ -10,6 +10,10 @@ The protocol (what nc_main.cpp --serve does today, checked against its source):
     start    strata-nemochonk --serve --model PATH [--ctx N] [--chunk N] [--promote N] [--elastic 0|1] [--kv-init N] [--kv bf16|q8_0|q4_0] [--lookup N] [--cpu-threads N] [--gpus N] [--gpu-ids CSV]
              [--peer-device ID] [--peer-direct 0|1] [--vram-experts-gb F] [--vram-reserve-gb F] [--expert-profile P] [--overlap 0|1] [--mtp 0|1] [--mtp-dir PATH | --mtp-gguf PATH] [--mtp-depth K]
              [--mtp-adaptive 0|1] [--mtp-sample 0|1] [--mmproj PATH] [--cuda-graph 0|1]       (serve puts `--serve` first; --model is a safetensors folder or a GGUF file today)
+    pool     The first PC of a pool is named as a Flash-Next one is: --native GGUF --prefill N --max-context N --layer-split [B,]K --split-device 0|1 --remote-stage HOST:PORT [--vram-reserve-mib N]
+             (--native, --prefill and --max-context are the same settings as --model, --chunk and --ctx).  Its link lines are worded as the Flash-Next engine's, so serve/stages.py reads them.
+             A link lost in a request: `INFO remote_stage_kept=1`, `ERR remote stage: ...`, and it stays; while a request waits for the worker: `INFO remote_stage_wait=S` every 10 s; the
+             worker's own error: `ERR remote stage (worker): ...`, and it ends.
     stdout   INFO engine=strata-nemochonk-serve-0 arch=nemochonk backend=cuda gpus=N blocks=N vocab=N chunk=N vram_experts=A/B mtp=0|1
              READY <max_ctx> stop
              per request:  [RESUME n]  PP <done> <total> <ms> <tok/s>  (T <id>)...  DONE <made> <prompt_tokens> <prompt_ms> <decode_ms> <finish> <mtp_accepted> <mtp_drafted> <reused>      ERR <code or text>
