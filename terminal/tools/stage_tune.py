@@ -812,8 +812,9 @@ def plan(cluster: dict, out: Path, facts_only: bool) -> None:
     sizes = engine_facts(main["exe"], cfg, known)
     keep = {role: sizes.pop(f"vram_keep_{role}_mib", None) for role in ("main", "node")}
     kv = {k: sizes.pop(k) for k in ["kv_host_layer"] if k in sizes}
-    rows = row_facts({**os.environ, **cfg.get("env", {})}, given.get("facts", {}))
-    gathered = {**model_facts(cfg["args"]), **rows, **sizes}
+    own = model_facts(cfg["args"], {**cfg, "exe": main["exe"]})
+    rows = row_facts({**os.environ, **cfg.get("env", {})}, {**own, **given.get("facts", {})})
+    gathered = {**own, **rows, **sizes}
     model = {**gathered, **given.get("facts", {}), **({"calib": given["calib"]} if given.get("calib") else {})}
     nodes_facts = [{"name": name, **pc_facts(name, info, spec, keep["node" if i else "main"]), **kv,
                     **given.get("node_facts", {}), **links.get(name, {}), **spec.get("facts", {})}
@@ -859,15 +860,30 @@ def apply(cluster: dict, outdir: Path, checked: bool = False) -> None:
     say(f"the workers run; serve {config} (serve/server.py --engine strata --config ...)")
 
 
-def model_files(cfg: dict) -> tuple[Path, Path, Path]:
-    """The main's --native, --pack and --expert-profile in the run config `cfg`, from its working folder; SystemExit
-    when one is not named."""
-    files = [arg_value(cfg["args"], f) for f in ("--native", "--pack", "--expert-profile")]
-    if None in files:
+def model_files(cfg: dict) -> tuple[Path, Path | None, Path | None]:
+    """The main's model files in the run config `cfg` (stage_join.model_files); SystemExit when it does not name them."""
+    files = stage_join.model_files(cfg)
+    if files is None:
         sys.exit("stage_tune: the main's run config names no --native, --pack or --expert-profile, so the "
                  "members' files cannot be checked")
-    native, pack, profile = (Path(cfg.get("cwd") or ".") / f for f in files)
-    return native, pack, profile
+    return files
+
+
+def model_for(cfg: dict, named) -> dict | None:
+    """The "model" a member's worker gets for the main's run config `cfg`: `named` (its cluster entry's) when that is
+    the same model file, with a pack only when the main's has one, else the main's own names: an entry holds one model,
+    so after the main was started on another it still names the last.  An entry that names none gets the main's names
+    only for a model without a pack, as an agent's node.json cannot name one (None: it runs node.json's)."""
+    files = stage_join.model_files(cfg)
+    if files is None:
+        return named or None
+    native, pack, profile = files
+    if not named and pack:
+        return None
+    if isinstance(named, dict) and named.get("native") == native.name and ("pack" in named) == (pack is not None):
+        return named
+    return {"dir": native.parent.name, "native": native.name,
+            **({"pack": pack.name, "profile": profile.name} if pack else {})}
 
 
 def check_held(ctx, cfg: dict, nodes: list[dict], timeout: float = 60, node_of=None) -> None:
@@ -1035,11 +1051,12 @@ def pool_facts(cfg: dict) -> tuple[dict, dict]:
     facts every PC of that model shares (kv_host_layer, a fact of a node line, never of the model); ({}, {}) with a
     line saying why when they cannot be read.  They are read here, before the server starts: `strata --plan-sizes`
     runs the engine's PCIe probe first, which takes a CUDA context and 256 MiB of VRAM, and that must not happen
-    beside a serving engine.  The model's own files are read first, so a config they refuse never pays for that run."""
+    beside a serving engine.  With a pack the model's own files are read first, so a config they refuse never pays for
+    that run; without one model_facts makes such a run itself."""
     try:
-        model = model_facts(cfg["args"])
+        model = model_facts(cfg["args"], cfg)
         sizes = engine_facts(cfg["exe"], cfg, set())
-        return ({**model, **row_facts({**os.environ, **cfg.get("env", {})}),
+        return ({**model, **row_facts({**os.environ, **cfg.get("env", {})}, model),
                  **{k: sizes[k] for k in ("session_base_bytes", "session_layer_bytes")}},
                 {"kv_host_layer": sizes["kv_host_layer"]})
     except (SystemExit, OSError, ValueError, AttributeError, IndexError) as e:
@@ -1058,10 +1075,10 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
     "max_vram_mib") as stage_node.vram_reserve's reserve flags, the cards it runs on as "gpu" (stage_node.served_gpus
     of its entry's "cards" and its lender's) when either names any, the cuts between two cards or more as "split"
     (stage_node.card_cuts; for the last node only, whose agent must take "split": its /info's "start_split") and a
-    node entry's "model" (a model in its data folder, named as /start names one); the main's own cards and cuts are
-    main_split's.  The main config is cluster.json's "main" block, or `config` (a run config of its own, a pool's
-    main.json too: its saved facts and Settings edits, parking included, are kept).  With
-    `cluster_file` (the file `cluster` was read from), main.json also names it as "pool" and holds every cut of the
+    node entry's "model" (a model in its data folder, named as /start names one) or the main's own names (model_for);
+    the main's own cards and cuts are main_split's.  The main config is cluster.json's "main" block, or `config` (a
+    run config of its own, a pool's main.json too: its saved facts and Settings edits, parking included, are kept).
+    With `cluster_file` (the file `cluster` was read from), main.json also names it as "pool" and holds every cut of the
     chain ("pool_cuts") and the ids of the nodes that serve in chain order ("pool_members", a node without a
     fingerprint left out), for the server's GET /pool.  The prompt chunk is the main's --prefill, 2048 without one or
     for one that is not a number (setup's "auto"), and --max-context the main's, 131072 without one; both are written
@@ -1093,6 +1110,8 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
     cfg = {**main.config(splits, chunk, nodes[0], True, max_context, park=True,
                          **main_split(cluster.get("main"), main.base, splits[0])),
            "stage_agents": {n.stage_addr: n.agent for n in nodes}}
+    files = stage_join.model_files(cfg)
+    plain = files is not None and files[1] is None
     if cfg["env"].get("STRATA_REMOTE_ROWS") == cfg.pop("pool_rows", None):
         cfg["env"].pop("STRATA_REMOTE_ROWS", None)
     if off_lan_rows(cfg["env"], [n.host for n in nodes]):
@@ -1106,7 +1125,7 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
     reqs = []
     for i, (n, spec, lo) in enumerate(zip(nodes, specs, splits)):
         extra = n.extra + ["--max-context", str(max_context)] \
-            + agreed_flags(main.base["args"], infos[i].get("extra_allow"))
+            + agreed_flags(main.base["args"], None if plain else infos[i].get("extra_allow"))
         gpus, lent = infos[i].get("gpus") or [], stage_node.lent_cards(infos[i])
         cards = stage_node.served_gpus(gpus, spec.get("cards"), lent)
         if gpus and not cards:
@@ -1125,8 +1144,9 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
         req = {"name": n.name, "agent": n.agent, "begin": lo, "port": n.port, "prefill": chunk, "cache": n.cache,
                "extra": extra + stage_node.vram_reserve(extra, spec.get("max_vram_mib"), gpus, cards=cards),
                **({"gpu": cards} if "cards" in spec or lent is not None else {}), **({"split": inner} if inner else {})}
-        if spec.get("model"):
-            req["model"] = spec["model"]
+        model = model_for(cfg, spec.get("model"))
+        if model:
+            req["model"] = model
         reqs.append({**req, "end": splits[i + 1], "next": nodes[i + 1].stage_addr} if i + 1 < len(nodes) else req)
     return cfg, reqs
 

@@ -137,6 +137,16 @@ class FetchCommandTest(unittest.TestCase):
                       + ", with REPO the Hugging Face owner/name",
                       sj.fetch_command("192.0.2.12:7840", Path("keys"), Path("c.json"), {}))
 
+    def test_a_model_without_a_pack_names_its_shards_alone(self):
+        """A NemoChonk run config names no pack and no profile: neither does the command."""
+        run = {"arch": "nemochonk", "args": ["--native", "models/owner--NC-GGUF/NC-Q4-00001-of-00002.gguf"]}
+        start = [sys.executable, Path(sj.__file__).with_name("stage_fetch.py"), "start", "--agent",
+                 "https://192.0.2.12:7840", "--tls-dir", Path("keys"), "--cluster", Path("c.json")]
+        with mock.patch.dict(setup.HF_REVISIONS, {"owner/NC-GGUF": "c" * 40}):
+            self.assertEqual(sj.fetch_command("192.0.2.12:7840", Path("keys"), Path("c.json"), run),
+                             sj.command_line([*start, f"owner/NC-GGUF@{'c' * 40}", "*NC-Q4-?????-of-00002.gguf"]))
+        self.assertIsNone(sj.fetch_source({**run, "arch": "qwen"}))
+
     def test_command_line_quotes_for_each_shell(self):
         args = [r"C:\Program Files\Python\python.exe", "a b", "*x?"]
         self.assertEqual(sj.command_line(args, windows=True), r'"C:\Program Files\Python\python.exe" "a b" *x?')

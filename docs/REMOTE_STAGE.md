@@ -422,7 +422,9 @@ more than the layout flags (`--layer-split`, `--split-device`, `--remote-stage`)
 the estimates. The member's worker runs the model its cluster.json entry names as `"model"` (a model in its data folder,
 written as a `/start` names one: the `"model"` of its `/fetch` job, which `stage_fetch.py start --cluster` writes),
 else the one its `node.json` names (`pack`,
-`native`, `expert_profile`); with neither, its agent refuses and `start` stops with a line that says both ways. When any
+`native`, `expert_profile`); with neither, its agent refuses and `start` stops with a line that says both ways. An entry
+can still name the model the pool ran before (another `"native"` file name than the main's, or a `"pack"` on one side
+only). Its worker then gets the main's own names. When any
 start fails, `start` stops the workers this run already started, by agent and port. It also stops the failing member's
 port when that start may have changed it: the agent's answer names the port (it took the port, then the worker did not
 come up), or no answer came at all (a timeout, say, and the worker can still come up). A start the agent refused without
@@ -449,10 +451,10 @@ stage_tune: PC B not started on layers 30-47: models/owner--name/m-00002-of-0000
 
 Each file it lacks says why: `is not there`, `has another size`, `is part of another copy` or `lacks bytes these layers
 need` (at most three, then `and N more`); ship the layers (`stage_ship.py`) and run `start` again. An answer from the
-agent that cannot be read stops it with one line, and so does a `"model"` whose `"native"` is not the main's `--native`
-file name, or that has no `"dir"` or `"pack"`, and a run config without `--native`, `--pack` or `--expert-profile`. An
-agent from before this check does not answer `"recorded"`, so `start` refuses that member whenever its entry names a
-`"model"`, with `its agent is too old to say which parts of its files it holds: update it to this PC's release`: update
+agent that cannot be read stops it with one line, and so does a `"model"` without a `"dir"` (in `apply`, which runs
+`nodes.json` as it is, also one that is not the main's), and a run config without `--native`, `--pack` or
+`--expert-profile`. An agent from before this check does not answer `"recorded"`, so `start` refuses that
+member whenever its entry names a `"model"`, with `its agent is too old to say which parts of its files it holds: update it to this PC's release`: update
 the member's release. A member whose entry names no `"model"` runs the model its own `node.json` names, which the main
 cannot see: `start` prints `NAME: its model is set in its own node.json, so this PC cannot check that its drive holds
 its layers` and goes on as before. When every worker runs, a leftover `apply.json` in the output folder (the record of a
@@ -1052,6 +1054,27 @@ python3 terminal/tools/stage_node.py node.json
   dots alone and not a Windows device name, so every path stays inside `data_dir`. So **one agent serves every model
   shipped to it**; without `"model"` the worker runs the model node.json names (`pack`, `native`, `ple_gguf`,
   `expert_profile`, optional with `data_dir`).
+- `"nemochonk"` in node.json names a second engine program, for a model without a pack (a NemoChonk GGUF, whose
+  `"model"` has no `"pack"`):
+
+  ```json
+  "nemochonk": {"exe": "/opt/strata/bin/strata-nemochonk", "args": ["--cpu-threads", "8"],
+                "lib_dirs": ["/opt/strata/bin"]}
+  ```
+
+  `"exe"` is needed, the other two are optional. The program gets its own `"args"`, never the ones above it, and
+  node.json's `"lib_dirs"` when it names none. Only this file can name the program, not a `/start`. Keep the program
+  and its libraries outside `data_dir`, where a `/put` could replace them. The agent reads node.json when it starts, so
+  restart it after a change. With an unknown key or a wrong type in the block it does not start. `GET /info` then has
+  `"nemochonk": {"version": ...}`, what the program prints for `--version`: null when it does not run, or has not
+  answered yet (`/info` waits one second for it, and a later one has it). For such a model the agent refuses a `/start`,
+  and the worker on that port keeps running, when:
+  - node.json has no `"nemochonk"` block;
+  - a shard is missing or cannot be read, or the file is another model's;
+  - `"extra"` has a flag other than `--max-context`, `--stage-bind`, `--vram-reserve-mib`, `--vram-reserve-later-mib`
+    and `--kv` (`"extra_allow"` does not count here);
+  - `"cache"` is not `auto`, or `"session_dir"` is true;
+  - a check every model gets fails: the cards, the RAM the PC lends or has free.
 - `"gpu": [CARD, ...]` in a `/start` runs the worker on those graphics cards, numbered as nvidia-smi numbers them
   (the engine's `--gpu`), run by VRAM, the largest last, whatever order the list has. With two or more cards,
   `"split": [K1, ...]` gives the layer each card after the first starts at, one cut fewer than the cards, inside the
@@ -1151,7 +1174,9 @@ python3 terminal/tools/stage_node.py node.json
 agent's `data_dir`: every GGUF shard's header and the tensors of the node's layers at their own offsets, in files of
 the shards' full sizes (sparse on the node, so the loader and the pack's index work unchanged); the non-layer tensors
 except the PLE table (`per_layer_token_embd`, ~26.8 GB for RVN IQ3_S), which only a node running layer 1 would need;
-the pack directory, the expert profile and optionally the engine's directory. What the node already has is skipped
+the pack directory, the expert profile and optionally the engine's directory. For a NemoChonk GGUF leave `--pack-dir`
+and `--profile` out. Every `*.gguf` in `--model-dir` counts as a shard, so keep other models, quants and companion files
+(`mtp-`, `mmproj-`) out of that folder. What the node already has is skipped
 (a source file whose header or size changed voids what was written of it), and every 64 MiB piece's sha256 is
 compared on arrival.
 
