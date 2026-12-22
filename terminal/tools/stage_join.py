@@ -80,6 +80,7 @@ import pool_check  # noqa: E402
 import pool_estimate  # noqa: E402
 import pool_members  # noqa: E402
 import stage_node  # noqa: E402
+from strata_control import atomic  # noqa: E402
 
 INVITE_PREFIX = "strata-net:"
 INVITE_HOURS = 1
@@ -227,10 +228,11 @@ def command_line(args: list, windows: bool = os.name == "nt") -> str:
 
 
 def write_json(path: Path, obj) -> None:
-    """`obj` as path's JSON, through a temporary file that replaces it whole."""
+    """`obj` as path's JSON, through a temporary file that replaces it whole. On Windows this waits up to 5 s for a
+    reader to close the file."""
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(obj, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    atomic.replace(tmp, path)
 
 
 def tls_base(server: bool) -> ssl.SSLContext:

@@ -1230,7 +1230,7 @@ class Pool:
         with self.lock:
             (_, args, env, _), members, cuts = self.spawn(), self.config.get("pool_members"), self.cuts
         try:
-            cluster = json.loads(self.file.read_text(encoding="utf-8"))
+            cluster = json.loads(pool_members.read_text(self.file))
             keys = Path(env.get("STRATA_STAGE_TLS") or cluster.get("tls_dir") or "")
             here = stage_node.own_id(keys)
             nodes = list(enumerate(cluster.get("nodes") or [], 1))

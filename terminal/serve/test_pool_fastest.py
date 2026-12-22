@@ -5,11 +5,13 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import shutil
 import tempfile
 import threading
 import time
 import types
+import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -575,6 +577,33 @@ class NearTest(Job):
                 "disk full")) if Path(path).name == pool_fastest.FILE else real(path, data)):
             got = self.found()
         self.assertEqual((got["result"], self.kept()), ("ok", None))
+
+    def test_an_older_result_that_is_being_read_is_removed_too(self):
+        """Windows refuses the removal while GET /pool reads the file; the next try removes it."""
+        path, real, refused = self.tmp / pool_fastest.FILE, Path.unlink, [PermissionError()]
+        path.write_text("{}")
+
+        def unlink(p, *a, **kw):
+            if p == path and refused:
+                raise refused.pop()
+            real(p, *a, **kw)
+        with mock.patch.object(pool_check, "write_results", side_effect=OSError("disk full")), \
+                mock.patch.object(Path, "unlink", unlink), contextlib.redirect_stdout(io.StringIO()):
+            pool_fastest.keep(self.p, {})
+        self.assertEqual((refused, path.exists()), ([], False))
+
+    @unittest.skipUnless(os.name == "nt", "only Windows refuses a read while the file is replaced")
+    def test_get_pool_answers_while_the_cluster_file_is_replaced(self):
+        """The first read of the cluster file is refused, as when set_cards replaces it. GET /pool still answers."""
+        real, refused = Path.read_text, [PermissionError(13, "Access is denied")]
+
+        def read_text(p, *a, **kw):
+            if p == self.p.file and refused:
+                raise refused.pop()
+            return real(p, *a, **kw)
+        with mock.patch.object(Path, "read_text", read_text):
+            status, body = self.call("/pool")
+        self.assertEqual((refused, status, "fastest_run" in body), ([], 200, True))
 
     def test_the_kept_setup_can_be_saved_and_applied_again_by_the_routes_that_exist(self):
         self.found()
