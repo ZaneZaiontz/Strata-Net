@@ -180,7 +180,11 @@ if(NOT TARGET strata_stage_split)
   target_include_directories(strata_stage_split PUBLIC ${_engine_root}/include)
 endif()
 
-add_executable(strata-nemochonk nc_main.cpp)
+# the stage link of a split over two PCs; a standalone build has no TLS, so its remote stage does not start
+add_executable(strata-nemochonk nc_main.cpp nc_stage.cpp ${_engine_root}/src/net/stage_link.cpp ${_engine_root}/src/net/stage_tls.cpp)
+if(COMMAND strata_stage_tls)
+  strata_stage_tls(strata-nemochonk)
+endif()
 target_compile_definitions(strata-nemochonk PRIVATE NEMOCHONK_VERSION="${NEMOCHONK_VERSION}")
 set(_nc_link_version "${_engine_root}/../LINK_VERSION")
 if(EXISTS "${_nc_link_version}")

@@ -1,7 +1,7 @@
 // engine/src/nemochonk/nc_kernels.cuh - Native multi-SM (sm_75..sm_120) CUDA kernel interface for Mistral 5 NemoChonk.
 #pragma once
 
-#include "nc_gguf.hpp"
+#include "nc_engine_opts.hpp"
 
 #include <cublas_v2.h>
 #include <cuda_bf16.h>
@@ -26,14 +26,6 @@ inline void nc_check_cublas(cublasStatus_t st, const char* where) {
         std::fflush(stderr);
         std::abort();
     }
-}
-
-// Decode Q8_1 activation image geometry (16-byte aligned: int8 q[K], float d[K/32], float s[K/32])
-inline size_t nc_act_img_dsz(int K) noexcept {
-    return ((((size_t)(K >> 5)) * 4u) + 15u) & ~size_t(15);
-}
-inline size_t nc_act_img_col_bytes(int K) noexcept {
-    return (size_t)K + 2u * nc_act_img_dsz(K);
 }
 
 // ---- Wide Residual (3 FP32 streams) ----
@@ -218,30 +210,6 @@ void nc_gdp_o_norm_gated(const __nv_bfloat16* x, const __nv_bfloat16* z,
                          uint8_t* out_act_q8 = nullptr);
 
 // ---- DSA Lightning Indexer + Sparse/Full MQA Attention (NoPE, n_kv=1, d=256) ----
-enum class NcKvType : uint8_t {
-    BF16 = 0,
-    Q8_0 = 1,
-    Q4_0 = 2,
-};
-
-inline size_t nc_kv_row_bytes(int head_dim, NcKvType kv_type) {
-    switch (kv_type) {
-        case NcKvType::Q8_0: return (size_t)(head_dim / 32) * 34u;
-        case NcKvType::Q4_0: return (size_t)(head_dim / 32) * 18u;
-        case NcKvType::BF16:
-        default:             return (size_t)head_dim * sizeof(uint16_t);
-    }
-}
-
-inline const char* nc_kv_type_name(NcKvType kv_type) {
-    switch (kv_type) {
-        case NcKvType::Q8_0: return "q8_0";
-        case NcKvType::Q4_0: return "q4_0";
-        case NcKvType::BF16:
-        default:             return "bf16";
-    }
-}
-
 void nc_kv_cache_append(const __nv_bfloat16* k, const __nv_bfloat16* v,
                         void* k_cache, void* v_cache,
                         int pos_start, int T, int head_dim, cudaStream_t stream,
@@ -286,15 +254,6 @@ void nc_mxfp4_experts_gpu_batched(
     float* latent_accum,
     int n_tasks, int latent_dim, int inter_dim, float clamp_scale,
     cudaStream_t stream);
-
-struct GpuExpertGroup {
-    const uint8_t* w1_packed;
-    const uint8_t* w1_scale;
-    const uint8_t* w2_packed;
-    const uint8_t* w2_scale;
-    int32_t tok_offset;
-    int32_t count;        // 1..8 tokens in this group
-};
 
 void nc_mxfp4_w1_act_grouped(
     const __nv_bfloat16* latent_in,

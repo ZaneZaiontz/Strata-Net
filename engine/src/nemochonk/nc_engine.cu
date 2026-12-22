@@ -4,9 +4,12 @@
 #include "nc_engine.hpp"
 #include "nc_block_range.hpp"
 #include "nc_elastic.hpp"
+#include "nc_plan.hpp"
 #include "nc_row_files.hpp"
+#include "nc_stage.hpp"
 #define NC_MMPROJ_STB_IMPL
 #include "nc_mmproj.hpp"
+#include "strata/core/progress.hpp"
 #include "strata/spec/suffix_drafter.hpp"
 
 #include <algorithm>
@@ -443,6 +446,8 @@ struct GpuCtx {
     std::vector<int> elastic_moe_max_slots;
     std::vector<DsaCache*> elastic_dsas;
     int kv_mapped_tokens = 0;
+    size_t allocated = 0;
+    size_t scratch_bytes = 0;
 
     template <typename T>
     T* dev_alloc(size_t count, std::string& err) {
@@ -454,6 +459,7 @@ struct GpuCtx {
             return nullptr;
         }
         allocs.push_back(p);
+        allocated += count * sizeof(T);
         return static_cast<T*>(p);
     }
 
@@ -3134,6 +3140,8 @@ void NcEngine::unload() {
     impl_->checkpoints.clear();
     impl_->prefix_kv.clear();
     impl_->row_dump.close();
+    remote_ = nullptr;
+    remote_err_.clear();
     cur_pos_ = 0;
     active_tokens_.clear();
 }
@@ -3309,6 +3317,10 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
     }
 
     const int n_gpus = (int)opts.gpu_ids.size();
+    const auto reserve_bytes = [&opts](int gi) {
+        const double gib = gi > 0 && opts.vram_reserve_later_gib >= 0.0 ? opts.vram_reserve_later_gib : opts.vram_reserve_gib;
+        return (size_t)(gib * 1024.0 * 1024.0 * 1024.0);
+    };
     impl_->gpus.resize((size_t)n_gpus);
     std::vector<size_t> free_vram((size_t)n_gpus, 0);
     for (int i = 0; i < n_gpus; ++i) {
@@ -3407,7 +3419,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
             NC_CUDA_CHECK(cudaSetDevice(opts.gpu_ids[(size_t)gi]));
             size_t fb = 0, tb = 0;
             cudaMemGetInfo(&fb, &tb);
-            size_t rb = (size_t)(opts.vram_reserve_gib * 1024.0 * 1024.0 * 1024.0);
+            size_t rb = reserve_bytes(gi);
             if (fb > rb) sum_free_b += (fb - rb);
         }
         if (opts.peer_device >= 0) {
@@ -3549,6 +3561,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
             NC_CUDA_CHECK(cudaEventCreateWithFlags(&g.cpu_ring_ev[ri], cudaEventDisableTiming));
             g.cpu_ring_busy[ri] = false;
         }
+        g.scratch_bytes = g.allocated;
 
         size_t fb1 = 0;
         cudaMemGetInfo(&fb1, &tb);
@@ -3752,6 +3765,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
     for (int gi = 0; gi < n_gpus; ++gi) {
         auto& g = impl_->gpus[(size_t)gi];
         NC_CUDA_CHECK(cudaSetDevice(g.dev_id));
+        const size_t allocated_before = g.allocated;
         size_t need = 0;
         const size_t max_q = std::max(g.max_fp8_elems, g.max_deq_elems);
         const size_t f32_io_need = (size_t)2 * (size_t)Tmax * g.max_linear_io;
@@ -3887,6 +3901,11 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
                 g.cold_stage_min_t = cold_min_t;
             }
         }
+        g.scratch_bytes += g.allocated - allocated_before;
+        const size_t planned = nc_plan_scratch_bytes(cfg_, opts_, impl_->max_eb_total) + (4u << 20);
+        if (g.scratch_bytes > planned)
+            std::fprintf(stderr, "[nc] WARNING: GPU %d takes %zu MiB for its work buffers, --plan-sizes counts %zu MiB\n",
+                         g.dev_id, g.scratch_bytes >> 20, planned >> 20);
     }
 
     int peer_slots_per_layer = 0;
@@ -4014,7 +4033,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         }
         if (impl_->mtp.loaded && impl_->mtp.gpu_slot == gi) gpu_moes.push_back({&impl_->mtp.moe, -1});
 
-        size_t reserve_b = (size_t)(opts.vram_reserve_gib * 1024.0 * 1024.0 * 1024.0);
+        size_t reserve_b = reserve_bytes(gi);
         size_t avail_b = (free_b > reserve_b) ? (free_b - reserve_b) : 0;
         if (opts.vram_experts_cap_gib >= 0.0) {
             size_t cap_b = (size_t)(opts.vram_experts_cap_gib * 1024.0 * 1024.0 * 1024.0);
@@ -4087,7 +4106,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         NC_CUDA_CHECK(cudaSetDevice(g.dev_id));
         size_t fb = 0, tb = 0;
         cudaMemGetInfo(&fb, &tb);
-        const size_t keep_b = std::max<size_t>(256ULL << 20, (size_t)(opts.vram_reserve_gib * 1024.0 * 1024.0 * 1024.0));
+        const size_t keep_b = std::max<size_t>(256ULL << 20, reserve_bytes(gi));
         size_t budget_b = (fb > keep_b) ? (fb - keep_b) : 0;
         if (budget_b < (64ULL << 20)) continue;
         int cached_cnt = 0;
@@ -4215,11 +4234,13 @@ void NcEngine::reset_state() {
         cudaSetDevice(g.dev_id);
         cudaStreamSynchronize(g.stream);
     }
+    remote_err_.clear();
+    if (remote_) remote_->reset(remote_err_);
 }
 
 bool NcEngine::save_prefix_checkpoint() {
     std::string err;
-    if (cur_pos_ <= 0 || (int)active_tokens_.size() != cur_pos_) return false;
+    if (remote_ || cur_pos_ <= 0 || (int)active_tokens_.size() != cur_pos_) return false;
     if ((int)impl_->prefix_kv.kv_tokens.size() < cur_pos_) return false;
     for (int i = 0; i < cur_pos_; ++i) {
         int t = active_tokens_[(size_t)i];
@@ -4286,10 +4307,10 @@ bool NcEngine::save_prefix_checkpoint() {
 }
 
 int NcEngine::reuse_prefix(const int* token_ids, int prompt_len, std::string& err) {
-    (void)err;
-    if (!token_ids || prompt_len <= 1) {
+    if (remote_ || !token_ids || prompt_len <= 1) {
         reset_state();
-        return 0;
+        err = remote_err_;
+        return err.empty() ? 0 : -1;
     }
     const int max_match = prompt_len - 1; // leave >= 1 token to forward for output logits
 
@@ -4487,7 +4508,9 @@ bool NcEngine::run_blocks(int chunk, int done, bool do_dump, std::string& err) {
     const int H = cfg_.dim;
     const int R = cfg_.num_residuals;
     const int n_gpus = (int)impl_->gpus.size();
+    const bool timed = remote_ != nullptr && chunk > 1 && nc_remote_timing();
     for (int gi = 0; gi < n_gpus; ++gi) {
+        const auto t0 = std::chrono::steady_clock::now();
         auto& g = impl_->gpus[(size_t)gi];
         NC_CUDA_CHECK(cudaSetDevice(g.dev_id));
 
@@ -4511,6 +4534,7 @@ bool NcEngine::run_blocks(int chunk, int done, bool do_dump, std::string& err) {
         const int b0 = placement_.block_start[(size_t)gi];
         const int b1 = placement_.block_end[(size_t)gi];
         for (int b = b0; b < b1; ++b) {
+            strata::core::progress_beat();
             if (!impl_->save_rows(b, gi, (size_t)chunk * R * H, err)) return false;
             auto& bw = impl_->blocks[(size_t)b];
             const auto& spec = bw.spec;
@@ -4592,8 +4616,35 @@ bool NcEngine::run_blocks(int chunk, int done, bool do_dump, std::string& err) {
                 impl_->dump_f32_device(gi, g.d_streams, (size_t)chunk * R * H, fn);
             }
         }
+        if (timed) {
+            NC_CUDA_CHECK(cudaStreamSynchronize(g.stream));
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            if (gi + 1 < n_gpus)
+                std::fprintf(stderr, "strata prefill: CUDA%d layers %d-%d, chunk T=%d at %d: own %.0f ms\n",
+                             g.dev_id, b0, b1 - 1, chunk, cur_pos_, ms);
+            else
+                std::fprintf(stderr, "strata prefill: layers %d-%d, chunk T=%d at %d: own %.0f ms, waited 0 ms for the "
+                                     "previous send (CUDA%d)\n", b0, b1 - 1, chunk, cur_pos_, ms, g.dev_id);
+        }
     }
     return impl_->save_rows(opts_.block_end, n_gpus - 1, (size_t)chunk * R * H, err);
+}
+
+bool NcEngine::run_remote_blocks(const int* token_ids, int chunk, std::string& err) {
+    const size_t row = (size_t)cfg_.num_residuals * (size_t)cfg_.dim;
+    const size_t last = (size_t)(chunk - 1) * row;
+    float* rows = impl_->h_streams_bridge;
+    auto& gl = impl_->gpus.back();
+    NC_CUDA_CHECK(cudaSetDevice(gl.dev_id));
+    NC_CUDA_CHECK(cudaMemcpyAsync(rows, gl.d_streams, (size_t)chunk * row * sizeof(float), cudaMemcpyDeviceToHost, gl.stream));
+    NC_CUDA_CHECK(cudaStreamSynchronize(gl.stream));
+    if (!remote_->forward(token_ids, chunk, cur_pos_, chunk - 1, rows, rows, err)) {
+        remote_err_ = err;
+        return false;
+    }
+    NC_CUDA_CHECK(cudaMemcpyAsync(gl.d_streams + last, rows + last, row * sizeof(float), cudaMemcpyHostToDevice, gl.stream));
+    NC_CUDA_CHECK(cudaStreamSynchronize(gl.stream));
+    return true;
 }
 
 bool NcEngine::forward_rows(const float* rows, int T, int skip, float* out, std::string& err) {
@@ -4634,6 +4685,10 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
     if (opts_.block_begin > 0) {
         err = "blocks " + std::to_string(opts_.block_begin) + " and up are loaded without the embeddings and the head: "
               "they take rows, not tokens";
+        return false;
+    }
+    if (!remote_err_.empty()) {
+        err = remote_err_;
         return false;
     }
     if (cur_pos_ + T > opts_.max_ctx) {
@@ -4693,6 +4748,7 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
         }
 
         if (!run_blocks(chunk, done, do_dump, err)) return false;
+        if (remote_ && !run_remote_blocks(token_ids ? token_ids + done : nullptr, chunk, err)) return false;
 
         const bool had_prev = (cur_pos_ > 0);
         cur_pos_ += chunk;
