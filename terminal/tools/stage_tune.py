@@ -812,8 +812,9 @@ def plan(cluster: dict, out: Path, facts_only: bool) -> None:
     sizes = engine_facts(main["exe"], cfg, known)
     keep = {role: sizes.pop(f"vram_keep_{role}_mib", None) for role in ("main", "node")}
     kv = {k: sizes.pop(k) for k in ["kv_host_layer"] if k in sizes}
-    rows = row_facts({**os.environ, **cfg.get("env", {})}, given.get("facts", {}))
-    gathered = {**model_facts(cfg["args"]), **rows, **sizes}
+    own = model_facts(cfg["args"], {**cfg, "exe": main["exe"]})
+    rows = row_facts({**os.environ, **cfg.get("env", {})}, {**own, **given.get("facts", {})})
+    gathered = {**own, **rows, **sizes}
     model = {**gathered, **given.get("facts", {}), **({"calib": given["calib"]} if given.get("calib") else {})}
     nodes_facts = [{"name": name, **pc_facts(name, info, spec, keep["node" if i else "main"]), **kv,
                     **given.get("node_facts", {}), **links.get(name, {}), **spec.get("facts", {})}
@@ -1035,9 +1036,9 @@ def pool_facts(cfg: dict) -> tuple[dict, dict]:
     runs the engine's PCIe probe first, which takes a CUDA context and 256 MiB of VRAM, and that must not happen
     beside a serving engine.  The model's own files are read first, so a config they refuse never pays for that run."""
     try:
-        model = model_facts(cfg["args"])
+        model = model_facts(cfg["args"], cfg)
         sizes = engine_facts(cfg["exe"], cfg, set())
-        return ({**model, **row_facts({**os.environ, **cfg.get("env", {})}),
+        return ({**model, **row_facts({**os.environ, **cfg.get("env", {})}, model),
                  **{k: sizes[k] for k in ("session_base_bytes", "session_layer_bytes")}},
                 {"kv_host_layer": sizes["kv_host_layer"]})
     except (SystemExit, OSError, ValueError, AttributeError, IndexError) as e:
