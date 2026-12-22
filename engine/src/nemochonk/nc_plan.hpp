@@ -70,8 +70,9 @@ inline uint64_t nc_plan_state_bytes(const NcConfig& cfg, const NcEngineOpts& o, 
     return one * ((o.load_mtp && cfg.has_mtp) || o.lookup_min_match > 0 ? 7 : 1);
 }
 
-/// The VRAM of the buffers NcEngine::load allocates on each card, whatever blocks it holds: the work rows of a prompt
-/// chunk, the indexer's scores, the room to unpack a dense weight in and to stage experts for a prompt.
+/// An upper limit for the VRAM of the buffers NcEngine::load allocates on each card, whatever blocks it holds: the work
+/// rows of a prompt chunk, the indexer's scores, and the room to unpack a dense weight and to stage experts.
+/// Not for cards without BF16 tensor cores (before RTX 30), which need more room to unpack.
 inline uint64_t nc_plan_scratch_bytes(const NcConfig& cfg, const NcEngineOpts& o, uint64_t slot_max) {
     const uint64_t T = o.max_chunk > 0 ? (uint64_t)o.max_chunk : (uint64_t)kPlanAutoChunk;
     const uint64_t H = cfg.dim, K = cfg.num_experts_per_tok, L = cfg.expert_latent_dim, I = cfg.expert_hidden_dim;
@@ -106,7 +107,9 @@ inline int nc_plan_sizes(const NcEngineOpts& o) {
         std::fprintf(stderr, "strata-nemochonk: --plan-sizes: %s\n", err.c_str());
         return 1;
     };
-    if (!NcGgufDir::is_gguf_path(o.model_dir)) { err = "needs a GGUF model"; return fail(); }
+    if (o.load_mtp) { err = "--mtp is not counted: leave it out"; return fail(); }
+    if (o.max_chunk <= 0)
+        std::fprintf(stderr, "strata-nemochonk: --plan-sizes: no --chunk, counted as %lld\n", (long long)kPlanAutoChunk);
     if (!gguf.open(o.model_dir, err) || !parse_nc_config_from_gguf(gguf, cfg, err)) return fail();
     if (cfg.num_experts <= 0) { err = "nemochonk.expert_count must be more than 0"; return fail(); }
 
@@ -121,11 +124,12 @@ inline int nc_plan_sizes(const NcEngineOpts& o) {
     uint64_t head = 0;
     for (const auto& [name, t] : gguf.tensors()) {
         const int b = nc_plan_block_of(name);
-        if (b >= n || name == "token_embd.weight" || name.find("_exps.") != std::string::npos) continue;
+        if (b >= n || name.find("_exps.") != std::string::npos) continue;
         if (t.qtype == NcQuantType::UNKNOWN) {
             err = "unsupported GGUF dtype " + std::to_string(t.gguf_type) + " for " + name;
             return fail();
         }
+        if (name == "token_embd.weight") continue;
         (b < 0 ? head : session[(size_t)b]) += nc_plan_card_bytes(t);
     }
     const uint64_t base = nc_plan_scratch_bytes(cfg, o, *std::max_element(slots.begin(), slots.end()));

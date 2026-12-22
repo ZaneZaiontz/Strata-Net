@@ -125,6 +125,13 @@ class PlanTest(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout), (1, ""))
         self.assertIn("unsupported GGUF expert types 16 and 16 in blk.3", r.stderr)
 
+    def test_mtp_and_a_missing_file_are_refused(self):
+        for args, why in ((("--model", self.model, "--mtp", 1), "--mtp is not counted"), (("--model", self.dir / "none.gguf"), "does not exist")):
+            r = run(EXE, "--plan-sizes", *args)
+            self.assertEqual((r.returncode, r.stdout), (1, ""))
+            self.assertIn(why, r.stderr)
+        self.assertEqual(run(EXE, "--plan-sizes", "--model", self.model, "--mtp", 0).returncode, 0)
+
     def facts(self, text: str) -> Path:
         path = self.dir / "facts.txt"
         path.write_text(text, encoding="utf-8")

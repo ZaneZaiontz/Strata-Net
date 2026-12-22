@@ -853,7 +853,6 @@ std::string prepare_stage(const StageFlags& f, NcEngineOpts& opts, strata::net::
     NcGgufDir gguf;
     NcConfig cfg;
     std::string err;
-    if (!NcGgufDir::is_gguf_path(opts.model_dir)) return "--layer-split, --remote-stage and --stage-worker need a GGUF model";
     if (!gguf.open(opts.model_dir, err) || !parse_nc_config_from_gguf(gguf, cfg, err)) return err;
     const int n = cfg.num_blocks();
     int first_remote = opts.block_begin;
