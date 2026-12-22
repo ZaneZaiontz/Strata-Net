@@ -401,6 +401,10 @@ void test_worker_checks() {
     bool ok = c.reset({}, err);
     for (int pos = 0; ok && pos < kContext; pos += kChunk) ok = chunk(pos);
     check(ok && !run(kContext) && contains(err, "do not fit this worker's context"), "a row past the context: refused");
+    ok = c.reset({}, err) && run(0) && c.commit(1, err);
+    c.close();
+    check(ok && c.connect("127.0.0.1:" + g_port, hello, peer, err, 10) && !run(1) && contains(err, "needs a reset"),
+          "a new connection that goes on without a reset: refused");
     hello.max_context = kContext + 1;
     c.close();
     check(!c.connect("127.0.0.1:" + g_port, hello, peer, err, 10) && contains(err, "larger than this worker's"),

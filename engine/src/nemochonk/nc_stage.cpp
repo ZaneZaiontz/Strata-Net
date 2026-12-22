@@ -314,7 +314,7 @@ int nc_serve_stage(const std::string& bind_addr, int port, std::shared_ptr<net::
     int windows = 0;
     const auto pass = [&](const float* rows, int64_t T, int64_t skip, int64_t pos0, float* out, std::string& err) {
         if (stop->load()) blocks.quit();
-        if (needs_reset) err = "an earlier pass failed: this worker needs a reset first";
+        if (needs_reset) err = "this worker needs a reset first: an earlier pass failed or the connection is new";
         else if (uncommitted > 0) err = "the last window has no commit";
         else if (pos0 != blocks.pos())
             err = "the main process is at position " + std::to_string(pos0) + ", this worker is at " +
@@ -345,6 +345,7 @@ int nc_serve_stage(const std::string& bind_addr, int port, std::shared_ptr<net::
         reply.chunk = theirs.chunk;
         return err.empty();
     };
+    h.disconnected = [&] { needs_reset = true; };
     h.reset = [&](const std::vector<int64_t>&, std::string&) {
         blocks.reset();
         uncommitted = 0;
