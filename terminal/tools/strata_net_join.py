@@ -13,6 +13,8 @@ run it too.
     stratanet leave                           pause, and stop taking orders from the pool's main PC
     stratanet status                          show this PC's pool, agent, limits, data folder and engine
     stratanet update                          get the newest engine, and the newest code in a git checkout
+    stratanet model FILE.gguf [--context N]   on the pool's main PC: write the run config that serves a NemoChonk
+                                              GGUF file (N tokens of context, 65536 by default)
     stratanet --version                       show this install's Strata-Net and engine versions
     --dry-run                                 print each step, and what it writes, instead of doing it
 
@@ -43,6 +45,7 @@ import re
 import shutil
 import signal
 import subprocess
+import tempfile
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -72,7 +75,10 @@ MEMBER_ENGINE = ("import os, setup\n"
                  "strata_net_join.get_nemochonk(strata_net_join.node_json())\n")
 NEMOCHONK = "strata-nemochonk"
 NEMOCHONK_BUILD = "BUILD-nemochonk.json"
-WORDS = ("join", "limit", "pause", "resume", "leave", "status", "update")
+MODEL_CONTEXT = 65536
+MODEL_CHUNK = 1024
+SERVER_KEYS = ("host", "port", "api_key", "allowed_hosts", "trusted_origins", "cors_origins")
+WORDS = ("join", "limit", "pause", "resume", "leave", "status", "update", "model")
 
 
 def tool() -> str:
@@ -207,7 +213,7 @@ def engine_for(node: Path) -> Path | None:
 
 
 def build_facts(record: Path) -> dict:
-    """What an engine's BUILD.json says; {} when it is not there or cannot be read."""
+    """What an engine's BUILD.json, or another JSON file, says; {} when it is not there or cannot be read."""
     try:
         return json.loads(record.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -327,9 +333,9 @@ def get_nemochonk(node: Path) -> None:
     """Gets the second engine, for NemoChonk GGUF models, from the release this install's engine is from
     (install_nemochonk) and names it in a node.json without a "nemochonk" block.  Only for a PC whose node.json runs
     that engine, a CUDA 13 one from a release, and for a pool's main PC without a node.json (CLUSTER): there a line
-    says where the program is, since a run config is the owner's to write.  A block of the owner's stays: with another
-    program nothing is downloaded, and null keeps this engine off the PC.  A failure is one line, and what was here
-    stays."""
+    says where the program is, for the model's run config (model writes one).  A block of the owner's stays: with
+    another program nothing is downloaded, and null keeps this engine off the PC.  A failure is one line, and what was
+    here stays."""
     try:
         cfg, _, exe = stage_join.node_paths(node)
         own = stage_join.default_exe()
@@ -411,6 +417,206 @@ def put_beside(new: Path, eng: Path, prev: Path) -> None:
         for name in moved:
             (prev / name).replace(eng / name)
         raise
+
+
+def model_engine(node: Path) -> tuple[Path, list[str]]:
+    """The NemoChonk engine this main PC serves with and its library folders: the one node.json's "nemochonk" block
+    names, else this install's (nemochonk_program).  SystemExit with the reason, and what to do, when there is none:
+    get_nemochonk ends without a word in most of these cases."""
+    cfg, _, exe = stage_join.node_paths(node)
+    own, program = stage_join.default_exe(), nemochonk_program()
+    if cfg is not None and not CLUSTER.exists():
+        sys.exit(f"stratanet: this PC is a pool member, so nothing was written. A member only needs {tool()} update, "
+                 "which gets the NemoChonk engine. Run this on the pool's main PC: the pool copies the layers from "
+                 "there.")
+    block = (cfg or {}).get("nemochonk", {})
+    if block is None:
+        sys.exit(f'stratanet: "nemochonk": null in {node} keeps the NemoChonk engine off this PC. Remove it from that '
+                 f"file, then run {tool()} update and this again.")
+    named = Path(block.get("exe") or program)
+    if named.exists():
+        return named, block.get("lib_dirs") or (cfg or {}).get("lib_dirs") or stage_join.engine_libs(own)
+    if named.resolve() != program.resolve():
+        why = (f'"nemochonk" in {node} names {named}, which is not there. Correct that path, or remove the block and '
+               f"run {tool()} update.")
+    elif not CLUSTER.exists():
+        why = (f"this PC has no pool yet, and {tool()} update gets that engine only for a pool. Start the model this "
+               f"PC serves now, press Start a pool on its Pools page, then run {tool()} update and this again.")
+    elif exe.resolve() != own.resolve():
+        why = (f'"exe" in {node} is not this install\'s engine, {own}, so {tool()} update does not get the NemoChonk '
+               f"engine. Put {program.name} in {own.parent} by hand.")
+    elif not from_release(own) or not build_facts(own.parent / "BUILD.json").get("link"):
+        why = (f"{tool()} update gets it only beside a CUDA 13 engine from a release, and there is none at {own}. Put "
+               f"{program.name} in {own.parent} by hand.")
+    else:
+        why = (f"run {tool()} update, then this again. If it is still missing, this release has no NemoChonk engine "
+               "for this system.")
+    sys.exit(f"stratanet: no NemoChonk engine on this PC: {why}")
+
+
+def model_sizes(cfg: dict) -> dict:
+    """What the engine of the run config `cfg` says about its model (pool_estimate.plan_sizes), which reads only the
+    file's header and uses no card.  SystemExit with the engine's own line when it cannot run the file."""
+    pool_estimate = stage_join.pool_estimate
+    try:
+        return pool_estimate.plan_sizes(cfg["exe"], cfg, pool_estimate.NO_PACK_KEYS)
+    except SystemExit as e:
+        lines = str(e).strip().splitlines()
+        said = next((line for line in lines if "--plan-sizes: " in line), (lines[1:] or lines)[0])
+        sys.exit(f"stratanet: the engine cannot run this file, so nothing was written:\n    {said}")
+
+
+def server_settings() -> tuple[dict, str]:
+    """Where the pool's server listens and its API key (SERVER_KEYS), from the one run config in this install's folder
+    that names CLUSTER, with a line that says so.  With none or several: this PC only, on port 8080."""
+    import setup
+
+    configs = {p: build_facts(p) for p in setup.installed_configs()}
+    found = {p: c for p, c in configs.items()
+             if c.get("pool") and (p.parent / str(c["pool"])).resolve() == CLUSTER.resolve()}
+    if len(found) == 1:
+        (path, cfg), = found.items()
+        return ({"port": 8080, **{k: cfg[k] for k in SERVER_KEYS if k in cfg}},
+                f"The server uses the address, port and API key of {path}.")
+    return {"port": 8080}, ('The server listens on this PC only, on port 8080. To reach it from other PCs, add "host" '
+                            'and "api_key" as in your other run config.')
+
+
+def model_tokenizer(first: Path, folder: Path) -> None:
+    """Writes the tokenizer serve reads into `folder`, from the tokenizer/ folder beside the model `first` when it is
+    complete, else from the files setup downloads and checks (setup.nemochonk_tokenizer_files).  The one inside a GGUF
+    has a splitting rule and a chat template serve cannot use.  SystemExit when it cannot be had, or has another
+    number of tokens than the model."""
+    import setup
+    import nemochonk_tokenizer
+    from gguf_reader import GGUFFile
+    from strata_control import nemochonk_family
+
+    files, asked = nemochonk_family.tokenizer_dir_of(first), argparse.Namespace()
+    files = files or setup.nemochonk_tokenizer_files(asked, setup.nemochonk_store(asked), False)
+    if files is None:
+        sys.exit("stratanet: the tokenizer could not be downloaded (the lines above say why), so no run config was "
+                 "written.")
+    meta = GGUFFile(first).metadata
+    tokens = meta.get("nemochonk.vocab_size") or len(meta.get("tokenizer.ggml.tokens") or [])
+    with tempfile.TemporaryDirectory() as tmp:
+        made = nemochonk_tokenizer.convert_files(files / "tokenizer.json", files / "chat_template.jinja", tmp)
+        if tokens and made["vocab_size"] != tokens:
+            sys.exit(f"stratanet: the tokenizer in {files} has {made['vocab_size']} tokens and the model has {tokens}, "
+                     "so no run config was written.")
+        shutil.copytree(tmp, folder, dirs_exist_ok=True)
+
+
+def new_model_config(name: str, first: Path, folder: Path) -> dict:
+    """The run config of a NemoChonk GGUF whose first shard is `first`, without its engine and tokenizer: this PC
+    serves it alone on its largest card (of those the owner left on), until a layout is applied on the Map."""
+    from strata_control import nemochonk_family
+
+    gpus = stage_join.stage_node.gpu_info()
+    cards = (build_facts(CLUSTER).get("main") or {}).get("cards") or list(range(len(gpus)))
+    gpu = stage_join.stage_node.served_gpus(gpus, cards)[-1:]
+    return {"cwd": str(STRATA.parent), "arch": nemochonk_family.ARCH, "family": nemochonk_family.FAMILY,
+            "args": ["--native", str(first), "--prefill", str(MODEL_CHUNK), "--max-context", str(MODEL_CONTEXT)],
+            **({"gpu": gpu} if gpu else {}), "model_name": name, "drafting": "off",
+            "sampling": {k: nemochonk_family.SAMPLING_DEFAULTS[k] for k in ("temperature", "top_p", "min_p")},
+            "log": str(folder / f"strata-{name}.log")}
+
+
+def model(dry: bool, node: Path, file: Path, context: int | None) -> None:
+    """Writes the run config that serves the NemoChonk GGUF `file` (any of its shards) from this main PC, in a folder
+    of its own beside CLUSTER named after the whole file name, and says how to start it.  The engine checks the file
+    first, and nothing is written when it refuses it.  A config that names another model is left as it is.  In one of
+    this model only the engine, the tokenizer, a missing "pool" and a given `context` change; the pool's facts go when
+    they no longer fit, so the next apply reads them again."""
+    import setup
+    from strata_control import nemochonk_family
+
+    file = Path(os.path.abspath(file.expanduser()))
+    if not file.is_file() or file.suffix.lower() != ".gguf":
+        sys.exit(f"stratanet: {file} is not a .gguf file on this PC.")
+    if context is not None and context > nemochonk_family.MAX_CONTEXT:
+        sys.exit(f"stratanet: this model takes at most {nemochonk_family.MAX_CONTEXT} tokens of context.")
+    program, lib_dirs = model_engine(node)
+    first = stage_join.stage_node.model_shards(file)[0]
+    name = re.sub(r"-00001-of-\d{5}$", "", first.stem)
+    folder = CLUSTER.parent / name
+    out = folder / f"strata-{name}.json"
+    old, listens = build_facts(out), ""
+    if out.exists():
+        named = (stage_join.model_files(old) or [None])[0]
+        if named is None or named.resolve() != first.resolve():
+            sys.exit(f"stratanet: {out} is there already and names {named or 'no model'}, not {first}, so nothing was "
+                     "written. Move that folder away, or rename the model file.")
+        cfg = old
+    else:
+        said, listens = server_settings()
+        cfg = {**new_model_config(name, first, folder), **said}
+    cfg = {**cfg, "exe": str(program), "lib_dirs": lib_dirs, "tokenizer": str(folder / "tokenizer-serve")}
+    if CLUSTER.exists():
+        cfg.setdefault("pool", str(CLUSTER))
+    if context is not None:
+        from stage_tune import with_arg
+        cfg["args"] = with_arg(cfg["args"], "--max-context", str(context))
+    sizes = model_sizes(cfg)
+    facts = old.get("pool_facts") or {}
+    if old and (cfg["args"] != old["args"] or any(str(facts[k]) != sizes[k] for k in (
+            "layers", "experts", "slot_bytes", "layer_arena_bytes") if k in facts)):
+        if old.get("pool_members"):
+            sys.exit(f"stratanet: the context or the model file changed, and {out} holds a layout over several PCs, so "
+                     "nothing was written. Apply this PC alone on the Map, stop the server, then run this again.")
+        cfg = {k: v for k, v in cfg.items() if k not in ("pool_facts", "pool_node_facts", "pool_args")}
+    step(dry, f"get the tokenizer and write it into {cfg['tokenizer']}",
+         lambda: model_tokenizer(first, Path(cfg["tokenizer"])))
+    if cfg == old:
+        print(f"stratanet: {out} is up to date.")
+    else:
+        shown = json.dumps({**cfg, **({"api_key": "(not shown)"} if "api_key" in cfg else {})}, indent=2)
+        step(dry, f"write {out}" + (f":\n{shown}" if dry else ""), lambda: setup.write_config(out, cfg))
+    print("\n".join(["", *model_notes(cfg, first, sizes, listens), "", *model_start(node, out, cfg, sizes)]))
+
+
+def ram_short(sizes: dict) -> tuple[float, float, bool]:
+    """The GiB the model's experts take, this PC's RAM in GiB, and whether they do not fit in it."""
+    need = sum(map(int, sizes["layer_arena_bytes"].split(","))) / 2 ** 30
+    ram = (stage_join.stage_node.ram_info().get("total_mib") or 0) / 1024
+    return need, ram, 0 < ram < need
+
+
+def model_notes(cfg: dict, first: Path, sizes: dict, listens: str) -> list[str]:
+    """What the owner should know about the run config `cfg` of the model `first`: its size, its context, where the
+    server listens (`listens`), and any problem with its folder or its name."""
+    need, ram, _ = ram_short(sizes)
+    context = stage_join.pool_estimate.arg_value(cfg["args"], "--max-context")
+    lines = [f"{sizes['layers']} layers, {context} tokens of context. The experts take {need:.1f} GiB of RAM; this PC "
+             f"has {ram:.1f} GiB."]
+    if listens:
+        lines.append(listens)
+    if not os.access(first.parent, os.W_OK):
+        lines.append(f"The engine keeps its expert profile in {first.parent}, where this PC cannot write, so each "
+                     "start begins without one and the first answers are slower.")
+    if not all(map(stage_join.stage_node.PLAIN_NAME.fullmatch, (first.parent.name, first.name))):
+        lines.append(f"Other PCs cannot take layers of it yet: {first.parent.name}/{first.name} may have only letters, "
+                     "digits, dots, dashes and underscores. Rename it, then run this again.")
+    return lines
+
+
+def model_start(node: Path, out: Path, cfg: dict, sizes: dict) -> list[str]:
+    """The next steps: how to start the server on the run config `out`, then how the other PCs get layers."""
+    if ram_short(sizes)[2] and "pool_members" not in cfg:
+        return ['This PC has too little RAM to serve it alone. To start it together with another PC, see "When Main PC '
+                f'cannot hold the whole model" in docs/REMOTE_STAGE.md. RUN_CONFIG is {out}']
+    lines = ["If a server runs now, apply this PC alone on its Map, then stop it. Start this model with:",
+             f"    {stage_join.command_line([tool(), 'serve', '--config', out])}"]
+    keys = stage_join.node_paths(node)[1]
+    if "pool" in cfg:
+        lines.append(f"Run {tool()} update on each other PC. Then move layers to them on the Map and press Apply.")
+    elif all((keys / f).exists() for f in ("cert.pem", "key.pem")):
+        lines.append("Then press Start a pool on its Pools page to add other PCs.")
+    else:
+        lines.append("It serves on this PC alone: this PC has no pool key, and this engine cannot make one. To add "
+                     "other PCs, first start a model of the normal engine once and press Start a pool on its Pools "
+                     "page, then run this again.")
+    return lines
 
 
 def firewall_line(node: Path) -> str:
@@ -665,6 +871,14 @@ def gb(text: str) -> float:
     return value
 
 
+def tokens(text: str) -> int:
+    """A --context value: a whole number, 1 or more."""
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("a number of tokens from 1 up")
+    return value
+
+
 def join(line: str, address: str | None, dry: bool, node: Path, settings: dict) -> None:
     """Checks setup and the card, joins with `settings` (stage_join.node_settings) in node.json, prints the firewall
     rule on Windows, starts the agent and says how to pause or leave.  A PC without a card the engine can use (the
@@ -763,6 +977,8 @@ def update(dry: bool, node: Path) -> None:
     on_path(dry)
     if any(codes):
         sys.exit(max(codes))
+    if not dry and CLUSTER.exists() and nemochonk_program().exists():
+        print(f"stratanet: {tool()} model FILE.gguf writes the run config of a NemoChonk model for you.")
 
 
 def reinstall_line() -> str:
@@ -811,11 +1027,15 @@ def main(argv: list[str] | None = None) -> None:
                        help="never download a model onto this PC (node.json allow_fetch false, the default)")
     ap.add_argument("--max-vram", type=gb, metavar="GB", help="the most VRAM this PC lends (node.json max_vram_gb)")
     ap.add_argument("--max-ram", type=gb, metavar="GB", help="the most RAM this PC lends (node.json max_ram_gb)")
+    ap.add_argument("--context", type=tokens, metavar="N",
+                    help=f"model: the tokens of context it serves with (default {MODEL_CONTEXT})")
     ap.add_argument("--dry-run", action="store_true", help="print each step instead of doing it")
     a = ap.parse_args(argv or ["--help"])
     if a.what == "join" and not a.line:
         ap.error("join needs the line from the pool's owner (strata-net:...)")
-    if a.line and a.what != "join":
+    if a.what == "model" and not a.line:
+        ap.error("model needs the .gguf file of a NemoChonk model")
+    if a.line and a.what not in ("join", "model"):
         ap.error(f"unrecognized arguments: {a.line}")
     node = node_json()
     try:
@@ -835,6 +1055,8 @@ def main(argv: list[str] | None = None) -> None:
             status(node)
         elif a.what == "update":
             update(a.dry_run, node)
+        elif a.what == "model":
+            model(a.dry_run, node, Path(a.line), a.context)
         else:
             join(a.line or a.what, a.address, a.dry_run, node,
                  stage_join.node_settings(a.data_dir, True if a.download else False if a.no_download else None,
