@@ -10,6 +10,10 @@ The protocol (what nc_main.cpp --serve does today, checked against its source):
     start    strata-nemochonk --serve --model PATH [--ctx N] [--chunk N] [--promote N] [--elastic 0|1] [--kv-init N] [--kv bf16|q8_0|q4_0] [--lookup N] [--cpu-threads N] [--gpus N] [--gpu-ids CSV]
              [--peer-device ID] [--peer-direct 0|1] [--vram-experts-gb F] [--vram-reserve-gb F] [--expert-profile P] [--overlap 0|1] [--mtp 0|1] [--mtp-dir PATH | --mtp-gguf PATH] [--mtp-depth K]
              [--mtp-adaptive 0|1] [--mtp-sample 0|1] [--mmproj PATH] [--cuda-graph 0|1]       (serve puts `--serve` first; --model is a safetensors folder or a GGUF file today)
+    pool     The first PC of a pool is named as a Flash-Next one is: --native GGUF --prefill N --max-context N --layer-split [B,]K --split-device 0|1 --remote-stage HOST:PORT [--vram-reserve-mib N]
+             (--native, --prefill and --max-context are the same settings as --model, --chunk and --ctx).  Its link lines are worded as the Flash-Next engine's, so serve/stages.py reads them.
+             A link lost in a request: `INFO remote_stage_kept=1`, `ERR remote stage: ...`, and it stays; while a request waits for the worker: `INFO remote_stage_wait=S` every 10 s; the
+             worker's own error: `ERR remote stage (worker): ...`, and it ends.
     stdout   INFO engine=strata-nemochonk-serve-0 arch=nemochonk backend=cuda gpus=N blocks=N vocab=N chunk=N vram_experts=A/B mtp=0|1
              READY <max_ctx> stop
              per request:  [RESUME n]  PP <done> <total> <ms> <tok/s>  (T <id>)...  DONE <made> <prompt_tokens> <prompt_ms> <decode_ms> <finish> <mtp_accepted> <mtp_drafted> <reused>      ERR <code or text>
@@ -332,11 +336,11 @@ def memory_args(args: list[str], cfg: dict, mine: list[str], *, environ=None, ex
       person's own STRATA_RAM_KEEP_GIB wins over both), at most the experts' size.  Made at every start from the live figure; ncx's own default (the free RAM less 20 GiB) is the conservative rule.
     * `--vram-gib N` (and `--vram-gib1` for the second card): only when the person typed "GPU memory for other apps": the card less that number.  Neither profile holds video memory back.
     A `--ram-gib` / `--vram-gib` the person wrote by hand stays as it is; the launcher's own is replaced.  A community GGUF (the PR engine) and the Mac engine are untouched here: the PR engine's
-    `--vram-reserve-gb` is the person's number in GiB, nothing else."""
+    `--vram-reserve-gb` is the person's number in GiB, nothing else, and is left out when the arguments already have a reserve (`--vram-reserve-mib` is the pool's name for the same setting)."""
     model = next((str(args[i + 1]) for i, a in enumerate(args[:-1]) if a == "--model"), "")
     reserve_mib = person_vram_reserve_mib(cfg, mine)
     if not model.lower().endswith(".strata"):
-        if str(cfg.get("backend") or "").lower() != "metal" and reserve_mib and "--vram-reserve-gb" not in args:
+        if str(cfg.get("backend") or "").lower() != "metal" and reserve_mib and not {"--vram-reserve-gb", "--vram-reserve-mib"} & set(args):
             return [*args, ENGINE_FLAGS_GGUF_RESERVE, f"{reserve_mib / 1024.0:g}"]
         return args
     if str(cfg.get("backend") or "").lower() == "metal":
