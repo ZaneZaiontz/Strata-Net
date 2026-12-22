@@ -332,11 +332,11 @@ def memory_args(args: list[str], cfg: dict, mine: list[str], *, environ=None, ex
       person's own STRATA_RAM_KEEP_GIB wins over both), at most the experts' size.  Made at every start from the live figure; ncx's own default (the free RAM less 20 GiB) is the conservative rule.
     * `--vram-gib N` (and `--vram-gib1` for the second card): only when the person typed "GPU memory for other apps": the card less that number.  Neither profile holds video memory back.
     A `--ram-gib` / `--vram-gib` the person wrote by hand stays as it is; the launcher's own is replaced.  A community GGUF (the PR engine) and the Mac engine are untouched here: the PR engine's
-    `--vram-reserve-gb` is the person's number in GiB, nothing else."""
+    `--vram-reserve-gb` is the person's number in GiB, nothing else, and is left out when the arguments already have a reserve (`--vram-reserve-mib` is the pool's name for the same setting)."""
     model = next((str(args[i + 1]) for i, a in enumerate(args[:-1]) if a == "--model"), "")
     reserve_mib = person_vram_reserve_mib(cfg, mine)
     if not model.lower().endswith(".strata"):
-        if str(cfg.get("backend") or "").lower() != "metal" and reserve_mib and "--vram-reserve-gb" not in args:
+        if str(cfg.get("backend") or "").lower() != "metal" and reserve_mib and not {"--vram-reserve-gb", "--vram-reserve-mib"} & set(args):
             return [*args, ENGINE_FLAGS_GGUF_RESERVE, f"{reserve_mib / 1024.0:g}"]
         return args
     if str(cfg.get("backend") or "").lower() == "metal":

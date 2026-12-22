@@ -50,6 +50,12 @@ class KindTest(unittest.TestCase):
         for banned in ("--draft", "--spec", "--batch", "--vram-reserve-mib", "--resident-budget-gib"):
             self.assertNotIn(banned, K.engine_args({"args": ["--model", "M"]}))
 
+    def test_a_reserve_named_the_pools_way_is_not_given_twice(self):
+        """The last reserve on the command line counts, so --vram-reserve-gb after the pool's --vram-reserve-mib would replace it."""
+        args = ["--native", "NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE.gguf", "--vram-reserve-mib", "900"]
+        self.assertEqual(K.engine_args({"args": args, "vram_reserve_mib": 700}), args)
+        self.assertEqual(K.engine_args({"args": args[:2], "vram_reserve_mib": 1024}), [*args[:2], "--vram-reserve-gb", "1"])
+
     def test_a_packs_drafter_and_pictures_follow_the_run_configs_keys(self):
         from unittest import mock
         with mock.patch.object(K, "_card_gib", return_value=None), mock.patch.object(K, "_lead_card", return_value=None):      # (the card cannot be read: no --vram-gib, the key is taken as it is)
