@@ -87,7 +87,7 @@ class Nemochonk(Setup):
         self.svc.pool, self.p.waited = self.p, True
         for patch in (mock.patch.object(pool, "probed", real),
                       mock.patch.object(sn, "program_version", return_value=VERSION),
-                      mock.patch.object(pool_apply, "VERSION_WAIT_S", 0, create=True),
+                      mock.patch.object(pool_apply, "VERSION_WAIT_S", 0),
                       mock.patch.object(pool_estimate, "plan_split", side_effect=self.plan)):
             patch.start()
             self.addCleanup(patch.stop)

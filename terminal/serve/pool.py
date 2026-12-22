@@ -840,9 +840,9 @@ def memory_use(info: dict, now: dict, facts: dict, node_facts: dict, args: list,
     "used_mib", "available_mib" and "expert_cache_mib" are `now`'s and the totals are `info`'s cards (Pool.uses gives
     those the pool uses) and RAM, each None when not known.  The result is None without the session sizes, the
     experts' sizes, kv_host_layer, the context, or layer_kv and a known --kv format (or the engine's own), and when a
-    figure would be below zero (facts read with other args than the engine has now).  Not counted: the drafter's own K/V on the main PC (a
-    separate allocation) and the extra sessions of a batch server.  The per-token sizes are this model family's and
-    the least window is the CUDA engine's."""
+    figure would be below zero (facts read with other args than the engine has now).  Not counted: the drafter's
+    own K/V on the main PC (a separate allocation) and the extra sessions of a batch server.  The per-token sizes are
+    this model family's and the least window is the CUDA engine's."""
     n = facts.get("layers")
     session, arena, flags = (per_layer(facts.get(k), n) for k in ("session_layer_bytes", "layer_arena_bytes",
                                                                    "layer_kv"))

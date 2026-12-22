@@ -239,8 +239,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     caller that checks the layout it will put back later); this PC's picked cards when it cannot run on them (several)
     or when they changed on an AMD or Intel engine, which Apply does not move (MAIN_BACKEND);
     a member that is not approved, is out of use (pool.off), does not answer /info, runs another release (for a
-    NemoChonk model also of that engine: other_program, a version not answered yet asked once more), has no card or cannot run on the several it has (several); the
-    new run config and nodes.json entries
+    NemoChonk model also of that engine: other_program, a version not answered yet asked once more), has no card or
+    cannot run on the several it has (several); the new run config and nodes.json entries
     (stage_tune.prepare from the run config as its file holds it) cannot be made; a member whose agent does not take
     --lookup-max-t (an older agent: its worker would run its own verify window, which may be smaller than the one the
     others are told, stage_tune.agreed_flags, and the link is then refused) or would refuse a flag of its new worker
@@ -505,8 +505,9 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
 
 def other_program(pc: str, info: dict, mine: str | None) -> str | None:
     """Why the member `pc` (its /info `info`) cannot run a worker beside this PC's NemoChonk engine of the version
-    `mine`: the line that says its node.json names no such engine or one of another version, or that one of the two gave no
-    version, which may only have taken too long (NO_VERSION; the next apply asks again); None when both are the same."""
+    `mine`: the line that says its node.json names no such engine or one of another version, or that one of the two gave
+    no version, which may only have taken too long (NO_VERSION; the next apply asks again); None when both are the
+    same."""
     own = info.get("nemochonk")
     if not mine:
         return NO_VERSION.format(pc=pool_check.MAIN)

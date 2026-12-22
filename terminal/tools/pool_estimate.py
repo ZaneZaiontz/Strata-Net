@@ -222,8 +222,8 @@ def link_facts(hops: list[dict]) -> dict[str, dict]:
 
 
 class Program(str):
-    """An engine program's path with the environment its start gets ("env"), so a question to it (plan_split) runs in the
-    same one: its libraries may be found only through that."""
+    """An engine program's path with the environment its start gets ("env"), so a question to it (plan_split) runs in
+    the same one: its libraries may be found only through that."""
 
     def __new__(cls, exe: str, env: dict) -> Program:
         """`exe` with `env`."""
@@ -265,8 +265,8 @@ def facts_text(model: dict, pcs: list[dict], links: dict[str, dict], counts: dic
                split_uplink: int = 0, pairs: list[dict] = ()) -> str:
     """The FACTS text: `model`'s facts as key=value lines in their order (its "calib" as the calib line after them, its
     "rows", "requests" and "cache_token_bytes" left out: the planner does not take them), then the counts of a
-    workload (window_tokens and window_rows; rows that are not whole go in as one row of row_bytes times the rows, as the
-    planner's tests give them), ring=1 for a "ring" `path`, split_uplink=1 when asked, one node line per PC of `pcs` in
+    workload (window_tokens and window_rows; rows that are not whole go in as one row of row_bytes times the rows, as
+    the planner's tests give them), ring=1 for a "ring" `path`, split_uplink=1 when asked, one node line per PC of `pcs` in
     chain order, each PC's facts followed by its `links` facts, and one link line per hop of `pairs` (link_hop's, with
     "lan" true for a LAN link), with that pair's own rates and delay.  Names go in through facts_name; raises ValueError
     when a PC would get none or two PCs the same one."""
