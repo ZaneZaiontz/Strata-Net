@@ -683,7 +683,7 @@ function proseStat(pool) {
  * A limit its worker does not run with yet, or graphics cards the main PC does not run on yet, says that it counts from
  * the next load, with Load again. The main PC has its graphics card switches when it has two or more (limitHtml; a list
  * without them from a server that sends no "checkpoints", as it takes no cards for the main PC) and its drive switch
- * (driveHtml), an approved member a line that only the main PC reads from its drive.
+ * (driveHtml), an approved member a line that only the main PC reads from its drive, unless its engine never does.
  */
 function pcSide(p, pc) {
   const {model} = servingOf(p), rows = mapRows(p), i = mapIds.indexOf(pc.id), here = pc.id === p.self;
@@ -719,7 +719,7 @@ function pcSide(p, pc) {
       ? "Its lender keeps out the graphics card picked for it: tick another." : "It has no card its engine can use, so it cannot serve."}</p>` : bare && i < 0 && !pc.off ? `<p class="need">${MAP_BARE}: its layers are copied to it when it is used.</p>` : pc.room === 0 && !pc.off ? `<p class="need bad">Its ${pc.free?.sets_room ? "free RAM" : "RAM"} holds no layer of ${esc(model.name)}.</p>` : ""}${edit}
     <dl class="pool-specs">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
     ${here && many ? ("checkpoints" in p ? limitHtml(pc, true) : `<div class="limit"><span class="small muted">Graphics cards</span>${cardsHtml(pc, null)}</div>`) : ""}
-    ${!here && !waiting && pc.approved ? limitHtml(pc, false) : ""}${here ? driveHtml(pc) : !waiting && pc.approved ? `<p class="small muted">${MAP_DRIVE_LATER}</p>` : ""}${over > 0 ? `<p class="need bad">It holds ${over} layer${over > 1 ? "s" : ""} more than its new limit leaves room for. Move layers off it, or press Test and find the fastest setup.</p>`
+    ${!here && !waiting && pc.approved ? limitHtml(pc, false) : ""}${here ? driveHtml(pc) : !waiting && pc.approved && !pcOf(p.pcs, p.self).drive_never ? `<p class="small muted">${MAP_DRIVE_LATER}</p>` : ""}${over > 0 ? `<p class="need bad">It holds ${over} layer${over > 1 ? "s" : ""} more than its new limit leaves room for. Move layers off it, or press Test and find the fastest setup.</p>`
       : pc.stale_limit ? `<p class="need">${here ? "Its graphics cards change" : "Its new limit or graphics cards count"} from the next load. ${reloadHtml(p, "Load again")}</p>` : ""}
     ${acts && `<div class="btns">${acts}</div>`}`;
 }
@@ -807,8 +807,9 @@ function speedText(g) {
   return g.link_gbps == null ? "" : `${fmt(g.link_gbps, 1)} GB/s${ago}`;
 }
 
-/** Returns the main PC's switch for reading from its drive when its memory is short, with its note. */
+/** Returns the main PC's switch for reading from its drive when its memory is short, with its note, or "" when its engine never does. */
 function driveHtml(pc) {
+  if (pc.drive_never) return "";
   return `<div class="limit"><label><input type="checkbox" data-drive${pc.drive_read ? " checked" : ""} aria-disabled="${memberBlocked("drive")}"> ${MAP_DRIVE}</label>
     <span class="small muted">Lets this PC alone be applied when the model looks too big for its memory. The engine decides what it reads from the drive.</span></div>`;
 }
