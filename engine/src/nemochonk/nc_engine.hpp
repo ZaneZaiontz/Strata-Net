@@ -364,6 +364,7 @@ private:
     NcPlacementSummary placement_;
     NcStats stats_;
     int cur_pos_ = 0;
+    // The tokens of the running state.  Empty after a failed pass, so nothing resumes from that state or saves it.
     std::vector<int> active_tokens_;
 };
 

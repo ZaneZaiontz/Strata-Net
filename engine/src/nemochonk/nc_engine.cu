@@ -4777,9 +4777,12 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
             impl_->dump_bf16_as_f32_device(0, g0.d_emb_in, (size_t)chunk * H, opts_.dump_taps_dir + "/embed.bin");
         }
 
-        if (!run_blocks(chunk, done, do_dump, err)) return false;
         const bool head = !remote_ || (is_last_chunk && (need_full_logits || out_greedy_id != nullptr || do_dump));
-        if (remote_ && !run_remote_blocks(token_ids ? token_ids + done : nullptr, chunk, head, err)) return false;
+        if (!run_blocks(chunk, done, do_dump, err) ||
+            (remote_ && !run_remote_blocks(token_ids ? token_ids + done : nullptr, chunk, head, err))) {
+            active_tokens_.clear();
+            return false;
+        }
 
         const bool had_prev = (cur_pos_ > 0);
         cur_pos_ += chunk;
