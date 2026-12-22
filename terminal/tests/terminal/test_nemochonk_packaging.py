@@ -22,7 +22,6 @@ NC = PACK / "nemochonk"
 sys.path.insert(0, str(PACK))
 sys.path.insert(0, str(NC))
 import package_engine  # noqa: E402
-import engine_version  # noqa: E402
 
 
 def load(name: str, path: Path):
@@ -33,6 +32,7 @@ def load(name: str, path: Path):
     return mod
 
 
+engine_version = load("engine_version", NC / "engine_version.py")
 build = load("nemochonk_build", NC / "build.py")
 verify = load("nemochonk_verify_pkg", NC / "verify_pkg.py")
 VERSION = engine_version.engine_version()
