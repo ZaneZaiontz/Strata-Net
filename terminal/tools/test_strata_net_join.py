@@ -928,6 +928,23 @@ class ModelTest(ToolCase):
         cfg = json.loads(self.config().read_text())
         self.assertEqual(({k: cfg[k] for k in theirs}, cfg["gpu"]), (theirs, [1]))
 
+    def test_a_second_run_shows_only_what_it_changes(self):
+        self.main("model", str(self.gguf))
+        config = self.config()
+        own = {"host": "0.0.0.0", "api_key": "sk-secret", "mcp_servers": {"web": {"env": {"TOKEN": "tok-secret"}}},
+               "my_notes": "note-secret", "pool_args": ["old-args"]}
+        config.write_text(json.dumps({**json.loads(config.read_text()), **own}))
+        dry = self.main("model", str(self.gguf), "--context", "32768", "--dry-run")
+        args = ["--native", str(self.gguf), "--prefill", "1024", "--max-context", "32768"]
+        shown = json.dumps({"args": args, "pool_args": "(removed)"}, indent=2)
+        self.assertIn(f"stratanet (dry run): change only this in {config}:\n{shown}\n", dry)
+        real = self.main("model", str(self.gguf), "--context", "32768")
+        self.assertIn(f"stratanet: write {config}\n", real)
+        for secret in ("sk-secret", "tok-secret", "note-secret", "old-args"):
+            self.assertNotIn(secret, dry + real)
+        got = json.loads(config.read_text())
+        self.assertEqual((got["mcp_servers"], got["my_notes"], got["args"]), (own["mcp_servers"], "note-secret", args))
+
     def test_too_little_ram_and_a_name_the_pool_cannot_copy_are_said(self):
         folder = self.root / "my models"
         with mock.patch.object(sj.stage_node, "ram_info", return_value={"total_mib": 32 << 10}):

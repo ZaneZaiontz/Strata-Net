@@ -551,6 +551,13 @@ def new_model_config(name: str, first: Path, folder: Path) -> dict:
             "log": str(folder / f"strata-{name}.log")}
 
 
+def changes(old: dict, cfg: dict) -> str:
+    """What `cfg` sets or changes in the run config `old`, as JSON, for a dry run.  The server's API key is not shown,
+    and neither is a setting of the owner's that stays: it can hold a key too ("mcp_servers")."""
+    new = {k: "(not shown)" if k == "api_key" else v for k, v in cfg.items() if k not in old or old[k] != v}
+    return json.dumps({**new, **{k: "(removed)" for k in old if k not in cfg}}, indent=2)
+
+
 def model(dry: bool, node: Path, file: Path, context: int | None) -> None:
     """Writes the run config that serves the NemoChonk GGUF `file` (any of its shards) from this main PC, in a folder
     of its own beside CLUSTER named after the whole file name, and says how to start it.  The engine checks the file
@@ -599,8 +606,10 @@ def model(dry: bool, node: Path, file: Path, context: int | None) -> None:
     if cfg == old:
         print(f"stratanet: {out} is up to date.")
     else:
-        shown = json.dumps({**cfg, **({"api_key": "(not shown)"} if "api_key" in cfg else {})}, indent=2)
-        step(dry, f"write {out}" + (f":\n{shown}" if dry else ""), lambda: setup.write_config(out, cfg))
+        said = f"write {out}"
+        if dry:
+            said = (f"change only this in {out}" if old else said) + f":\n{changes(old, cfg)}"
+        step(dry, said, lambda: setup.write_config(out, cfg))
     print("\n".join(["", *model_notes(cfg, first, sizes, listens), "", *model_start(node, out, cfg, sizes)]))
 
 
