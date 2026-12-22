@@ -22,7 +22,6 @@ NC = PACK / "nemochonk"
 sys.path.insert(0, str(PACK))
 sys.path.insert(0, str(NC))
 import package_engine  # noqa: E402
-import engine_version  # noqa: E402
 
 
 def load(name: str, path: Path):
@@ -33,6 +32,7 @@ def load(name: str, path: Path):
     return mod
 
 
+engine_version = load("engine_version", NC / "engine_version.py")
 build = load("nemochonk_build", NC / "build.py")
 verify = load("nemochonk_verify_pkg", NC / "verify_pkg.py")
 VERSION = engine_version.engine_version()
@@ -622,6 +622,15 @@ class VerifyPackage(unittest.TestCase):
         self.assertEqual(verify.version_problems(folder, comp, f"strata-nemochonk {VERSION} (.strata v1.2/v3.1)", VERSION), [])
         self.assertTrue(verify.version_problems(folder, comp, "0.1.84", VERSION))                      # the Metal program today: a bare version number
         self.assertTrue(verify.version_problems(folder, comp, "strata-nemochonk 0.2.33 (.strata)", VERSION))    # nemochonk_main.cpp's hard-coded constant
+
+    def test_the_gguf_engine_may_say_the_forks_release(self):
+        comp = ec.read_manifest_any(make_package(self.root))
+        folder = self.root / f"{VERSION}-x"
+        folder.mkdir()
+        release = (REPO / "LINK_VERSION").read_text(encoding="utf-8").strip()
+        self.assertEqual(verify.version_problems(folder, comp, f"strata-nemochonk {release}", VERSION), [])
+        for line in (f"strata-nemochonk {release}1", f"strata-nemochonk {release} (ncx runtime, NemoChonk .strata v3.1, CUDA)"):
+            self.assertTrue(verify.version_problems(folder, comp, line, VERSION), line)
 
     def test_doctor_json_rules(self):
         comp = ec.read_manifest_any(make_package(self.root))

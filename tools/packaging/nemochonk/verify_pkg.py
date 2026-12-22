@@ -91,7 +91,7 @@ def version_problems(folder: Path, component, version_line: str | None = None, r
         out.append(f"the manifest says version {v}, the source tree's engine version is {repo_version} (engine/CMakeLists.txt)")
     if version_line is not None:
         words = version_line.split()
-        if len(words) < 2 or words[0] != PROGRAM or words[1] != v:
+        if (len(words) < 2 or words[0] != PROGRAM or words[1] != v) and not engine_version.is_gguf_release_line(version_line, v):
             out.append(f"the program says {version_line!r}, the manifest says version {v} (the first line of --version must be '{PROGRAM} {v} ...')")
     return out
 

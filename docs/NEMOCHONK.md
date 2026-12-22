@@ -53,6 +53,28 @@ Additional platform and topology compatibility:
 
 ---
 
+## Download from a release
+
+Strata-Net's releases have this engine, for GGUF files, as `strata-nemochonk-gguf-linux-x64.zip` and
+`strata-nemochonk-gguf-windows-x64.zip` (RTX 20 series or newer, driver 580 or newer). Setup does not download it, and
+`--update` does not update it: after an update, download the zip of the new release. On Linux, in the Strata-Net folder:
+
+```sh
+base=https://github.com/ZaneZaiontz/Strata-Net/releases/download/v$(cat LINK_VERSION)
+curl -fLO $base/strata-nemochonk-gguf-linux-x64.zip -fLO $base/SHA256.txt
+grep strata-nemochonk-gguf-linux-x64.zip SHA256.txt | sha256sum -c && unzip -o strata-nemochonk-gguf-linux-x64.zip -d terminal/engine-nemochonk
+```
+
+On Windows, unpack the Windows zip into `terminal\engine-nemochonk`. Any folder works except the engine's own
+(`terminal/engine`), where it would overwrite `BUILD.json`. On a pool member, `"nemochonk": {"exe": ...}` in `node.json`
+names the program, and the folder must be outside `data_dir`. It loads the cuBLAS and CUDA runtime that setup already
+installed for the engine, so `node.json`'s own `"lib_dirs"` are enough.
+
+`strata-nemochonk --version` prints this release (`strata-nemochonk 0.1.89-net.1`). A line that ends in
+`(ncx runtime ...)` is another program of the same name, which runs `.strata` packs and not GGUF files.
+
+---
+
 ## Build
 
 Standalone build (auto-selects multi-SM architectures for CUDA 11.8 / 12.x / 13.x):
