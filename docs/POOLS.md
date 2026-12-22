@@ -147,9 +147,10 @@ and restarts the agent if it was running. On a PC with no model it also updates 
 engine, and prints the line that installs the newest release's code. Run that, then `stratanet update` again.
 
 On a pool member whose engine is gone, `stratanet update` installs it again: the release's engine for this PC's NVIDIA
-card, checked against `SHA256.txt`, and NVIDIA's CUDA libraries, as the first join does. An engine without a
-`BUILD.json` beside it was not installed by setup, and the update leaves it alone. To get the release's engine
-instead, move that file away and run `stratanet update`.
+card, checked against `SHA256.txt`, and NVIDIA's CUDA libraries, as the first join does. That holds for a PC
+that left its pool too: `stratanet leave` keeps its `node.json`. An engine without a `BUILD.json` beside it was not
+installed by setup, and the update leaves it alone. On a PC with an NVIDIA card, to get the release's engine instead,
+move that file away and run `stratanet update`.
 
 A join and an update also get the engine for NemoChonk GGUF models when this PC runs a CUDA 13 engine from a release
 that has one (`strata-nemochonk-gguf-*.zip`), and `node.json` gets a `"nemochonk"` block that names it. A

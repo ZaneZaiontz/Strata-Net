@@ -301,16 +301,20 @@ def install_member() -> None:
 def get_member_engine(node: Path, dry: bool = False) -> Path | None:
     """Installs a pool member's engine (install_member) when node.json names one of this install's (own_engines) and
     none is there, and returns that engine.  None when there is nothing to install: an engine is there, whoever put it
-    there, or node.json names one elsewhere.  SystemExit when the new engine does not start as node.json names it:
-    that file is the owner's, so it is not changed."""
+    there, or node.json names one elsewhere.  SystemExit when the new engine does not start as node.json names it, with
+    what to set there (that file is the owner's, so it is not changed), or with the engine's own reason when node.json
+    is right already."""
     cfg, _, exe = stage_join.node_paths(node)
     if cfg is None or exe.exists() or exe.resolve() not in [e.resolve() for e in own_engines()]:
         return None
     step(dry, MEMBER_INSTALL, install_member)
     if not dry:
-        new = next((e for e in own_engines() if missing(node, e) is None), exe)
-        if new.resolve() != exe.resolve() or not stage_join.stage_node.program_version(str(exe),
-                                                                                      cfg.get("lib_dirs", [])):
+        new, dirs = next((e for e in own_engines() if missing(node, e) is None), exe), cfg.get("lib_dirs", [])
+        if new.resolve() == exe.resolve() and set(stage_join.engine_libs(exe)) <= set(dirs):
+            why = missing(node)
+            if why:
+                sys.exit(f"stratanet: the engine that {node} names was installed, but it does not run here: {why}")
+        elif new.resolve() != exe.resolve() or not stage_join.stage_node.program_version(str(exe), dirs):
             sys.exit(f'stratanet: the engine was installed but does not start with {node} as it is. Set "exe" there '
                      f'to {json.dumps(str(new))} and "lib_dirs" to {json.dumps(stage_join.engine_libs(new))}, then '
                      f"run {tool()} update again.")
@@ -371,9 +375,10 @@ def get_nemochonk(node: Path, dry: bool = False, joins: Path | None = None) -> N
     that engine, a CUDA 13 one from a release, and for a pool's main PC without a node.json (CLUSTER): there a line
     says where the program is and names the command that writes a run config (model).  A block of the owner's stays:
     with another program nothing is downloaded, and null keeps this engine off the PC.  A failure is one line that
-    says whether an engine is here, and what was here stays.  A dry run (`dry`) prints what would be fetched and
-    written, without asking the release.  `joins` is the engine a dry run names when the real run would first install
-    it: a join, which writes node.json too, or an update of a member without one."""
+    says whether an engine is here and named in node.json, and what was here stays.  A dry run (`dry`) prints what
+    would be fetched and written, without asking the release.  `joins` is the engine a dry run names when the real run
+    would first install it: a join, which writes node.json too, or an update of a member without one."""
+    unnamed = ""
     try:
         cfg, _, exe = stage_join.node_paths(node, joins)
         own, program = stage_join.default_exe(), nemochonk_program()
@@ -408,13 +413,14 @@ def get_nemochonk(node: Path, dry: bool = False, joins: Path | None = None) -> N
             print(f"stratanet: the NemoChonk engine is at {program}. To serve a NemoChonk model, run {tool()} "
                   "model FILE.gguf, which writes the run config.")
         elif adds:
+            unnamed = f"is installed, but it could not be added to {node}"
             step(False, f"write {node}: this PC can serve NemoChonk models too, with {program}. To keep that engine "
                         'off this PC, set "nemochonk": null there.',
                  lambda: stage_join.write_json(node, {**cfg, "nemochonk": block}))
     except (Exception, SystemExit) as e:
         why = "the lines above say why" if str(e) == "1" else str(e).removeprefix("stratanet: ")
-        said = ("was not updated, and what was here is kept" if nemochonk_program().exists() else
-                "was not installed, so this PC has none")
+        said = unnamed or ("was not updated, and what was here is kept" if nemochonk_program().exists() else
+                           "was not installed, so this PC has none")
         print(f"stratanet: the NemoChonk engine {said}: {why}")
 
 
@@ -679,9 +685,9 @@ def model(dry: bool, node: Path, file: Path, context: int | None) -> None:
     """Writes the run config that serves the NemoChonk GGUF `file` (any of its shards) from this main PC, in a folder
     of its own beside CLUSTER named after the whole file name, and says how to start it.  The engine checks the file
     first, and nothing is written when it refuses it.  Without a `context` a new config gets the default one that fits
-    this PC's card (fit_context).  A config that names another model is left as it is.  In one of
-    this model only the engine, the tokenizer, a missing "pool" and a given `context` change; the pool's facts go when
-    they no longer fit, so the next apply reads them again."""
+    this PC's card (fit_context).  A config that names another model is left as it is.  In one of this model only the
+    engine, the tokenizer, a missing "pool" and a given `context` change; the pool's facts go when they no longer fit,
+    so the next apply reads them again."""
     import setup
     from strata_control import nemochonk_family
 
@@ -1108,8 +1114,11 @@ def update(dry: bool, node: Path) -> None:
     has none.  MEMBER_ENGINE then installs a member's engine that is not there (get_member_engine) and gets the
     NemoChonk engine (get_nemochonk).  An install from the releases page is not a git checkout: its code is not
     updated (one line says how) and only MEMBER_ENGINE runs.  An engine with no BUILD.json beside it was not installed
-    by setup and is left as it is, with one line saying so and what to do.  Starts the agent again when it ran, and
-    exits with setup's code when it fails."""
+    by setup and is left as it is, with one line saying so and what to do: the release's engine can take its place only
+    on a PC with an NVIDIA card (install_member).  Starts the agent again when it ran, and exits with setup's code
+    when it fails."""
+    import setup
+
     running = agent_running(node)
     if running:
         stop(dry, node)
@@ -1130,7 +1139,7 @@ def update(dry: bool, node: Path) -> None:
         if exe.exists() and not (exe.parent / "BUILD.json").exists():
             print(f"stratanet: this PC's engine, {exe}, was not installed by setup, so update leaves it as it is. "
                   + (f"To get the release's engine, move that file away, then run {tool()} update again."
-                     if exe in [e.resolve() for e in own_engines()] else
+                     if exe in [e.resolve() for e in own_engines()] and setup.update_engine_gpu() else
                      "To rebuild it by hand, see Build in docs/AMD_HIP.md."))
     finally:
         if running:

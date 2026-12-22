@@ -445,6 +445,10 @@ class MemberInstallTest(ToolCase):
             out = self.update(*args)
             self.assertIn(left, out)
             self.assertNotIn(installs, out)
+        with mock.patch.object(self.setup, "update_engine_gpu", return_value=None):
+            out = self.update()
+        self.assertIn("so update leaves it as it is. To rebuild it by hand, see Build in docs/AMD_HIP.md.\n", out)
+        self.assertNotIn("move that file away", out)
         (self.exe.parent / "BUILD.json").write_text('{"source": "release"}')
         with mock.patch.object(self.setup, "update_installed_engine") as updated:
             out = self.update()
@@ -472,6 +476,23 @@ class MemberInstallTest(ToolCase):
                 "run stratanet update again."))
             self.assertEqual(self.node.read_text(), before)
             self.exe.unlink(missing_ok=True)
+
+    def test_an_update_gives_the_engines_reason_when_node_json_is_right_already(self):
+        """An engine that does not start, and one that did not answer the short version check in time."""
+        self.node.parent.mkdir()
+        self.node.write_text(json.dumps({"exe": str(self.exe), "lib_dirs": ["/cuda"]}))
+        with mock.patch.object(sj.stage_node, "program_version", return_value=None), \
+                mock.patch.object(sj, "engine_libs", return_value=["/cuda"]):
+            self.runs.return_value = mock.Mock(returncode=127, stdout="", stderr="libgomp.so.1: cannot open\n")
+            with self.assertRaises(SystemExit) as e:
+                self.update()
+            self.assertEqual(str(e.exception), (
+                f"stratanet: the engine that {self.node} names was installed, but it does not run here: the engine "
+                "does not start with the libraries in /cuda: libgomp.so.1: cannot open"))
+            self.exe.unlink()
+            self.runs.return_value = mock.Mock(returncode=0, stdout="strata 0.1.90\n", stderr="")
+            self.update()
+        self.assertTrue(self.exe.exists())
 
     def test_a_pc_without_an_nvidia_card_or_with_a_very_old_one_gets_one_line(self):
         for gpu, said in ((None, "no NVIDIA card here"),
@@ -646,6 +667,14 @@ class NemoChonkTest(ToolCase):
                     "installed, so this PC has none" if first else "updated, and what was here is kept")
                     + ": in use\n"))
                 self.assertEqual(self.state(), before)
+
+    def test_a_node_json_that_cannot_be_written_is_named(self):
+        with mock.patch.object(sj, "write_json", side_effect=PermissionError("read-only")):
+            for _ in range(2):
+                self.assertTrue(self.get().endswith("\nstratanet: the NemoChonk engine is installed, but it could "
+                                                    f"not be added to {self.node}: read-only\n"))
+        self.assertTrue(self.program.exists())
+        self.assertEqual(json.loads(self.node.read_text()), self.before)
 
     def test_a_zip_with_any_other_file_is_refused_and_both_engines_stay(self):
         self.get()
