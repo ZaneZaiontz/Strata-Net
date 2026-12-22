@@ -187,6 +187,7 @@ void test_cold_experts() {
     check(nc_cold_break_even(3342336, 6.4) == 17, "break-even on a 6.4 GB/s link");
 
     int n = 5;
+    check(NcEngineOpts().cold_min_tokens == 0, "off by default");
     check(nc_read_cold_min_tokens("0", n) && n == 0, "0 is off");
     check(nc_read_cold_min_tokens("auto", n) && n == kNcColdAuto, "auto");
     check(nc_read_cold_min_tokens("16", n) && n == 16, "a number of tokens");

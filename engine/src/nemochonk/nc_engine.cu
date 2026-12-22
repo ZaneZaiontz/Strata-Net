@@ -3,6 +3,7 @@
 // MXFP4 + Strata S4_K/S3_K/S2_K routed experts, GDP, DSA MQA, Wide Residual, MTP).
 #include "nc_engine.hpp"
 #include "nc_block_range.hpp"
+#include "nc_cold_prefill.hpp"
 #include "nc_elastic.hpp"
 #include "nc_plan.hpp"
 #include "nc_row_files.hpp"
@@ -316,6 +317,9 @@ struct GpuCtx {
     int             cold_stage_slots = 0;
     int             cold_stage_cur = 0;
     int             cold_stage_min_t = 512;
+    int             cold_min_tokens = 1;
+    bool            cold_count = false;
+    size_t          cold_gpu_experts = 0, cold_gpu_tokens = 0, cold_cpu_experts = 0, cold_cpu_tokens = 0;
     uint8_t*        h_cold_stage[COLD_STAGE_BUFS] = {};
     uint8_t*        d_cold_stage[COLD_STAGE_BUFS] = {};
     GpuExpertGroup* h_cold_groups[COLD_STAGE_BUFS] = {};
@@ -2647,7 +2651,11 @@ struct NcEngine::Impl {
                 }
                 auto& cb = cpu_buckets[(size_t)e];
                 if (!cb.empty()) {
-                    if (use_pcie_cold && (m.slices[(size_t)e].fmt == ExpertFmt::MXFP4 || m.slices[(size_t)e].fmt == ExpertFmt::KQUANT)) {
+                    const bool to_gpu = nc_cold_to_gpu(use_pcie_cold, cb.size(), g.cold_min_tokens) &&
+                                        (m.slices[(size_t)e].fmt == ExpertFmt::MXFP4 || m.slices[(size_t)e].fmt == ExpertFmt::KQUANT);
+                    (to_gpu ? g.cold_gpu_experts : g.cold_cpu_experts) += 1;
+                    (to_gpu ? g.cold_gpu_tokens : g.cold_cpu_tokens) += cb.size();
+                    if (to_gpu) {
                         plan.cold_pcie.push_back({e, std::move(cb)});
                     } else {
                         for (size_t i = 0; i < cb.size(); i += 8) {
@@ -3830,8 +3838,16 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         const int pcie_cold_mode = pcie_cold_env ? std::atoi(pcie_cold_env) : -1; // -1=auto, 0=off, 1=force
         bool enable_cold_stage = false;
         int cold_min_t = 32;
+        const bool cold_split = opts.cold_min_tokens != 0 && pcie_cold_mode != 0;
         if (Tmax >= 32 && nc_tc_ok(g.sm_version) && impl_->max_eb_total > 0 && !impl_->blocks.empty()) {
-            if (pcie_cold_mode > 0) {
+            if (cold_split) {
+                g.cold_min_tokens = opts.cold_min_tokens;
+                if (opts.cold_min_tokens == kNcColdAuto) {
+                    const NcHostLink link = nc_probe_host_link(g.dev_id);
+                    g.cold_min_tokens = link.ok ? nc_cold_break_even((double)impl_->max_eb_total, link.h2d_gbs) : 0;
+                }
+                enable_cold_stage = g.cold_min_tokens > 0;
+            } else if (pcie_cold_mode > 0) {
                 enable_cold_stage = true;
                 cold_min_t = 32;
             } else if (pcie_cold_mode < 0 && opts.peer_device < 0) {
@@ -3907,6 +3923,17 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
                 g.cold_stage_slots = cslots;
                 g.cold_stage_min_t = cold_min_t;
             }
+        }
+        if (cold_split) {
+            g.cold_count = g.cold_stage_slots > 0;
+            if (g.cold_count)
+                std::fprintf(stderr, "[nc]   GPU %d: cold experts with %d or more tokens of a prompt chunk are computed on the "
+                                     "GPU, the others on the CPU\n",
+                             g.dev_id, g.cold_min_tokens);
+            else
+                std::fprintf(stderr, "[nc]   GPU %d: --cold-min-tokens has no effect: it needs tensor cores, a chunk of 32 or "
+                                     "more, 65 MiB of VRAM and a measured link\n",
+                             g.dev_id);
         }
         g.scratch_bytes += g.allocated - allocated_before;
         const size_t planned = nc_plan_scratch_bytes(cfg_, opts_, impl_->max_eb_total) + (4u << 20);
@@ -4527,6 +4554,7 @@ bool NcEngine::run_blocks(int chunk, int done, bool do_dump, std::string& err) {
         const auto t0 = std::chrono::steady_clock::now();
         auto& g = impl_->gpus[(size_t)gi];
         NC_CUDA_CHECK(cudaSetDevice(g.dev_id));
+        g.cold_gpu_experts = g.cold_gpu_tokens = g.cold_cpu_experts = g.cold_cpu_tokens = 0;
 
         if (gi > 0) {
             auto& gprev = impl_->gpus[(size_t)(gi - 1)];
@@ -4630,6 +4658,10 @@ bool NcEngine::run_blocks(int chunk, int done, bool do_dump, std::string& err) {
                 impl_->dump_f32_device(gi, g.d_streams, (size_t)chunk * R * H, fn);
             }
         }
+        if (g.cold_count && chunk >= g.cold_stage_min_t)
+            std::fprintf(stderr, "[nc] cold experts: GPU %d layers %d-%d, chunk T=%d at %d: %zu on the GPU for %zu tokens, "
+                                 "%zu on the CPU for %zu\n", g.dev_id, b0, b1 - 1, chunk, cur_pos_, g.cold_gpu_experts,
+                         g.cold_gpu_tokens, g.cold_cpu_experts, g.cold_cpu_tokens);
         if (timed) {
             NC_CUDA_CHECK(cudaStreamSynchronize(g.stream));
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();

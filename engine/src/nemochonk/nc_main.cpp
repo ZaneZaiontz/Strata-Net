@@ -1,4 +1,5 @@
 // engine/src/nemochonk/nc_main.cpp - `strata-nemochonk` native Strata CLI, benchmark runner, and --serve protocol.
+#include "nc_cold_prefill.hpp"
 #include "nc_config.hpp"
 #include "nc_engine.hpp"
 #include "nc_tekken.hpp"
@@ -136,6 +137,9 @@ void print_usage() {
         "  --kv-init N            Initial mapped KV tokens when --elastic 1 (default: 4096)\n"
         "  --kv bf16|q8_0|q4_0    DSA K/V cache quantization format (default: bf16)\n"
         "  --promote N            Dynamic LRU expert promotion threshold in decode (default: 3, 0 = off)\n"
+        "  --cold-min-tokens N    Prompt chunks: copy an expert that is not in VRAM to the GPU when N or more tokens of\n"
+        "                         the chunk need it, else compute it on the CPU; auto = N from the GPU's link (default:\n"
+        "                         0 = off, all of them go one way, chosen at the start)\n"
         "  --expert-profile P     Hot-expert preload profile: auto | off | PATH (default: auto)\n"
         "  --overlap 0|1          Shortcut MoE CPU/GPU overlap (default: 1)\n"
         "  --cpu-threads N        AVX2 CPU cold-expert threads (default: auto)\n"
@@ -1032,6 +1036,12 @@ int main(int argc, char** argv) {
             }
         }
         else if (a == "--promote") opts.promote_thresh = std::atoi(nx().c_str());
+        else if (a == "--cold-min-tokens") {
+            if (!nc_read_cold_min_tokens(nx(), opts.cold_min_tokens)) {
+                std::fprintf(stderr, "--cold-min-tokens needs a number of tokens or auto\n");
+                return 2;
+            }
+        }
         else if (a == "--expert-profile") opts.expert_profile = nx();
         else if (a == "--overlap") opts.shortcut_overlap = (std::atoi(nx().c_str()) != 0);
         else if (a == "--cpu-threads") opts.cpu_threads = std::atoi(nx().c_str());
