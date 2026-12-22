@@ -4493,6 +4493,118 @@ bool NcEngine::forward_embeddings_bf16(const uint16_t* emb_bf16, int T,
     return forward_input_impl(nullptr, emb_bf16, T, need_full_logits, out_last_logits, out_greedy_id, err);
 }
 
+bool NcEngine::run_blocks(int chunk, int done, bool do_dump, std::string& err) {
+    const int H = cfg_.dim;
+    const int R = cfg_.num_residuals;
+    const int n_gpus = (int)impl_->gpus.size();
+    for (int gi = 0; gi < n_gpus; ++gi) {
+        auto& g = impl_->gpus[(size_t)gi];
+        NC_CUDA_CHECK(cudaSetDevice(g.dev_id));
+
+        if (gi > 0) {
+            auto& gprev = impl_->gpus[(size_t)(gi - 1)];
+            size_t sbytes = (size_t)chunk * R * H * sizeof(float);
+            if (impl_->p2p_pair[(size_t)gi]) {
+                cudaSetDevice(gprev.dev_id);
+                cudaStreamSynchronize(gprev.stream);
+                cudaSetDevice(g.dev_id);
+                NC_CUDA_CHECK(cudaMemcpyPeerAsync(g.d_streams, g.dev_id, gprev.d_streams, gprev.dev_id, sbytes, g.stream));
+            } else {
+                cudaSetDevice(gprev.dev_id);
+                cudaStreamSynchronize(gprev.stream);
+                NC_CUDA_CHECK(cudaMemcpy(impl_->h_streams_bridge, gprev.d_streams, sbytes, cudaMemcpyDeviceToHost));
+                cudaSetDevice(g.dev_id);
+                NC_CUDA_CHECK(cudaMemcpyAsync(g.d_streams, impl_->h_streams_bridge, sbytes, cudaMemcpyHostToDevice, g.stream));
+            }
+        }
+
+        const int b0 = placement_.block_start[(size_t)gi];
+        const int b1 = placement_.block_end[(size_t)gi];
+        for (int b = b0; b < b1; ++b) {
+            auto& bw = impl_->blocks[(size_t)b];
+            const auto& spec = bw.spec;
+            Impl::MoeDispatchPlan moe_plan;
+
+            const bool pb = cfg_.is_gguf;
+            const bool dec_q8 = (chunk <= 6 && impl_->is_gguf);
+            // Everything up to the host wait on ev_router: router, mixer, wide write and the dense / shared FFN.
+            auto pre_dispatch = [&]() {
+                if (spec.ffn == FfnKind::MOE) {
+                    uint8_t* sc_q8 = (dec_q8 && (nc_qtype_is_kquant(bw.moe.gate.qtype) || nc_qtype_is_kquant(bw.moe.down_proj.qtype)))
+                                     ? g.d_act_q8 : nullptr;
+                    nc_wide_read_rmsnorm(g.d_streams, bw.moe.d_shortcut_read_logit,
+                                         bw.moe.shortcut_pre_norm, g.d_shortcut,
+                                         chunk, H, R, cfg_.norm_eps, g.stream, pb, sc_q8);
+                    impl_->queue_moe_router(g, bw.moe, cfg_, g.d_shortcut, chunk, sc_q8);
+                }
+
+                uint8_t* attn_q8 = dec_q8 ? g.d_act_q8 : nullptr;
+                nc_wide_read_rmsnorm(g.d_streams, bw.attn_conn.d_read_logit,
+                                     bw.attn_norm, g.d_normed,
+                                     chunk, H, R, cfg_.norm_eps, g.stream, pb, attn_q8);
+                if (spec.mixer == MixerKind::GDP) {
+                    impl_->run_gdp_mixer(g, bw.gdp, impl_->gdp_states[(size_t)spec.gdp_idx],
+                                         cfg_, g.d_normed, g.d_mixer_out, chunk, attn_q8);
+                } else {
+                    impl_->run_dsa_mixer(g, bw.dsa, impl_->dsa_caches[(size_t)spec.dsa_idx],
+                                         cfg_, g.d_normed, g.d_mixer_out, cur_pos_, chunk, attn_q8);
+                }
+
+                nc_wide_write(g.d_streams, g.d_mixer_out, nullptr,
+                              bw.attn_conn.d_write_logit, bw.attn_conn.d_ret_logit,
+                              cfg_.wide_max_forget, chunk, H, R, g.stream, pb);
+
+                if (spec.ffn == FfnKind::DENSE) {
+                    uint8_t* ffn_q8 = (dec_q8 && nc_qtype_is_kquant(bw.dense.w1.qtype)) ? g.d_act_q8 : nullptr;
+                    nc_wide_read_rmsnorm(g.d_streams, bw.ffn_conn.d_read_logit,
+                                         bw.ffn_norm, g.d_ffn_in,
+                                         chunk, H, R, cfg_.norm_eps, g.stream, pb, ffn_q8);
+                    nc_linear(g.cublas, g.d_ffn_in, bw.dense.w1, g.d_dense_inter, chunk, g.d_fp8_deq, g.stream, ffn_q8, g.d_act_q8, g.fp8_deq_elems);
+                    uint8_t* dinter_q8 = (dec_q8 && nc_qtype_is_kquant(bw.dense.w2.qtype)) ? g.d_act_q8 : nullptr;
+                    nc_clamped_relu2_inplace(g.d_dense_inter, (int64_t)chunk * cfg_.hidden_dim, cfg_.clamp_scale, g.stream, dinter_q8, cfg_.hidden_dim);
+                    nc_linear(g.cublas, g.d_dense_inter, bw.dense.w2, g.d_ffn_out, chunk, g.d_fp8_deq, g.stream, dinter_q8, g.d_act_q8, g.fp8_deq_elems);
+                    nc_wide_write(g.d_streams, g.d_ffn_out, nullptr,
+                                  bw.ffn_conn.d_write_logit, bw.ffn_conn.d_ret_logit,
+                                  cfg_.wide_max_forget, chunk, H, R, g.stream, pb);
+                } else if (spec.ffn == FfnKind::MOE) {
+                    uint8_t* ffn_q8 = (dec_q8 && nc_qtype_is_kquant(bw.moe.shared_w1.qtype)) ? g.d_act_q8 : nullptr;
+                    nc_wide_read_rmsnorm(g.d_streams, bw.ffn_conn.d_read_logit,
+                                         bw.ffn_norm, g.d_ffn_in,
+                                         chunk, H, R, cfg_.norm_eps, g.stream, pb, ffn_q8);
+                    impl_->queue_moe_shared(g, bw.moe, cfg_, g.d_ffn_in, g.d_shared_out, chunk, ffn_q8);
+                }
+            };
+            // GDP blocks do not depend on the position, so their decode / verify segment is the same work every
+            // step: with --cuda-graph it is one graph launch instead of ~20 kernel launches.
+            if (impl_->seg_graphs_on && spec.mixer == MixerKind::GDP && chunk <= 6 && !do_dump) {
+                const uint64_t key = (uint64_t)b | ((uint64_t)chunk << 16) |
+                                     ((uint64_t)(impl_->record_gdp_hist ? 1 : 0) << 24) | ((uint64_t)(dec_q8 ? 1 : 0) << 25);
+                if (spec.ffn == FfnKind::MOE) impl_->commit_moe_promotions(bw.moe);
+                if (!impl_->run_segment(g, key, pre_dispatch, err)) return false;
+            } else {
+                pre_dispatch();
+            }
+
+            if (spec.ffn == FfnKind::MOE) {
+                impl_->sync_and_dispatch_moe(g, bw.moe, cfg_, chunk,
+                                             opts_.shortcut_overlap, opts_.promote_thresh,
+                                             stats_, moe_plan);
+                impl_->finish_moe_routed(g, bw.moe, cfg_, g.d_routed_out, chunk, stats_, moe_plan);
+                nc_wide_write(g.d_streams, g.d_routed_out, g.d_shared_out,
+                              bw.ffn_conn.d_write_logit, bw.ffn_conn.d_ret_logit,
+                              cfg_.wide_max_forget, chunk, H, R, g.stream, pb);
+            }
+
+            if (do_dump && done == 0 && (b <= 5 || b == cfg_.num_blocks() - 1)) {
+                char fn[256];
+                std::snprintf(fn, sizeof(fn), "%s/block_%02d_streams.bin", opts_.dump_taps_dir.c_str(), b);
+                impl_->dump_f32_device(gi, g.d_streams, (size_t)chunk * R * H, fn);
+            }
+        }
+    }
+    return true;
+}
+
 bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16, int T,
                                   bool need_full_logits,
                                   std::vector<float>* out_last_logits,
@@ -4558,111 +4670,7 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
             impl_->dump_bf16_as_f32_device(0, g0.d_emb_in, (size_t)chunk * H, opts_.dump_taps_dir + "/embed.bin");
         }
 
-        for (int gi = 0; gi < n_gpus; ++gi) {
-            auto& g = impl_->gpus[(size_t)gi];
-            NC_CUDA_CHECK(cudaSetDevice(g.dev_id));
-
-            if (gi > 0) {
-                auto& gprev = impl_->gpus[(size_t)(gi - 1)];
-                size_t sbytes = (size_t)chunk * R * H * sizeof(float);
-                if (impl_->p2p_pair[(size_t)gi]) {
-                    cudaSetDevice(gprev.dev_id);
-                    cudaStreamSynchronize(gprev.stream);
-                    cudaSetDevice(g.dev_id);
-                    NC_CUDA_CHECK(cudaMemcpyPeerAsync(g.d_streams, g.dev_id, gprev.d_streams, gprev.dev_id, sbytes, g.stream));
-                } else {
-                    cudaSetDevice(gprev.dev_id);
-                    cudaStreamSynchronize(gprev.stream);
-                    NC_CUDA_CHECK(cudaMemcpy(impl_->h_streams_bridge, gprev.d_streams, sbytes, cudaMemcpyDeviceToHost));
-                    cudaSetDevice(g.dev_id);
-                    NC_CUDA_CHECK(cudaMemcpyAsync(g.d_streams, impl_->h_streams_bridge, sbytes, cudaMemcpyHostToDevice, g.stream));
-                }
-            }
-
-            const int b0 = placement_.block_start[(size_t)gi];
-            const int b1 = placement_.block_end[(size_t)gi];
-            for (int b = b0; b < b1; ++b) {
-                auto& bw = impl_->blocks[(size_t)b];
-                const auto& spec = bw.spec;
-                Impl::MoeDispatchPlan moe_plan;
-
-                const bool pb = cfg_.is_gguf;
-                const bool dec_q8 = (chunk <= 6 && impl_->is_gguf);
-                // Everything up to the host wait on ev_router: router, mixer, wide write and the dense / shared FFN.
-                auto pre_dispatch = [&]() {
-                    if (spec.ffn == FfnKind::MOE) {
-                        uint8_t* sc_q8 = (dec_q8 && (nc_qtype_is_kquant(bw.moe.gate.qtype) || nc_qtype_is_kquant(bw.moe.down_proj.qtype)))
-                                         ? g.d_act_q8 : nullptr;
-                        nc_wide_read_rmsnorm(g.d_streams, bw.moe.d_shortcut_read_logit,
-                                             bw.moe.shortcut_pre_norm, g.d_shortcut,
-                                             chunk, H, R, cfg_.norm_eps, g.stream, pb, sc_q8);
-                        impl_->queue_moe_router(g, bw.moe, cfg_, g.d_shortcut, chunk, sc_q8);
-                    }
-
-                    uint8_t* attn_q8 = dec_q8 ? g.d_act_q8 : nullptr;
-                    nc_wide_read_rmsnorm(g.d_streams, bw.attn_conn.d_read_logit,
-                                         bw.attn_norm, g.d_normed,
-                                         chunk, H, R, cfg_.norm_eps, g.stream, pb, attn_q8);
-                    if (spec.mixer == MixerKind::GDP) {
-                        impl_->run_gdp_mixer(g, bw.gdp, impl_->gdp_states[(size_t)spec.gdp_idx],
-                                             cfg_, g.d_normed, g.d_mixer_out, chunk, attn_q8);
-                    } else {
-                        impl_->run_dsa_mixer(g, bw.dsa, impl_->dsa_caches[(size_t)spec.dsa_idx],
-                                             cfg_, g.d_normed, g.d_mixer_out, cur_pos_, chunk, attn_q8);
-                    }
-
-                    nc_wide_write(g.d_streams, g.d_mixer_out, nullptr,
-                                  bw.attn_conn.d_write_logit, bw.attn_conn.d_ret_logit,
-                                  cfg_.wide_max_forget, chunk, H, R, g.stream, pb);
-
-                    if (spec.ffn == FfnKind::DENSE) {
-                        uint8_t* ffn_q8 = (dec_q8 && nc_qtype_is_kquant(bw.dense.w1.qtype)) ? g.d_act_q8 : nullptr;
-                        nc_wide_read_rmsnorm(g.d_streams, bw.ffn_conn.d_read_logit,
-                                             bw.ffn_norm, g.d_ffn_in,
-                                             chunk, H, R, cfg_.norm_eps, g.stream, pb, ffn_q8);
-                        nc_linear(g.cublas, g.d_ffn_in, bw.dense.w1, g.d_dense_inter, chunk, g.d_fp8_deq, g.stream, ffn_q8, g.d_act_q8, g.fp8_deq_elems);
-                        uint8_t* dinter_q8 = (dec_q8 && nc_qtype_is_kquant(bw.dense.w2.qtype)) ? g.d_act_q8 : nullptr;
-                        nc_clamped_relu2_inplace(g.d_dense_inter, (int64_t)chunk * cfg_.hidden_dim, cfg_.clamp_scale, g.stream, dinter_q8, cfg_.hidden_dim);
-                        nc_linear(g.cublas, g.d_dense_inter, bw.dense.w2, g.d_ffn_out, chunk, g.d_fp8_deq, g.stream, dinter_q8, g.d_act_q8, g.fp8_deq_elems);
-                        nc_wide_write(g.d_streams, g.d_ffn_out, nullptr,
-                                      bw.ffn_conn.d_write_logit, bw.ffn_conn.d_ret_logit,
-                                      cfg_.wide_max_forget, chunk, H, R, g.stream, pb);
-                    } else if (spec.ffn == FfnKind::MOE) {
-                        uint8_t* ffn_q8 = (dec_q8 && nc_qtype_is_kquant(bw.moe.shared_w1.qtype)) ? g.d_act_q8 : nullptr;
-                        nc_wide_read_rmsnorm(g.d_streams, bw.ffn_conn.d_read_logit,
-                                             bw.ffn_norm, g.d_ffn_in,
-                                             chunk, H, R, cfg_.norm_eps, g.stream, pb, ffn_q8);
-                        impl_->queue_moe_shared(g, bw.moe, cfg_, g.d_ffn_in, g.d_shared_out, chunk, ffn_q8);
-                    }
-                };
-                // GDP blocks do not depend on the position, so their decode / verify segment is the same work every
-                // step: with --cuda-graph it is one graph launch instead of ~20 kernel launches.
-                if (impl_->seg_graphs_on && spec.mixer == MixerKind::GDP && chunk <= 6 && !do_dump) {
-                    const uint64_t key = (uint64_t)b | ((uint64_t)chunk << 16) |
-                                         ((uint64_t)(impl_->record_gdp_hist ? 1 : 0) << 24) | ((uint64_t)(dec_q8 ? 1 : 0) << 25);
-                    if (spec.ffn == FfnKind::MOE) impl_->commit_moe_promotions(bw.moe);
-                    if (!impl_->run_segment(g, key, pre_dispatch, err)) return false;
-                } else {
-                    pre_dispatch();
-                }
-
-                if (spec.ffn == FfnKind::MOE) {
-                    impl_->sync_and_dispatch_moe(g, bw.moe, cfg_, chunk,
-                                                 opts_.shortcut_overlap, opts_.promote_thresh,
-                                                 stats_, moe_plan);
-                    impl_->finish_moe_routed(g, bw.moe, cfg_, g.d_routed_out, chunk, stats_, moe_plan);
-                    nc_wide_write(g.d_streams, g.d_routed_out, g.d_shared_out,
-                                  bw.ffn_conn.d_write_logit, bw.ffn_conn.d_ret_logit,
-                                  cfg_.wide_max_forget, chunk, H, R, g.stream, pb);
-                }
-
-                if (do_dump && done == 0 && (b <= 5 || b == cfg_.num_blocks() - 1)) {
-                    char fn[256];
-                    std::snprintf(fn, sizeof(fn), "%s/block_%02d_streams.bin", opts_.dump_taps_dir.c_str(), b);
-                    impl_->dump_f32_device(gi, g.d_streams, (size_t)chunk * R * H, fn);
-                }
-            }
-        }
+        if (!run_blocks(chunk, done, do_dump, err)) return false;
 
         const bool had_prev = (cur_pos_ > 0);
         cur_pos_ += chunk;
