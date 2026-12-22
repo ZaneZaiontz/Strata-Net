@@ -3465,9 +3465,12 @@ class StrataEngine:
         explicit allowance (at most SESSION_WAIT_MAX_S) when it is longer than engine_silence_s - no more, so a step
         that never ends is still ended.  `deadline` (time.monotonic(); None: none): no answer by then ends the engine
         (EngineDied) - the two sides cannot be put back in step in the middle of a file, so only a caller that stops
-        the engine next passes one (session_on_unload)."""
+        the engine next passes one (session_on_unload).  ValueError before anything is sent for the NemoChonk engine, which
+        would ignore both lines."""
         if action not in ("save", "restore") or any(c in path for c in "\r\n\0"):
             raise ValueError("invalid session command")
+        if getattr(self, "nemochonk_engine", False):
+            raise ValueError(nemochonk_kind.REFUSED["session_files"])
         try:
             self.proc.stdin.write(f"{'SAVE' if action == 'save' else 'RESTORE'} {path}\n")
             self.proc.stdin.flush()
@@ -5698,6 +5701,8 @@ class Service:
                                     "type": "invalid_request_error" if code < 500 else "server_error"}}
         if self.model_arch == "hy4-flash":
             return error(501, "hy4-flash does not support session files")
+        if self.nemochonk:
+            return error(501, nemochonk_kind.REFUSED["session_files"])
         if not self.slot_save_path or not hasattr(self.engine, "session_file"):
             return error(501, "slot save/restore is disabled (start the server with --slot-save-path DIR)")
         if getattr(self.engine, "batch", 0):
@@ -12430,7 +12435,9 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
                  or "nothing else"), flush=True)
     # --slot-save-path is relative to the working directory the server was started in; the config's slot_save_path
     # to the config's "cwd" (the engine's folder) when it has one.  Either way the engine gets an absolute path.
-    if a.slot_save_path or cfg.get("slot_save_path"):
+    if svc.nemochonk and (a.slot_save_path or cfg.get("slot_save_path") or cfg.get("session_on_unload")):
+        print(f"[strata] slot_save_path and session_on_unload are ignored: {nemochonk_kind.REFUSED['session_files']}", flush=True)
+    elif a.slot_save_path or cfg.get("slot_save_path"):
         try:
             svc.slot_save_path = slot_save_dir(a.slot_save_path) if a.slot_save_path else \
                 slot_save_dir(cfg["slot_save_path"], cfg.get("cwd"))
@@ -12441,6 +12448,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     sou = cfg.get("session_on_unload", False)           # opt-in: the conversation kept across an unload
     if not isinstance(sou, bool):
         raise SystemExit(f"[strata] config \"session_on_unload\" must be true or false, not {sou!r}")
+    sou = sou and not svc.nemochonk
     if sou and not svc.slot_save_path:
         raise SystemExit("[strata] config \"session_on_unload\" needs \"slot_save_path\" (the folder the "
                          "conversation is saved in)")
