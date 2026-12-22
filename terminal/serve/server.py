@@ -1628,6 +1628,8 @@ class StrataEngine:
             self.last.update(offloaded=int(f[15]))
         if getattr(self, "nemochonk_engine", False) and len(f) >= 13:     # strata-nemochonk (nc/fastmtp): `... reused hits lookups pred_drafted pred_accepted`
             self.last.update(pred_drafted=int(f[11]), pred_accepted=int(f[12]))
+        if getattr(self, "nemochonk_engine", False) and len(f) >= 9 and self.last["finish"] != "cancel":
+            self.last.update(prompt_read=max(0, self.last["prompt_tokens"] - self.last["reused"]))
         for tok in f[16:]:                                # key=value fields after the positional ones (the prompt's
             key, eq, value = tok.partition("=")           # first chunk and its streamed expert blobs)
             if eq and key in ("chunk", "experts_streamed"):

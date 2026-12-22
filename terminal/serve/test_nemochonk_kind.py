@@ -167,6 +167,19 @@ class KindTest(unittest.TestCase):
         eng._parse_done("DONE 12 120 10.5 22.0 stop 2 3 16")                       # the PR engine's line: no such fields
         self.assertNotIn("pred_drafted", eng.last)
 
+    def test_the_prompt_tokens_read_are_the_prompt_less_the_reused(self):
+        """No field of this engine's DONE line says it.  A cancelled read stopped somewhere the line does not say either."""
+        from serve import server
+        eng = server.StrataEngine.__new__(server.StrataEngine)
+        eng.nemochonk_engine = True
+        eng._parse_done("DONE 12 2766 9000.0 220.0 length 0 0 16 300 400")
+        self.assertEqual(eng.last["prompt_read"], 2750)
+        eng._parse_done("DONE 0 2766 90.0 0.0 stopped 0 0 16 0 0")
+        self.assertNotIn("prompt_read", eng.last)
+        eng.nemochonk_engine = False
+        eng._parse_done("DONE 12 2766 9000.0 220.0 length 0 0 16 300 400")
+        self.assertNotIn("prompt_read", eng.last)
+
 
 class MockProtocolTest(unittest.TestCase):
     """The mock speaks what nc_main.cpp --serve speaks (the engine lane compares its real output with this)."""
