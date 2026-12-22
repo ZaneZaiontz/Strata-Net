@@ -147,9 +147,14 @@ and restarts the agent if it was running. On a PC with no model it also updates 
 engine, and prints the line that installs the newest release's code. Run that, then `stratanet update` again.
 
 A join and an update also get the engine for NemoChonk GGUF models when this PC runs a CUDA 13 engine from a release
-that has one (`strata-nemochonk-gguf-*.zip`). It goes beside the first engine, so `setup.py --rollback-engine` rolls
-both back, and `node.json` gets a `"nemochonk"` block that names it. A `"nemochonk"` block of your own is kept, and
-`"nemochonk": null` keeps that engine off this PC.
+that has one (`strata-nemochonk-gguf-*.zip`), and `node.json` gets a `"nemochonk"` block that names it. A
+`"nemochonk"` block of your own is kept, and `"nemochonk": null` keeps that engine off this PC. In a git checkout, the
+first `stratanet update` from a release that did not have this engine yet does not get it. Run `stratanet update` a
+second time.
+
+The NemoChonk engine goes beside the first one. Once an update has replaced both, `setup.py --rollback-engine` rolls
+both back. After this engine's first install there is no older one, so only the first engine goes back and this one
+stays.
 
 The main PC needs the same release of that engine as its members. Run `stratanet update` there too, with the server
 stopped: on a main PC (it has `terminal/pool/cluster.json` and no `node.json`) it gets the engine the same way.
