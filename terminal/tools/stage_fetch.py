@@ -34,8 +34,9 @@ running when it was killed) stops at once.
 ('UD-IQ4_XS/*.gguf') matched against the repository's files here; each agent gets the exact list and checks it
 again.  Without @COMMIT the commit is setup's pin for the repository (what setup installs on this PC), else the
 repository's current one.  `start` then follows the agents until none is downloading; Ctrl+C stops following, not
-the downloads.  With --cluster (tools/stage_tune.py's cluster file) and --pack (not for a NemoChonk GGUF), each agent whose download finished gets
-the model as its member's "model" there (tools/pool_members.py set_model: only an approved member's entry).
+the downloads.  With --cluster (tools/stage_tune.py's cluster file) and --pack (not for a NemoChonk GGUF, which needs
+every shard among the files instead), each agent whose download finished gets the model as its member's "model" there
+(tools/pool_members.py set_model: only an approved member's entry).
 --jsonl writes setup's JSON events on stdout, plus a "file" event each time a file moves on (downloading, checking,
 ok).
 """
@@ -287,12 +288,15 @@ def watch(agents: list[str], ctx) -> dict:
 
 def model_entry(repo: str, files: list[str], pack: str | None, profile: str | None) -> dict:
     """The "model" a /start names for these files once they are fetched with this pack and profile; its "native" is
-    None for files that are no whole model: neither built into a pack nor one NemoChonk GGUF, which runs without."""
+    None for files that are no whole model: neither built into a pack nor every shard of one NemoChonk GGUF, which runs
+    without."""
     from serve.nemochonk_kind import is_nemochonk_model_path
 
     names = [f.split("/")[-1] for f in files]
     try:
         native = stage_node.first_shard(names) if pack or all(map(is_nemochonk_model_path, names)) else None
+        if native and not pack and not {s.name for s in stage_node.model_shards(Path(native))} <= set(names):
+            native = None
     except ValueError:
         native = None
     return {"dir": model_dir(Path(), repo).name, "native": native, "pack": pack, "profile": profile}
@@ -374,7 +378,7 @@ def main() -> None:
             sys.exit(f"stage_fetch: {printable(e)}")
         if a.cluster and "native" not in member_model(body):
             sys.exit("stage_fetch: --cluster needs --pack: a member's model is named by its pack (only a NemoChonk GGUF "
-                     "runs without one)")
+                     "with every shard runs without one)")
         print(f"{body['repo']} at {body['revision']}: {', '.join(body['files'])}")
     if a.cmd == "start" or getattr(a, "watch", False):
         for u in a.agent if body else []:

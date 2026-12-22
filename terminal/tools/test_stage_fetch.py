@@ -392,6 +392,13 @@ class FetcherTest(unittest.TestCase):
             "dir": "owner--Model-GGUF", "native": "Model-Q4-00001-of-00002.gguf", "pack": "p1"})
         self.assertEqual(out.getvalue().count("did not finish there"), 3)
 
+    def test_a_missing_shard_names_no_model(self):
+        """Without a pack, a member's model is named only when every shard is among the files."""
+        one, two = (f"MXFP4/NemoChonk-x-0000{i}-of-00002.gguf" for i in (1, 2))
+        for files, native in (([one, two], "NemoChonk-x-00001-of-00002.gguf"), ([one], None), ([two], None),
+                              (["NemoChonk-x.gguf"], "NemoChonk-x.gguf")):
+            self.assertEqual(sf.model_entry(REPO, files, None, None)["native"], native, files)
+
     def test_a_model_without_a_pack_is_named_by_its_shards(self):
         """--cluster without --pack: a NemoChonk GGUF's member gets its folder and first shard, any other files are
         refused before an agent is asked."""
