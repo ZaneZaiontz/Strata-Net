@@ -666,6 +666,20 @@ class TierTest(Nemochonk):
         self.save_pools()
         self.applied(20)
 
+    def test_main_pc_alone_with_no_pick_is_checked_as_apply_runs_it(self):
+        """Its estimate and Apply agree: a run config on one card stays there and fits, one on both cannot hold the
+        layers on its larger card."""
+        self.p.facts = {**FACTS, "session_layer_bytes": str(300 * 2**20), "vram_keep_main_mib": "4096"}
+        for cut, said in ((None, "applied"), (20, "unchanged")):
+            with self.subTest(cut=cut):
+                if cut:
+                    self.pools[0].update(name="Cut 20", cuts=[20])
+                    self.save_pools()
+                    self.applied(20)
+                _, answer = self.p.what_if({"rows": [{"pcs": [HERE], "cuts": []}]})
+                self.assertEqual("cannot hold" in answer["estimates"][0]["why"], said == "unchanged")
+                self.assertEqual(pool_apply.apply(self.p, "Alone", [HERE], [])[0], said)
+
     def test_the_facts_say_what_the_engine_keeps_on_the_main_card(self):
         """Only for a model without a pack, and never in the planner's own text."""
         sizes = {"session_base_bytes": "0", "session_layer_bytes": "2", "kv_host_layer": "0",

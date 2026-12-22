@@ -602,8 +602,9 @@ def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None
     """refusal for a pool of this PC alone: OLD_CONFIG while a pool of more PCs serves without its run config's
     "pool_members" or its nodes.json; with the cluster file's "main" block turning reading from the drive off
     (pool.drive_read) or an engine that never reads from it, NO_RAM when this PC's memory for the model is not known
-    (pool.memory) and NO_DRIVE, or NO_TIER for such an engine, when it is short; NO_FIT when two picked cards cannot
-    run it (pool.tier_short); HOOKS and CHANGED as for any pool.
+    (pool.memory) and NO_DRIVE, or NO_TIER for such an engine, when it is short; NO_FIT when it would run on
+    two cards (pool.alone_on_two) and the larger cannot hold every layer (pool.tier_short); HOOKS and CHANGED as
+    for any pool.
     Else run's plan: the old workers (none while this PC serves alone, as after an apply that ended "down"), those
     whose agent does not answer as "gone", the workers an unfinished first layout may have left that still run as
     "strays", no new worker, the run config less POOL_KEYS and the layout flags
@@ -624,7 +625,7 @@ def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None
     cfg = {k: v for k, v in p.written.items() if k not in POOL_KEYS}
     facts, picked = p.room_facts()[0], (g.get("main") or {}).get("picked") or \
         pools.idle_card(cfg, without(cfg["args"], pools.LAYOUT))
-    short = picked and pools.tier_short(p.config, info, g.get("main"), facts, facts.get("layers"))
+    short = pools.alone_on_two(cfg, g.get("main")) and pools.tier_short(p.config, info, g.get("main"), facts, facts.get("layers"))
     if short:
         return NO_FIT.format(why=short), None
     if getattr(p.svc, "before_load", None) or getattr(p.svc, "model_control", None):

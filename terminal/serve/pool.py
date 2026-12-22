@@ -263,6 +263,13 @@ def idle_card(config: dict, args) -> bool:
     return stage_tune.takes_tier(config) and len(engine_cards(cards, args, config)) < len(cards)
 
 
+def alone_on_two(config: dict, spec) -> bool:
+    """Whether the main PC (its entry `spec`) may serve alone on two cards after an apply (pool_apply.one_pc), so that
+    tier_short has to be asked: with a pick, or when the run config `config`, which an apply without a pick keeps, names
+    two."""
+    return bool((spec or {}).get("picked")) or len(gpu_list(config)) > 1
+
+
 def layout_flags(config: dict) -> tuple:
     """The engine flags of the run config `config` that belong to its layout, which an apply sets: LAYOUT, and
     stage_tune.TIER for an engine that takes_tier."""
@@ -2438,7 +2445,8 @@ class Pool:
             kept, cuts = (est.get("layout", layout)[k] for k in ("pcs", "cuts"))
             if not plain and cuts is not None and kept[0] == g["here"] and not pool_estimate.unfit({"estimate": est}):
                 info = self.live.get(kept[0]) or (results["pcs"].get(kept[0]) or {}).get("info") or {}
-                short = tier_short(self.config, info, g.get("main"), facts, (cuts or [facts.get("layers")])[0])
+                short = (cuts or alone_on_two(self.config, g.get("main"))) and \
+                    tier_short(self.config, info, g.get("main"), facts, (cuts or [facts.get("layers")])[0])
                 est = {**est, **pool_estimate.needs_test(est["untested"], est["band"], short)} if short else est
             donors = assumed_gpus(est, got, kept)
             neighbours = pairs & set(map(frozenset, zip(kept, kept[1:])))
