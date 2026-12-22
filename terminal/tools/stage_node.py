@@ -21,6 +21,10 @@ node.json (paths are this PC's):
       "data_dir": "/srv/stage/shipped",            where tools/stage_ship.py writes (optional)
       "pack": ".../packs/<pack>", "native": "...-00001-of-0000N.gguf", "ple_gguf": "...-00002-of-0000N.gguf",
       "expert_profile": ".../expert-profile.bin",  the model a /start that names none runs (optional with data_dir)
+      "nemochonk": {"exe": "/srv/stage/bin/strata-nemochonk", "args": [], "lib_dirs": [...]?},
+                                                   optional: the engine for a model without a pack (a NemoChonk GGUF)
+                                                   and its own arguments: "args" above never reach it; "lib_dirs"
+                                                   above count unless it names its own
       "drop_cache": true,                          default: drop the model files from the page cache
       "allow_put_bin": false,                      let /put write executables (bin/, mode): the engine shipped
       "allow_fetch": true,                         default: /fetch downloads models into data_dir
@@ -72,17 +76,19 @@ out, https://):
                                the next start's time, its layers ("begin", "end") and cards ("gpu"); "trust": the
                                ids in peers/ and link-test/ and of the drivers (trust_ids); "extra_allow": the engine
                                flags a /start may add (allowed_flags); "limit": the most VRAM and RAM this PC lends
-                               and the cards it lends (lent)
+                               and the cards it lends (lent); "nemochonk": {"version"} of node.json's second
+                               program (program_version), only when it names one
     GET  /live                 each GPU's load, temperature, power and VRAM, CPU load and RAM (live_info): cheap, the
                                server asks for it every few seconds
     POST /drive                {"seconds": 2}? (at most 10) - drive_probe on data_dir's model file, one at a time
                                (another meanwhile: 409); /info's "drive" then carries its rates as "read"
     POST /start                {"begin": K, "end": K2?, "next": "host:port"?, "port": 7841, "prefill": 5888,
-                                "cache": "auto"|slots, "extra": [...], "model"?: {"dir": D, "native": F, "pack": P,
+                                "cache": "auto"|slots, "extra": [...], "model"?: {"dir": D, "native": F, "pack"?: P,
                                 "profile"?: R, "ple"?: G}, "session_dir"?: true, "gpu"?: [CARD, ...]}
                                - stops the worker on that port, starts this one and answers when it listens (or with
                                its log's tail when it exits).  "model" runs a model shipped under data_dir
                                (data_dir/models/D/F, data_dir/packs/P), so one agent serves every model shipped to it;
+                               one without "pack" runs on node.json's "nemochonk" program;
                                "gpu" runs it on those cards (nvidia-smi numbers, the engine's --gpu) when node.json's
                                "cards" lends them
     POST /stop                 {"port": 7841} (no port: every worker) - and no start again
@@ -160,6 +166,7 @@ EXTRA_ALLOWED = {"--max-context", "--stage-bind", "--vram-reserve-mib", "--vram-
                  "--kv", "--kv-resident", "--pcie-frac", "--pool-workers", "--adapt-every", "--adapt-swaps",
                  "--adapt-decay", "--spec-min-p", "--lookup-max-t",
                  "--vision"}   # a main process that reads images needs its workers' position tables (no file named)
+NEMOCHONK_ALLOWED = {"--max-context", "--stage-bind", "--vram-reserve-mib", "--vram-reserve-later-mib", "--kv"}
 PLAIN_NAME = re.compile(r"[A-Za-z0-9._-]+")   # a /start's model names: no separator, no drive, no space
 SHARD = re.compile(r"(.*)-(\d{5})-of-(\d{5})\.gguf")
 EXPERTS = re.compile(r"blk\.(\d+)\.ffn_(gate|up|down)_exps\.weight")
@@ -179,6 +186,7 @@ FREE_MARGIN = 10 << 30
 FREE_KEEP_MIB = 4608
 
 
+VERSION_TIMEOUT_S = 10
 HANDSHAKE_TIMEOUT_S = 10  # a peer's TLS handshake, as a worker allows its main process
 AGENT_PER_ADDRESS = 32
 LINK_TEST_PATHS = {"/ping", "/sink", "/source"}
@@ -506,6 +514,19 @@ def check_env(value) -> dict:
                                               for k, v in value.items()):
         raise ValueError("env must be an object of NAME: \"value\" texts")
     return value
+
+
+def check_nemochonk(value) -> None:
+    """ValueError unless node.json's "nemochonk" is None or {"exe": PATH, "args"?: [TEXT, ...], "lib_dirs"?: [PATH,
+    ...]} and nothing else."""
+    if value is None:
+        return
+    if not isinstance(value, dict) or not isinstance(value.get("exe"), str) or not value["exe"] \
+            or set(value) - {"exe", "args", "lib_dirs"} \
+            or not all(isinstance(value.get(k, []), list) and all(isinstance(x, str) for x in value.get(k, []))
+                       for k in ("args", "lib_dirs")):
+        raise ValueError('nemochonk must be {"exe": PATH, "args": [TEXT, ...], "lib_dirs": [PATH, ...]}, the lists '
+                         "optional")
 
 
 def check_services(value) -> dict:
@@ -852,6 +873,7 @@ def load_config(path: str) -> dict:
         cfg["_services"] = check_services(cfg.get("services"))
         os.environ.update(check_env(cfg.get("env")))
         session_args(cfg)
+        check_nemochonk(cfg.get("nemochonk"))
     except ValueError as e:
         sys.exit(f"stage_node: node.json: {e}")
     cfg["_path"] = path
@@ -880,15 +902,19 @@ def lent(cfg: dict) -> dict:
             "cards": cards if isinstance(cards, list) and all(type(c) is int for c in cards) else None}
 
 
+def model_shards(native: Path) -> list[Path]:
+    """Every shard of the model whose first shard is `native`, beside it, in order; [native] for a model in one file."""
+    split = SHARD.fullmatch(native.name)
+    return [native.with_name(f"{split[1]}-{i:05d}-of-{split[3]}.gguf") for i in range(1, int(split[3]) + 1)] \
+        if split else [native]
+
+
 def experts_mib(native: str, begin: int, end: int | None) -> float:
     """The MiB the experts of layers `begin` to `end` (not included; to the trunk's last when None) take in RAM, from
     the headers of every shard of the model file `native` (gguf_reader.GGUFFile).  OSError or ValueError when a shard
     is missing or a header does not read."""
     from gguf_reader import GGUFFile
-    split = SHARD.fullmatch(Path(native).name)
-    shards = [Path(native).with_name(f"{split[1]}-{i:05d}-of-{split[3]}.gguf") for i in range(1, int(split[3]) + 1)] \
-        if split else [Path(native)]
-    heads = [GGUFFile(s) for s in shards]
+    heads = [GGUFFile(s) for s in model_shards(Path(native))]
     meta = heads[0].metadata
     arch = meta.get("general.architecture")
     blocks = meta.get(f"{arch}.block_count")
@@ -1298,6 +1324,28 @@ def release() -> str | None:
     return None
 
 
+def program_version(exe: str, lib_dirs: list = ()) -> str | None:
+    """The version the engine program `exe` prints for --version ("strata-nemochonk 0.1.89" is "0.1.89"), run with
+    `lib_dirs` and only once for each build of the file; None when it cannot be run or prints none."""
+    path = shutil.which(exe)
+    try:
+        return printed_version(path, tuple(lib_dirs), os.stat(path).st_mtime_ns) if path else None
+    except OSError:
+        return None
+
+
+@functools.lru_cache(maxsize=8)
+def printed_version(path: str, lib_dirs: tuple, stamp: int) -> str | None:
+    """program_version's run of `path`, kept until its modification time `stamp` changes."""
+    try:
+        r = subprocess.run([path, "--version"], stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
+                           errors="replace", timeout=VERSION_TIMEOUT_S, env=with_libs(dict(os.environ), lib_dirs))
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    found = re.search(r"\b\d+(?:\.\d+)+\S*", r.stdout)
+    return found[0] if found and r.returncode == 0 else None
+
+
 def pc_info(folder: str | None = None) -> dict:
     """This PC's facts as /info gives them: its system, release, CPU, GPUs, RAM and the drive `folder` is on (None
     without a folder).  The agent, the tuner's check and the server's pool page all read them here."""
@@ -1557,6 +1605,11 @@ def with_links(gpus: list, links: dict) -> list:
     return [{**g, **dict(zip(("link_gbps", "link_at"), link(i)))} for i, g in enumerate(gpus)]
 
 
+def packless(req: dict) -> bool:
+    """Whether a /start names a model without a pack: a NemoChonk GGUF, which node.json's "nemochonk" program runs."""
+    return isinstance(req.get("model"), dict) and req["model"].get("pack") is None
+
+
 class Workers:
     """The workers this agent started, by port.
 
@@ -1735,12 +1788,18 @@ class Workers:
                                "expert_cache_mib": self.cache_mib.get(p)}
             return out
 
+    def program(self, req: dict) -> dict:
+        """The node.json settings of the program a /start runs: for a model without a pack the "nemochonk" block's
+        "exe", "args" and, when it has them, "lib_dirs" replace node.json's own."""
+        return {**self.cfg, "args": [], **self.cfg["nemochonk"]} if packless(req) else self.cfg
+
     def model(self, req: dict) -> dict:
         """The model files a worker runs: node.json's, or a model shipped under data_dir that /start names -
-        {"model": {"dir": D, "native": F, "pack": P, "profile"?: R, "ple"?: G}} is data_dir/models/D/F,
+        {"model": {"dir": D, "native": F, "pack"?: P, "profile"?: R, "ple"?: G}} is data_dir/models/D/F,
         data_dir/packs/P, data_dir/data/R (default: node.json's expert_profile, else data/expert-profile.bin) and,
         only when named, data_dir/models/D/G for --ple-gguf (a worker never runs the PLE layer; the engine finds the
-        shard by tensor name), tools/stage_ship.py's layout.  Names of letters, digits, '.', '_' and '-' only, not
+        shard by tensor name), tools/stage_ship.py's layout.  Without a pack ("" then, and no profile) it
+        runs only where node.json has a "nemochonk" program.  Names of letters, digits, '.', '_' and '-' only, not
         dots alone and not a Windows device, so every path stays inside data_dir (a Windows "C:.." would replace the
         root); a symlink the PC's owner put under data_dir is followed (/put makes none)."""
         c = self.cfg
@@ -1752,46 +1811,54 @@ class Workers:
             return {k: str(c.get(k) or "") for k in ("pack", "native", "ple_gguf", "expert_profile")}
         if not c.get("data_dir"):
             raise ValueError("this node has no data_dir: it runs node.json's model only")
-        if not isinstance(m, dict) or not all(isinstance(m.get(k), str) for k in ("dir", "native", "pack")):
+        plain = packless(req)
+        if not isinstance(m, dict) or not all(isinstance(m.get(k), str) for k in ("dir", "native")):
             raise ValueError('model: {"dir": ..., "native": ..., "pack": ...} expected')
         for k in ("dir", "native", "pack", "profile", "ple"):
             v = m.get(k)
             if v is not None and (not isinstance(v, str) or not PLAIN_NAME.fullmatch(v) or not v.strip(".")
                                   or DEVICE_NAME.fullmatch(v)):
                 raise ValueError(f"model {k}: a plain file or directory name expected, not {v!r}")
+        if plain and not c.get("nemochonk"):
+            raise ValueError('a model without a pack needs a "nemochonk" program, and this PC\'s node.json has none')
         root = Path(c["data_dir"])
         mdir = root / "models" / m["dir"]
-        out = {"pack": root / "packs" / m["pack"], "native": mdir / m["native"],
-               "ple_gguf": mdir / m["ple"] if m.get("ple") else None,
-               "expert_profile": root / "data" / m["profile"] if m.get("profile") else
+        out = {"pack": None if plain else root / "packs" / m["pack"], "native": mdir / m["native"],
+               "ple_gguf": mdir / m["ple"] if m.get("ple") and not plain else None,
+               "expert_profile": None if plain else root / "data" / m["profile"] if m.get("profile") else
                Path(c.get("expert_profile") or root / "data" / "expert-profile.bin")}
-        for k in ("pack", "native", "expert_profile"):
+        for k in ("native",) if plain else ("pack", "native", "expert_profile"):
             if not out[k].exists():
                 raise ValueError(f"model {k} is not shipped here: tools/stage_ship.py first")
         return {k: str(p or "") for k, p in out.items()}
 
     def _refusal(self, req: dict) -> dict | None:
-        """A start's answer when it cannot run here (a number that is not one, flags not allowed, cards it cannot or
-        may not run on (worker_cards), a relay without both end and next, a model not shipped here, an expert cache
-        other than auto while this PC lends a set VRAM or layers whose experts take more RAM than this PC lends, lent,
-        or than its available RAM less FREE_KEEP_MIB, what it keeps for the worker itself, as the pool's server counts
-        it); None when it can.  The available RAM is read now, or while a worker of this agent runs (its RAM comes back
-        when it stops) it is the reading from before it started (note_idle).  Without a RAM limit, layers whose size
-        cannot be read are not refused."""
+        """A start's answer when it cannot run here (a number that is not one, flags not allowed, cards it cannot or may
+        not run on (worker_cards), a relay without both end and next, a model not shipped here, a session folder or an
+        expert cache other than auto for a model without a pack, an expert cache other than auto while this PC lends a
+        set VRAM or layers whose experts take more RAM than this PC lends, lent, or than its available RAM less
+        FREE_KEEP_MIB, what it keeps for the worker itself, as the pool's server counts it); None when it can.  The
+        available RAM is read now, or while a worker of this agent runs (its RAM comes back when it stops) it is the
+        reading from before it started (note_idle).  Without a RAM limit, layers whose size cannot be read are not
+        refused."""
         try:
             int(req.get("port", 7841)), int(req["begin"]), int(req.get("prefill", 2048))
             if req.get("end") is not None:
                 int(req["end"])
         except (KeyError, TypeError, ValueError):
             return {"ok": False, "error": "begin, end, port and prefill must be whole numbers"}
-        bad = refused_flags(req.get("extra", []), allowed_flags(self.cfg))
+        plain = packless(req)
+        bad = refused_flags(req.get("extra", []), NEMOCHONK_ALLOWED if plain else allowed_flags(self.cfg))
         if bad:
-            return {"ok": False, "error": f"flags not allowed here: {bad} (node.json extra_allow)"}
+            return {"ok": False, "error": f"flags not allowed here: {bad} "
+                                          f"({'a model without a pack' if plain else 'node.json extra_allow'})"}
         if (req.get("end") is None) != (req.get("next") is None):
             return {"ok": False, "error": "a relay needs both end and next"}
         sd = req.get("session_dir", False)
         if not isinstance(sd, bool):
             return {"ok": False, "error": "session_dir must be true or false"}
+        if plain and (sd or str(req.get("cache", "auto")) != "auto"):
+            return {"ok": False, "error": "a model without a pack takes no session_dir, and its cache must be auto"}
         try:
             allowed = lent(self.cfg)["cards"]
             if req.get("gpu") is not None or allowed is not None or req.get("split") is not None:
@@ -1848,7 +1915,7 @@ class Workers:
             if self.gens.get(port, 0) != gen:
                 return {"ok": False, "port": port, "error": "stopped meanwhile"}
         self._stop_procs([port])
-        c = self.cfg
+        c = self.program(req)
         gpus = gpu_info()
         try:
             cards = worker_cards(req, gpus, lent(c)["cards"])
@@ -1863,9 +1930,11 @@ class Workers:
         if split:
             args += ["--layer-split", ",".join(map(str, split)),
                      "--split-device", ",".join(str(i) for i in range(1, len(cards)))]
-        args += ["--pack", m["pack"], "--native", m["native"]] + (["--ple-gguf", m["ple_gguf"]] if m["ple_gguf"] else [])
-        args += ["--expert-profile", m["expert_profile"], "--expert-cache", str(req.get("cache", "auto")),
-                 "--prefill", str(int(req.get("prefill", 2048))), "--stage-bind", c["bind"]]
+        args += ["--pack", m["pack"]] if m["pack"] else []
+        args += ["--native", m["native"]] + (["--ple-gguf", m["ple_gguf"]] if m["ple_gguf"] else [])
+        if m["pack"]:
+            args += ["--expert-profile", m["expert_profile"], "--expert-cache", str(req.get("cache", "auto"))]
+        args += ["--prefill", str(int(req.get("prefill", 2048))), "--stage-bind", c["bind"]]
         args += [str(a) for a in c.get("args", [])]
         if req.get("session_dir") is True:   # (node.json's folder, checked by _refusal: the caller names no path;
             args += session_args(c) or []   # before extra: an extra ending in a flag cannot take its value)
@@ -2312,6 +2381,9 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
                         "gpu_clocks": cfg.get("gpu_clocks"), "restart": bool(cfg.get("restart", True)),
                         "trust": trust_ids(cfg["_tls"]), "extra_allow": allowed_flags(cfg), "limit": lent(cfg),
                         "start_split": True}
+                if cfg.get("nemochonk"):
+                    own = {**cfg, **cfg["nemochonk"]}
+                    info["nemochonk"] = {"version": program_version(own["exe"], own.get("lib_dirs", []))}
                 info["idle"] = workers.note_idle(info["gpus"], info["ram"])
                 info["gpus"] = with_links(info["gpus"], card_links(workers.links_path()))
                 if info["drive"] and "_drive_read" in cfg:

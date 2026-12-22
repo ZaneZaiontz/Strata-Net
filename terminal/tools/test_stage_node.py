@@ -532,6 +532,112 @@ class LentTest(unittest.TestCase):
                           w.start({"begin": 0, "cache": 8})["error"])
 
 
+class NemoChonkTest(unittest.TestCase):
+    """A model without a pack (a NemoChonk GGUF): node.json's "nemochonk" program runs it, with its own arguments, under
+    the same checks as a model with one."""
+
+    setUp, tearDown, workers, argv_of = (SessionDirTest.setUp, SessionDirTest.tearDown, SessionDirTest.workers,
+                                         SessionDirTest.argv_of)
+    MODEL = {"dir": "nc", "native": "nc-00001-of-00002.gguf"}
+    PROGRAM = {"exe": "strata-nemochonk", "args": ["--cpu-threads", "8"], "lib_dirs": ["/nc/lib"]}
+
+    def nc_workers(self, **extra) -> sn.Workers:
+        """An agent whose data_dir holds a 40-block model in two shards, blocks 8 and 23 without experts."""
+        d = Path(self.tmp.name, "models", "nc")
+        d.mkdir(parents=True, exist_ok=True)
+        names = [f"blk.{b}.ffn_{p}_exps.weight" for b in range(40) if b not in (8, 23) for p in ("up", "down")]
+        write_gguf(d / self.MODEL["native"], names[:30], {"nemochonk.block_count": 40})
+        write_gguf(d / "nc-00002-of-00002.gguf", names[30:])
+        return self.workers(data_dir=self.tmp.name, **{"nemochonk": self.PROGRAM, **extra})
+
+    def test_the_command_line_for_three_cuts(self):
+        """From block 8, 36 and 23, the last on two cards: the program and arguments of the "nemochonk" block alone, and
+        nothing of the pack, the profile or node.json's own "args"."""
+        native = str(Path(self.tmp.name, "models", "nc", self.MODEL["native"]))
+        cards = [{"vram_mib": 8192, "cuda": 1}, {"vram_mib": 10240, "cuda": 0}]
+        for begin, asked, flags in ((8, {}, []), (36, {"gpu": [1]}, ["--gpu", "1"]),
+                                    (23, {"gpu": [0, 1], "split": [30]},
+                                     ["--gpu", "0,1", "--layer-split", "30", "--split-device", "1"])):
+            with mock.patch.object(sn, "gpu_info", return_value=cards):
+                argv = self.argv_of(self.nc_workers(), {
+                    "begin": begin, "prefill": 1024, "model": self.MODEL, "extra": ["--max-context", "65536"], **asked})
+            self.assertEqual(argv, ["strata-nemochonk", "--serve", "--stage-worker", "7841", "--stage-begin", str(begin),
+                                    *flags, "--native", native, "--prefill", "1024", "--stage-bind", "127.0.0.1",
+                                    "--cpu-threads", "8", "--max-context", "65536"])
+
+    def test_its_library_folders_and_the_vram_limit(self):
+        """Its own "lib_dirs" else node.json's go on the library path, and the PC's VRAM limit becomes the reserve."""
+        envs = []
+
+        def popen(args, env, **kw):
+            envs.append((env["PATH" if os.name == "nt" else "LD_LIBRARY_PATH"].split(os.pathsep)[0], args[-2:]))
+            raise OSError("not started (test)")
+        with mock.patch.object(sn, "gpu_info", return_value=[{"vram_mib": 10240, "cuda": 0}]), \
+                mock.patch.object(sn.subprocess, "Popen", side_effect=popen):
+            for program in (self.PROGRAM, {"exe": "strata-nemochonk"}):
+                self.nc_workers(lib_dirs=["/own/lib"], max_vram_gb=6, nemochonk=program).start(
+                    {"begin": 23, "model": self.MODEL})
+        self.assertEqual(envs, [("/nc/lib", ["--vram-reserve-mib", "4096"]),
+                                ("/own/lib", ["--vram-reserve-mib", "4096"])])
+
+    def test_refused_before_a_process_starts(self):
+        w = self.nc_workers(extra_allow=["--own-flag"], stage_session_dir=SessionDirTest.SESSIONS)
+        ask = {"begin": 23, "model": self.MODEL}
+        with mock.patch.object(sn.subprocess, "Popen", side_effect=AssertionError("started")):
+            self.assertIn('needs a "nemochonk" program', self.nc_workers(nemochonk=None).start(ask)["error"])
+            for bad in ("..", "../nc", "nc/x", "C:x", ""):
+                for k in ("dir", "native"):
+                    self.assertIn("plain file or directory name",
+                                  w.start({**ask, "model": {**self.MODEL, k: bad}})["error"], bad)
+            self.assertIn("native is not shipped here",
+                          w.start({**ask, "model": {**self.MODEL, "native": "other.gguf"}})["error"])
+            for flag in ("--expert-profile", "--mmproj", "--model", "--dump-taps", "--own-flag", "--spec"):
+                self.assertIn("not allowed here", w.start({**ask, "extra": [flag, "x"]})["error"], flag)
+            for more in ({"cache": 900}, {"session_dir": True}):
+                self.assertIn("a model without a pack takes no", w.start({**ask, **more})["error"])
+            free = mock.patch.object(sn, "ram_info", return_value={"available_mib": sn.FREE_KEEP_MIB})
+            with free:
+                self.assertIn("for the worker itself", w.start(ask)["error"])
+
+    def test_the_block_is_checked(self):
+        sn.check_nemochonk(None)
+        sn.check_nemochonk(self.PROGRAM)
+        for bad in ("strata-nemochonk", {}, {"exe": ""}, {"exe": 1}, {"exe": "x", "args": "--a"},
+                    {"exe": "x", "args": [1]}, {"exe": "x", "lib_dirs": [None]}, {"exe": "x", "data_dir": "/"}):
+            with self.assertRaises(ValueError, msg=bad):
+                sn.check_nemochonk(bad)
+
+    def test_info_gives_its_version(self):
+        """The version is what the program prints, read again when the file changes, and None when it does not run; a
+        PC without the block reports nothing."""
+        exe = Path(self.tmp.name, "strata-nemochonk.exe")
+        exe.write_bytes(b"")
+        exe.chmod(0o755)
+        says = ["strata-nemochonk 0.1.81\n"]
+
+        def info(cfg: dict) -> dict:
+            w = self.workers(**cfg)
+            handler = sn.make_handler(w.cfg, w, sn.Store(w.cfg), sn.Services(w.cfg), sn.Fetcher(w.cfg))
+            h = handler.__new__(handler)
+            h.path, h.authorized, got = "/info", lambda path: True, []
+            h.reply = lambda code, obj: got.append(obj)
+            with mock.patch.object(sn, "pc_info", return_value={"gpus": [], "ram": {}, "drive": None}), \
+                    mock.patch.object(sn, "trust_ids", return_value=None), \
+                    mock.patch.object(sn.subprocess, "run", side_effect=lambda args, **kw:
+                                      subprocess.CompletedProcess(args, 0, says[0])):
+                h.do_GET()
+            return got[0]
+        program = {"nemochonk": {"exe": str(exe)}}
+        self.assertEqual(info(program)["nemochonk"], {"version": "0.1.81"})
+        says[0] = "strata-nemochonk 0.1.82\n"
+        self.assertEqual(info(program)["nemochonk"], {"version": "0.1.81"})
+        os.utime(exe, (1, 1))
+        self.assertEqual(info(program)["nemochonk"], {"version": "0.1.82"})
+        self.assertEqual(info({"nemochonk": {"exe": str(exe) + ".gone"}})["nemochonk"], {"version": None})
+        self.assertNotIn("nemochonk", info({}))
+        self.assertRegex(sn.program_version(sys.executable), r"^3\.\d+")
+
+
 class CardCutsTest(unittest.TestCase):
     """The order a PC's cards run in and the cuts the pool gives between them."""
 
