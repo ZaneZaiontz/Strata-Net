@@ -292,13 +292,17 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     spans = dict(zip(pool["pcs"], zip(edges, edges[1:]))) if len(pool["cuts"]) == len(members) else {}
 
     def by_default(pid: str, name: str, info: dict, cards: list, one: list) -> None:
-        if cards != one:
+        """Passes a PC's default `cards` on to stage_tune.prepare when there are two, which need a cut between them, or
+        when they differ from `one`, the cards it runs without a default. Cards not in `one` are noted as turned on by
+        default."""
+        if cards != one or len(cards) > 1:
             defaults[pid] = cards
             added.extend(f"{name}'s {info['gpus'][i].get('name') or 'card'}" for i in cards if i not in one)
 
     one = (g.get("runs") or {}).get(g["here"], ([], []))[0]
     if not (g.get("main") or {}).get("picked") and p.config.get("backend") not in ("hip", "sycl"):
-        cards = default_cards(here, one, pool_check.MAIN, False, args, main_keeps(p, args, env),
+        largest = pools.cards_in_use(here, {"cards": one})[-1:]
+        cards = default_cards(here, largest, pool_check.MAIN, False, args, main_keeps(p, args, env),
                               span=spans.get(g["here"]))[0]
         by_default(g["here"], pool_check.MAIN, here, cards, one)
     for pid in members:
@@ -502,12 +506,12 @@ def main_keeps(p, args, env: dict | None) -> str | None:
 def default_cards(info: dict, one: list, name: str, member: bool, args, keeps: str | None = None,
                   relay: bool = False, span: tuple | None = None) -> tuple[list[int], str | None]:
     """The cards a PC with no pick (its facts `info`, its `name`) runs on: its usable two when it has them and this
-    layout can run it on them, else `one`, what it runs without a default (served_gpus' card for a `member`, what the
-    main PC's run config runs for it); with the line that says why it stays on `one` although two could serve, None
-    else.  Why: DEFAULT_WHY of several()'s line for a member (a `relay`, an older agent, or the main's engine `args`
-    asking for checkpoints); MAIN_KEEPS when the main PC `keeps` something its engine turns off on two cards
-    (main_keeps); FEW_LAYERS when its layers `span` (FIRST, END) cannot be cut between them (stage_node.card_cuts).
-    An END that is not known (None) keeps `one`, unsaid."""
+    layout can run it on them, else `one`, what it runs without a default (served_gpus' card for a `member`; for the
+    main PC the cards its run config runs, or only the largest of them from refusal); with the line that says why it
+    stays on `one` although two could serve, None else.  Why: DEFAULT_WHY of several()'s line for a member (a `relay`,
+    an older agent, or the main's engine `args` asking for checkpoints); MAIN_KEEPS when the main PC `keeps` something
+    its engine turns off on two cards (main_keeps); FEW_LAYERS when its layers `span` (FIRST, END) cannot be cut between
+    them (stage_node.card_cuts). An END that is not known (None) keeps `one`, unsaid."""
     two = usable(info)
     if len(two) < 2:
         return one, None
