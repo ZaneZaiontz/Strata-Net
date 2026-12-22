@@ -1524,8 +1524,9 @@ An estimate's `"assumed"` lists what it rests on that was not measured for its l
 (the pool served fewer than 200 windows of that kind, so reference counts are used), `rows` (a kind's rows per window
 lie outside what a PC was measured over), `cut` (a PC holds another number of layers than it was measured with),
 `first token` (priced as a prompt chunk), `cold experts` (NemoChonk only: a 4K and a 30K prompt were not both
-measured, so the main's extra time for experts not in VRAM is left out and prompt times may read low), `long prompts`
-(no chunk 15,000 tokens or more into a prompt was measured;
+measured, so the main's extra time for experts not in VRAM is left out and prompt times may read low), `one prompt`
+(NemoChonk only: a prompt time was measured only once. If a PC was busy then, the figure can be too high until the
+benchmark has run twice more), `long prompts` (no chunk 15,000 tokens or more into a prompt was measured;
 a 30K prompt then reads about 9% low) and `near cut` (a best row's search stopped at the main's lowest layer count, see
 `POST /pool/estimate`). The first token of the 50-token reference request is priced as the windows a main reads a short
 prompt in, when it was seen doing so. That rule is checked against prompts of 44 to 56 tokens; a shorter prompt reads

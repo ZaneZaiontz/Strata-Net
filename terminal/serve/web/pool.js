@@ -550,6 +550,7 @@ const ASSUMED = {"prose counts":
                  cut: "A PC holds a different number of layers than it was measured with.",
                  "first token": "The first token is priced as a prompt chunk, not measured.",
                  "cold experts": "Prompt times may read low until the benchmark has measured them: the main PC needs longer for experts not in VRAM, which its processor usually computes.",
+                 "one prompt": "A prompt time was measured only once. If a PC was busy then, run the benchmark twice more.",
                  "long prompts": "Prompts past 15K tokens were not measured, so the 30K prompt may read about 9% low.",
                  "same GPU": "A PC that has not served yet takes its GPU time from a measured PC with the same GPU.",
                  "typed link": "A typed-in link stands in for a tested one.",

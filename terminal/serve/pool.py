@@ -2174,9 +2174,9 @@ class Pool:
         of each kind with MODEL_WINDOWS windows or more.  A PC of `like` ({ID: [IDS]}, a PC and the PCs to take its
         figure from, itself first when it is real) takes the figure of the first of those measured in that role, with
         "like" naming it when it is another PC.  For a model without a pack also "prompts", the prompt times (seen) of
-        the main's line when it is of the same PCs, with that layout's cuts.  Nothing while self.blocked says why.  A
-        real PC without a figure is said once, with its own why (a made-up one is not, so made-up ids do not pile
-        up)."""
+        the main's line when it is of the same PCs, with that layout's cuts and "once", whether one of those times is of
+        a single prompt.  Nothing while self.blocked says why.  A real PC without a figure is said once, with its own
+        why (a made-up one is not, so made-up ids do not pile up)."""
         if self.blocked:
             return {}
         out: dict = {"pcs": {}}
@@ -2198,6 +2198,7 @@ class Pool:
             if fig and not i and "rows" in self.facts and ran.get("pcs") == layout["pcs"]:
                 took = seen(line["sums"])
                 out["prompts"] = {"cuts": ran["cuts"],
+                                  "once": any(len(x) == 1 for x in (line["sums"].get("prompts") or {}).values()),
                                   "seconds": {k: took[k] for k in pool_estimate.PROMPT_FIGURES if took[k] is not None}}
         return out
 

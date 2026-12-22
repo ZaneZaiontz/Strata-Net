@@ -381,11 +381,12 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     `assumed` gets NEAR_CUT after the pick's own words when the pick's first cut is first_min, so that limit is what
     stopped the search (a POST /pool/estimate answer adds its own words after that).
 
-    `measured` is {"counts": {"prose": {...}, "code": {...}}, "prompts": {"cuts", "seconds"} (below), "pcs": {ID:
-    {"role": "main" or "worker", "layers": N, "rows_ms": [A, B], "rows": [LOW, HIGH], "pf_layer_ms",
+    `measured` is {"counts": {"prose": {...}, "code": {...}}, "prompts": {"cuts", "seconds", "once"} (below), "pcs":
+    {ID: {"role": "main" or "worker", "layers": N, "rows_ms": [A, B], "rows": [LOW, HIGH], "pf_layer_ms",
     "pf_layer_chunk_ms", "long_prompts": bool, and optionally "vram_room", "ram_room", "kv_host_layer"}}} in the
-    planner's units: a PC's GPU time of a decode window over the N layers it held is A + B ms a row, measured over windows of LOW to HIGH rows; a kind's layer_ms is that at the kind's
-    rows over N.  A PC measured in the other role, or with no row model, has no GPU time.  A kind without counts uses
+    planner's units: a PC's GPU time of a decode window over the N layers it held is A + B ms a row, measured over
+    windows of LOW to HIGH rows; a kind's layer_ms is that at the kind's rows over N.  A PC measured in the
+    other role, or with no row model, has no GPU time.  A kind without counts uses
     REFERENCE_COUNTS, or the model's own window_tokens and window_rows when its facts give them (nothing is drafted: not
     an assumption), or NOT_DRAFTED for a model with "rows" but not those two (its engine drafts, and nobody has measured
     how much).  The requests have the sizes of the model's "requests", else REQUESTS'.  `assumed` lists, in this
@@ -393,9 +394,9 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     reference counts), "rows" (a kind's rows outside a PC's measured range), "cut" (a PC holds another number of layers
     than it was measured with, so its fixed part per window, the main's head and drafter included, is scaled with its
     layers), "first token" (priced as a prompt chunk), "cold experts" (a model with "rows" whose 4K and 30K prompts
-    were not both measured: the main's extra time for experts not in VRAM is left out), "long prompts" (a PC's prompt
-    figures were measured with no chunk deep in a prompt, where a chunk costs more) and, for a pick, NEAR_CUT.  A main
-    measured reading short prompts as
+    were not both measured: the main's extra time for experts not in VRAM is left out), "one prompt" (a prompt time
+    corrected by "prompts" was measured once), "long prompts" (a PC's prompt figures were measured with no chunk deep in
+    a prompt, where a chunk costs more) and, for a pick, NEAR_CUT.  A main measured reading short prompts as
     windows ("short_reads": true) gets its first token as the next whole number of the chat turn's tokens / SHORT_WINDOW
     windows of SHORT_WINDOW rows, each priced by the planner as a decode window: the planner prices a chunk, which a
     prompt that short is not.  Being decode windows, it takes decode's range on a relayed link.  Those windows are not
@@ -583,6 +584,7 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
                                       ("first token", not short and "first_token_s" not in seconds),
                                       ("cold experts", "rows" in model and not {"prompt_4k_s", "prompt_30k_s"}
                                        <= seconds.keys()),
+                                      ("one prompt", seconds and took.get("once")),
                                       ("long prompts", not all(gpu_time[p].get("long_prompts") for p in pcs))) if why]
     return {"ok": True, "why": None, "prose_tok_s": tok_s("prose"), "code_tok_s": tok_s("code"),
             **prompts, "band": band,

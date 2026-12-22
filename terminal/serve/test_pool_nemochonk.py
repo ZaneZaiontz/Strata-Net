@@ -347,10 +347,15 @@ class RealPromptTest(Nemochonk):
         the 4K prompt at both), by the main's layers."""
         est = self.estimate()
         self.assertEqual([est[k][0] for k in pool_estimate.PROMPT_FIGURES], [0.21, 7.77, 17.47])
-        self.assertEqual(est["assumed"], [])
+        self.assertEqual(est["assumed"], ["one prompt"])
         same, moved = self.row(23, 21)
         self.assertEqual(same, est)
-        self.assertEqual((moved["prompt_4k_s"], moved["assumed"]), ([7.34, 7.34], ["cut"]))
+        self.assertEqual((moved["prompt_4k_s"], moved["assumed"]), ([7.34, 7.34], ["cut", "one prompt"]))
+
+    def test_prompts_measured_twice_are_not_marked(self):
+        self.svc.history.extend(list(self.svc.history))
+        est = self.estimate()
+        self.assertEqual((est["prompt_4k_s"], est["assumed"]), ([7.77, 7.77], []))
 
     def test_prompts_measured_with_other_pcs_do_not_correct_an_estimate(self):
         """Main PC's own figure counts with PC 3 as well, the prompt times it read with Server 2 do not."""
@@ -364,7 +369,7 @@ class RealPromptTest(Nemochonk):
         self.svc.history.pop()
         self.svc.history.pop()
         est = self.estimate()
-        self.assertEqual((est["prompt_4k_s"], est["assumed"]), ([2.88, 2.88], ["cold experts"]))
+        self.assertEqual((est["prompt_4k_s"], est["assumed"]), ([2.88, 2.88], ["cold experts", "one prompt"]))
 
     def looking(self) -> None:
         """GET /pool starts its look at the PCs again, one that takes a moment."""
