@@ -102,7 +102,7 @@ int worker_child(int port) {
 }
 
 /// `main ADDR CUT CHUNK HASH`: answers `GEN n prompt` lines from stdin as the engine's serve loop does.  Its own blocks
-/// make a row of the token; `BAD` sends the token the worker fails on.
+/// make a row of the token; `BAD` sends the token the worker fails on, `BADS` does too and never finishes the unload.
 int main_child(const std::string& addr, int cut, int chunk, uint64_t hash) {
     const net::StageHello hello = hello_of(cut, chunk, hash);
     const size_t row = (size_t)hello.handoff_floats;
@@ -134,12 +134,13 @@ int main_child(const std::string& addr, int cut, int chunk, uint64_t hash) {
     stage.serve_requests(&stop);
     std::printf("READY\n");
     std::fflush(stdout);
-    const auto unload = [] {
+    std::string line;
+    const auto unload = [&line] {
+        while (line == "BADS") std::this_thread::sleep_for(std::chrono::seconds(1));
         std::printf("UNLOADED\n");
         std::fflush(stdout);
     };
     for (;;) {
-        std::string line;
         {
             std::unique_lock<std::mutex> lk(mu);
             cv.wait(lk, [&] { return !lines.empty() || eof; });
@@ -152,7 +153,7 @@ int main_child(const std::string& addr, int cut, int chunk, uint64_t hash) {
         std::istringstream(line.substr(4)) >> n >> prompt;
         std::vector<int> ids((size_t)prompt);
         std::iota(ids.begin(), ids.end(), 1);
-        if (line == "BAD ") ids = {kBadToken};
+        if (line.rfind("BAD", 0) == 0) ids = {kBadToken};
         std::vector<float> rows((size_t)hello.chunk * row);
         bool ok = stage.reset(err);
         const auto pass = [&](const int* t, int T) {
@@ -475,6 +476,10 @@ void test_processes() {
     m->send("BAD ");
     check(worker && m->ended(8) && m->code == 1, "a worker's own error: the main process ends with its input still open");
     check(m->says("ERR remote stage (worker): this worker's own error\nUNLOADED\n", 0), "with ERR first, then the unload");
+    m = start_main();
+    check(m->says("READY", 5), "a third main process links");
+    m->send("BADS");
+    check(m->ended(15) && m->code == 1, "an unload that hangs does not keep it for 15 s");
 }
 
 }  // namespace

@@ -279,6 +279,10 @@ void nc_request_failed(const std::string& err, const std::function<void()>& unlo
     std::printf("%sERR %s\n", kept ? "INFO remote_stage_kept=1\n" : "", err.c_str());
     std::fflush(stdout);
     if (!stage || kept) return;
+    std::thread([] {
+        std::this_thread::sleep_for(std::chrono::seconds(10));
+        std::_Exit(1);
+    }).detach();
     unload();
     std::_Exit(1);
 }

@@ -116,8 +116,8 @@ private:
 };
 
 /// Ends a request with `ERR`.  After a lost link or a stopped wait the process stays, says so before the ERR, and links
-/// again at the next request.  After any other error of the stage the process ends here, once `unload` has run: the
-/// thread that reads stdin cannot be joined while stdin is open.
+/// again at the next request.  After any other error of the stage the process ends here, once `unload` has run or
+/// 10 s have passed: the thread that reads stdin cannot be joined while stdin is open.
 void nc_request_failed(const std::string& err, const std::function<void()>& unload);
 
 /// What a worker's link needs from its engine.
