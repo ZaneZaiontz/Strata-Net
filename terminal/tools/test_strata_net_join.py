@@ -480,13 +480,17 @@ class NemoChonkTest(ToolCase):
             raise OSError("HTTP Error 404: Not Found")
         return contextlib.nullcontext(mock.Mock(read=lambda: self.files[base + name]))
 
-    def release(self, link: str, nemochonk: bool = True) -> str:
-        """Publishes release `link`, with the NemoChonk zip or without; returns its address."""
+    def release(self, link: str, nemochonk: bool = True, extra: str | None = None) -> str:
+        """Publishes release `link`, with the NemoChonk zip (and a file `extra` in it) or without; returns its
+        address."""
         base = self.setup.PREBUILT_TAG_URL.format(version=link)
         with zipfile.ZipFile(self.root / "a.zip", "w") as z:
             z.writestr(self.program.name, f"strata-nemochonk {link}\n")
             z.writestr("BUILD.json", json.dumps({"link": link, "source": "release"}))
             z.writestr("LICENSE", "x")
+            z.writestr("NOTICE-nemochonk-gguf.txt", "x")
+            if extra:
+                z.writestr(extra, "x")
         data = (self.root / "a.zip").read_bytes()
         sums = f"{'0' * 64} *strata-linux-x64.zip\n"
         if nemochonk:
@@ -527,7 +531,8 @@ class NemoChonkTest(ToolCase):
         self.assertEqual(self.program.read_text(), "strata-nemochonk 0.1.90-net.1\n")
         self.assertEqual(json.loads((self.exe.parent / "BUILD.json").read_text())["version"], "0.1.90")
         self.assertEqual({p.name for p in self.exe.parent.iterdir() if p.is_file()},
-                         {"BUILD-nemochonk.json", "BUILD.json", "LICENSE", self.program.name, self.exe.name})
+                         {"BUILD-nemochonk.json", "BUILD.json", "LICENSE", "NOTICE-nemochonk-gguf.txt", self.program.name,
+                          self.exe.name})
         self.files.clear()
         self.assertEqual(self.get(), "")
         self.assertIn("\nNemoChonk engine: 0.1.90-net.1\n", self.main("status"))
@@ -571,6 +576,19 @@ class NemoChonkTest(ToolCase):
         with mock.patch.object(Path, "replace", locked):
             self.assertIn("and what was here is kept: in use\n", self.get())
         self.assertEqual(self.state(), before)
+
+    def test_a_zip_with_any_other_file_is_refused_and_both_engines_stay(self):
+        self.get()
+        self.engine("0.1.91-net.1")
+        before = self.state()
+        other = "strata-nemochonk" if os.name == "nt" else "strata-nemochonk.exe"
+        for extra in (self.exe.name, other, "cublas64_13.dll", "../up.txt", "licenses/"):
+            with self.subTest(extra):
+                self.release("0.1.91-net.1", extra=extra)
+                self.assertTrue(self.get().endswith(
+                    f"\nstratanet: the NemoChonk engine was not updated, and what was here is kept: {self.ASSET} holds "
+                    f"{extra}, which does not belong to that engine\n"))
+                self.assertEqual(self.state(), before)
 
     def test_a_block_of_the_owners_stays(self):
         own = {"exe": str(self.root / "own" / self.program.name), "args": ["--cpu-threads", "8"]}

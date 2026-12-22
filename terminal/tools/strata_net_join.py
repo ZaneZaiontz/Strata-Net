@@ -75,6 +75,7 @@ MEMBER_ENGINE = ("import os, setup\n"
                  "strata_net_join.get_nemochonk(strata_net_join.node_json())\n")
 NEMOCHONK = "strata-nemochonk"
 NEMOCHONK_BUILD = "BUILD-nemochonk.json"
+NEMOCHONK_TEXTS = ("BUILD.json", "LICENSE", "NOTICE-nemochonk-gguf.txt")
 MODEL_CONTEXT = 65536
 MODEL_CHUNK = 1024
 SERVER_KEYS = ("host", "port", "api_key", "allowed_hosts", "trusted_origins", "cors_origins")
@@ -367,7 +368,9 @@ def get_nemochonk(node: Path) -> None:
 def install_nemochonk(program: Path, link: str, lib_dirs: list[str]) -> bool:
     """Puts release `link`'s NemoChonk engine at `program`, beside this install's engine, when it is not there yet:
     checked against the release's SHA256.txt, and started once with `lib_dirs`, as the agent starts it.  Its BUILD.json
-    becomes NEMOCHONK_BUILD.  False when that release has none, or cannot be reached and none was ever here."""
+    becomes NEMOCHONK_BUILD.  A zip with more than the program and NEMOCHONK_TEXTS is refused: another file could
+    replace one of the first engine's.  False when that release has none, or cannot be reached and none was ever
+    here."""
     import setup
 
     eng, there = program.parent, program.exists()
@@ -389,6 +392,9 @@ def install_nemochonk(program: Path, link: str, lib_dirs: list[str]) -> bool:
     shutil.rmtree(new, ignore_errors=True)
     try:
         with zipfile.ZipFile(z) as f:
+            others = set(f.namelist()) - {program.name, *NEMOCHONK_TEXTS}
+            if others:
+                sys.exit(f"{asset} holds {', '.join(sorted(others))}, which does not belong to that engine")
             f.extractall(new)
         (new / "BUILD.json").rename(new / NEMOCHONK_BUILD)
         (new / program.name).chmod(0o755)
