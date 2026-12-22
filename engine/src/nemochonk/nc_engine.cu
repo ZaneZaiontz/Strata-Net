@@ -654,7 +654,7 @@ struct NcEngine::Impl {
     bool p2p_ok = false;
     std::vector<bool> p2p_pair; // p2p_pair[gi] = true if GPU gi-1 <-> GPU gi supports peer access
     bool taps_dumped = false;
-    NcRowDump row_dump;             // --dump-rows
+    NcRowDump row_dump;
     bool record_gdp_hist = false;
     bool seg_graphs_on = false;     // --cuda-graph / STRATA_NC_CUDA_GRAPH
     bool capturing = false;         // a segment is being captured on the current GPU's stream
@@ -4610,7 +4610,8 @@ bool NcEngine::forward_rows(const float* rows, int T, int skip, float* out, std:
     NC_CUDA_CHECK(cudaMemcpyAsync(g0.d_streams, rows, (size_t)T * row * sizeof(float), cudaMemcpyHostToDevice, g0.stream));
     cudaGetLastError();
     if (!run_blocks(T, 0, false, err)) return false;
-    NC_CUDA_CHECK(cudaGetLastError());
+    const cudaError_t ke = cudaGetLastError();
+    if (ke != cudaErrorNotReady) NC_CUDA_CHECK(ke);
     cur_pos_ += T;
     auto& gl = impl_->gpus.back();
     NC_CUDA_CHECK(cudaSetDevice(gl.dev_id));

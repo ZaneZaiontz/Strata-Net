@@ -311,6 +311,7 @@ public:
 
     // Runs the loaded blocks on `T` rows (at most max_chunk) that come from the block before the first loaded one: T x
     // num_residuals x dim floats.  `out` receives the rows [skip, T) as they leave the last loaded block.
+    // After an error the blocks may stand at different positions: call reset_state before the next pass.
     bool forward_rows(const float* rows, int T, int skip, float* out, std::string& err);
 
     // Process a batch of pre-projected BF16 embeddings (T * config().dim uint16_t elements, e.g. from
