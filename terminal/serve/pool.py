@@ -1668,18 +1668,19 @@ class Pool:
     def holds_of(self, pid: str, spec: dict | None, g: dict) -> list | None:
         """The layers PC `pid` holds on its drive: every layer for this PC (`spec` None), else drive_layers over its
         agent's /ranges for the shards of self.shards under the folder its cluster entry's "model" names (the main
-        PC's own model when it names none, as an apply copies it).  None when that cannot be told, or for a member
-        whose entry names another model."""
+        PC's own model when it names none or another one, as an apply copies it: pool_copy.model_for).  None when that
+        cannot be told."""
         n = self.facts.get("layers") or self.file_layers
         if not n:
             return None
         if spec is None:
             return [[0, n - 1]]
         try:
-            model = spec.get("model") or members.model_of(dict(zip(("native", "pack", "profile"),
-                                                                   stage_tune.model_files(self.written))))
-            if not self.shards or model.get("native") != self.shards[0][0].name:
+            if not self.shards:
                 return None
+            model = spec.get("model") or {}
+            if model.get("native") != self.shards[0][0].name:
+                model = members.model_of(dict(zip(("native", "pack", "profile"), stage_tune.model_files(self.written))))
             node = members.node(g["keys"], spec)
             return drive_layers(lambda rel: node.call(f"/ranges?path={urllib.parse.quote(rel)}",
                                                       timeout=stages.AGENT_TIMEOUT_S),

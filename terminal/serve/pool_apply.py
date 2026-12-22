@@ -238,7 +238,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     --lookup-max-t (an older agent: its worker would run its own verify window, which may be smaller than the one the
     others are told, stage_tune.agreed_flags, and the link is then refused) or would refuse a flag of its new worker
     (its /info's "extra_allow"; an agent too old to list them is not checked), or that does not hold every byte of its
-    new layers (stage_tune.check_held, a member that names no model given this PC's) and they cannot be copied there
+    new layers (stage_tune.check_held, a member that names no model, or another one, given this PC's: pool_copy.model_for) and they cannot be copied there
     (NOT_HELD, pool_copy.planned), its drive is too full for them (pool_copy.short) or its RAM limit too small
     (pool_copy.over); a member's
     new port running, supervised or waiting to restart a worker that the old nodes.json does not name; an old worker
@@ -374,7 +374,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
         if refused:
             return FLAGS.format(pc=names[pid], flags=" ".join(refused)), None
         try:
-            spec["model"] = spec.get("model") or pool_copy.model_of(cfg)
+            spec["model"] = pool_copy.model_for(cfg, spec.get("model"))
             stage_tune.check_held(ctx, cfg, [spec], ASK_S, lambda s: member_node(g, s))
         except SystemExit as e:
             log(str(e))

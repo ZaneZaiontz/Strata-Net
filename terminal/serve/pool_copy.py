@@ -45,6 +45,15 @@ def model_of(cfg: dict) -> dict:
     return members.model_of({"native": native, "pack": pack, "profile": profile})
 
 
+def model_for(cfg: dict, named) -> dict:
+    """The "model" a member's worker gets for the run config `cfg`: `named` (its cluster entry's) when that is the same
+    model file, with a pack only when the main's has one, else the main's own names (model_of), as for an entry that
+    names none: one entry holds one model, so after the server was started on another the entry still names the last."""
+    own = model_of(cfg)
+    same = isinstance(named, dict) and named.get("native") == own["native"] and ("pack" in named) == ("pack" in own)
+    return named if same else own
+
+
 def speeds(p, g: dict) -> dict:
     """Each tested pair of `g`'s PCs (a frozenset of their ids): the slower way of its link in Mbit/s, None without
     both."""
