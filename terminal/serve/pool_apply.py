@@ -625,7 +625,8 @@ def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None
     cfg = {k: v for k, v in p.written.items() if k not in POOL_KEYS}
     facts, picked = p.room_facts()[0], (g.get("main") or {}).get("picked") or \
         pools.idle_card(cfg, without(cfg["args"], pools.LAYOUT))
-    short = pools.alone_on_two(cfg, g.get("main")) and pools.tier_short(p.config, info, g.get("main"), facts, facts.get("layers"))
+    short = pools.alone_on_two(cfg, g.get("main")) and \
+        pools.tier_short(p.config, info, g.get("main"), facts, facts.get("layers"))
     if short:
         return NO_FIT.format(why=short), None
     if getattr(p.svc, "before_load", None) or getattr(p.svc, "model_control", None):

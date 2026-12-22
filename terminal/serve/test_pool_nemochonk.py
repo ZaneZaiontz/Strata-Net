@@ -603,7 +603,7 @@ class TierTest(Nemochonk):
         self.assertEqual(self.runs(), ([1, 0], "1,0", self.chain(22)))
 
     def test_a_start_with_no_pick_then_main_pc_alone_gets_the_tier(self):
-        """stage_tune.py start with no pick, then Main PC alone, with both cards ticked before or after or not at all."""
+        """stage_tune.py start with no pick, then Main PC alone; both cards ticked before it, after it or never."""
         for before, after in (((), ()), ((0, 1), ()), ((), (0, 1))):
             with self.subTest(before=before, after=after):
                 self.doCleanups()
