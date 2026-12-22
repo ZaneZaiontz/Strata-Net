@@ -93,12 +93,17 @@ int worker_child(int port) {
     };
     blocks.pos = [&] { return pos; };
     blocks.reset = [&] { pos = sum = 0; };
-    blocks.quit = [] {
+    const auto unload = [] {
         std::printf("UNLOADED\n");
         std::fflush(stdout);
+    };
+    blocks.quit = [&unload] {
+        unload();
         std::_Exit(0);
     };
-    return nc_serve_stage("127.0.0.1", port, key(), hello, blocks, buffer.data(), &g_stop);
+    const int rc = nc_serve_stage("127.0.0.1", port, key(), hello, blocks, buffer.data(), &g_stop);
+    unload();
+    return rc;
 }
 
 /// `main ADDR CUT CHUNK HASH`: answers `GEN n prompt` lines from stdin as the engine's serve loop does.  Its own blocks
@@ -474,9 +479,9 @@ void test_processes() {
     check(worker->ended(5) && worker->code == 0 && worker->says("UNLOADED", 0), "SIGTERM during an answer: the worker unloads and ends");
     check(m->says("INFO remote_stage_kept=1\nERR remote stage: ", 5, 2), "and the main process stays");
     m->send("GEN 5 9");
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    const bool waits = m->says("remote stage: waiting for the worker", 10, 2);
     m->send("STOP");
-    check(m->says("INFO remote_stage_kept=1\nERR remote stage: ", 2, 3), "STOP ends the wait for the worker");
+    check(waits && m->says("INFO remote_stage_kept=1\nERR remote stage: ", 2, 3), "STOP ends the wait for the worker");
 
     worker = start_worker();
     m->send("GEN 5 9");
