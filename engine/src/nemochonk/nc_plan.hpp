@@ -106,8 +106,10 @@ inline uint64_t nc_plan_scratch_bytes(const NcConfig& cfg, const NcEngineOpts& o
 
 /// What the pool needs to know about the model, from the GGUF header alone, as `key=value` lines with
 /// one value per block where a line has a list.  The lines and their meaning are those of `strata --plan-sizes` and of
-/// the FACTS file of docs/REMOTE_STAGE.md, but for cache_token_bytes, which the pool page reads.  The row sizes are
-/// fp32; the reader halves those it sends as bf16.
+/// the FACTS file of docs/REMOTE_STAGE.md, but for cache_token_bytes, which the pool page reads.  The work buffers are in
+/// vram_keep_*_mib, which the reader takes off every card, and not in session_base_bytes, which it counts once per PC.
+/// A node keeps --vram-reserve-later-mib free when given, as with `strata`.  The row sizes are fp32; the reader halves
+/// those it sends as bf16.
 inline bool nc_plan_lines(const NcEngineOpts& o, std::string& lines, std::string& err) {
     NcGgufDir gguf;
     NcConfig cfg;
@@ -137,14 +139,16 @@ inline bool nc_plan_lines(const NcEngineOpts& o, std::string& lines, std::string
         if (name == "token_embd.weight") continue;
         (b < 0 ? head : session[(size_t)b]) += nc_plan_card_bytes(t);
     }
-    const uint64_t base = nc_plan_scratch_bytes(cfg, o, *std::max_element(slots.begin(), slots.end()));
-    const int64_t keep = kPlanContextMib + (int64_t)std::ceil(o.vram_reserve_gib * 1024.0);
+    const uint64_t scratch = nc_plan_scratch_bytes(cfg, o, *std::max_element(slots.begin(), slots.end()));
+    const auto mib = [](uint64_t bytes) { return (int64_t)((bytes + (1u << 20) - 1) >> 20); };
+    const auto keep = [&](double reserve_gib) { return kPlanContextMib + mib(scratch) + (int64_t)std::ceil(reserve_gib * 1024.0); };
+    const double node_reserve = o.vram_reserve_later_gib >= 0.0 ? o.vram_reserve_later_gib : o.vram_reserve_gib;
     const int row = cfg.num_residuals * cfg.dim * (int)sizeof(float);
 
     lines = "layers=" + std::to_string(n) + "\nexperts=" + std::to_string(cfg.num_experts) + "\nslot_bytes=" +
-            nc_plan_list(slots) + "\nlayer_arena_bytes=" + nc_plan_list(arenas) + "\nsession_base_bytes=" +
-            std::to_string(base) + "\nsession_layer_bytes=" + nc_plan_list(session) + "\nkv_host_layer=0\nvram_keep_main_mib=" +
-            std::to_string(keep + (int64_t)((head + (1u << 20) - 1) >> 20)) + "\nvram_keep_node_mib=" + std::to_string(keep) +
+            nc_plan_list(slots) + "\nlayer_arena_bytes=" + nc_plan_list(arenas) + "\nsession_base_bytes=0\nsession_layer_bytes=" +
+            nc_plan_list(session) + "\nkv_host_layer=0\nvram_keep_main_mib=" +
+            std::to_string(keep(o.vram_reserve_gib) + mib(head)) + "\nvram_keep_node_mib=" + std::to_string(keep(node_reserve)) +
             "\nrow_bytes=" + std::to_string(row) + "\nprompt_row_bytes=" + std::to_string(row) + "\ndrafter_rows=0\ncache_token_bytes=" +
             nc_plan_list(token) + "\n";
     return true;
