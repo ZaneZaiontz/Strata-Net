@@ -1678,8 +1678,9 @@ ended `down` it starts the engine again. When the model needs more RAM than Main
 from its drive by its own rule, which is slower. `"drive_read": false` in the cluster file's `"main"` block (the
 switch "Read from the drive when memory is short" in Main PC's panel) refuses such a layout instead: "Main PC's
 RAM holds about 47 of the 54 GiB the model needs there. Turn on "Read from the drive when memory is short" in its
-panel to apply this layout.", or, with its RAM not known, the line for that above. Only Main PC reads from its
-drive. The run config keeps the pool's `--prefill`, `--max-context` and model name.
+panel to apply this layout.", or, with its RAM not known, the line for that above. The NemoChonk engine keeps every
+expert in RAM, so there a layout that does not fit Main PC's RAM is refused, whatever the switch says. Only Main PC
+reads from its drive. The run config keeps the pool's `--prefill`, `--max-context` and model name.
 
 Then the apply, in this order:
 

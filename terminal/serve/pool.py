@@ -52,7 +52,7 @@ import pool_members
 import stage_node
 import stage_ship
 import stage_tune
-from serve import health, members, oomd_pacer, stages
+from serve import health, members, nemochonk_kind, oomd_pacer, stages
 from serve.server_parts.engines import gpu_list
 from strata_control import speed_switches, vram_fit
 
@@ -687,11 +687,11 @@ def off(spec) -> bool:
     return isinstance(spec, dict) and spec.get("off") is True
 
 
-def drive_read(spec) -> bool:
+def drive_read(spec, config: dict | None = None) -> bool:
     """Whether a pool of the main PC alone may be applied when its memory looks too small for the model (the engine
     then reads the rest from its drive by its own rule): the cluster file's "main" block (`spec`) says so unless its
-    "drive_read" is false."""
-    return not (isinstance(spec, dict) and spec.get("drive_read") is False)
+    "drive_read" is false.  Never when the engine of the run config `config` keeps every expert in RAM (NemoChonk's)."""
+    return not (isinstance(spec, dict) and spec.get("drive_read") is False or nemochonk_kind.is_nemochonk(config))
 
 
 def limits(info: dict, spec) -> dict:
@@ -1606,7 +1606,7 @@ class Pool:
                          "stale_limit": pid in stale, "now": now_view(self, pid, now, *held[pid]),
                          "cards_by": (facts[pid][1] or {}).get("cards_by"),
                          **({"cards_why": g["cards_why"][pid]} if pid in g.get("cards_why", {}) else {}),
-                         **({"drive_read": drive_read(g.get("main")),
+                         **({"drive_read": drive_read(g.get("main"), self.config),
                              "memory": memory(*facts[pid], *self.room_facts())} if pid == here else {})}
                         for pid, name, spec, ok in g["pcs"]],
                 "links": [link_view(e, self.kind_now(e, here), now) for e in self.links(g)],

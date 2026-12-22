@@ -185,6 +185,18 @@ class ApplyTest(Nemochonk):
             self.assertEqual(pool.flags(self.engine.spawn[1])["--layer-split"], str(cut))
         self.assertEqual(json.loads((self.tmp / "main.json").read_text())["pool_facts"], FACTS)
 
+    def test_main_pc_alone_needs_the_ram_for_every_expert(self):
+        """44.6 GiB of experts fit 64 GiB of RAM; 32 GiB hold 23 of them and nothing is read from the drive, though the
+        drive switch is on."""
+        self.pools.append({"name": "Pool M", "model": "m", "pcs": [HERE], "cuts": [], "path": "chain"})
+        self.save_pools()
+        self.assertIsNone(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool M"))[0])
+        self.facts[HERE]["info"]["ram_mib"] = 32768
+        self.check()
+        self.assertEqual(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool M")),
+                         (pool_apply.NO_TIER.format(held=23, needed=45), None))
+        self.assertFalse(next(x for x in self.p.view()["pcs"] if x["id"] == HERE)["drive_read"])
+
 
 class BenchTest(Nemochonk):
     def test_the_benchmark_says_which_requests_are_code(self):
