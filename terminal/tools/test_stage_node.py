@@ -676,6 +676,50 @@ class NemoChonkTest(unittest.TestCase):
         self.assertNotIn("nemochonk", info({}))
         self.assertRegex(sn.program_version(sys.executable), r"^3\.\d+")
 
+    def test_info_does_not_wait_for_a_slow_program(self):
+        """/info answers without the version while the program takes 5 s; what it then prints is kept, and a run that
+        ended without an answer is made again."""
+        exe = Path(self.tmp.name, "strata-nemochonk.exe")
+        exe.write_bytes(b"")
+        exe.chmod(0o755)
+        w = self.workers(nemochonk={"exe": str(exe)})
+        handler = sn.make_handler(w.cfg, w, sn.Store(w.cfg), sn.Services(w.cfg), sn.Fetcher(w.cfg))
+
+        def version() -> str | None:
+            h = handler.__new__(handler)
+            h.path, h.authorized, got = "/info", lambda path: True, []
+            h.reply = lambda code, obj: got.append(obj)
+            h.do_GET()
+            return got[0]["nemochonk"]["version"]
+
+        def printed(args):
+            return subprocess.CompletedProcess(args, 0, "strata-nemochonk 0.1.89\n")
+
+        def timeout(args):
+            raise subprocess.TimeoutExpired(args, 10)
+
+        for stamp, (end, count) in enumerate(((printed, 1), (timeout, 2),
+                                              (lambda args: subprocess.CompletedProcess(args, 127, ""), 2)), 1):
+            os.utime(exe, (stamp, stamp))
+            go, runs = threading.Event(), []
+
+            def run(args, **kw):
+                if args[1:] != ["--version"]:
+                    raise OSError("not run (test)")
+                runs.append(args)
+                if len(runs) > 1:
+                    return printed(args)
+                go.wait(5)
+                return end(args)
+            with self.subTest(count=count), mock.patch.object(sn.subprocess, "run", side_effect=run), \
+                    mock.patch.object(sn, "pc_info", return_value={"gpus": [], "ram": {}, "drive": None}), \
+                    mock.patch.object(sn, "trust_ids", return_value=None):
+                t0 = time.monotonic()
+                self.assertIsNone(version())
+                self.assertLess(time.monotonic() - t0, 4)
+                go.set()
+                self.assertEqual((version(), version(), len(runs)), ("0.1.89", "0.1.89", count))
+
 
 class CardCutsTest(unittest.TestCase):
     """The order a PC's cards run in and the cuts the pool gives between them."""

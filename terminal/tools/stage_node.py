@@ -77,7 +77,7 @@ out, https://):
                                ids in peers/ and link-test/ and of the drivers (trust_ids); "extra_allow": the engine
                                flags a /start may add (allowed_flags); "limit": the most VRAM and RAM this PC lends
                                and the cards it lends (lent); "nemochonk": {"version"} of node.json's second
-                               program (program_version), only when it names one
+                               program (nemochonk_version), only when it names one
     GET  /live                 each GPU's load, temperature, power and VRAM, CPU load and RAM (live_info): cheap, the
                                server asks for it every few seconds
     POST /drive                {"seconds": 2}? (at most 10) - drive_probe on data_dir's model file, one at a time
@@ -157,6 +157,7 @@ import tempfile
 import threading
 import time
 import urllib.request
+from concurrent import futures
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -187,6 +188,8 @@ FREE_KEEP_MIB = 4608
 
 
 VERSION_TIMEOUT_S = 10
+VERSION_WAIT_S = 1
+VERSION_RUNS = futures.ThreadPoolExecutor(1)
 HANDSHAKE_TIMEOUT_S = 10  # a peer's TLS handshake, as a worker allows its main process
 AGENT_PER_ADDRESS = 32
 LINK_TEST_PATHS = {"/ping", "/sink", "/source"}
@@ -1337,26 +1340,39 @@ def release() -> str | None:
     return None
 
 
+def nemochonk_version(cfg: dict) -> str | None:
+    """The version of node.json's "nemochonk" program (program_version), run on a thread of its own.  The
+    caller waits VERSION_WAIT_S at most, then gets None; the run goes on, and a later call gets its answer."""
+    own = {**cfg, **cfg["nemochonk"]}
+    run = VERSION_RUNS.submit(program_version, own["exe"], own.get("lib_dirs", []))
+    try:
+        return run.result(VERSION_WAIT_S)
+    except futures.TimeoutError:
+        run.cancel()
+        return None
+
+
 def program_version(exe: str, lib_dirs: list = ()) -> str | None:
     """The version the engine program `exe` prints for --version ("strata-nemochonk 0.1.89" is "0.1.89"), run with
-    `lib_dirs` and only once for each build of the file; None when it cannot be run or prints none."""
+    `lib_dirs`.  A printed version is kept for that build of the file.  None when it cannot be run, takes over
+    VERSION_TIMEOUT_S or prints none."""
     path = shutil.which(exe)
     try:
         return printed_version(path, tuple(lib_dirs), os.stat(path).st_mtime_ns) if path else None
-    except OSError:
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
 
 
 @functools.lru_cache(maxsize=8)
-def printed_version(path: str, lib_dirs: tuple, stamp: int) -> str | None:
-    """program_version's run of `path`, kept until its modification time `stamp` changes."""
-    try:
-        r = subprocess.run([path, "--version"], stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
-                           errors="replace", timeout=VERSION_TIMEOUT_S, env=with_libs(dict(os.environ), lib_dirs))
-    except (OSError, subprocess.TimeoutExpired):
-        return None
+def printed_version(path: str, lib_dirs: tuple, stamp: int) -> str:
+    """program_version's run of `path`, kept until its modification time `stamp` changes.  A run without a version
+    raises (OSError, subprocess.TimeoutExpired, ValueError), so it is not kept."""
+    r = subprocess.run([path, "--version"], stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
+                       errors="replace", timeout=VERSION_TIMEOUT_S, env=with_libs(dict(os.environ), lib_dirs))
     found = re.search(r"\b\d+(?:\.\d+)+\S*", r.stdout)
-    return found[0] if found and r.returncode == 0 else None
+    if not found or r.returncode != 0:
+        raise ValueError(f"{path} --version printed no version")
+    return found[0]
 
 
 def pc_info(folder: str | None = None) -> dict:
@@ -2399,8 +2415,7 @@ def make_handler(cfg: dict, workers: Workers, store: Store, services: Services |
                         "trust": trust_ids(cfg["_tls"]), "extra_allow": allowed_flags(cfg), "limit": lent(cfg),
                         "start_split": True}
                 if cfg.get("nemochonk"):
-                    own = {**cfg, **cfg["nemochonk"]}
-                    info["nemochonk"] = {"version": program_version(own["exe"], own.get("lib_dirs", []))}
+                    info["nemochonk"] = {"version": nemochonk_version(cfg)}
                 info["idle"] = workers.note_idle(info["gpus"], info["ram"])
                 info["gpus"] = with_links(info["gpus"], card_links(workers.links_path()))
                 if info["drive"] and "_drive_read" in cfg:
