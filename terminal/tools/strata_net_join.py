@@ -434,16 +434,20 @@ def install_nemochonk(program: Path, link: str, lib_dirs: list[str]) -> bool:
 
 def put_beside(new: Path, eng: Path, prev: Path) -> None:
     """Moves the files in `new` into the engine folder, NEMOCHONK_BUILD last.  Those they replace go to `prev`, beside
-    the engine setup keeps there, so setup.py --rollback-engine brings both back; on an error they return at once."""
+    the engine setup keeps there, so setup.py --rollback-engine brings both back.  On an error the new files are removed
+    and the old ones put back."""
     prev.mkdir(exist_ok=True)
-    moved = []
+    moved, placed = [], []
     try:
         for p in sorted(new.iterdir(), key=lambda p: p.name == NEMOCHONK_BUILD):
             if (eng / p.name).exists():
                 (eng / p.name).replace(prev / p.name)
                 moved.append(p.name)
             p.replace(eng / p.name)
+            placed.append(p.name)
     except OSError:
+        for name in placed:
+            (eng / name).unlink()
         for name in moved:
             (prev / name).replace(eng / name)
         raise

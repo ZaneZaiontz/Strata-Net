@@ -573,9 +573,14 @@ class NemoChonkTest(ToolCase):
             if p.parent.name == "_nemochonk" and p.name == record:
                 raise PermissionError("in use")
             return replace(p, target)
-        with mock.patch.object(Path, "replace", locked):
-            self.assertIn("and what was here is kept: in use\n", self.get())
-        self.assertEqual(self.state(), before)
+        for first in (False, True):
+            with self.subTest(first=first), mock.patch.object(Path, "replace", locked):
+                if first:
+                    for name in (record, self.program.name, "LICENSE", "NOTICE-nemochonk-gguf.txt"):
+                        (self.exe.parent / name).unlink()
+                before = self.state()
+                self.assertIn("and what was here is kept: in use\n", self.get())
+                self.assertEqual(self.state(), before)
 
     def test_a_zip_with_any_other_file_is_refused_and_both_engines_stay(self):
         self.get()
