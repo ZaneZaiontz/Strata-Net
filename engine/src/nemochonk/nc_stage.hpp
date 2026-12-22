@@ -24,6 +24,9 @@ namespace strata::nemochonk {
 /// The most rows of one decode window: the last token and up to five drafted ones.
 constexpr int kNcMaxWindow = 6;
 
+/// The most prefix checkpoints a worker keeps its part of: the four of the main process and one that is being saved.
+constexpr int kNcMaxCheckpointParts = 5;
+
 /// STRATA_REMOTE_TIMING=1: print each side's own time per prompt chunk and per 64 windows.
 inline bool nc_remote_timing() {
     static const bool on = [] {
@@ -61,8 +64,17 @@ bool nc_ask_rows(net::StageHello& hello, std::string& err);
 class NcRemoteBlocks {
 public:
     virtual ~NcRemoteBlocks() = default;
-    /// Puts the blocks at position 0.
-    virtual bool reset(std::string& err) = 0;
+    /// Puts the blocks at position 0.  `held` names the checkpoints that stay valid; it comes back empty when the blocks
+    /// have lost theirs.
+    virtual bool reset(std::vector<int64_t>& held, std::string& err) = 0;
+    /// Called between two requests: whether the blocks are still as the last call left them.  If not, only reset helps.
+    virtual bool ready() = 0;
+    /// Saves the blocks' state at position `pos` as checkpoint `id`, a number never used before; the checkpoints that
+    /// `held` does not name are dropped.  False with an empty `err`: not saved, and nothing else changed.
+    virtual bool save(int64_t id, int pos, const std::vector<int64_t>& held, std::string& err) = 0;
+    /// Puts the blocks back to checkpoint `id`, saved at `pos`; those that `held` does not name are dropped.  When it
+    /// returns false, only reset helps.
+    virtual bool restore(int64_t id, int pos, const std::vector<int64_t>& held) = 0;
     /// Runs the blocks on `T` rows of the tokens `ids` (nullptr for image rows) at position `pos`.  The rows [skip, T)
     /// come back at their own places in `out`, which has room for `T` rows and may be `rows`.
     virtual bool forward(const int* ids, int T, int pos, int skip, const float* rows, float* out, std::string& err) = 0;
@@ -82,8 +94,11 @@ public:
     /// a wait for a new link or a reset.
     void serve_requests(const std::atomic<bool>* stop);
 
-    /// Resets the worker.  A link found lost is made again first.
-    bool reset(std::string& err) override;
+    /// Resets the worker.  A link found lost is made again first: the worker then holds no checkpoint.
+    bool reset(std::vector<int64_t>& held, std::string& err) override;
+    bool ready() override;
+    bool save(int64_t id, int pos, const std::vector<int64_t>& held, std::string& err) override;
+    bool restore(int64_t id, int pos, const std::vector<int64_t>& held) override;
 
     bool forward(const int* ids, int T, int pos, int skip, const float* rows, float* out, std::string& err) override;
 
@@ -98,6 +113,7 @@ private:
     };
 
     bool link(std::string& err);
+    bool fail(const std::string& err);
     void say_waits();
     void note_gap();
 
@@ -107,6 +123,7 @@ private:
     net::StageClient link_;
     const std::atomic<bool>* stop_ = nullptr;
     std::vector<int64_t> tokens_;
+    std::string failed_;   ///< the first error since the last reset that worked
 
     Clock::time_point last_window_{};
     double gap_ms_ = 0.0;
@@ -131,6 +148,9 @@ struct NcWorkerBlocks {
     std::function<bool(const float* rows, int T, int skip, float* out, std::string& err)> forward;
     std::function<int()> pos;
     std::function<void()> reset;
+    /// Copies the running state into `state`, and puts such a copy back at position `pos`.
+    std::function<bool(std::vector<uint8_t>& state, std::string& err)> save;
+    std::function<bool(const std::vector<uint8_t>& state, int pos, std::string& err)> restore;
     /// Ends the process.  Called when `stop` is set while a main process keeps sending.
     std::function<void()> quit;
 };

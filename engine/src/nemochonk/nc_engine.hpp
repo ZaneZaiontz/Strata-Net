@@ -254,20 +254,22 @@ public:
 
     // Hands the blocks after the loaded ones to `remote`, which must outlive the engine's use of it: from now on the head
     // reads the rows that come back from there.  The loaded blocks must be the model's first ones.  Only a chunk's last row
-    // comes back, so the other rows of --dump-taps' final_norm.bin are those of the last loaded block.
+    // comes back, so the other rows of --dump-taps' final_norm.bin are those of the last loaded block.  The remote blocks
+    // keep their part of every prefix checkpoint, under a number that is used once.
     void set_remote(NcRemoteBlocks* remote) { remote_ = remote; }
 
     // Reset sequence state (KV caches, indexer K caches, GDP conv+ssm states, pos=0)
     // With remote blocks they are reset too; if that fails, the next forward or reuse_prefix returns the error.
     void reset_state();
 
-    // Snapshot current KV+GDP state at cur_pos() into the prefix checkpoint ring (up to 4). Saves nothing with remote blocks.
+    // Snapshot current KV+GDP state at cur_pos() into the prefix checkpoint ring (up to 4). With remote blocks they save
+    // their part too; if that fails there is no checkpoint, and an error is returned by the next forward.
     bool save_prefix_checkpoint();
 
     // Reuse the longest matching KV+GDP prefix for `token_ids[0..prompt_len)` (always leaving >= 1
     // token to evaluate for logits). Restores GDP state from a checkpoint if needed, or resets to 0.
-    // Returns the number of reused prefix tokens P in [0, max(0, prompt_len - 1)], or -1 with `err`. With remote blocks
-    // it always resets.
+    // Returns the number of reused prefix tokens P in [0, max(0, prompt_len - 1)], or -1 with `err`. Remote blocks follow;
+    // when they cannot, both start from 0.
     int reuse_prefix(const int* token_ids, int prompt_len, std::string& err);
 
     // Process a batch of tokens (prefill chunk or single decode token).
@@ -288,6 +290,11 @@ public:
     // num_residuals x dim floats.  `out` receives the rows [skip, T) as they leave the last loaded block.
     // After an error the blocks may stand at different positions: call reset_state before the next pass.
     bool forward_rows(const float* rows, int T, int skip, float* out, std::string& err);
+
+    // Save and restore the running state of the loaded blocks, for a worker whose main process decides when.  Only the
+    // GDP state is copied: the KV rows below `pos` must not have changed since the save.
+    bool save_running_state(std::vector<uint8_t>& state, std::string& err) { return copy_gdp_state(state, false, err); }
+    bool restore_running_state(std::vector<uint8_t> state, int pos, std::string& err);
 
     // Process a batch of pre-projected BF16 embeddings (T * config().dim uint16_t elements, e.g. from
     // an external vision projector) without touching the token embedding table.
@@ -348,6 +355,7 @@ private:
     std::unique_ptr<Impl> impl_;
     NcRemoteBlocks* remote_ = nullptr;
     std::string remote_err_;
+    int64_t last_checkpoint_id_ = 0;
     NcConfig cfg_;
     NcEngineOpts opts_;
     NcPlacementSummary placement_;

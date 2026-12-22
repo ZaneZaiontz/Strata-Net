@@ -28,6 +28,7 @@ namespace net = strata::net;
 namespace {
 
 constexpr int kCut = 2, kContext = 4096, kChunk = 8, kBadToken = 5000, kHangToken = 5001;
+constexpr int kHangSave = 701, kHangRestore = 702;
 int g_fail = 0;
 
 void check(bool ok, const std::string& what) {
@@ -72,7 +73,7 @@ std::vector<int> expected(int prompt, int n) {
 std::atomic<bool> g_stop{false};
 
 /// `worker PORT`: serves blocks that add up their rows; the row of kBadToken fails, that of kHangToken makes progress for
-/// 6 s and then never returns.
+/// 6 s and then never returns.  Saving the sum kHangSave and restoring the sum kHangRestore never return either.
 int worker_child(int port) {
     std::signal(SIGTERM, [](int) { g_stop = true; });
     const net::StageHello hello = hello_of(kCut, kChunk, 1);
@@ -99,6 +100,18 @@ int worker_child(int port) {
     };
     blocks.pos = [&] { return pos; };
     blocks.reset = [&] { pos = sum = 0; };
+    blocks.save = [&](std::vector<uint8_t>& state, std::string&) {
+        while (sum == kHangSave) std::this_thread::sleep_for(std::chrono::seconds(1));
+        state.resize(sizeof sum);
+        std::memcpy(state.data(), &sum, sizeof sum);
+        return true;
+    };
+    blocks.restore = [&](const std::vector<uint8_t>& state, int at, std::string&) {
+        std::memcpy(&sum, state.data(), sizeof sum);
+        while (sum == kHangRestore) std::this_thread::sleep_for(std::chrono::seconds(1));
+        pos = at;
+        return true;
+    };
     const auto unload = [] {
         std::printf("UNLOADED\n");
         std::fflush(stdout);
@@ -168,7 +181,8 @@ int main_child(const std::string& addr, int cut, int chunk, uint64_t hash) {
         if (line.rfind("BAD", 0) == 0) ids = {kBadToken};
         if (line == "HANG") ids = {kHangToken};
         std::vector<float> rows((size_t)hello.chunk * row);
-        bool ok = stage.reset(err) && err.empty();
+        std::vector<int64_t> held;
+        bool ok = stage.reset(held, err) && err.empty();
         const auto pass = [&](const int* t, int T) {
             for (int i = 0; i < T; ++i) std::fill_n(rows.begin() + (std::ptrdiff_t)((size_t)i * row), row, (float)t[i]);
             ok = stage.forward(t, T, pos, T - 1, rows.data(), rows.data(), err);
@@ -431,6 +445,93 @@ void test_worker_checks() {
           "a larger context: refused");
 }
 
+/// The main process's end for the checks below: the rows of a token are the token, and the answer is the sum of all
+/// tokens the worker has read.
+struct Reader {
+    explicit Reader(const std::string& addr) : hello(hello_of(kCut, kChunk, 1)), stage(addr, hello, key()) {}
+
+    /// Reads `T` times the token `id`.  Returns the last row's sum, or -1.
+    int read(int id, int T) {
+        const size_t row = (size_t)hello.handoff_floats;
+        const std::vector<int> ids((size_t)T, id);
+        rows.assign((size_t)T * row, (float)id);
+        err.clear();
+        if (!stage.forward(ids.data(), T, pos, T - 1, rows.data(), rows.data(), err)) return -1;
+        pos += T;
+        return (int)rows.back();
+    }
+    bool save(int64_t id, const std::vector<int64_t>& held) {
+        err.clear();
+        return stage.save(id, pos, held, err);
+    }
+    bool restore(int64_t id, int at, const std::vector<int64_t>& held) {
+        pos = at;
+        return stage.restore(id, at, held);
+    }
+    bool reset(std::vector<int64_t>& held) {
+        pos = 0;
+        err.clear();
+        return stage.reset(held, err);
+    }
+
+    const net::StageHello hello;
+    NcStageMain stage;
+    std::vector<float> rows;
+    std::string err;
+    int pos = 0;
+};
+
+/// The worker's part of the prefix checkpoints: saved, restored and dropped by the main process's numbers, and gone with
+/// the link.
+void test_checkpoints(std::unique_ptr<Child>& worker) {
+    const std::string addr = "127.0.0.1:" + g_port;
+    std::vector<int64_t> held;
+    {
+        Reader m(addr);
+        check(m.stage.connect(m.err) && m.read(1, 8) == 8 && m.save(1, {1}), "checkpoint 1 at 8 rows: saved");
+        check(m.read(2, 3) == 14 && m.save(2, {1, 2}) && m.read(5, 1) == 19, "checkpoint 2 at 11 rows: saved");
+        check(m.restore(1, 8, {1, 2}) && m.read(3, 1) == 11, "back to checkpoint 1: the sum goes on from there");
+        check(m.restore(2, 11, {2}) && m.read(1, 2) == 16, "on to checkpoint 2, dropping 1");
+        check(m.stage.ready() && !m.restore(1, 8, {2}), "a dropped checkpoint is not restored");
+        held = {2};
+        check(m.reset(held) && held == std::vector<int64_t>{2} && m.read(4, 2) == 8, "both start from 0 then, and 2 is still held");
+        check(m.restore(2, 11, {2}) && m.read(1, 1) == 15, "2 is restored after that");
+        held.clear();
+        check(m.reset(held) && !m.restore(2, 11, {}), "a reset that names no checkpoint drops them all");
+        held.clear();
+        bool all = m.reset(held);
+        for (int64_t id = 11; id < 11 + kNcMaxCheckpointParts; ++id) {
+            held.push_back(id);
+            all = all && m.read(1, 1) > 0 && m.save(id, held);
+        }
+        check(all && !m.save(99, held) && m.err.empty() && m.read(1, 1) == 6, "one more than the worker keeps: not saved, no error");
+    }
+    {
+        net::StageClient c;
+        net::StageHello peer;
+        c.set_credentials(key());
+        std::string err;
+        bool missing = false;
+        check(c.connect(addr, hello_of(kCut, kChunk, 1), peer, err, 10) && !c.ckpt_restore(11, 1, {11}, missing, err) && missing,
+              "another main process gets nothing by the same number, even without a reset");
+    }
+    Reader m(addr);
+    check(m.stage.connect(m.err) && !m.restore(11, 1, {11}), "nor with one");
+    held.clear();
+    check(m.reset(held) && m.read(1, 8) == 8 && m.save(1, {1}), "it saves its own");
+    worker->signal(SIGKILL);
+    worker->ended(5);
+    worker = start_worker();
+    held = {1};
+    check(worker && !m.stage.ready(), "worker started again: not ready");
+    check(m.reset(held) && held.empty() && m.read(2, 2) == 4, "a reset links again and says that no checkpoint is left");
+    check(!m.restore(1, 8, {1}), "the old number is not accepted");
+    held = {};
+    check(m.reset(held) && m.read(1, 1) == 1 && m.read(kBadToken, 1) == -1 && !m.save(3, {3}) &&
+              contains(m.err, "this worker's own error"), "after a failed pass nothing is saved");
+    check(!m.stage.ready() && !m.reset(held) && contains(m.err, "this worker's own error"), "and a reset says why");
+}
+
 /// Both ends as processes: refusals, answers, a lost worker, a stopped one and a worker's own error.
 void test_processes() {
     std::unique_ptr<Child> worker;
@@ -455,6 +556,8 @@ void test_processes() {
               std::string(w.what) + ": refused at the start");
     }
     test_worker_checks();
+    test_checkpoints(worker);
+    if (!worker) return;
 
     auto m = start_main();
     check(m->says("READY", 5), "the right main process links with the same worker");
@@ -516,6 +619,16 @@ void test_processes() {
     check(!worker->ended(5), "a worker whose pass is slow but moves stays past STRATA_WATCHDOG_S");
     check(worker->ended(15) && worker->code == 1, "one whose pass hangs ends");
     check(m->says("INFO remote_stage_kept=1\nERR remote stage: ", 5), "and the main process stays");
+    for (const int sum : {kHangSave, kHangRestore}) {
+        ::setenv("STRATA_WATCHDOG_S", "1", 1);
+        worker = start_worker();
+        ::unsetenv("STRATA_WATCHDOG_S");
+        Reader r("127.0.0.1:" + g_port);
+        const bool ready = worker && r.stage.connect(r.err) && r.read(sum, 1) == sum;
+        const bool passes = r.save(1, {1}) && r.restore(1, 1, {1});
+        check(ready && !passes && worker->ended(5) && worker->code == 1,
+              std::string("a ") + (sum == kHangSave ? "save" : "restore") + " that hangs ends the worker too");
+    }
 }
 
 }  // namespace

@@ -913,6 +913,10 @@ int run_worker(NcEngine& eng, const StageFlags& f, const strata::net::StageHello
     };
     blocks.pos = [&eng] { return eng.cur_pos(); };
     blocks.reset = [&eng] { eng.reset_state(); };
+    blocks.save = [&eng](std::vector<uint8_t>& state, std::string& err) { return eng.save_running_state(state, err); };
+    blocks.restore = [&eng](const std::vector<uint8_t>& state, int pos, std::string& err) {
+        return eng.restore_running_state(state, pos, err);
+    };
     blocks.quit = [&eng] {
         eng.unload();
         std::_Exit(0);

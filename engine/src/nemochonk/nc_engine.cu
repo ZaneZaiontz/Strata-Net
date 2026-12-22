@@ -756,6 +756,7 @@ struct NcEngine::Impl {
     }
 
     struct PrefixCheckpoint {
+        int64_t id = 0;
         int pos = 0;
         int mtp_pos = 0;
         std::vector<int> tokens;
@@ -943,6 +944,13 @@ struct NcEngine::Impl {
 
     static constexpr size_t kMaxCheckpoints = 4;
     std::vector<PrefixCheckpoint> checkpoints;
+
+    // The numbers of all checkpoints, for the remote blocks to keep.
+    std::vector<int64_t> checkpoint_ids() const {
+        std::vector<int64_t> ids;
+        for (const PrefixCheckpoint& c : checkpoints) ids.push_back(c.id);
+        return ids;
+    }
     NcPrefixKvTracker prefix_kv;
     std::unique_ptr<strata::spec::SuffixDrafter> suffix_drafter;
     size_t suffix_synced_len = 0;
@@ -4229,7 +4237,11 @@ void NcEngine::reset_state() {
         cudaStreamSynchronize(g.stream);
     }
     remote_err_.clear();
-    if (remote_) remote_->reset(remote_err_);
+    if (remote_) {
+        std::vector<int64_t> held = impl_->checkpoint_ids();
+        remote_->reset(held, remote_err_);
+        if (held.empty()) impl_->checkpoints.clear();
+    }
 }
 
 bool NcEngine::copy_gdp_state(std::vector<uint8_t>& host, bool restore, std::string& err) {
@@ -4263,9 +4275,15 @@ bool NcEngine::copy_gdp_state(std::vector<uint8_t>& host, bool restore, std::str
     return true;
 }
 
+bool NcEngine::restore_running_state(std::vector<uint8_t> state, int pos, std::string& err) {
+    if (!copy_gdp_state(state, true, err)) return false;
+    cur_pos_ = pos;
+    return true;
+}
+
 bool NcEngine::save_prefix_checkpoint() {
     std::string err;
-    if (remote_ || cur_pos_ <= 0 || (int)active_tokens_.size() != cur_pos_) return false;
+    if (cur_pos_ <= 0 || (int)active_tokens_.size() != cur_pos_) return false;
     if ((int)impl_->prefix_kv.kv_tokens.size() < cur_pos_) return false;
     for (int i = 0; i < cur_pos_; ++i) {
         int t = active_tokens_[(size_t)i];
@@ -4276,6 +4294,7 @@ bool NcEngine::save_prefix_checkpoint() {
     }
 
     Impl::PrefixCheckpoint cp;
+    const int64_t id = cp.id = ++last_checkpoint_id_;
     cp.pos = cur_pos_;
     cp.mtp_pos = impl_->mtp.loaded ? impl_->mtp.pos : 0;
     cp.tokens = active_tokens_;
@@ -4291,25 +4310,28 @@ bool NcEngine::save_prefix_checkpoint() {
                                   (size_t)cfg_.dim * 2, cudaMemcpyDeviceToHost, gl.stream));
     if (!copy_gdp_state(cp.gdp, false, err)) return false;
 
-    for (auto& existing : impl_->checkpoints) {
-        if (existing.pos == cp.pos && existing.tokens == cp.tokens) {
-            existing = std::move(cp);
-            return true;
-        }
+    auto& saved = impl_->checkpoints;
+    const auto same = std::find_if(saved.begin(), saved.end(), [&](const Impl::PrefixCheckpoint& c) {
+        return c.pos == cp.pos && c.tokens == cp.tokens;
+    });
+    if (same != saved.end()) {
+        *same = std::move(cp);
+    } else {
+        if (saved.size() >= Impl::kMaxCheckpoints) saved.erase(saved.begin());
+        saved.push_back(std::move(cp));
     }
-    if (impl_->checkpoints.size() >= Impl::kMaxCheckpoints) {
-        impl_->checkpoints.erase(impl_->checkpoints.begin());
-    }
-    impl_->checkpoints.push_back(std::move(cp));
-    return true;
+    if (!remote_ || remote_->save(id, cur_pos_, impl_->checkpoint_ids(), remote_err_)) return true;
+    saved.erase(std::find_if(saved.begin(), saved.end(), [id](const Impl::PrefixCheckpoint& c) { return c.id == id; }));
+    return false;
 }
 
 int NcEngine::reuse_prefix(const int* token_ids, int prompt_len, std::string& err) {
-    if (remote_ || !token_ids || prompt_len <= 1) {
+    const auto start_from_0 = [&] {
         reset_state();
         err = remote_err_;
         return err.empty() ? 0 : -1;
-    }
+    };
+    if ((remote_ && !remote_->ready()) || !token_ids || prompt_len <= 1) return start_from_0();
     const int max_match = prompt_len - 1; // leave >= 1 token to forward for output logits
 
     // Fast path: exact append onto active KV + GDP state (zero copy, zero rollback)
@@ -4334,9 +4356,10 @@ int NcEngine::reuse_prefix(const int* token_ids, int prompt_len, std::string& er
         token_ids, max_match, impl_->mtp.loaded, impl_->checkpoints);
     Impl::PrefixCheckpoint* best = (best_idx >= 0) ? &impl_->checkpoints[(size_t)best_idx] : nullptr;
 
-    if (!best) {
-        reset_state();
-        return 0;
+    if (!best) return start_from_0();
+    if (remote_ && !remote_->restore(best->id, best->pos, impl_->checkpoint_ids())) {
+        impl_->checkpoints.erase(impl_->checkpoints.begin() + best_idx);
+        return start_from_0();
     }
 
     auto cuda_chk = [&](cudaError_t ce) -> bool {
