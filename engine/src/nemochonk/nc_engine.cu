@@ -5087,7 +5087,8 @@ bool NcEngine::step_mtp_impl(int last_token, int depth, const NcSamplingParams* 
                 g.rb_max_bytes = std::max({q_sz * 2, k_sz * 2, v_sz * 2, s_sz * 4});
             }
             nc_rollback_copy(g.d_rb_desc, g.n_rb_desc, accepted, g.rb_max_bytes, g.stream);
-            NC_CUDA_CHECK(cudaGetLastError());
+            const cudaError_t ke = cudaGetLastError();
+            if (ke != cudaErrorNotReady) NC_CUDA_CHECK(ke);
         }
         cur_pos_ = saved_pos + accepted + 1;
         active_tokens_.resize((size_t)cur_pos_);
