@@ -578,13 +578,13 @@ class RemoteStageE2E(unittest.TestCase):
     ADDR = "127.0.0.1:7841"
     TEXT = "0123456789 and the rest of the answer"
 
-    def serve(self, td: str) -> Harness:
-        """The server on a run config with the pool's names and no "arch"."""
+    def serve(self, td: str, *more: str) -> Harness:
+        """The server on a run config with the pool's names, the arguments `more` and no "arch"."""
         tmp = Path(td)
         self.lose = tmp / "lose-link"
         model = "NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE-00001-of-00002.gguf"
         args = ["--native", str(tmp / model), "--prefill", "1024", "--max-context", "32768", "--layer-split", "23", "--split-device", "0", "--remote-stage", self.ADDR,
-                "--script", str(tmp / "scripts.json"), "--record", str(tmp / "gens.log"), "--lose-link", str(self.lose)]
+                "--script", str(tmp / "scripts.json"), "--record", str(tmp / "gens.log"), "--lose-link", str(self.lose), *more]
         return Harness(tmp, [self.TEXT + EOS], model_file_name=model,
                        cfg_extra={"arch": None, "args": args, "log": str(tmp / "engine.log"), "recover_wait_s": 30, "env": {"STRATA_REMOTE_TIMING": "1"}})
 
@@ -604,6 +604,18 @@ class RemoteStageE2E(unittest.TestCase):
             (w,) = m["stages"]["workers"]
             self.assertEqual((w["state"], w["layers"], w["round_trip_ms"], w["worker_ms"], w["link_ms"]), ("connected", [23, 43], 9.2, 8.0, 1.2))
             self.assertEqual(m["requests"][0]["prompt_read"], len(h.gens()[0][2]))
+
+    def test_lookup_drafts_are_counted_as_the_drafts_of_a_request(self):
+        """/metrics has the request's drafts and says drafting is on, though the engine's start line has mtp=0."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td, self.serve(td, "--lookup", "3") as h:
+            self.ask(h)
+            m = get_json(f"{h.base}/metrics?workers=1")
+            (r,) = m["requests"]
+            n = r["output_tokens"]
+            self.assertEqual((r["drafts_accepted"], r["drafts_offered"]), (int(n * 0.6), int(n * 0.9)))
+            self.assertGreater(r["drafts_accepted"], 0)
+            self.assertTrue(m["engine"]["nemochonk"]["drafting"]["on"])
+            self.assertEqual(m["stages"]["workers"][0]["worker_ms"], 8.0)
 
     def test_an_answer_goes_on_after_the_link_is_lost(self):
         """Kept: the same process connects again.  Ended: the worker's own error ends it, and it is started again."""

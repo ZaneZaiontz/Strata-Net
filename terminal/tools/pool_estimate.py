@@ -6,11 +6,12 @@ verdict per PC (design 5.5 and 5.11).  The planner is the one copy of the math: 
 prompt itself.
 
 REFERENCE_COUNTS are the tokens and rows per decode window counted on the relay night of 2026-11-24 (setting c, bf16
-rows and chunks of 736, on the LAN), used before a pool has served a request.  REQUESTS are the prompts of the three
-reference requests: a chat turn with its conversation cached, and the bench's "4K" and "30K" prompts at their real
-sizes.  FAMILY_REQUESTS has them for a model family (its file's general.architecture) whose tokenizer counts the same
-texts differently; the chat turn there is the bench's short questions.  RELAYED_DECODE and
-RELAYED_PROMPT are how far the measured relay rows ran from the planner (design 5.11).
+rows and chunks of 736, on the LAN), used before a pool has served a request.  NOT_DRAFTED are the counts of a
+window without drafts, used instead for a model without a pack until its own are measured.  REQUESTS are the prompts of
+the three reference requests: a chat turn with its conversation cached, and the bench's "4K" and "30K" prompts at their
+real sizes.  FAMILY_REQUESTS has them for a model family (its file's general.architecture) whose tokenizer counts the
+same texts differently; the chat turn there is the bench's short questions.  RELAYED_DECODE and RELAYED_PROMPT are how
+far the measured relay rows ran from the planner (design 5.11).
 SHORT_WINDOW is the rows of the windows a main reads a short prompt in instead of a chunk.  PROMPT_FIXED_S is what a
 request costs besides its prompt's chunks, which the planner does not price: the intercept of the short prompts of one
 two-PC pool, taken as the same for every pool.  It goes on the 4K and 30K prompt figures, not on the first token.
@@ -40,6 +41,7 @@ import stage_node
 
 REFERENCE_COUNTS = {"prose": {"window_tokens": 1.846, "window_rows": 2.319},
                     "code": {"window_tokens": 3.750, "window_rows": 4.779}}
+NOT_DRAFTED = {"window_tokens": 1, "window_rows": 1}
 REQUESTS = {"chat": 50, "4k": 3804, "30k": 30137}
 FAMILY_REQUESTS = {"nemochonk": {"chat": 33, "4k": 2766, "30k": 21512}}
 ANSWER_TOKENS = 300
@@ -125,8 +127,9 @@ def no_pack_facts(args: list, cfg: dict) -> dict:
     and the prompt rows that come back for a drafter.  "rows" keeps the two fp32 sizes apart, since row_facts halves
     row_bytes and prompt_row_bytes for a layout whose rows cross as bf16.  While neither --lookup nor --mtp is on
     and no MTP file is named (the engine drafts with one that --mtp-dir or --mtp-gguf names), every decode window is one
-    row that gives one token, so window_tokens and window_rows are 1.  "requests" are the
-    reference prompts' sizes of its family (FAMILY_REQUESTS), when it has its own.  The expert profile is left out: it
+    row that gives one token, so window_tokens and window_rows are 1.  With one of them on both are left out, and
+    facts_text and estimate use NOT_DRAFTED when they get no measured counts.  "requests" are the reference prompts'
+    sizes of its family (FAMILY_REQUESTS), when it has its own.  The expert profile is left out: it
     has a format the planner does not read.  "cache_token_bytes" (CACHE_KEY) is there only from an engine that prints
     it: the bytes a token of context takes in each layer's K/V and index, 0 for a layer without attention, for the
     page's memory bars (pool.memory_use)."""
@@ -134,7 +137,7 @@ def no_pack_facts(args: list, cfg: dict) -> dict:
     f = {k: int(v) if v.isdigit() else v for k, v in plan_sizes(cfg["exe"], cfg, NO_PACK_KEYS, {CACHE_KEY}).items()}
     f["rows"] = {k: f[k] for k in ("row_bytes", "prompt_row_bytes")}
     if all((arg_value(args, flag) or "0") == "0" for flag in ("--lookup", "--mtp", "--mtp-dir", "--mtp-gguf")):
-        f.update(window_tokens=1, window_rows=1)
+        f.update(NOT_DRAFTED)
     if (arg_value(args, "--prefill") or "").isdigit():
         f["prompt_chunk"] = int(arg_value(args, "--prefill"))
     arch = GGUFFile(Path(cfg.get("cwd") or ".", arg_value(args, "--native") or "")).metadata.get("general.architecture")
@@ -266,11 +269,15 @@ def facts_text(model: dict, pcs: list[dict], links: dict[str, dict], counts: dic
     """The FACTS text: `model`'s facts as key=value lines in their order (its "calib" as the calib line after them, its
     "rows", "requests" and "cache_token_bytes" left out: the planner does not take them), then the counts of a
     workload (window_tokens and window_rows; rows that are not whole go in as one row of row_bytes times the rows, as
-    the planner's tests give them), ring=1 for a "ring" `path`, split_uplink=1 when asked, one node line per PC of `pcs` in
-    chain order, each PC's facts followed by its `links` facts, and one link line per hop of `pairs` (link_hop's, with
-    "lan" true for a LAN link), with that pair's own rates and delay.  Names go in through facts_name; raises ValueError
-    when a PC would get none or two PCs the same one."""
+    the planner's tests give them; without `counts` a model with "rows" gets NOT_DRAFTED for the ones its facts leave
+    out, as the planner's defaults are Flash Next's), ring=1 for a "ring" `path`, split_uplink=1 when asked, one node
+    line per PC of `pcs` in chain order, each PC's facts followed by its `links` facts, and one link line per hop of
+    `pairs` (link_hop's, with "lan" true for a LAN link), with that pair's own rates and delay.  Names go in through
+    facts_name; raises ValueError when a PC would get none or two PCs the same one."""
     f = {k: v for k, v in model.items() if k not in ("calib", "rows", "requests", CACHE_KEY)}
+    if "rows" in model:
+        for k, v in NOT_DRAFTED.items():
+            f.setdefault(k, v)
     if counts:
         rows = counts["window_rows"]
         f["window_tokens"] = counts["window_tokens"]
@@ -379,7 +386,8 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     layers it held is A + B ms a row, measured over windows of LOW to HIGH rows; a kind's layer_ms is that at the kind's
     rows over N.  A PC measured in the other role, or with no row model, has no GPU time.  A kind without counts uses
     REFERENCE_COUNTS, or the model's own window_tokens and window_rows when its facts give them (nothing is drafted: not
-    an assumption).  The requests have the sizes of the model's "requests", else REQUESTS'.  `assumed` lists, in this
+    an assumption), or NOT_DRAFTED for a model with "rows" but not those two (its engine drafts, and nobody has measured
+    how much).  The requests have the sizes of the model's "requests", else REQUESTS'.  `assumed` lists, in this
     order, what a figure rests on that was not measured for this layout: "prose counts" and "code counts" (that kind's
     reference counts), "rows" (a kind's rows outside a PC's measured range), "cut" (a PC holds another number of layers
     than it was measured with, so its fixed part per window, the main's head and drafter included, is scaled with its
@@ -465,7 +473,8 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
         base["first_min"] = max(base.get("first_min", 2), gpu_time[pcs[0]]["layers"] - TRUST)
     wanted = measured.get("counts") or {}
     own = {k: model[k] for k in ("window_tokens", "window_rows") if k in model}
-    use = {work: wanted.get(work) or own or REFERENCE_COUNTS[work] for work in REFERENCE_COUNTS}
+    reference = dict.fromkeys(REFERENCE_COUNTS, NOT_DRAFTED) if "rows" in model else REFERENCE_COUNTS
+    use = {work: wanted.get(work) or own or reference[work] for work in REFERENCE_COUNTS}
     sizes = {REQUESTS[k]: n for k, n in (model.get("requests") or {}).items()}
     edges = [0, *cuts, model.get("layers", 0)]
     held = {p: b - a for p, a, b in zip(pcs, edges, edges[1:])}

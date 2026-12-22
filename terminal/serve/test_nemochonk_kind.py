@@ -122,6 +122,11 @@ class KindTest(unittest.TestCase):
         self.assertIsNone(K.config_effort({"reasoning_effort": "low"}))
         self.assertEqual(K.config_effort({}), "high")
 
+    def test_the_widest_window_of_a_pool_follows_the_engines_limits(self):
+        for flags, want in (("", 1), ("--lookup 0", 1), ("--lookup 3", 6), ("--lookup 3 --lookup 0", 1), ("--lookup 3 --lookup-max-t 2", 3), ("--lookup 3 --lookup-max-t 12", 6),
+                            ("--lookup 3 --lookup-max-t 0", 1), ("--lookup 3 --prefill 4", 4), ("--lookup 3 --prefill 2944", 6), ("--lookup 3 --prefill 1", 1), ("--lookup 3 --prefill 0", 6)):
+            self.assertEqual(K.widest_window(flags.split()), want, flags)
+
     def test_stat_and_stats_view(self):
         self.assertEqual(K.parse_stat("STAT decode_tps=61.5 prefill_tps=480 unknown=3 bad=x spec_accept=oops"), {"decode_tps": 61.5, "prefill_tps": 480.0})
         info = {"gpus": 1, "vram_experts": "6468/14336", "mtp": 1}
@@ -129,6 +134,9 @@ class KindTest(unittest.TestCase):
         self.assertEqual(v["experts"], {"vram": 6468, "total": 14336, "vram_share": 0.451})
         self.assertEqual((v["drafting"]["on"], v["drafting"]["acceptance_total"]), (True, 0.6))
         self.assertEqual((v["last_request"]["expert_hit_rate"], v["last_request"]["decode_tok_s"]), (0.75, 60.0))
+        v = K.stats_view({**info, "mtp": 0}, None, None, {"drafts_offered": 10, "drafts_accepted": 6})
+        self.assertTrue(v["drafting"]["on"])
+        self.assertFalse(K.stats_view({**info, "mtp": 0}, None, None)["drafting"]["on"])
         self.assertEqual(K.stats_view(None, None, None)["experts"], {"vram": None, "total": None, "vram_share": None})
 
     def test_prediction_text_and_the_predict_key(self):

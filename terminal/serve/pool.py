@@ -303,8 +303,8 @@ def prompt_kind(r: dict, sizes: dict | None = None) -> str | None:
 def sums(rows: list[dict], sizes: dict | None = None, code: set = frozenset()) -> dict:
     """What a main's line sums from the server's history rows `rows`: "counts" per kind of the requests that count (see
     windows; a request is "code" at CODE tokens a window or more, or when its id is in `code`, the benchmark's own
-    where nothing is drafted: n, w, o the drafts offered, ms) and "prompts" (each prompt figure's times in ms, see
-    prompt_kind, which takes `sizes`)."""
+    for a model with Pool.mostly_one_row: n, w, o the drafts offered, ms) and "prompts" (each prompt figure's times in
+    ms, see prompt_kind, which takes `sizes`)."""
     own: dict = {"counts": {}, "prompts": {}}
     for r in rows:
         w = windows(r)
@@ -422,11 +422,11 @@ def gathered(lines: list[dict], key: dict, now: int, current: dict | None,
 
 def window_line(s: dict | None, one_row: bool = False) -> tuple[float, float] | None:
     """A worker's ms a window as A + B ms a row through its per-window samples `s` (MainLog.add_point's): the fit
-    through windows of two sizes at least, or with `one_row` (nothing is drafted, so every window has one row) the mean
-    and 0.  None without samples, and for one size without `one_row`."""
+    through windows of two sizes at least, or their mean and 0 when all have one row and `one_row` is set
+    (Pool.mostly_one_row).  None without samples, and for any other single size."""
     if s and s["lo"] < s["hi"]:
         return stages.MainLog.fit(s)
-    return (s["y"] / s["n"], 0.0) if s and one_row else None
+    return (s["y"] / s["n"], 0.0) if s and one_row and s["hi"] == 1 else None
 
 
 def figure(line: dict, role: str, one_row: bool = False) -> tuple[dict | None, str]:
@@ -1427,10 +1427,11 @@ class Pool:
         its file's family (pool_estimate.FAMILY_REQUESTS), else pool_estimate.REQUESTS."""
         return self.facts.get("requests") or self.file_facts.get("requests") or pool_estimate.REQUESTS
 
-    def one_row(self) -> bool:
-        """Whether every decode window of the model has one row, as its facts say while nothing is drafted
-        (pool_estimate.no_pack_facts)."""
-        return self.facts.get("window_rows") == 1
+    def mostly_one_row(self) -> bool:
+        """Whether most decode windows of the model have one row: its facts say nothing is drafted, or it has no pack
+        (its facts have "rows", pool_estimate.no_pack_facts), and then its engine only drafts repeated text in a
+        pool."""
+        return self.facts.get("window_rows") == 1 or "rows" in self.facts
 
     def applied(self, pool: dict, g: dict) -> bool:
         """Whether `pool` is the layout that serves."""
@@ -2099,7 +2100,7 @@ class Pool:
                            current.get(worker))
         older = (line or {"sums": {}})["sums"].get("samples")
         samples = merged(t["samples"], older) if t["samples"] and older else t["samples"] or older
-        fit = window_line(samples, self.one_row())
+        fit = window_line(samples, self.mostly_one_row())
         net = self.network(exe, main, worker, cut, g["results"]) if use and fit else None
         if net:
             (alpha, beta), (a, b) = net, fit
@@ -2139,7 +2140,7 @@ class Pool:
         tried = []
         for shape in shapes:
             line, why = gathered(self.lines, key, now, current.get(pc), shape)
-            fig, why = figure(line, role, self.one_row()) if line else (None, why)
+            fig, why = figure(line, role, self.mostly_one_row()) if line else (None, why)
             if fig:
                 return fig, line, ""
             tried.append((line, why))

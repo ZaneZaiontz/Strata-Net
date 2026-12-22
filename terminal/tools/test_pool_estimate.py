@@ -117,6 +117,8 @@ class NoPackTest(unittest.TestCase):
         text = pp.facts_text(got, [], {}, {})
         self.assertIn("window_rows=1\n", text)
         self.assertNotRegex(text, "(?m)^(rows|requests)=")
+        text = pp.facts_text(self.facts("--lookup", "3"), [], {}, {})
+        self.assertIn("window_tokens=1\nwindow_rows=1\n", text)
 
     def test_a_question_without_a_server_gets_the_run_configs_libraries(self):
         cfg = {"args": [], "env": {"NC": "1"}, "lib_dirs": ["/nc/lib"]}
@@ -248,6 +250,17 @@ class EstimateTest(unittest.TestCase):
                          ["33", "2766", "21512", "2766"])
         self.assertTrue(all("window_tokens=1\nwindow_rows=1\n" in x for x in self.facts[:4]))
         self.assertIn("window_tokens=2.0\n", self.facts[7])
+
+    def test_a_model_without_a_pack_that_drafts_counts_one_token_a_window_until_measured(self):
+        """Until then its figures are those without drafting, and "assumed" names them.  A measured kind has its own."""
+        with mock.patch.dict(MODEL, {"rows": {"row_bytes": 36864, "prompt_row_bytes": 36864}}):
+            before = self.estimate(link(S1, S2))
+            after = self.estimate(link(S1, S2), measured={**MEASURED, "counts": {"code": {"window_tokens": 2.0,
+                                                                                         "window_rows": 3}}})
+        self.assertEqual((before["prose_tok_s"], before["code_tok_s"]), ([83.33, 83.33], [83.33, 83.33]))
+        self.assertEqual((after["prose_tok_s"], after["code_tok_s"]), ([83.33, 83.33], [166.67, 166.67]))
+        self.assertEqual([[x for x in e["assumed"] if "counts" in x] for e in (before, after)],
+                         [["prose counts", "code counts"], ["prose counts"]])
 
     def test_a_relayed_pair_is_a_range_from_the_planner_up(self):
         e = self.estimate(link(S1, S2, "relayed", 21.0, (22.0, 22.0)))

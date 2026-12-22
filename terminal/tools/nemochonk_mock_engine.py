@@ -7,14 +7,15 @@ the protocol and the gaps against the other engines):
     nemochonk_mock_engine.py --info --model D          -> the human summary the real `--info` prints (no key=value facts line)
 
 stdout: `INFO engine=strata-nemochonk-serve-0 arch=nemochonk backend=cuda gpus=N blocks=N vocab=N chunk=N vram_experts=A/B mtp=0|1`, `READY <ctx> stop`, per request `[RESUME n]`, `PP done total ms tok/s`,
-`T <id>`, `DONE <made> <prompt_tokens> <prompt_ms> <decode_ms> <stop|length|stopped> <mtp_accepted> <mtp_drafted> <reused>` (8 fields), `ERR <code>` (invalid_max_new, empty_prompt, prompt_exceeds_ctx).
+`T <id>`, `DONE <made> <prompt_tokens> <prompt_ms> <decode_ms> <stop|length|stopped> <drafts_accepted> <drafts_offered> <reused>` (8 fields), `ERR <code>` (invalid_max_new, empty_prompt, prompt_exceeds_ctx).
 stdin: `GEN <max_new> [temperature=|temp=] [top_p=] [min_p=] [top_k=] [seed=] [prefill=1] <id,id,...>`; an unknown key=value is ignored, as the real one ignores it; `STOP`, `QUIT` / `EXIT`.
 NEMOCHONK_MOCK_PREDICT=1 is the nc/fastmtp engine (ncx_serve.inc): it takes the GEN key `predict=<ids>` (greedy requests only) and its DONE is 12 numbers long:
 `... <finish> 0 0 <reused> <expert_hits> <expert_lookups> <pred_drafted> <pred_accepted>`.  Without it the mock is the PR engine (8 fields, `predict=` ignored like any unknown key).
 --script FILE is a JSON list of ids (or a list of such lists, one per request in turn, the last one repeating), --record FILE keeps every GEN line, --delay S waits between tokens (cancel tests).
 
 The first PC of a pool (nc_stage.cpp): --native / --max-context / --prefill are --model / --ctx / --chunk, and --remote-stage ADDR with --layer-split K prints the link's lines on stderr, the timing
-lines too with STRATA_REMOTE_TIMING=1.  No worker is contacted.  --lose-link FILE is this mock's own: FILE holds "kept N" or "ended N", and the next request loses its link after N tokens; the process stays
+lines too with STRATA_REMOTE_TIMING=1 (with --lookup their last window has 6 rows).  No worker is contacted.  --lose-link FILE is this mock's
+own: FILE holds "kept N" or "ended N", and the next request loses its link after N tokens; the process stays
 (`INFO remote_stage_kept=1`, `ERR remote stage: ...`) or ends after the worker's own error.  FILE then holds "again N", and the request after it, in either process, answers from token N on.
 """
 from __future__ import annotations
@@ -65,12 +66,12 @@ def link_plan(path) -> tuple[str, int]:
     return how, int(n)
 
 
-def log_timing(k: int, tokens: int, reused: int) -> None:
-    """A request's timing lines with STRATA_REMOTE_TIMING=1: its prompt as one chunk, and one line of 64 windows."""
+def log_timing(k: int, tokens: int, reused: int, rows: int) -> None:
+    """A request's timing lines with STRATA_REMOTE_TIMING=1: its prompt as one chunk, and one line of 64 windows, the last of `rows` rows."""
     log(f"strata prefill: layers 0-{k - 1}, chunk T={tokens - reused} at {reused}: own 90 ms, waited 0 ms for the previous send (CUDA0)")
     log(f"strata remote: chunk T={tokens - reused}: 160 ms from its send to its rows = worker 70 + link and queue 90 (1 rows back)")
     log(f"strata remote: main process between windows 11.50 ms each (64 windows: head, sampling, layers 0-{k - 1})")
-    log(f"strata remote: 64 windows: mean 9.20 ms a round trip = worker 8.00 + link 1.20 (last: T=1 at {tokens}, 9.20 = 8.00 + 1.20)")
+    log(f"strata remote: 64 windows: mean 9.20 ms a round trip = worker 8.00 + link 1.20 (last: T={rows} at {tokens}, 9.20 = 8.00 + 1.20)")
 
 
 def parse_args(argv):
@@ -113,6 +114,7 @@ def main(argv=None) -> int:
     delay = float(opts.get("--delay", 0))
     gpus = int(opts.get("--gpus", 1))
     mtp = 1 if str(opts.get("--mtp", "0")) == "1" else 0
+    lookup = int(opts.get("--lookup", 0)) > 0
     scripts = []
     if "--script" in opts:
         data = json.loads(open(opts["--script"], encoding="utf-8").read())
@@ -271,7 +273,7 @@ def main(argv=None) -> int:
             link_lost, previous = True, []
             continue
         if remote and os.environ.get("STRATA_REMOTE_TIMING", "").startswith("1"):
-            log_timing(cut, len(ids), reused)
+            log_timing(cut, len(ids), reused, 6 if lookup else 1)
         pred_drafted = pred_accepted = 0
         if predict and temp <= 0.0:                             # greedy only: the draft source is read at every step, the model's own token is the one that counts
             p = 0
@@ -284,7 +286,7 @@ def main(argv=None) -> int:
                         continue
                 if t in predict[p:]:                            # realign: the reply skipped ahead in the prediction
                     p = predict.index(t, p) + 1
-        accepted, drafted = (int(made * 0.6), int(made * 0.9)) if mtp else (0, 0)
+        accepted, drafted = (int(made * 0.6), int(made * 0.9)) if mtp or lookup else (0, 0)
         if PREDICT:                                             # nc/fastmtp's line: ... <finish> 0 0 <reused> <expert_hits> <expert_lookups> <pred_drafted> <pred_accepted>
             say(f"DONE {made} {len(ids)} {pp_ms:.2f} {(time.monotonic() - t1) * 1000:.2f} {finish} 0 0 {reused} {made * 30} {made * 40} {pred_drafted} {pred_accepted}")
         else:
