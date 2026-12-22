@@ -599,6 +599,39 @@ class NemoChonkTest(ToolCase):
                     ("0.1.91-net.1", "strata-nemochonk 0.1.91-net.1\n"))
         self.assertEqual(links, [new, old, new])
 
+    def test_a_main_pc_without_node_json_gets_it_and_is_told_where_it_is(self):
+        self.node.unlink()
+        cluster = self.root / "cluster.json"
+        said = (f'stratanet: the NemoChonk engine is at {self.program}. Put that path as "exe" in the run config of '
+                "a NemoChonk model.\n")
+        with mock.patch.object(snj, "CLUSTER", cluster), \
+                mock.patch.object(sj, "engine_libs", return_value=[str(self.exe.parent)]):
+            self.assertEqual(self.get(), "")
+            self.assertFalse(self.program.exists())
+            cluster.write_text("{}")
+            out = self.get()
+            self.assertTrue(out.startswith(f"Downloading the engine for NemoChonk models, {self.ASSET}, from "), out)
+            self.assertTrue(out.endswith(said), out)
+            self.assertEqual(self.program.read_text(), "strata-nemochonk 0.1.90-net.1\n")
+            self.assertEqual(self.get(), said)
+            self.assertIn("\nNemoChonk engine: 0.1.90-net.1\n", self.main("status"))
+            base = self.release("0.1.91-net.1", nemochonk=False)
+            self.engine("0.1.91-net.1")
+            before = self.program.read_text()
+            self.assertEqual((self.get(), self.program.read_text()), ("", before))
+            self.release("0.1.91-net.1")
+            good = self.files[base + self.ASSET]
+            self.files[base + self.ASSET] = b"something else"
+            self.assertIn("does not match the release's SHA256.txt", self.get())
+            self.assertEqual(self.program.read_text(), before)
+            self.files[base + self.ASSET] = good
+            self.get()
+            self.assertEqual(self.program.read_text(), "strata-nemochonk 0.1.91-net.1\n")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.setup.rollback_engine()
+            self.assertEqual((self.exe.read_text(), self.program.read_text()), ("0.1.90-net.1", before))
+        self.assertFalse(self.node.exists())
+
     def test_a_join_gets_it_before_the_agent_starts_and_an_update_after_the_engine(self):
         named = []
         with mock.patch.object(sj, "join_command"), mock.patch.object(

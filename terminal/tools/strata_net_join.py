@@ -317,18 +317,31 @@ def get_engine(setup, gpu: dict, toolkit: int, libs: str) -> None:
         sys.exit("stratanet: setup did not install the engine (the lines above say why).")
 
 
+def nemochonk_program() -> Path:
+    """Where this install's NemoChonk engine goes: beside its first engine."""
+    own = stage_join.default_exe()
+    return own.with_name(NEMOCHONK + own.suffix)
+
+
 def get_nemochonk(node: Path) -> None:
     """Gets the second engine, for NemoChonk GGUF models, from the release this install's engine is from
     (install_nemochonk) and names it in a node.json without a "nemochonk" block.  Only for a PC whose node.json runs
-    that engine, a CUDA 13 one from a release.  A block of the owner's stays: with another program nothing is
-    downloaded, and null keeps this engine off the PC.  A failure is one line, and what was here stays."""
+    that engine, a CUDA 13 one from a release, and for a pool's main PC without a node.json (CLUSTER): there a line
+    says where the program is, since a run config is the owner's to write.  A block of the owner's stays: with another
+    program nothing is downloaded, and null keeps this engine off the PC.  A failure is one line, and what was here
+    stays."""
     try:
         cfg, _, exe = stage_join.node_paths(node)
         own = stage_join.default_exe()
         link = build_facts(own.parent / "BUILD.json").get("link")
-        if cfg is None or exe.resolve() != own.resolve() or not from_release(own) or not link:
+        if exe.resolve() != own.resolve() or not from_release(own) or not link:
             return
-        program = own.with_name(NEMOCHONK + own.suffix)
+        program = nemochonk_program()
+        if cfg is None:
+            if CLUSTER.exists() and install_nemochonk(program, link, stage_join.engine_libs(own)):
+                print(f"stratanet: the NemoChonk engine is at {program}. Put that path as \"exe\" in the run config "
+                      "of a NemoChonk model.")
+            return
         block = cfg.get("nemochonk", {"exe": str(program)})
         if block is None:
             return
@@ -600,7 +613,8 @@ def limits_text(cfg: dict) -> str:
 def status(node: Path) -> None:
     """Says this PC's part in a pool, read from this PC alone and without writing anything: whether it is a pool's
     main PC (CLUSTER), node.json and the main PC's certificate, the agent and its start at login (and lingering on
-    Linux), the limits, downloads, the data folder, the engine and the NemoChonk engine node.json names.  No key."""
+    Linux), the limits, downloads, the data folder, the engine and the NemoChonk engine: the one node.json
+    names, or a main PC's own.  No key."""
     cfg, d, _ = stage_join.node_paths(node)
     if CLUSTER.exists():
         print(f"Pool: this PC is the main PC of the pool in {CLUSTER}.")
@@ -625,8 +639,10 @@ def status(node: Path) -> None:
             print(f"Files for the pool go in {folder}, where this PC cannot write: choose another folder with "
                   f"{tool()} join LINE --data-dir DIR.")
     print(engine_line(node))
-    if (cfg or {}).get("nemochonk"):
-        runs = {**cfg, **cfg["nemochonk"]}
+    runs = {**cfg, **cfg["nemochonk"]} if (cfg or {}).get("nemochonk") else None
+    if cfg is None and CLUSTER.exists() and nemochonk_program().exists():
+        runs = {"exe": str(nemochonk_program()), "lib_dirs": stage_join.engine_libs(stage_join.default_exe())}
+    if runs:
         version = stage_join.stage_node.program_version(runs["exe"], runs.get("lib_dirs", []))
         print(f"NemoChonk engine: {version or runs['exe'] + ' does not start'}")
 
