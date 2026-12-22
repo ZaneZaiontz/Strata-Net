@@ -296,6 +296,26 @@ int run_replay(NcEngine& eng, const std::string& dir, int block_begin, int repea
     return 0;
 }
 
+/// Measures each card's host link before the load and prints it for the pool's tools, worded as the Flash Next engine
+/// words it: the first card's line, then one for each later card by its place in `gpu_ids`.
+void nc_print_card_links(const std::vector<int>& gpu_ids) {
+    for (size_t i = 0; i < gpu_ids.size(); ++i) {
+        const NcHostLink link = nc_probe_host_link(gpu_ids[i]);
+        if (!link.ok) continue;
+        if (i == 0) std::fprintf(stderr, "strata generate: PCIe probe: %.1f GB/s host->device\n", link.h2d_gbs);
+        else std::fprintf(stderr, "strata generate: layer split: CUDA%zu PCIe probe %.1f GB/s\n", i, link.h2d_gbs);
+    }
+}
+
+/// The two lines of a finished start that the pool's tools read from a log, worded as the Flash Next engine words them.
+void nc_print_start_lines(const NcPlacementSummary& pl, const char* version) {
+    double gib = pl.peer_expert_vram_gib;
+    for (double g : pl.expert_vram_gib) gib += g;
+    std::fprintf(stderr, "strata generate: expert cache %d slots, %.2f GiB of VRAM\n",
+                 pl.total_vram_experts + pl.total_peer_experts, gib);
+    std::fprintf(stderr, "strata generate: session is up (engine %s)\n", version);
+}
+
 int run_serve(NcEngine& eng, const NcEngineOpts& opts, NcStageMain* stage) {
     const auto& cfg = eng.config();
     const auto& pl  = eng.placement();
