@@ -7,12 +7,13 @@ import json
 import os
 import subprocess
 import threading
+import time
 import types
 from pathlib import Path
 from unittest import mock
 
-from serve.test_pool import gguf
-from serve.test_pool_apply import HERE, MODEL, S2, Setup
+from serve.test_pool import gguf, wait_idle
+from serve.test_pool_apply import HERE, MODEL, S2, S3, Setup
 from serve.test_pool_apply import ARGS as FLASH_ARGS, FACTS as FLASH_FACTS
 from serve.test_pool_bench import Requests
 from serve import pool, pool_apply, pool_bench, pool_copy
@@ -283,6 +284,118 @@ class DraftedTest(Nemochonk):
         self.assertTrue(self.p.view()["serving"]["estimate"]["ok"])
         six = {"n": 3, "x": 18.0, "xx": 108.0, "y": 39.0, "xy": 234.0, "lo": 6, "hi": 6}
         self.assertIsNone(pool.window_line(six, True))
+
+
+def card_lines(t: int, at: int, first: int, last: int, wait: int, rows: int, worker: int) -> list[str]:
+    """The engine's lines of a prompt chunk read by a main on two cards and its worker."""
+    return [f"strata prefill: CUDA0 layers 0-8, chunk T={t} at {at}: own {first} ms",
+            f"strata prefill: layers 9-22, chunk T={t} at {at}: own {last} ms, waited {wait} ms for the previous send "
+            "(CUDA1)", f"strata remote: chunk T={t}: {rows} ms from its send to its rows = worker {worker} + link and "
+            f"queue {rows - worker} (0 rows back)"]
+
+
+RUN = [card_lines(*x) for x in (
+    (23, 0, 26, 53, 0, 55, 47), (2, 23, 4, 8, 0, 8, 7), (32, 0, 50, 135, 0, 99, 90), (1024, 0, 520, 2828, 0, 2423, 453),
+    (1024, 1024, 369, 2049, 0, 1333, 454), (716, 2048, 216, 1114, 0, 625, 399), (1024, 0, 220, 1172, 0, 1209, 426),
+    (1024, 15360, 219, 309, 188, 703, 382), (1024, 20480, 221, 311, 182, 729, 407))]
+ASK, READ_ALL = pool.Pool.ask, pool.Pool.read_all
+
+
+class RealPromptTest(Nemochonk):
+    """Cut 23 with the main on two cards on 2026-12-22: lines of the main's log and the times of the requests they are
+    from.  The 4K prompt came right after an answer, so many of its experts were not in VRAM."""
+
+    def setUp(self):
+        super().setUp()
+        log = self.tmp / "engine.log"
+        log.write_text("\n".join([*RUN[0], *sum(RUN, []), LOG[0]]) + "\n", encoding="utf-8")
+        self.engine.log_path, self.engine.first_log_start, self.engine.log_start = str(log), 0, 0
+        self.engine.gen, self.engine.ready_at = 1, None
+        self.svc.history.extend(
+            {"id": str(read), "finish": "stop", "gen": 1, "output_tokens": tokens, "drafts_accepted": 0,
+             "drafts_offered": 0, "decode_ms": decode, "prompt_read": read, "prompt_ms": prompt, "pictures": 0}
+            for read, tokens, decode, prompt in ((27, 311, 4414.4, 157.6), (32, 178, 2661.3, 207.2),
+                                                 (2766, 9, 148.8, 7765.7), (21512, 9, 138.5, 17473.9)))
+
+    def estimate(self) -> dict:
+        """The serving layout's estimate once the run is gathered."""
+        g = self.p.gather()
+        self.p.collect(g)
+        self.p.make_estimates(g)
+        return self.p.view()["serving"]["estimate"]
+
+    def test_the_cards_of_the_main_read_a_chunk_one_after_the_other(self):
+        """A chunk is the cards' sum, and the figure's chunk of 1024 tokens the 530 ms of those deep in a prompt."""
+        self.p.collect(self.p.gather())
+        [main] = [x for x in self.p.lines if x["key"]["role"] == "main"]
+        self.assertNotIn("first", main["sums"])
+        self.assertEqual((main["sums"]["chunks"]["y"], main["sums"]["deep"]["y"]), (9824.0, 1060.0))
+        fig, _ = pool.figure(main, "main", True)
+        self.assertAlmostEqual(23 * (fig["pf_layer_chunk_ms"] + 1.024 * fig["pf_layer_ms"]), 530, delta=0.1)
+
+    def test_the_worker_takes_a_chunk_in_before_it_reads_it(self):
+        """The planner gets the link's time as the worker's: 36,864 bytes a token at 940 Mbit/s over 17 layers."""
+        self.estimate()
+        text = next(x for x in self.sent if "prompt_tokens=2766\n" in x and "at=23\n" in x)
+        worker = dict(w.split("=", 1) for w in text.split("node=")[2].split()[1:] if "=" in w)
+        fig, _ = pool.figure([x for x in self.p.lines if x["key"]["role"] == "worker"][-1], "worker", True)
+        self.assertIn("prompt_row_bytes=1\n", text)
+        self.assertAlmostEqual(float(worker["pf_layer_ms"]), fig["pf_layer_ms"] + 36864 / 117.5 / 17, places=3)
+
+    def test_measured_prompts_correct_the_estimate(self):
+        """The layout itself reads what it measured.  Cut 21 adds what the planner left out there (it says 2.88 s for
+        the 4K prompt at both), by the main's layers."""
+        est = self.estimate()
+        self.assertEqual([est[k][0] for k in pool_estimate.PROMPT_FIGURES], [0.21, 7.77, 17.47])
+        self.assertEqual(est["assumed"], ["one prompt"])
+        same, moved = self.row(23, 21)
+        self.assertEqual(same, est)
+        self.assertEqual((moved["prompt_4k_s"], moved["assumed"]), ([7.34, 7.34], ["cut", "one prompt"]))
+
+    def test_prompts_measured_twice_are_not_marked(self):
+        self.svc.history.extend(list(self.svc.history))
+        est = self.estimate()
+        self.assertEqual((est["prompt_4k_s"], est["assumed"]), ([7.77, 7.77], []))
+
+    def test_prompts_measured_with_other_pcs_do_not_correct_an_estimate(self):
+        """Main PC's own figure counts with PC 3 as well, the prompt times it read with Server 2 do not."""
+        self.estimate()
+        g = self.p.gather()
+        for worker, corrected in ((S2, True), (S3, False)):
+            got = self.p.measured({"pcs": [HERE, worker], "cuts": [21]}, int(time.time()), self.p.current(g), {})
+            self.assertEqual((HERE in got["pcs"], "prompts" in got), (True, corrected))
+
+    def test_without_a_measured_prompt_the_estimate_says_what_it_leaves_out(self):
+        self.svc.history.pop()
+        self.svc.history.pop()
+        est = self.estimate()
+        self.assertEqual((est["prompt_4k_s"], est["assumed"]), ([2.88, 2.88], ["cold experts", "one prompt"]))
+
+    def looking(self) -> None:
+        """GET /pool starts its look at the PCs again, one that takes a moment."""
+        def slow(p, g):
+            time.sleep(0.3)
+            READ_ALL(p, g)
+        for patch in (mock.patch.object(pool.Pool, "ask", ASK), mock.patch.object(pool.Pool, "read_all", slow),
+                      mock.patch.object(sn, "pc_info", return_value={**self.facts[HERE]["info"], "gpus": []})):
+            patch.start()
+            self.addCleanup(patch.stop)
+            self.addCleanup(wait_idle, self.p)
+
+    def test_the_page_and_a_what_if_row_agree_after_a_request(self):
+        """The GET that starts the look at the new requests waits for it, so its figures match POST /pool/estimate."""
+        self.looking()
+        got = self.p.view()["serving"]["estimate"]
+        wait_idle(self.p)
+        self.assertEqual([got], self.row(23))
+
+    def test_a_worker_reads_runs_right_after_an_apply(self):
+        self.pools = [{"name": "Cut 21", "model": "m", "pcs": [HERE, S2], "cuts": [21], "path": "chain"}]
+        self.save_pools()
+        self.agents.info["Server 2"]["workers"] = ["7841"]
+        self.assertEqual(pool_apply.apply(self.p, "Cut 21", [HERE, S2], [21])[0], "applied")
+        self.looking()
+        self.assertEqual(self.p.view()["serving"]["workers"], {S2: "runs"})
 
 
 class MemoryTest(Nemochonk):

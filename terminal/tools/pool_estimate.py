@@ -51,7 +51,8 @@ RELAYED_PROMPT = (0.95, 1.35)
 SHORT_WINDOW = 6
 PROMPT_FIXED_S = 0.115
 PROMPT_CHUNK = 2048
-FIGURES = ("prose_tok_s", "code_tok_s", "first_token_s", "prompt_4k_s", "prompt_30k_s")
+PROMPT_FIGURES = ("first_token_s", "prompt_4k_s", "prompt_30k_s")
+FIGURES = ("prose_tok_s", "code_tok_s", *PROMPT_FIGURES)
 PURPOSES = {"balanced": [(p, t) for t in ("prose_tok_s", "code_tok_s")
                          for p in ("first_token_s", "prompt_4k_s", "prompt_30k_s")],
             "chat": [("first_token_s", "prose_tok_s")],
@@ -380,19 +381,22 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     `assumed` gets NEAR_CUT after the pick's own words when the pick's first cut is first_min, so that limit is what
     stopped the search (a POST /pool/estimate answer adds its own words after that).
 
-    `measured` is {"counts": {"prose": {...}, "code": {...}}, "pcs": {ID: {"role": "main" or "worker", "layers": N,
-    "rows_ms": [A, B], "rows": [LOW, HIGH], "pf_layer_ms", "pf_layer_chunk_ms", "long_prompts": bool, and optionally
-    "vram_room", "ram_room", "kv_host_layer"}}} in the planner's units: a PC's GPU time of a decode window over the N
-    layers it held is A + B ms a row, measured over windows of LOW to HIGH rows; a kind's layer_ms is that at the kind's
-    rows over N.  A PC measured in the other role, or with no row model, has no GPU time.  A kind without counts uses
+    `measured` is {"counts": {"prose": {...}, "code": {...}}, "prompts": {"cuts", "seconds", "once"} (below), "pcs":
+    {ID: {"role": "main" or "worker", "layers": N, "rows_ms": [A, B], "rows": [LOW, HIGH], "pf_layer_ms",
+    "pf_layer_chunk_ms", "long_prompts": bool, and optionally "vram_room", "ram_room", "kv_host_layer"}}} in the
+    planner's units: a PC's GPU time of a decode window over the N layers it held is A + B ms a row, measured over
+    windows of LOW to HIGH rows; a kind's layer_ms is that at the kind's rows over N.  A PC measured in the
+    other role, or with no row model, has no GPU time.  A kind without counts uses
     REFERENCE_COUNTS, or the model's own window_tokens and window_rows when its facts give them (nothing is drafted: not
     an assumption), or NOT_DRAFTED for a model with "rows" but not those two (its engine drafts, and nobody has measured
     how much).  The requests have the sizes of the model's "requests", else REQUESTS'.  `assumed` lists, in this
     order, what a figure rests on that was not measured for this layout: "prose counts" and "code counts" (that kind's
     reference counts), "rows" (a kind's rows outside a PC's measured range), "cut" (a PC holds another number of layers
     than it was measured with, so its fixed part per window, the main's head and drafter included, is scaled with its
-    layers), "first token" (priced as a prompt chunk), "long prompts" (a PC's prompt figures were measured with no chunk
-    deep in a prompt, where a chunk costs more) and, for a pick, NEAR_CUT.  A main measured reading short prompts as
+    layers), "first token" (priced as a prompt chunk), "cold experts" (a model with "rows" whose 4K and 30K prompts
+    were not both measured: the main's extra time for experts not in VRAM is left out), "one prompt" (a prompt time
+    corrected by "prompts" was measured once), "long prompts" (a PC's prompt figures were measured with no chunk deep in
+    a prompt, where a chunk costs more) and, for a pick, NEAR_CUT.  A main measured reading short prompts as
     windows ("short_reads": true) gets its first token as the next whole number of the chat turn's tokens / SHORT_WINDOW
     windows of SHORT_WINDOW rows, each priced by the planner as a decode window: the planner prices a chunk, which a
     prompt that short is not.  Being decode windows, it takes decode's range on a relayed link.  Those windows are not
@@ -413,6 +417,14 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     Every pair of the layout's PCs with a measured link gets a link line with its own rates and delay (lan=1 only for
     a link of kind "lan"), neighbours or not, so a slow hop between two LAN pairs is priced at its own speed; the
     node lines keep each PC's best rate, which the planner uses for a pair without a link line.
+
+    A model with "rows" runs on an engine whose main sends a prompt chunk only when the reply to the one before is in
+    (NcStageMain::settle), so a worker takes a chunk in and then reads it, never both at once.  Its link's time a chunk
+    therefore goes into the worker's pf_layer_ms, and prompt_row_bytes is 1; a search leaves both as they are, since its
+    cuts are not known.  "prompts" is what the same PCs measured at "cuts": {figure: seconds} of PROMPT_FIGURES, a 4K
+    prompt mostly with experts that decoding had pushed out of VRAM, which no planner fact holds.  Each figure adds what
+    the planner left out there (the measured seconds less its price at "cuts"), times the main's layers here over those
+    there, as those experts are the main's; at the same cuts it is the measured time itself.
 
     The model's expert profile, calib and at are left out: a measured GPU time already holds its misses (miss_ms is
     0 unless the model's facts give one), and the cuts are the layout's.  A crossing has no fixed cost
@@ -467,6 +479,10 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     base = {k: v for k, v in model.items() if k not in ("profile", "calib", "at")}
     base.setdefault("miss_ms", 0)
     base["hop_overhead_ms"] = 0
+    in_turn = "rows" in model and not search
+    row = int(model.get("prompt_row_bytes") or model["rows"]["prompt_row_bytes"]) if in_turn else 0
+    if in_turn:
+        base["prompt_row_bytes"] = 1
     if cuts:
         base["at"] = ",".join(map(str, cuts))
     if search:
@@ -478,6 +494,7 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     sizes = {REQUESTS[k]: n for k, n in (model.get("requests") or {}).items()}
     edges = [0, *cuts, model.get("layers", 0)]
     held = {p: b - a for p, a, b in zip(pcs, edges, edges[1:])}
+    arrives = {hop["to"]: row / hop["up_mb_s"] for hop in hops} if in_turn else {}
 
     def nodes(rows: float) -> list[dict]:
         out = []
@@ -489,6 +506,8 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
                     "ram_room": int((infos[p].get("ram_mib") or 0) * 2**20)}
             given = {k: gpu_time[p][k] for k in NODE_KEYS if k in gpu_time[p]}
             a, b = gpu_time[p]["rows_ms"]
+            if p in arrives:
+                given["pf_layer_ms"] += arrives[p] / held[p]
             out.append({"name": p, **room, **given, "layer_ms": round((a + b * rows) / gpu_time[p]["layers"], 6)})
         return out
 
@@ -540,6 +559,18 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
              for split in splits]
         return [round(min(s) / faster, 2), round(max(s), 2)]
 
+    prompts = {"first_token_s": windows_s() if short else prompt_s(REQUESTS["chat"]),
+               "prompt_4k_s": prompt_s(REQUESTS["4k"], PROMPT_FIXED_S),
+               "prompt_30k_s": prompt_s(REQUESTS["30k"], PROMPT_FIXED_S)}
+    took = measured.get("prompts") or {"cuts": cuts, "seconds": {}}
+    there = prompts if took["cuts"] == cuts else estimate(
+        exe, model, {**layout, "cuts": took["cuts"]}, results, {**measured, "prompts": None}, now, current, cards)
+    seconds = took["seconds"] if there.get("ok", True) else {}
+    if seconds:
+        share = cuts[0] / took["cuts"][0]
+        prompts.update({k: [round(p + (s - q) * share, 2) for p, q in zip(prompts[k], there[k])]
+                        for k, s in seconds.items()})
+
     chat = answers["prose", REQUESTS["chat"], 0]
     n = chat["inputs"]["window_tokens"]
     gpu = [{"part": "gpu", "pc": x["name"], "ms": round(x["ms"] / n, 2), "source": "measured"} for x in chat["nodes"]]
@@ -550,12 +581,13 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     assumed = [word for word, why in (("prose counts", not (wanted.get("prose") or own)),
                                       ("code counts", not (wanted.get("code") or own)), ("rows", outside),
                                       ("cut", any(held[p] != gpu_time[p]["layers"] for p in pcs)),
-                                      ("first token", not short),
+                                      ("first token", not short and "first_token_s" not in seconds),
+                                      ("cold experts", "rows" in model and not {"prompt_4k_s", "prompt_30k_s"}
+                                       <= seconds.keys()),
+                                      ("one prompt", seconds and took.get("once")),
                                       ("long prompts", not all(gpu_time[p].get("long_prompts") for p in pcs))) if why]
     return {"ok": True, "why": None, "prose_tok_s": tok_s("prose"), "code_tok_s": tok_s("code"),
-            "first_token_s": windows_s() if short else prompt_s(REQUESTS["chat"]),
-            "prompt_4k_s": prompt_s(REQUESTS["4k"], PROMPT_FIXED_S),
-            "prompt_30k_s": prompt_s(REQUESTS["30k"], PROMPT_FIXED_S), "band": band,
+            **prompts, "band": band,
             "working": gpu + [{"part": "network", "pc": None, "ms": round(network, 2),
                                "source": "measured" if tested else "assumed"},
                               {"part": "drive", "pc": None, "ms": 0.0, "source": "assumed"}],

@@ -1442,7 +1442,10 @@ no request on it.
 
 Each PC's facts come from its agent's `/info` (this PC's are read here), asked at most every 15 s and only while the
 page asks, on threads of their own, so a slow agent never holds the answer. The first request after the server starts
-waits up to 2 s for the first answers; a PC that has not answered shows its saved facts as offline. A PC is approved
+waits up to 2 s for the first answers. A later one also waits up to 2 s if the PCs are being asked right then and a
+request to the model has finished or an apply has ended since the last time. Its estimate is then the one
+`POST /pool/estimate` gives, and a new worker reads "runs". A PC that has not answered shows its saved facts as
+offline. A PC is approved
 when its certificate is in this PC's `peers/`; one whose certificate is removed from there while it serves shows as not
 approved, and its pool's estimate then reads "cuts do not match the PCs" (with `"pool_facts"` in the run config; without
 them no pool has an estimate). Every PC and link says whether it needs a new test: never tested, older than 7 days, its
@@ -1496,6 +1499,8 @@ per window of prose and of code, the prompt times, and how many text prompts rea
 chunk lines of that size there were (fewer chunk lines than prompts means the main reads such prompts as windows). A
 main on several cards counts each chunk as its slowest card (the cards work on different chunks at once), and adds once
 per prompt the time the last card waits for the first chunk: the other cards' own time on it, fitted against its size.
+With NemoChonk the main's cards read a chunk one after the other, so a chunk counts as the sum of its cards. Its chunks
+15,000 tokens or more into a prompt, once there are any, set the time of a chunk with its experts in VRAM.
 No address, host or user name, path, PC name, prompt or answer goes into a line.
 
 A line's key is the PC, its role, the model, the size of the model's files and a short hash of the engine's settings:
@@ -1518,7 +1523,10 @@ without a figure is named in the log once, with the reason.
 An estimate's `"assumed"` lists what it rests on that was not measured for its layout: `prose counts` or `code counts`
 (the pool served fewer than 200 windows of that kind, so reference counts are used), `rows` (a kind's rows per window
 lie outside what a PC was measured over), `cut` (a PC holds another number of layers than it was measured with),
-`first token` (priced as a prompt chunk), `long prompts` (no chunk 15,000 tokens or more into a prompt was measured;
+`first token` (priced as a prompt chunk), `cold experts` (NemoChonk only: a 4K and a 30K prompt were not both
+measured, so the main's extra time for experts not in VRAM is left out and prompt times may read low), `one prompt`
+(NemoChonk only: a prompt time was measured only once. If a PC was busy then, the figure can be too high until the
+benchmark has run twice more), `long prompts` (no chunk 15,000 tokens or more into a prompt was measured;
 a 30K prompt then reads about 9% low) and `near cut` (a best row's search stopped at the main's lowest layer count, see
 `POST /pool/estimate`). The first token of the 50-token reference request is priced as the windows a main reads a short
 prompt in, when it was seen doing so. That rule is checked against prompts of 44 to 56 tokens; a shorter prompt reads
@@ -1526,6 +1534,14 @@ about 0.115 s low. The 4K and 30K prompt figures add 0.115 s a request, a fixed 
 measured on the short prompts of one pool and is taken as the same for every pool. The first token gets none of it:
 read as windows it already matches what was measured, and priced as a prompt chunk it is marked `first token`. Every
 figure is the engine's own time: a client sees its first token a little later.
+
+After an answer, NemoChonk's VRAM holds the experts that answer used. The next prompt needs others, and the main PC's
+processor usually computes those until they are in VRAM. So the first chunks take several times longer than later ones:
+on two PCs 3.3 s for the first 1,024 tokens and 0.53 s deep in a prompt. The planner does not know this before a run, so
+measured prompts (the benchmark's, or any other of that size) correct the first token, 4K and 30K figures. The serving
+layout shows its measured times. Another cut of the same PCs adds what the planner left out, scaled by the main's
+layers. A prompt sent right after another one reads faster than the 4K figure. NemoChonk's main sends a chunk only when
+the worker is done with the one before, so the estimate adds the link's time for a chunk to the worker's.
 
 A pool's `"measured"` is what that very layout measured, each figure a number or null: `prose_tok_s` and `code_tok_s`
 pooled over its requests, `first_token_s`, `prompt_4k_s` and `prompt_30k_s` the median time to read prompts within 10%
