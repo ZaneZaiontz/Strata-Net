@@ -18139,6 +18139,9 @@ int main(int argc, char** argv) {
                     ok_s = ver_same.init(wt, g, ss, vh, native_head.loaded() ? &native_head : nullptr, head_max_t, err);
                 } else if (remote_main && st + 1 == n_stages) {
                     const strata::core::OnDevice on(last_st->dev);
+#if defined(STRATA_MOE_PROVIDER) && STRATA_MOE_PROVIDER
+                    ver_same.bind_providers(cuda_providers);
+#endif
                     ok_s = ver_same.init(last_st->wt, g, last_st->ss, stage_hits(*last_st),
                                          last_st->head.loaded() ? &last_st->head : nullptr, head_max_t, err);
                 } else {
@@ -18216,6 +18219,9 @@ int main(int argc, char** argv) {
                     ver_same_b.set_remote(remote_run_of(hand_b_host[(size_t) st - 1], rx),
                                           [&remote_link](int n_keep, std::string& e) { return remote_link.commit(n_keep, e); },
                                           [&remote_link] { remote_link.abort(); });
+#if defined(STRATA_MOE_PROVIDER) && STRATA_MOE_PROVIDER
+                    ver_same_b.bind_providers(cuda_providers);
+#endif
                     if (!ver_same_b.init(wt, g, ss, vh, native_head.loaded() ? &native_head : nullptr, o.spec, err)) {
                         std::fprintf(stderr, "strata serve: --pipeline-windows: the second head stage on CUDA0: %s (raise "
                                              "--vram-reserve-mib by ~200, or --pipeline-windows 0)\n", err.c_str());
