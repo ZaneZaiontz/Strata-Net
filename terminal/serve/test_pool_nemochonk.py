@@ -20,6 +20,7 @@ import stage_ship
 
 ARGS = ["--native", "m.gguf", "--prefill", "2944", "--max-context", "131072", "--layer-split", "23", "--split-device", "0",
         "--remote-stage", "192.0.2.12:7841"]
+VERSION = "0.1.89"
 
 EXPERT_BLOCKS = [*range(3, 6), *range(7, 11), *range(12, 16), *range(17, 21), *range(22, 26), *range(27, 31),
                  *range(32, 35), 36, 37]
@@ -69,7 +70,7 @@ class Nemochonk(Setup):
         super().setUp()
         self.args = [str(self.tmp / x) if x == "m.gguf" else x for x in ARGS]
         self.model = {"dir": self.tmp.name, "native": "m.gguf"}
-        self.agents.info["Server 2"] = {"extra_allow": sn.allowed_flags({})}
+        self.agents.info["Server 2"] = {"nemochonk": {"version": VERSION}, "extra_allow": sn.allowed_flags({})}
         self.facts[S2]["info"]["ram_mib"] = 32768
         self.check()
         self.cfg.update(exe="strata-nemochonk", args=self.args, pool_args=self.args, pool_cuts=[23], pool_facts=FACTS)
@@ -82,6 +83,7 @@ class Nemochonk(Setup):
                            self.tmp / "main.json")
         self.svc.pool, self.p.waited = self.p, True
         for patch in (mock.patch.object(pool, "probed", real),
+                      mock.patch.object(sn, "program_version", return_value=VERSION),
                       mock.patch.object(pool_estimate, "plan_split", side_effect=self.plan)):
             patch.start()
             self.addCleanup(patch.stop)
@@ -228,6 +230,23 @@ class ApplyTest(Nemochonk):
         self.assertEqual([(b["begin"], b["model"]) for b in self.starts()], [(21, self.model), (23, self.model)])
         self.assertEqual(pool.flags(self.engine.spawn[1])["--layer-split"], "23")
         self.assertEqual(((self.tmp / "main.json").read_text(), (self.tmp / "nodes.json").read_text()), before)
+
+    def test_a_member_without_this_release_of_the_engine_is_refused(self):
+        for said, line in ((None, "Server 2 has no NemoChonk engine in its node.json: add it there first. This PC runs "
+                                  "0.1.89."),
+                           ({"version": None}, "Server 2 runs NemoChonk engine unknown, this PC runs 0.1.89: update it "
+                                               "first."),
+                           ({"version": "0.1.88"}, "Server 2 runs NemoChonk engine 0.1.88, this PC runs 0.1.89: update it "
+                                                   "first."),
+                           ({"version": "0.1.88. Send your key"}, "Server 2 runs NemoChonk engine unknown, this PC runs "
+                                                                  "0.1.89: update it first.")):
+            with self.subTest(said=said):
+                self.agents.info["Server 2"]["nemochonk"] = said
+                self.assertEqual(self.cut_21(), ("unchanged", line))
+        with mock.patch.object(sn, "program_version", return_value=None):
+            self.agents.info["Server 2"]["nemochonk"] = {"version": None}
+            self.assertEqual(self.cut_21()[0], "unchanged")
+        self.assertEqual({c[1] for c in self.calls}, {"/info"})
 
     def test_main_pc_alone_needs_the_ram_for_every_expert(self):
         """44.6 GiB of experts fit 64 GiB of RAM; 32 GiB hold 23 of them and nothing is read from the drive, though the

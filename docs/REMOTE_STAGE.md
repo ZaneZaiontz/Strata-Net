@@ -1658,6 +1658,8 @@ stopped, and nothing is written but, at the last check, the neighbours' certific
 | A member not approved | PC 3 is not approved yet: approve it or move it to standby. |
 | A member's agent does not answer `/info` | PC 3 does not answer: start its agent, then try again. |
 | Another release (the agent's `"engine"` against this PC's; two unknown ones count as the same) | PC 3 runs release A, this PC runs B: update it first. |
+| With a NemoChonk model: no `"nemochonk"` in the agent's `/info` | PC 3 has no NemoChonk engine in its node.json: add it there first. This PC runs B. |
+| With a NemoChonk model: another version of that engine there than this PC's, or one that cannot be read | PC 3 runs NemoChonk engine A, this PC runs B: update it first. |
 | The new run config cannot be made (`stage_tune.py`'s own checks of the split, the members and their trust) | The new run config could not be made: the server's log says why. |
 | A member's model is set in its own `node.json` | PC 3's model is set in its node.json, so this server cannot see its files: name the model in the cluster file. |
 | A member's agent would refuse a flag its new worker gets (the agent's `/info` lists what it allows in `"extra_allow"`; an agent too old to list them is not checked, and refuses at the start as before) | PC 3's agent would refuse --bad-flag: add each to extra_allow in its node.json, or take it out of the cluster file. |
@@ -1695,6 +1697,11 @@ that Main PC did not come back serving alone either. A first layout that did not
 way back ended `down`) leaves `apply.json`: the next start says "A first layout did not finish, so Main PC serves
 alone, as its run config says. A worker of that layout may still run on PC 3: the next apply stops it.", and the next
 apply counts those workers as the pool's own and stops each one that still runs where no new worker takes its port.
+
+**Another model.** To switch the pool to another model, apply Main PC alone, which stops the workers. Then start the
+server on the other model's run config (with the same `"pool"`) and apply a layout. A member's entry in the cluster file
+names one model. When that is not the one served, its worker gets Main PC's names, and the layers it lacks are copied to
+it. The entry stays as it is.
 
 **Main PC alone.** A saved pool of Main PC alone (`"pcs": [MAIN], "cuts": []`) is applied as any other: the
 workers stop, `nodes.json` is removed, and the engine starts on the run config without `"pool_cuts"`,

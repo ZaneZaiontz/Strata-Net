@@ -102,6 +102,8 @@ NOT_APPROVED = "{pc} is not approved yet: approve it or move it to standby."
 OFF = "{pc} is out of use: switch it on in its panel, or move it to standby."
 SILENT = "{pc} does not answer: start its agent, then try again."
 RELEASE = "{pc} runs release {theirs}, this PC runs {mine}: update it first."
+NO_PROGRAM = "{pc} has no NemoChonk engine in its node.json: add it there first. This PC runs {mine}."
+PROGRAM = "{pc} runs NemoChonk engine {theirs}, this PC runs {mine}: update it first."
 NEIGHBOURS = ("{a} and {b} are neighbours in this layout, but their workers cannot link without each other's cert.pem: "
               "copy {a}'s from its key folder into {b}'s peers/ folder and {b}'s into {a}'s, where it is missing, then "
               "try again. Nothing was changed.")
@@ -232,8 +234,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     Pool.stale_limits, so applying it again starts it with the new one; never with `serves_ok`, for a
     caller that checks the layout it will put back later); this PC's picked cards when it cannot run on them (several)
     or when they changed on an AMD or Intel engine, which Apply does not move (MAIN_BACKEND);
-    a member that is not approved, is out of use (pool.off), does not answer /info, runs another release, has no card
-    or cannot run on the several it has (several); the new run config and nodes.json entries
+    a member that is not approved, is out of use (pool.off), does not answer /info, runs another release (for a
+    NemoChonk model also of that engine: other_program), has no card or cannot run on the several it has (several); the new run config and nodes.json entries
     (stage_tune.prepare from the run config as its file holds it) cannot be made; a member whose agent does not take
     --lookup-max-t (an older agent: its worker would run its own verify window, which may be smaller than the one the
     others are told, stage_tune.agreed_flags, and the link is then refused) or would refuse a flag of its new worker
@@ -317,7 +319,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     def node(spec: dict, name: str) -> pool_check.Node:
         return pinned_node(g["keys"], {"host": "-", **spec, "name": name})
 
-    infos, mine = {}, stage_node.release()
+    infos, mine, plain = {}, stage_node.release(), nemochonk_kind.is_nemochonk(p.config)
+    program = stage_node.program_version(p.spawn()[0], p.config.get("lib_dirs") or []) if plain else None
     for pid in members:
         info = node(specs[pid], names[pid]).call("/info", timeout=ASK_S)
         if not info.get("ok"):
@@ -326,6 +329,9 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
         if info.get("engine") != mine:
             theirs = info["engine"] if pool_check.RELEASE.fullmatch(str(info.get("engine") or "")) else "unknown"
             return RELEASE.format(pc=names[pid], theirs=theirs, mine=mine or "unknown"), None
+        line = other_program(names[pid], info, program) if plain else None
+        if line:
+            return line, None
         if not isinstance(specs[pid].get("cards"), list) or specs[pid].get("picked") is False:
             one = stage_node.served_gpus(info.get("gpus") or [], None, stage_node.lent_cards(info))
             cards = default_cards(info, one, names[pid], True, args, relay=pid != members[-1], span=spans.get(pid))[0]
@@ -477,6 +483,20 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     return None, {"pool": pool, "cfg": cfg, "reqs": reqs, "old": old, "strays": strays, "ctx": ctx, "outdir": outdir,
                   "node": lambda s: member_node(g, s), "spawn": spawn, "probe": not facts, "copies": copies,
                   "gone": gone, "defaults": added}
+
+
+def other_program(pc: str, info: dict, mine: str | None) -> str | None:
+    """Why the member `pc` (its /info `info`) cannot run a worker beside this PC's NemoChonk engine of the version `mine`:
+    the line that says its node.json names no such engine, or one of another version or of one that cannot be read; None
+    when both are the same."""
+    own = info.get("nemochonk")
+    if not own:
+        return NO_PROGRAM.format(pc=pc, mine=mine or "unknown")
+    theirs = str(own.get("version") or "")
+    if theirs and theirs == mine:
+        return None
+    return PROGRAM.format(pc=pc, theirs=theirs if pool_check.RELEASE.fullmatch(theirs) else "unknown",
+                          mine=mine or "unknown")
 
 
 def usable(info: dict) -> list[int]:
