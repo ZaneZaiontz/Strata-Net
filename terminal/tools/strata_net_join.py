@@ -333,9 +333,9 @@ def get_nemochonk(node: Path) -> None:
     """Gets the second engine, for NemoChonk GGUF models, from the release this install's engine is from
     (install_nemochonk) and names it in a node.json without a "nemochonk" block.  Only for a PC whose node.json runs
     that engine, a CUDA 13 one from a release, and for a pool's main PC without a node.json (CLUSTER): there a line
-    says where the program is, for the model's run config (model writes one).  A block of the owner's stays: with
-    another program nothing is downloaded, and null keeps this engine off the PC.  A failure is one line, and what was
-    here stays."""
+    says where the program is and names the command that writes a run config (model).  A block of the owner's stays:
+    with another program nothing is downloaded, and null keeps this engine off the PC.  A failure is one line, and what
+    was here stays."""
     try:
         cfg, _, exe = stage_join.node_paths(node)
         own = stage_join.default_exe()
@@ -345,8 +345,8 @@ def get_nemochonk(node: Path) -> None:
         program = nemochonk_program()
         if cfg is None:
             if CLUSTER.exists() and install_nemochonk(program, link, stage_join.engine_libs(own)):
-                print(f"stratanet: the NemoChonk engine is at {program}. Put that path as \"exe\" in the run config "
-                      "of a NemoChonk model.")
+                print(f"stratanet: the NemoChonk engine is at {program}. To serve a NemoChonk model, run {tool()} "
+                      "model FILE.gguf, which writes the run config.")
             return
         block = cfg.get("nemochonk", {"exe": str(program)})
         if block is None:
@@ -977,8 +977,6 @@ def update(dry: bool, node: Path) -> None:
     on_path(dry)
     if any(codes):
         sys.exit(max(codes))
-    if not dry and CLUSTER.exists() and nemochonk_program().exists():
-        print(f"stratanet: {tool()} model FILE.gguf writes the run config of a NemoChonk model for you.")
 
 
 def reinstall_line() -> str:

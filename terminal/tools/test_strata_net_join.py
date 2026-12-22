@@ -603,8 +603,8 @@ class NemoChonkTest(ToolCase):
     def test_a_main_pc_without_node_json_gets_it_and_is_told_where_it_is(self):
         self.node.unlink()
         cluster = self.root / "cluster.json"
-        said = (f'stratanet: the NemoChonk engine is at {self.program}. Put that path as "exe" in the run config of '
-                "a NemoChonk model.\n")
+        said = (f"stratanet: the NemoChonk engine is at {self.program}. To serve a NemoChonk model, run stratanet "
+                "model FILE.gguf, which writes the run config.\n")
         with mock.patch.object(snj, "CLUSTER", cluster), \
                 mock.patch.object(sj, "engine_libs", return_value=[str(self.exe.parent)]):
             self.assertEqual(self.get(), "")
@@ -883,9 +883,7 @@ class ModelTest(ToolCase):
         self.assertNotIn("stratanet serve", out)
         self.assertIn(f"Other PCs cannot take layers of it yet: my models/{self.gguf.name} may have only letters", out)
 
-    def test_an_update_names_the_command_and_the_command_needs_a_file(self):
-        with mock.patch.object(snj.subprocess, "call", return_value=0):
-            self.assertIn("stratanet: stratanet model FILE.gguf writes the run config", self.main("update"))
+    def test_the_command_needs_a_file_and_a_context_above_0(self):
         for args in (["model"], ["model", "x.gguf", "--context", "0"]):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as e:
                 self.main(*args)

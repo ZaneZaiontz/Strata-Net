@@ -152,8 +152,7 @@ both back, and `node.json` gets a `"nemochonk"` block that names it. A `"nemocho
 `"nemochonk": null` keeps that engine off this PC.
 
 The main PC needs the same release of that engine as its members. Run `stratanet update` there too, with the server
-stopped: on a main PC (it has `terminal/pool/cluster.json` and no `node.json`) it gets the engine the same way and
-prints its path, which stays the same at the next update.
+stopped: on a main PC (it has `terminal/pool/cluster.json` and no `node.json`) it gets the engine the same way.
 
 **Serve a NemoChonk GGUF file.** The pool must exist already ([On a LAN](#on-a-lan)), since only the normal engine can
 make this PC's key. Then, on the main PC:
