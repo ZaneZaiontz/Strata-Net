@@ -869,6 +869,23 @@ def model_files(cfg: dict) -> tuple[Path, Path | None, Path | None]:
     return files
 
 
+def model_for(cfg: dict, named) -> dict | None:
+    """The "model" a member's worker gets for the main's run config `cfg`: `named` (its cluster entry's) when that is
+    the same model file, with a pack only when the main's has one, else the main's own names: an entry holds one model,
+    so after the main was started on another it still names the last.  An entry that names none gets the main's names
+    only for a model without a pack, as an agent's node.json cannot name one (None: it runs node.json's)."""
+    files = stage_join.model_files(cfg)
+    if files is None:
+        return named or None
+    native, pack, profile = files
+    if not named and pack:
+        return None
+    if isinstance(named, dict) and named.get("native") == native.name and ("pack" in named) == (pack is not None):
+        return named
+    return {"dir": native.parent.name, "native": native.name,
+            **({"pack": pack.name, "profile": profile.name} if pack else {})}
+
+
 def check_held(ctx, cfg: dict, nodes: list[dict], timeout: float = 60, node_of=None) -> None:
     """Before any /start: every nodes.json entry that names a "model" holds all the bytes its layers need of the
     files the main's run config `cfg` runs (stage_ship.covers, the member's /ranges, each asked for at most `timeout`
@@ -1058,11 +1075,10 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
     "max_vram_mib") as stage_node.vram_reserve's reserve flags, the cards it runs on as "gpu" (stage_node.served_gpus
     of its entry's "cards" and its lender's) when either names any, the cuts between two cards or more as "split"
     (stage_node.card_cuts; for the last node only, whose agent must take "split": its /info's "start_split") and a
-    node entry's "model" (a model in its data folder, named as /start names one; for a model without a pack the main's
-    own names when the entry has none, as an agent's node.json cannot name one); the main's own cards and cuts are
-    main_split's.  The main config is cluster.json's "main" block, or `config` (a run config of its own, a pool's
-    main.json too: its saved facts and Settings edits, parking included, are kept).  With
-    `cluster_file` (the file `cluster` was read from), main.json also names it as "pool" and holds every cut of the
+    node entry's "model" (a model in its data folder, named as /start names one) or the main's own names (model_for);
+    the main's own cards and cuts are main_split's.  The main config is cluster.json's "main" block, or `config` (a
+    run config of its own, a pool's main.json too: its saved facts and Settings edits, parking included, are kept).
+    With `cluster_file` (the file `cluster` was read from), main.json also names it as "pool" and holds every cut of the
     chain ("pool_cuts") and the ids of the nodes that serve in chain order ("pool_members", a node without a
     fingerprint left out), for the server's GET /pool.  The prompt chunk is the main's --prefill, 2048 without one or
     for one that is not a number (setup's "auto"), and --max-context the main's, 131072 without one; both are written
@@ -1128,8 +1144,9 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
         req = {"name": n.name, "agent": n.agent, "begin": lo, "port": n.port, "prefill": chunk, "cache": n.cache,
                "extra": extra + stage_node.vram_reserve(extra, spec.get("max_vram_mib"), gpus, cards=cards),
                **({"gpu": cards} if "cards" in spec or lent is not None else {}), **({"split": inner} if inner else {})}
-        if spec.get("model") or plain:
-            req["model"] = spec.get("model") or {"dir": files[0].parent.name, "native": files[0].name}
+        model = model_for(cfg, spec.get("model"))
+        if model:
+            req["model"] = model
         reqs.append({**req, "end": splits[i + 1], "next": nodes[i + 1].stage_addr} if i + 1 < len(nodes) else req)
     return cfg, reqs
 

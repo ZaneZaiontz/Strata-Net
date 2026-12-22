@@ -2974,6 +2974,41 @@ class StartTest(unittest.TestCase):
                     st.start(cluster, Path(t, "out"), "23", str(base))
             self.assertNotIn("/start", [path for path, _ in calls])
 
+    def test_a_member_named_with_the_other_models_files_gets_the_mains(self):
+        """A member's cluster entry names the model it ran last: a pack's under a NemoChonk main and the other way
+        round, or a file of the same name with a pack on one side only, gives the main's own names.  An entry that names
+        the main's model keeps its folder and profile, and one that names none gets names only without a pack."""
+        packless = {"dir": "owner--nc", "native": "nc-00001-of-00001.gguf"}
+        with tempfile.TemporaryDirectory() as t:
+            packed, store = self.shipped(t)
+            native = Path(t, packless["dir"], packless["native"])
+            native.parent.mkdir()
+            write_gguf(native, ("blk.0.a", "blk.1.a", "blk.2.a", "blk.3.a"), {"nemochonk.block_count": 4})
+            plain = Path(t, "plain.json")
+            plain.write_text(json.dumps({"exe": "/e/strata-nemochonk", "args": ["--native", str(native)]}))
+
+            def call(node, path, body=None, timeout=900, **kw):
+                return self.ranges(store, path) if path.startswith("/ranges") else {"ok": True, "gpus": []}
+
+            def named(base: Path, model: dict | None) -> tuple[dict, list]:
+                node = {"name": "w", "agent": "https://192.0.2.12:7840", "host": "192.0.2.12"}
+                return st.prepare({"tls_dir": t, "nodes": [{**node, **({"model": model} if model else {})}]},
+                                  Path(t, "out"), "2", str(base))
+
+            with mock.patch.object(st.Node, "call", call), mock.patch.object(st.stage_node, "client_context"), \
+                    mock.patch.object(st.stage_node, "tls_dir", return_value=Path(t)), mock.patch.object(st, "say"):
+                own = {**SHIPPED, "dir": "here"}
+                for base, entry, sent in (
+                        (plain, SHIPPED, packless), (packed, packless, SHIPPED),
+                        (plain, {**packless, "pack": "pk"}, packless),
+                        (packed, {"dir": "m", "native": SHIPPED["native"]}, SHIPPED),
+                        (plain, {**packless, "dir": "x"}, {**packless, "dir": "x"}), (packed, own, own),
+                        (plain, None, packless), (packed, None, None)):
+                    with self.subTest(base=base.name, entry=entry):
+                        cfg, reqs = named(base, entry)
+                        self.assertEqual(reqs[0].get("model"), sent)
+                st.check_held(None, *named(packed, packless))
+
     def test_names_the_cluster_file_and_the_model_facts_for_the_pool_page(self):
         with tempfile.TemporaryDirectory() as t:
             base = Path(t, "run.json")

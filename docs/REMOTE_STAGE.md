@@ -422,7 +422,9 @@ more than the layout flags (`--layer-split`, `--split-device`, `--remote-stage`)
 the estimates. The member's worker runs the model its cluster.json entry names as `"model"` (a model in its data folder,
 written as a `/start` names one: the `"model"` of its `/fetch` job, which `stage_fetch.py start --cluster` writes),
 else the one its `node.json` names (`pack`,
-`native`, `expert_profile`); with neither, its agent refuses and `start` stops with a line that says both ways. When any
+`native`, `expert_profile`); with neither, its agent refuses and `start` stops with a line that says both ways. An entry
+can still name the model the pool ran before (another `"native"` file name than the main's, or a `"pack"` on one side
+only). Its worker then gets the main's own names. When any
 start fails, `start` stops the workers this run already started, by agent and port. It also stops the failing member's
 port when that start may have changed it: the agent's answer names the port (it took the port, then the worker did not
 come up), or no answer came at all (a timeout, say, and the worker can still come up). A start the agent refused without
@@ -449,10 +451,10 @@ stage_tune: PC B not started on layers 30-47: models/owner--name/m-00002-of-0000
 
 Each file it lacks says why: `is not there`, `has another size`, `is part of another copy` or `lacks bytes these layers
 need` (at most three, then `and N more`); ship the layers (`stage_ship.py`) and run `start` again. An answer from the
-agent that cannot be read stops it with one line, and so does a `"model"` whose `"native"` is not the main's `--native`
-file name, or that has no `"dir"` or `"pack"`, and a run config without `--native`, `--pack` or `--expert-profile`. An
-agent from before this check does not answer `"recorded"`, so `start` refuses that member whenever its entry names a
-`"model"`, with `its agent is too old to say which parts of its files it holds: update it to this PC's release`: update
+agent that cannot be read stops it with one line, and so does a `"model"` without a `"dir"` (in `apply`, which runs
+`nodes.json` as it is, also one that is not the main's), and a run config without `--native`, `--pack` or
+`--expert-profile`. An agent from before this check does not answer `"recorded"`, so `start` refuses that
+member whenever its entry names a `"model"`, with `its agent is too old to say which parts of its files it holds: update it to this PC's release`: update
 the member's release. A member whose entry names no `"model"` runs the model its own `node.json` names, which the main
 cannot see: `start` prints `NAME: its model is set in its own node.json, so this PC cannot check that its drive holds
 its layers` and goes on as before. When every worker runs, a leftover `apply.json` in the output folder (the record of a
