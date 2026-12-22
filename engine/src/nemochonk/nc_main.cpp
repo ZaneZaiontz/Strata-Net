@@ -931,6 +931,7 @@ int main(int argc, char** argv) {
     int bench_tg = 128;
     int bench_repeats = 1;
     bool explicit_gpu_ids = false;
+    std::string own_card_flag, pool_card_flag;
     bool peer_auto = false;
     int num_gpus_flag = -1;
     float temp = 0.0f, top_p = 1.0f, min_p = 0.005f;
@@ -946,6 +947,8 @@ int main(int argc, char** argv) {
             if (i + 1 >= argc) { std::fprintf(stderr, "Missing value for %s\n", a.c_str()); std::exit(2); }
             return argv[++i];
         };
+        if (a == "--gpus" || a == "--gpu-ids" || a == "--split") own_card_flag = a;
+        if (a == "--gpu" || a == "--layer-split" || a == "--split-device") pool_card_flag = a;
         if (a == "--help" || a == "-h") { print_usage(); return 0; }
         else if (a == "--version") { std::printf("strata-nemochonk %s\n", NEMOCHONK_RELEASE); return 0; }
         else if (a == "--info") do_info = true;
@@ -1060,6 +1063,10 @@ int main(int argc, char** argv) {
     }
     if (do_info) return run_info(opts.model_dir);
     if (do_plan_sizes) return nc_plan_sizes(opts);
+    if (const std::string why = nc_card_flags_refusal(own_card_flag, pool_card_flag); !why.empty()) {
+        std::fprintf(stderr, "ERROR: %s\n", why.c_str());
+        return 2;
+    }
     if (stage_flags.linked() && (http_port > 0 || !replay_dir.empty())) {
         std::fprintf(stderr, "ERROR: --remote-stage and --stage-worker do not work with --port and --replay-rows\n");
         return 2;

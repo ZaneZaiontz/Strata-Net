@@ -333,6 +333,13 @@ void test_layer_split() {
     }
 }
 
+/// The two ways to name the cards, which one start cannot mix.
+void test_card_flags() {
+    check(contains(nc_card_flags_refusal("--gpu-ids", "--layer-split"), "--gpu-ids does not work with --layer-split"),
+          "--gpu-ids beside --layer-split: refused");
+    check(nc_card_flags_refusal("--split", "").empty() && nc_card_flags_refusal("", "--gpu").empty(), "either way alone is not");
+}
+
 /// A GGUF with one F32 tensor of 2,048 values in each of blocks 0 and 1, filled with `a` and `b`.
 std::string write_gguf(const std::string& name, float a, float b) {
     const std::string path = g_dir + "/" + name + ".gguf";
@@ -499,6 +506,7 @@ int main(int argc, char** argv) {
     g_dir = (std::filesystem::temp_directory_path() / ("nc_stage_test_" + std::to_string(std::random_device{}()))).string();
     std::filesystem::create_directories(g_dir);
     test_layer_split();
+    test_card_flags();
     test_model_hash();
     if (net::stage_tls_available()) {
         std::string fingerprint, err;

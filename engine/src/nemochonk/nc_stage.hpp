@@ -40,6 +40,10 @@ inline bool nc_remote_timing() {
 std::string nc_read_layer_split(const std::string& cuts, const std::string& devices, bool remote_main, int begin,
                                 int n_blocks, int& first_remote, int& split_block, std::vector<int>& gpu_ids);
 
+/// Why the flags that name a process's cards cannot be combined, or an empty string.  `own` is a flag of this engine
+/// (--gpus, --gpu-ids, --split) and `pool` one of the pool's (--gpu, --layer-split, --split-device), empty when not given.
+std::string nc_card_flags_refusal(const std::string& own, const std::string& pool);
+
 /// The model's fingerprint for a split at `block`: every shard's header and the first 4 KiB of each tensor of that block.
 /// A worker that holds only its own blocks has all of these bytes.
 bool nc_model_hash(const NcGgufDir& gguf, int block, uint64_t& hash, std::string& err);

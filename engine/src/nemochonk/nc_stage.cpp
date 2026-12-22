@@ -78,6 +78,11 @@ std::string nc_read_layer_split(const std::string& cuts, const std::string& devi
     return "";
 }
 
+std::string nc_card_flags_refusal(const std::string& own, const std::string& pool) {
+    if (own.empty() || pool.empty()) return "";
+    return own + " does not work with " + pool + ": use --gpu and --layer-split, or --gpu-ids and --split";
+}
+
 bool nc_model_hash(const NcGgufDir& gguf, int block, uint64_t& hash, std::string& err) {
     hash = 1469598103934665603ull;
     std::vector<char> buf;
