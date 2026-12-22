@@ -1034,7 +1034,8 @@ def pool_facts(cfg: dict) -> tuple[dict, dict]:
     facts every PC of that model shares (kv_host_layer, a fact of a node line, never of the model); ({}, {}) with a
     line saying why when they cannot be read.  They are read here, before the server starts: `strata --plan-sizes`
     runs the engine's PCIe probe first, which takes a CUDA context and 256 MiB of VRAM, and that must not happen
-    beside a serving engine.  The model's own files are read first, so a config they refuse never pays for that run."""
+    beside a serving engine.  With a pack the model's own files are read first, so a config they refuse never pays for
+    that run; without one model_facts makes such a run itself."""
     try:
         model = model_facts(cfg["args"], cfg)
         sizes = engine_facts(cfg["exe"], cfg, set())

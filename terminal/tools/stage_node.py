@@ -24,7 +24,8 @@ node.json (paths are this PC's):
       "nemochonk": {"exe": "/srv/stage/bin/strata-nemochonk", "args": [], "lib_dirs": [...]?},
                                                    optional: the engine for a model without a pack (a NemoChonk GGUF)
                                                    and its own arguments: "args" above never reach it; "lib_dirs"
-                                                   above count unless it names its own
+                                                   above count unless it names its own.  Keep both outside data_dir,
+                                                   where a /put could replace them
       "drop_cache": true,                          default: drop the model files from the page cache
       "allow_put_bin": false,                      let /put write executables (bin/, mode): the engine shipped
       "allow_fetch": true,                         default: /fetch downloads models into data_dir

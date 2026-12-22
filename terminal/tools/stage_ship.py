@@ -7,6 +7,8 @@ loads its own layers, the dense weights come from the pack).  This sends, from t
     the per-layer token embeddings (the PLE, ~27 GB) only to a node that runs layer 1 - a worker never does;
   - the pack directory, the expert profile and (optional) the engine's directory, whole.  A NemoChonk GGUF has
     neither pack nor profile: leave --pack-dir and --profile out.
+With a pack or without, every *.gguf in --model-dir counts as a shard: keep other models, quants and companion files
+(mtp-, mmproj-) out of that folder.
 What the node has already (its /ranges) is not sent again, and every piece's sha256 is compared on arrival.
 --tls-dir (or STRATA_STAGE_TLS) is this PC's key folder: the agent takes the connection only with this PC's
 certificate in its peers/, and the agent's certificate must be in this folder's (docs/REMOTE_STAGE.md, "Keys").

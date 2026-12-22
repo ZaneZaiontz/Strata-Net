@@ -1052,6 +1052,27 @@ python3 terminal/tools/stage_node.py node.json
   dots alone and not a Windows device name, so every path stays inside `data_dir`. So **one agent serves every model
   shipped to it**; without `"model"` the worker runs the model node.json names (`pack`, `native`, `ple_gguf`,
   `expert_profile`, optional with `data_dir`).
+- `"nemochonk"` in node.json names a second engine program, for a model without a pack (a NemoChonk GGUF, whose
+  `"model"` has no `"pack"`):
+
+  ```json
+  "nemochonk": {"exe": "/opt/strata/bin/strata-nemochonk", "args": ["--cpu-threads", "8"],
+                "lib_dirs": ["/opt/strata/bin"]}
+  ```
+
+  `"exe"` is needed, the other two are optional. The program gets its own `"args"`, never the ones above it, and
+  node.json's `"lib_dirs"` when it names none. Only this file can name the program, not a `/start`. Keep the program
+  and its libraries outside `data_dir`, where a `/put` could replace them. The agent reads node.json when it starts, so
+  restart it after a change. With an unknown key or a wrong type in the block it does not start. `GET /info` then has
+  `"nemochonk": {"version": ...}`, what the program prints for `--version`: null when it does not run, or has not
+  answered yet (`/info` waits one second for it, and a later one has it). For such a model the agent refuses a `/start`,
+  and the worker on that port keeps running, when:
+  - node.json has no `"nemochonk"` block;
+  - a shard is missing or cannot be read, or the file is another model's;
+  - `"extra"` has a flag other than `--max-context`, `--stage-bind`, `--vram-reserve-mib`, `--vram-reserve-later-mib`
+    and `--kv` (`"extra_allow"` does not count here);
+  - `"cache"` is not `auto`, or `"session_dir"` is true;
+  - a check every model gets fails: the cards, the RAM the PC lends or has free.
 - `"gpu": [CARD, ...]` in a `/start` runs the worker on those graphics cards, numbered as nvidia-smi numbers them
   (the engine's `--gpu`), run by VRAM, the largest last, whatever order the list has. With two or more cards,
   `"split": [K1, ...]` gives the layer each card after the first starts at, one cut fewer than the cards, inside the
@@ -1151,7 +1172,9 @@ python3 terminal/tools/stage_node.py node.json
 agent's `data_dir`: every GGUF shard's header and the tensors of the node's layers at their own offsets, in files of
 the shards' full sizes (sparse on the node, so the loader and the pack's index work unchanged); the non-layer tensors
 except the PLE table (`per_layer_token_embd`, ~26.8 GB for RVN IQ3_S), which only a node running layer 1 would need;
-the pack directory, the expert profile and optionally the engine's directory. What the node already has is skipped
+the pack directory, the expert profile and optionally the engine's directory. For a NemoChonk GGUF leave `--pack-dir`
+and `--profile` out. Every `*.gguf` in `--model-dir` counts as a shard, so keep other models, quants and companion files
+(`mtp-`, `mmproj-`) out of that folder. What the node already has is skipped
 (a source file whose header or size changed voids what was written of it), and every 64 MiB piece's sha256 is
 compared on arrival.
 
