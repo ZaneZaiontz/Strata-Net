@@ -546,7 +546,8 @@ class NemoChonkTest(unittest.TestCase):
         d = Path(self.tmp.name, "models", "nc")
         d.mkdir(parents=True, exist_ok=True)
         names = [f"blk.{b}.ffn_{p}_exps.weight" for b in range(40) if b not in (8, 23) for p in ("up", "down")]
-        write_gguf(d / self.MODEL["native"], names[:30], {"nemochonk.block_count": 40})
+        write_gguf(d / self.MODEL["native"], names[:30],
+                   {"general.architecture": "nemochonk", "nemochonk.block_count": 40})
         write_gguf(d / "nc-00002-of-00002.gguf", names[30:])
         return self.workers(data_dir=self.tmp.name, **{"nemochonk": self.PROGRAM, **extra})
 
@@ -631,6 +632,8 @@ class NemoChonkTest(unittest.TestCase):
                 ("first shard is text", lambda: first.write_text("not a model " * 9), "not a GGUF file"),
                 ("another model", lambda: write_gguf(first, ("blk.36.a",), other), "qwen4exp"),
                 ("no model facts", lambda: write_gguf(first, ("blk.36.a",)), "nemochonk.block_count"),
+                ("no architecture", lambda: write_gguf(first, ("blk.36.a",), {"nemochonk.block_count": 40}),
+                 "general.architecture"),
                 ("a folder", folder, first.name)):
             with self.subTest(name):
                 answer, old = start(spoil)

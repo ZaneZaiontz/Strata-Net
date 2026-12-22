@@ -915,13 +915,16 @@ def model_shards(native: Path) -> list[Path]:
 
 def check_family(heads: list, family: str) -> None:
     """ValueError unless the shards whose headers are `heads` are a model of `family`: no shard names another
-    general.architecture (a later shard often names none), and the first one has the family's block count."""
+    general.architecture (a later shard often names none), and the first one names it and has the family's block count,
+    as the engine asks."""
     for head in heads:
         arch = head.metadata.get("general.architecture", family)
         if arch != family:
             raise ValueError(f"{head.path.name} is a {arch} model, not a {family} one")
     if f"{family}.block_count" not in heads[0].metadata:
         raise ValueError(f"{heads[0].path.name} has no {family}.block_count")
+    if "general.architecture" not in heads[0].metadata:
+        raise ValueError(f"{heads[0].path.name} has no general.architecture")
 
 
 def experts_mib(native: str, begin: int, end: int | None, family: str | None = None) -> float:
