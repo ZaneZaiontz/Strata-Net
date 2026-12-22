@@ -31,6 +31,9 @@
 #ifndef NEMOCHONK_VERSION
 #define NEMOCHONK_VERSION "0.1.83"
 #endif
+#ifndef NEMOCHONK_RELEASE
+#define NEMOCHONK_RELEASE NEMOCHONK_VERSION
+#endif
 
 using namespace strata::nemochonk;
 
@@ -827,7 +830,7 @@ int main(int argc, char** argv) {
             return argv[++i];
         };
         if (a == "--help" || a == "-h") { print_usage(); return 0; }
-        else if (a == "--version") { std::printf("strata-nemochonk %s\n", NEMOCHONK_VERSION); return 0; }
+        else if (a == "--version") { std::printf("strata-nemochonk %s\n", NEMOCHONK_RELEASE); return 0; }
         else if (a == "--info") do_info = true;
         else if (a == "--plan-sizes") do_plan_sizes = true;
         else if (a == "--plan-split") return nc_plan_split(nx());

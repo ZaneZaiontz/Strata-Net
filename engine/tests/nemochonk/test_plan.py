@@ -1,4 +1,4 @@
-"""strata-nemochonk --plan-sizes on a tiny GGUF, and --plan-split beside strata's answer. Needs no GPU and no model, but numpy (gguf_writer).
+"""strata-nemochonk --version, --plan-sizes on a tiny GGUF, and --plan-split beside strata's answer. Needs no GPU and no model, but numpy (gguf_writer).
 
     STRATA_NEMOCHONK_EXE=build/nemochonk/strata-nemochonk STRATA_PLAN_EXE=build/strata python3 engine/tests/nemochonk/test_plan.py
 
@@ -90,6 +90,10 @@ class PlanTest(unittest.TestCase):
         self.assertEqual((got["kv_host_layer"], got["vram_keep_main_mib"] - got["vram_keep_node_mib"]), (0, 1))
         longer = sizes(self.model, "--ctx", 1000, "--chunk", 128)
         self.assertGreater(longer["session_base_bytes"], got["session_base_bytes"])
+
+    def test_the_version_is_the_release(self):
+        release = (Path(__file__).resolve().parents[3] / "LINK_VERSION").read_text(encoding="utf-8").strip()
+        self.assertEqual(run(EXE, "--version").stdout, f"strata-nemochonk {release}\n")
 
     def test_the_pools_reader_takes_the_lines(self):
         got = pool_estimate.engine_facts(EXE, {"args": ["--model", str(self.model)]}, set())
