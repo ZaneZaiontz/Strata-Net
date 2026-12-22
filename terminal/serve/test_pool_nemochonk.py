@@ -315,6 +315,13 @@ class RealPromptTest(Nemochonk):
             for read, tokens, decode, prompt in ((27, 311, 4414.4, 157.6), (32, 178, 2661.3, 207.2),
                                                  (2766, 9, 148.8, 7765.7), (21512, 9, 138.5, 17473.9)))
 
+    def estimate(self) -> dict:
+        """The serving layout's estimate once the run is gathered."""
+        g = self.p.gather()
+        self.p.collect(g)
+        self.p.make_estimates(g)
+        return self.p.view()["serving"]["estimate"]
+
     def test_the_cards_of_the_main_read_a_chunk_one_after_the_other(self):
         """A chunk is the cards' sum, and the figure's chunk of 1024 tokens the 530 ms of those deep in a prompt."""
         self.p.collect(self.p.gather())
@@ -323,6 +330,31 @@ class RealPromptTest(Nemochonk):
         self.assertEqual((main["sums"]["chunks"]["y"], main["sums"]["deep"]["y"]), (9824.0, 1060.0))
         fig, _ = pool.figure(main, "main", True)
         self.assertAlmostEqual(23 * (fig["pf_layer_chunk_ms"] + 1.024 * fig["pf_layer_ms"]), 530, delta=0.1)
+
+    def test_the_worker_takes_a_chunk_in_before_it_reads_it(self):
+        """The planner gets the link's time as the worker's: 36,864 bytes a token at 940 Mbit/s over 17 layers."""
+        self.estimate()
+        text = next(x for x in self.sent if "prompt_tokens=2766\n" in x and "at=23\n" in x)
+        worker = dict(w.split("=", 1) for w in text.split("node=")[2].split()[1:] if "=" in w)
+        fig, _ = pool.figure([x for x in self.p.lines if x["key"]["role"] == "worker"][-1], "worker", True)
+        self.assertIn("prompt_row_bytes=1\n", text)
+        self.assertAlmostEqual(float(worker["pf_layer_ms"]), fig["pf_layer_ms"] + 36864 / 117.5 / 17, places=3)
+
+    def test_measured_prompts_correct_the_estimate(self):
+        """The layout itself reads what it measured.  Cut 21 adds what the planner left out there (it says 2.88 s for
+        the 4K prompt at both), by the main's layers."""
+        est = self.estimate()
+        self.assertEqual([est[k][0] for k in pool_estimate.PROMPT_FIGURES], [0.21, 7.77, 17.47])
+        self.assertEqual(est["assumed"], [])
+        same, moved = self.row(23, 21)
+        self.assertEqual(same, est)
+        self.assertEqual((moved["prompt_4k_s"], moved["assumed"]), ([7.34, 7.34], ["cut"]))
+
+    def test_without_a_measured_prompt_the_estimate_says_what_it_leaves_out(self):
+        self.svc.history.pop()
+        self.svc.history.pop()
+        est = self.estimate()
+        self.assertEqual((est["prompt_4k_s"], est["assumed"]), ([2.88, 2.88], ["cold experts"]))
 
 
 class MemoryTest(Nemochonk):

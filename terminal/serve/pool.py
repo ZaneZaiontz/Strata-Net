@@ -2156,8 +2156,10 @@ class Pool:
         the main, see figure_of, from the lines of `exact`, the layout itself when not given), and the main's counts
         of each kind with MODEL_WINDOWS windows or more.  A PC of `like` ({ID: [IDS]}, a PC and the PCs to take its
         figure from, itself first when it is real) takes the figure of the first of those measured in that role, with
-        "like" naming it when it is another PC.  Nothing while self.blocked says why.  A real PC without a figure is
-        said once, with its own why (a made-up one is not, so made-up ids do not pile up)."""
+        "like" naming it when it is another PC.  For a model without a pack also "prompts", the prompt times (seen) of
+        the main's line when it is of the same PCs, with that layout's cuts.  Nothing while self.blocked says why.  A
+        real PC without a figure is said once, with its own why (a made-up one is not, so made-up ids do not pile
+        up)."""
         if self.blocked:
             return {}
         out: dict = {"pcs": {}}
@@ -2175,6 +2177,11 @@ class Pool:
                 self.say(f"{names.get(pc, pc)} has no measured figure as the {role} yet: {whys[0]}")
             if line and not i and counts(line["sums"]):
                 out["counts"] = counts(line["sums"])
+            ran = (line or {}).get("layout") or {}
+            if fig and not i and "rows" in self.facts and ran.get("pcs") == layout["pcs"]:
+                took = seen(line["sums"])
+                out["prompts"] = {"cuts": ran["cuts"],
+                                  "seconds": {k: took[k] for k in pool_estimate.PROMPT_FIGURES if took[k] is not None}}
         return out
 
     def twins(self, g: dict) -> dict:
