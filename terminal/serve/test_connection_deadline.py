@@ -25,6 +25,7 @@ from serve.server import ByteTokenizer, MockEngine, Service, serve
 
 ROOT = Path(__file__).resolve().parent.parent
 STALL = 1.0                                     # the deadline under test: the tests must not wait for the default
+BUFFER = 65536
 LONG = "the quick brown fox jumps over the lazy dog. " * 4000   # a script whose SSE encoding outruns the socket buffers
 
 
@@ -37,12 +38,14 @@ def wire(body) -> bytes:
 class PeerStall(unittest.TestCase):
     def server(self, script: str):
         """A server whose handler was built with the short deadline.  PEER_STALL_S is read where the handler class is
-        made, so it has to be patched around serve() rather than around the requests."""
+        made, so it has to be patched around serve() rather than around the requests.  Accepted connections inherit
+        the listening socket's send buffer."""
         with mock.patch.object(server, "PEER_STALL_S", STALL):
             tok = ByteTokenizer()
             svc = Service(MockEngine(tok, script, max_context=65536), tok,
                           ChatTemplate(ROOT / "serve/chat_template.jinja"))
             httpd = serve(svc, port=0)
+        httpd.socket.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, BUFFER)
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)
         return httpd.server_address[1]
@@ -65,10 +68,15 @@ class PeerStall(unittest.TestCase):
             s.close()
 
     def test_a_stream_nobody_reads_does_not_hold_the_turn(self):
+        """Both ends of the unread stream get small fixed buffers. With large ones the test mostly times how long the
+        mock takes to fill them, because the deadline only starts once a write blocks."""
         port = self.server(LONG)
-        slow = socket.create_connection(("127.0.0.1", port), timeout=30)
+        slow = socket.socket()
         other = None
         try:
+            slow.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, BUFFER)
+            slow.settimeout(30)
+            slow.connect(("127.0.0.1", port))
             slow.sendall(wire({"messages": [{"role": "user", "content": "hi"}], "max_tokens": 20000, "stream": True}))
             slow.settimeout(10.0)
             self.assertTrue(slow.recv(256).startswith(b"HTTP/1.0 200"), "the stream has to open")
