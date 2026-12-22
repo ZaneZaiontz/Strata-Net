@@ -77,6 +77,9 @@ Or integrated into the main Strata engine build (`-DSTRATA_BUILD_NEMOCHONK=ON`).
 
 ## Quick Usage
 
+To serve a GGUF file from a pool's main PC, use `stratanet model FILE.gguf`
+([POOLS.md](POOLS.md#by-hand)).
+
 ### 1. Native GGUF (`Q4_K_M`, 55 GiB) with 2x RTX 3090 Peer-Direct, Elastic VMM, or Pipeline
 
 ```sh
