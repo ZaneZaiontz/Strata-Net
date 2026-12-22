@@ -200,6 +200,11 @@ strata serve: layer split: layers 0-7 (CUDA0), 8-29 (CUDA1), 30-47 (192.0.2.11:7
   `--vram-reserve-mib` is on one card.
 - In a pool the main PC's second usable card is on unless you switch it off on the Map: the next Apply writes these
   flags, with the cut between the cards by SMs and top clock, each card within its share of the VRAM.
+- **With a NemoChonk model** the pool does not cut the main PC's layers between its two cards. `"gpu"` names the larger
+  card first, and the flags are `--layer-split K --split-device 0 --peer-device 1 --peer-direct 1`: that card runs
+  layers 0 to K-1 and the head, and the second card only holds experts for it. Main PC alone keeps both cards that way
+  when you picked both. The pool sets these four flags itself, so the next Apply replaces any
+  values of your own. A member with two cards still shares its layers between them.
 - With `STRATA_REMOTE_TIMING=1` every card prints its own time per prompt chunk (`strata prefill: CUDA0 layers 0-7,
   ...`); the last card's line is the sending line, with its card at the end.
 
@@ -418,7 +423,8 @@ server's log says so once) until `stage_tune.py start` writes it again. The cuts
 facts are read here, before the server starts, because `strata --plan-sizes` runs the engine's PCIe probe, which takes a
 CUDA context and 256 MiB of VRAM; when they cannot be read `start` says so and goes on without them. The engine args
 they were read with are saved beside them as `"pool_args"`; when the config's own `"args"` differ from them later by
-more than the layout flags (`--layer-split`, `--split-device`, `--remote-stage`), the server hands no measured figure to
+more than the layout flags (`--layer-split`, `--split-device`, `--remote-stage`, and for a NemoChonk model
+`--peer-device` and `--peer-direct`), the server hands no measured figure to
 the estimates. The member's worker runs the model its cluster.json entry names as `"model"` (a model in its data folder,
 written as a `/start` names one: the `"model"` of its `/fetch` job, which `stage_fetch.py start --cluster` writes),
 else the one its `node.json` names (`pack`,
@@ -1501,9 +1507,10 @@ No address, host or user name, path, PC name, prompt or answer goes into a line.
 A line's key is the PC, its role, the model, the size of the model's files and a short hash of the engine's settings:
 every flag with its value and every `STRATA_*` variable the run config's `"env"` sets or the server gives the engine a
 default for, with the value the engine gets, a path by its last part only. The layout flags (`--layer-split`,
-`--split-device`, `--remote-stage`), the three flags the server adds itself and `STRATA_REMOTE_TIMING` are left out. So
-a changed setting starts a new key, whose figures count again after 200 windows. A setting given only through the shell
-that starts the server is not seen, so put engine settings in the run config.
+`--split-device`, `--remote-stage`, and for a NemoChonk model `--peer-device` and `--peer-direct`), the three flags
+the server adds itself and `STRATA_REMOTE_TIMING` are left out. The key lists a PC's two cards in the order they run,
+which shows what each does. So a changed setting starts a new key, whose figures count again after 200 windows. A
+setting given only through the shell that starts the server is not seen, so put engine settings in the run config.
 
 A PC's figure for a layout adds the newest lines of its key until they hold 5,000 windows, and needs 200 of them. It
 takes the lines of that very layout first, so a cut that was served is priced from its own lines, then those of each
@@ -1676,6 +1683,7 @@ stopped, and nothing is written but, at the last check, the neighbours' certific
 | The same, and the run config has no `"pool_members"` either (the engine links to a worker of a pool set up by hand) | This pool has no layout yet: run stage_tune.py start, then restart the server on the run config it writes (pool/main.json). |
 | A PC of the layout has no RAM figure in `check.json` (a link test fills it in) | PC 3's RAM is not known yet, so the fit cannot be checked: run a link test first. |
 | It does not fit (each PC's RAM less 6144 MiB, or its `ram_keep_mib`, and its free RAM less 4608 MiB by its agent's newest reading; a PC without a measured speed does fit) | This layout does not fit: REASON. For each PC whose free RAM set its room it adds: Other programs on PC 3 leave 12.0 GiB of its RAM free. |
+| With a NemoChonk model and two cards on Main PC: the larger card cannot hold all of Main PC's layers, the head and the engine's work buffers (its whole VRAM counts, not what is free now) | This layout does not fit: Main PC's RTX 3080 cannot hold layers 0 to 20 and the head (10.2 GiB needed, 10.0 GiB of VRAM), and the other card only holds experts. |
 | The planner failed or took too long, so the fit is not known | The fit could not be checked: the server's log says why. |
 | A link between neighbours of the chain was never tested | The link between Main PC and PC 3 was never tested: run a link test first. |
 | A `before_load` command or `model_control` in the run config (another program could take the GPU meanwhile) | This server runs a before_load command or model_control, so another program could take the GPU while the engines restart: apply by hand (stage_tune.py start). |
@@ -1747,7 +1755,8 @@ Then the apply, in this order:
 3. **Starting a worker**, one step for each, the last of the chain first, through its agent as `stage_tune.py start`
    does it.
 4. **Starting Main PC**: the engine starts again on its own arguments with only `--layer-split`, `--split-device`,
-   `--remote-stage` and `STRATA_REMOTE_ROWS` changed, with one try. Its READY is waited for at most 300 s, whatever
+   `--remote-stage` (for a NemoChonk model also `--peer-device` and `--peer-direct`) and `STRATA_REMOTE_ROWS` changed,
+   with one try. Its READY is waited for at most 300 s, whatever
    `engine_ready_s` says; then the server does what follows any load (a saved conversation comes back, the VRAM
    reserve a client asked for is applied again). No `--plan-sizes` run happens: the saved facts are kept. From this
    start on, `GET /pool`'s `"serving"` already holds the new PCs and cuts, while `"apply"` still runs, so the page

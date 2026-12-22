@@ -392,7 +392,10 @@ memory shows ("8 of 12 GB").
   leave it out (`"cards"` in `POST /pool/members`, also for the main PC; an empty list is no card on a member), then
   apply the pool again. Nothing moves before an apply or a test: a PC that would run on other cards shows the change
   as pending. Two cards share the PC's layers by SMs and top clock, each within its share of the VRAM, the larger card
-  last (on the main PC it holds the head), and no cut comes before layer 2. Where a second card cannot run, the PC
+  last (on the main PC it holds the head), and no cut comes before layer 2. With a NemoChonk model the main PC's two
+  cards share no layers: the larger one runs them all, with the head, and the other only holds experts for it, which
+  writes faster. The larger card is the one with more VRAM, even when the other is faster. Apply refuses a layout whose
+  layers do not fit the larger card alone. Where a second card cannot run, the PC
   stays on one and its panel says why: a member that passes layers on to another PC, a member whose agent is older, a
   member while the main PC keeps conversation checkpoints (`--prompt-cache N`), a main PC that parks conversations,
   keeps session files (`slot_save_path`), or uses `--pipeline-windows`, `--loop-adapter`, `STRATA_SPLIT_OVERLAP`,
@@ -400,7 +403,8 @@ memory shows ("8 of 12 GB").
   cards you picked are refused at Apply on a member in one of those cases, on any PC that holds too few layers to cut,
   and when they are not NVIDIA cards. Two cards you picked on a main PC that uses one of those features are applied,
   those features are off there, and its panel says so. When a start fails with a card that was on by default, the line
-  names that card. The main PC serving alone runs on one card, the larger of two you picked; with nothing picked it
+  names that card. The main PC serving alone runs on one card, the larger of two you picked (with a NemoChonk
+  model on both, as in a pool); with nothing picked it
   shows its usable cards on but no pending change, and moves to them at its first Apply with a member. Both cards with
   no pool is a Settings start. **Test and find the fastest setup** also tries each PC that may use two cards on its
   other card set, and a PC whose two cards are still pending on both. A setup is kept only when it wins by the test's
