@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from serve.test_pool import gguf, wait_idle
-from serve.test_pool_apply import HERE, MODEL, S2, Setup
+from serve.test_pool_apply import HERE, MODEL, S2, S3, Setup
 from serve.test_pool_apply import ARGS as FLASH_ARGS, FACTS as FLASH_FACTS
 from serve.test_pool_bench import Requests
 from serve import pool, pool_apply, pool_bench, pool_copy
@@ -351,6 +351,14 @@ class RealPromptTest(Nemochonk):
         same, moved = self.row(23, 21)
         self.assertEqual(same, est)
         self.assertEqual((moved["prompt_4k_s"], moved["assumed"]), ([7.34, 7.34], ["cut"]))
+
+    def test_prompts_measured_with_other_pcs_do_not_correct_an_estimate(self):
+        """Main PC's own figure counts with PC 3 as well, the prompt times it read with Server 2 do not."""
+        self.estimate()
+        g = self.p.gather()
+        for worker, corrected in ((S2, True), (S3, False)):
+            got = self.p.measured({"pcs": [HERE, worker], "cuts": [21]}, int(time.time()), self.p.current(g), {})
+            self.assertEqual((HERE in got["pcs"], "prompts" in got), (True, corrected))
 
     def test_without_a_measured_prompt_the_estimate_says_what_it_leaves_out(self):
         self.svc.history.pop()
