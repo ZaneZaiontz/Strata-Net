@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import subprocess
 import threading
 import types
@@ -22,6 +23,7 @@ import stage_ship
 ARGS = ["--native", "m.gguf", "--prefill", "2944", "--max-context", "131072", "--layer-split", "23", "--split-device", "0",
         "--remote-stage", "192.0.2.12:7841"]
 VERSION = "0.1.89"
+PROGRAM_VERSION, PLAN_SPLIT = sn.program_version, pool_estimate.plan_split
 
 EXPERT_BLOCKS = [*range(3, 6), *range(7, 11), *range(12, 16), *range(17, 21), *range(22, 26), *range(27, 31),
                  *range(32, 35), 36, 37]
@@ -276,6 +278,29 @@ class ApplyTest(Nemochonk):
                 self.agents.info["Server 2"]["nemochonk"] = said
                 self.assertEqual(self.cut_21(), ("unchanged", pool_apply.NO_VERSION.format(pc=pool_check.MAIN)))
         self.assertEqual({c[1] for c in self.calls}, {"/info"})
+
+    def test_the_main_engine_is_asked_in_the_environment_of_its_start(self):
+        """A program that finds its libraries only through the run config's "env" answers --version and the planner's
+        question, so Apply goes on; without the variable the version is what stops it."""
+        exe = self.tmp / "strata-nemochonk.exe"
+        exe.write_bytes(b"")
+        exe.chmod(0o755)
+        asked = []
+
+        def run(argv, env=None, **kw):
+            asked.append(argv[1])
+            if "NC_LIBS" not in (os.environ if env is None else env):
+                return subprocess.CompletedProcess(argv, 127, "", "no such library")
+            return self.plan(argv[0], argv[2]) if argv[1] == "--plan-split" else \
+                subprocess.CompletedProcess(argv, 0, f"strata-nemochonk {VERSION}\n", "")
+        spawn = self.engine.spawn
+        with mock.patch.object(sn, "program_version", PROGRAM_VERSION), \
+                mock.patch.object(pool_estimate, "plan_split", PLAN_SPLIT), mock.patch.object(subprocess, "run", run):
+            for more, want in (({}, ("unchanged", pool_apply.NO_VERSION.format(pc=pool_check.MAIN))),
+                               ({"NC_LIBS": "1"}, ("applied", "Cut 21 serves now."))):
+                self.engine.spawn = (str(exe), *spawn[1:4], {**spawn[4], **more}, *spawn[5:])
+                self.assertEqual(self.cut_21(), want)
+        self.assertEqual(list(dict.fromkeys(asked)), ["--version", "--plan-split"])
 
     def test_an_engine_that_gave_no_version_once_is_asked_again(self):
         """As when its --version took too long: the next Apply goes on once the agent says it."""

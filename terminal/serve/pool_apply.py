@@ -327,7 +327,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
         return pinned_node(g["keys"], {"host": "-", **spec, "name": name})
 
     infos, mine, plain = {}, stage_node.release(), nemochonk_kind.is_nemochonk(p.config)
-    program = stage_node.program_version(p.spawn()[0], p.config.get("lib_dirs") or []) if plain else None
+    program = stage_node.program_version(p.spawn()[0], env=env) if plain else None
     for pid in members:
         info = node(specs[pid], names[pid]).call("/info", timeout=ASK_S)
         if not info.get("ok"):

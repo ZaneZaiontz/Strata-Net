@@ -1353,23 +1353,24 @@ def nemochonk_version(cfg: dict) -> str | None:
         return None
 
 
-def program_version(exe: str, lib_dirs: list = ()) -> str | None:
-    """The version the engine program `exe` prints for --version ("strata-nemochonk 0.1.89" is "0.1.89"), run with
-    `lib_dirs`.  A printed version is kept for that build of the file.  None when it cannot be run, takes over
-    VERSION_TIMEOUT_S or prints none."""
+def program_version(exe: str, lib_dirs: list = (), env: dict | None = None) -> str | None:
+    """The version the engine program `exe` prints for --version ("strata-nemochonk 0.1.89" is "0.1.89"), run in
+    `env` (this process's when None) with `lib_dirs`.  A printed version is kept for that build of the file and that
+    environment.  None when it cannot be run, takes over VERSION_TIMEOUT_S or prints none."""
     path = shutil.which(exe)
     try:
-        return printed_version(path, tuple(lib_dirs), os.stat(path).st_mtime_ns) if path else None
+        env = with_libs(dict(os.environ if env is None else env), lib_dirs)
+        return printed_version(path, tuple(sorted(env.items())), os.stat(path).st_mtime_ns) if path else None
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
 
 
 @functools.lru_cache(maxsize=8)
-def printed_version(path: str, lib_dirs: tuple, stamp: int) -> str:
-    """program_version's run of `path`, kept until its modification time `stamp` changes.  A run without a version
-    raises (OSError, subprocess.TimeoutExpired, ValueError), so it is not kept."""
+def printed_version(path: str, env: tuple, stamp: int) -> str:
+    """program_version's run of `path` in `env` (its items), kept until its modification time `stamp` changes.  A run
+    without a version raises (OSError, subprocess.TimeoutExpired, ValueError), so it is not kept."""
     r = subprocess.run([path, "--version"], stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
-                       errors="replace", timeout=VERSION_TIMEOUT_S, env=with_libs(dict(os.environ), lib_dirs))
+                       errors="replace", timeout=VERSION_TIMEOUT_S, env=dict(env))
     found = re.search(r"\b\d+(?:\.\d+)+\S*", r.stdout)
     if not found or r.returncode != 0:
         raise ValueError(f"{path} --version printed no version")

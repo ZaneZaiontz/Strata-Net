@@ -100,8 +100,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pool_check  # noqa: E402
 from pool_check import LINK_TIMEOUT_S, Node  # noqa: E402
-from pool_estimate import (arg_value, engine_facts, facts_text, link_facts, model_facts, pc_facts,  # noqa: E402
-                           plan_split, row_facts, say)
+from pool_estimate import (Program, arg_value, engine_env, engine_facts, facts_text, link_facts,  # noqa: E402
+                           model_facts, pc_facts, plan_split, row_facts, say)
 import pool_members  # noqa: E402
 import stage_join  # noqa: E402
 import stage_node  # noqa: E402  (the agents' TLS)
@@ -826,7 +826,7 @@ def plan(cluster: dict, out: Path, facts_only: bool) -> None:
     say(f"facts: {out}")
     if facts_only:
         return
-    r = plan_split(main["exe"], out)
+    r = plan_split(Program(main["exe"], engine_env(cfg)), out)
     sys.stderr.write(r.stderr)
     if r.stdout.strip():
         res = json.loads(r.stdout)
