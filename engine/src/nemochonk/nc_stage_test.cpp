@@ -141,8 +141,9 @@ int worker_child(int port) {
 }
 
 /// `main ADDR CUT CHUNK HASH`: answers `GEN n prompt` lines from stdin as the engine's serve loop does.  Its own blocks
-/// make a row of the token; `LOOK n prompt` also drafts 3 tokens per window, of which 0 to 3 are right in turn; `BAD` sends the token the worker fails on in the first of two prompt chunks, `BADS` does too
-/// and never finishes the unload, `HANG` the one it hangs on.
+/// make a row of the token; `LOOK n prompt` also drafts 3 tokens per window, of which 0 to 3 are right in turn; `BAD`
+/// sends the token the worker fails on in the first of two prompt chunks, `BADS` does too and never finishes the unload,
+/// `HANG` the one it hangs on.
 int main_child(const std::string& addr, int cut, int chunk, uint64_t hash) {
     const net::StageHello hello = hello_of(cut, chunk, hash);
     const size_t row = (size_t)hello.handoff_floats;
