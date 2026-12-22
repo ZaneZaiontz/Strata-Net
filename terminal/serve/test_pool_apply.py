@@ -1323,6 +1323,20 @@ class DefaultTest(Setup):
         self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30])[0], "applied")
         self.assertEqual(self.main_json(), by_default)
 
+    def test_moving_the_cut_keeps_the_mains_default_cards(self):
+        """With no pick, a main PC on both cards stays on both when the cut moves. Too few layers for two put it on the
+        larger card alone, and the next layout with enough layers puts it back on both."""
+        for name, cut, want in (("Pool A", 30, ([0, 1], "12,30", "1")), ("Pool B", 32, ([0, 1], "12,32", "1")),
+                                ("Pool B", 2, ([1], "2", "0")), ("Pool A", 30, ([0, 1], "12,30", "1"))):
+            with self.subTest(cut=cut):
+                self.pools[1]["cuts"] = [cut if name == "Pool B" else 32]
+                self.save_pools()
+                self.assertEqual(pool_apply.apply(self.p, name, [HERE, S2], [cut])[0], "applied")
+                written = json.loads(self.main_json())
+                on = pool.flags(written["args"])
+                self.assertEqual((written["gpu"], on["--layer-split"], on["--split-device"]), want)
+                self.assertFalse(self.pc(HERE)["stale_limit"])
+
     def test_one_usable_card_changes_nothing(self):
         """A 2 GB second card is not usable: with no pick the main PC and Server 2 run as before, no "gpu" written
         for either, no pending change."""
