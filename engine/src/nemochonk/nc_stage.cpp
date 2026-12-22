@@ -195,7 +195,7 @@ void NcStageMain::serve_requests(const std::atomic<bool>* stop) {
     if (!wait_lines_.joinable()) wait_lines_ = std::thread([this] { say_waits(); });
 }
 
-/// Links with the worker and resets it, trying again while nothing answers.
+/// Links with the worker and resets it, trying again while nothing answers; `err` is empty once it has linked.
 bool NcStageMain::link(std::string& err) {
     const char* v = std::getenv("STRATA_REMOTE_CONNECT_S");
     const int wait_s = v != nullptr && *v != '\0' ? std::max(0, std::atoi(v)) : 180;
@@ -215,6 +215,7 @@ bool NcStageMain::link(std::string& err) {
         }
         for (int i = 0; i < 8 && !stopped(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(250));
     }
+    err.clear();
     return true;
 }
 

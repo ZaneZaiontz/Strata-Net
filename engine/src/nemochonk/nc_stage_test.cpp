@@ -168,7 +168,7 @@ int main_child(const std::string& addr, int cut, int chunk, uint64_t hash) {
         if (line.rfind("BAD", 0) == 0) ids = {kBadToken};
         if (line == "HANG") ids = {kHangToken};
         std::vector<float> rows((size_t)hello.chunk * row);
-        bool ok = stage.reset(err);
+        bool ok = stage.reset(err) && err.empty();
         const auto pass = [&](const int* t, int T) {
             for (int i = 0; i < T; ++i) std::fill_n(rows.begin() + (std::ptrdiff_t)((size_t)i * row), row, (float)t[i]);
             ok = stage.forward(t, T, pos, T - 1, rows.data(), rows.data(), err);
