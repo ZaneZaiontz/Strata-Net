@@ -91,6 +91,27 @@ class PlanTest(unittest.TestCase):
         longer = sizes(self.model, "--ctx", 1000, "--chunk", 128)
         self.assertGreater(longer["session_base_bytes"], got["session_base_bytes"])
 
+    def test_the_pools_names_of_the_flags(self):
+        pool = ("--serve", "--native", self.model, "--max-context", 1000, "--prefill", 64, "--vram-reserve-mib", 1024, "--vram-reserve-later-mib", 512,
+                "--gpu", "1,0", "--layer-split", "1,2", "--split-device", 1, "--remote-stage", "192.0.2.1:7841", "--mtp", 0)
+        own = ("--model", self.model, "--ctx", 1000, "--chunk", 64, "--vram-reserve-gb", 1)
+        self.assertEqual(run(EXE, *pool, "--plan-sizes").stdout, run(EXE, *own, "--plan-sizes").stdout)
+
+    def test_a_split_that_cannot_run_is_refused_before_the_load(self):
+        main = ("--serve", "--native", self.model, "--split-device", 0, "--remote-stage", "192.0.2.1:7841", "--layer-split")
+        worker = ("--serve", "--native", self.model, "--stage-worker", 7841)
+        for args, why in (((*main, 4), "rising cuts from 1 to 3"), ((*main, 2, "--lookup", 3), "--lookup do not work"),
+                          ((*main, 2, "--elastic", 1), "--elastic, --mtp"), ((*main, 2, "--mtp", 1), "--elastic, --mtp"),
+                          ((*main, 2, "--stage-worker", 7841), "exclude each other"), ((*main, 2, "--port", 8080), "do not work with --port"),
+                          (worker, "needs --stage-begin K, 1 to 3"), ((*worker, "--stage-begin", 2, "--stage-end", 3), "no --stage-end"),
+                          (("--native", self.model, "--stage-worker", 7841, "--stage-begin", 2), "needs --serve"),
+                          ((*main, 2), "strata generate: remote stage: ")):
+            with self.subTest(args=args[2:]), mock.patch.dict(os.environ):
+                os.environ.pop("STRATA_STAGE_TLS", None)
+                r = run(EXE, *args)
+                self.assertEqual((r.returncode, r.stdout), (2, ""))
+                self.assertIn(why, r.stderr)
+
     def test_the_version_is_the_release(self):
         release = (Path(__file__).resolve().parents[3] / "LINK_VERSION").read_text(encoding="utf-8").strip()
         self.assertEqual(run(EXE, "--version").stdout, f"strata-nemochonk {release}\n")

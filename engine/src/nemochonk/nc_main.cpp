@@ -5,6 +5,7 @@
 #include "nc_http_server.hpp"
 #include "nc_row_files.hpp"
 #include "nc_plan.hpp"
+#include "nc_stage.hpp"
 #include "nc_sampling.hpp"
 
 #include <algorithm>
@@ -14,12 +15,14 @@
 #include <climits>
 #include <cmath>
 #include <condition_variable>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <numeric>
 #include <random>
@@ -155,11 +158,22 @@ void print_usage() {
         "  --lookup N             N-gram / suffix lookup min match (0 = off, 3 = recommended)\n"
         "  --lookup-max-t N       Max suffix lookup draft tokens 1..5 (default: 5)\n"
         "  --dump-taps DIR        Dump FP32 layer taps & top-32 logits for parity verification\n"
-        "  --stage-begin K        First block to load (default: 0); from 1 on without embeddings and head, only with --replay-rows\n"
+        "  --stage-begin K        First block to load (default: 0); from 1 on without embeddings and head, only with\n"
+        "                         --stage-worker or --replay-rows\n"
         "  --stage-end K          One past the last block to load (default: all), only with --replay-rows or --dump-rows\n"
         "  --dump-rows DIR        Save the token ids and the FP32 rows leaving the last loaded block, for --replay-rows\n"
         "  --dump-rows-at CSV     Also save the rows entering these blocks\n"
         "  --replay-rows DIR      Run the loaded blocks alone on a saved run, --repeats times, and print their times\n"
+        "  --remote-stage ADDR    Main process of a split over two PCs: blocks 0..K-1 and the head here, the rest in the\n"
+        "                         worker at HOST:PORT; with --layer-split K --split-device 0\n"
+        "  --stage-worker PORT    Worker of such a split: runs the blocks from --stage-begin K on; with --serve\n"
+        "  --stage-bind ADDR      Address the worker listens on (default: every interface)\n"
+        "  --layer-split [B,]K    K: the worker's first block. B: this PC's first block on its second card, with\n"
+        "                         --split-device 1. Without --remote-stage only B\n"
+        "  --split-device N       The second card, as --gpu numbers it from 0; 0 with one card\n"
+        "  --gpu CSV              The cards to use, by nvidia-smi's numbers\n"
+        "  --vram-reserve-mib N   As --vram-reserve-gb, in MiB; --vram-reserve-later-mib N for the second card\n"
+        "  --native, --max-context, --prefill   As --model, --ctx, --chunk\n"
         "  --bench                Run official pp/tg benchmark sweep\n"
         "  --pp CSV               Prefill lengths for --bench (default: 512,2048)\n"
         "  --tg N                 Decode tokens for --bench (default: 128)\n"
@@ -282,7 +296,7 @@ int run_replay(NcEngine& eng, const std::string& dir, int block_begin, int repea
     return 0;
 }
 
-int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
+int run_serve(NcEngine& eng, const NcEngineOpts& opts, NcStageMain* stage) {
     const auto& cfg = eng.config();
     const auto& pl  = eng.placement();
     const int total_gpu_experts = pl.total_vram_experts + pl.total_peer_experts;
@@ -313,6 +327,8 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
         std::atomic<bool> stop_requested{false};
         std::atomic<bool> quit_requested{false};
     } sq;
+    if (stage) stage->serve_requests(&sq.stop_requested);
+    const auto fail = [&eng](const std::string& err) { nc_request_failed(err, [&eng] { eng.unload(); }); };
 
     std::thread stdin_thread([&sq]() {
         std::string ln;
@@ -497,8 +513,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
                         break;
                     }
                     if (!eng.encode_image_file(image_paths[k], enc_imgs[k].bf16, enc_imgs[k].tokens, err)) {
-                        std::printf("ERR %s\n", err.c_str());
-                        std::fflush(stdout);
+                        fail(err);
                         img_encode_err = true;
                         break;
                     }
@@ -527,8 +542,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
                     const int reuse_lim = std::min<int>(first_img_pos + 1, (int)ids.size());
                     reused = eng.reuse_prefix(ids.data(), reuse_lim, err);
                     if (reused < 0) {
-                        std::printf("ERR %s\n", err.c_str());
-                        std::fflush(stdout);
+                        fail(err);
                         continue;
                     }
                     if (reused > first_img_pos) {
@@ -604,8 +618,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
                             : eng.forward_tokens(op.ids_ptr + op_off, chunk, want_logits,
                                                  want_logits ? &logits : nullptr, greedy_ptr, err);
                         if (!fwd_ok) {
-                            std::printf("ERR %s\n", err.c_str());
-                            std::fflush(stdout);
+                            fail(err);
                             prefill_err = true;
                             break;
                         }
@@ -625,8 +638,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
             } else {
                 reused = eng.reuse_prefix(ids.data(), (int)ids.size(), err);
                 if (reused < 0) {
-                    std::printf("ERR %s\n", err.c_str());
-                    std::fflush(stdout);
+                    fail(err);
                     continue;
                 }
                 if (reused > 0) {
@@ -656,8 +668,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
                     int* greedy_ptr = (is_last && max_new > 0) ? &next_id : nullptr;
                     if (!eng.forward_tokens(ids.data() + reused + off, chunk, want_logits,
                                             want_logits ? &logits : nullptr, greedy_ptr, err)) {
-                        std::printf("ERR %s\n", err.c_str());
-                        std::fflush(stdout);
+                        fail(err);
                         prefill_err = true;
                         break;
                     }
@@ -734,8 +745,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
                         ? eng.step_mtp_greedy(next_id, opts.mtp_depth, step_toks, err)
                         : eng.step_mtp_sample(next_id, opts.mtp_depth, sp, rng, step_toks, err);
                     if (!step_ok) {
-                        std::printf("ERR %s\n", err.c_str());
-                        std::fflush(stdout);
+                        fail(err);
                         decode_err = true;
                         break;
                     }
@@ -772,8 +782,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
                     if (stop_loop) break;
                 } else {
                     if (!eng.forward_and_sample(&next_id, 1, temp, top_p, min_p, top_k, rng(), &next_id, err)) {
-                        std::printf("ERR %s\n", err.c_str());
-                        std::fflush(stdout);
+                        fail(err);
                         decode_err = true;
                         break;
                     }
@@ -802,6 +811,94 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
     return 0;
 }
 
+/// Makes the cards of `list` the only visible ones, numbered as nvidia-smi numbers them.  Call it before any CUDA call.
+void show_cards(const std::string& list) {
+#if defined(STRATA_USE_HIP)
+    const char* name = "HIP_VISIBLE_DEVICES";
+#else
+    const char* name = "CUDA_VISIBLE_DEVICES";
+#endif
+#if defined(_WIN32)
+    _putenv_s("CUDA_DEVICE_ORDER", "PCI_BUS_ID");
+    _putenv_s(name, list.c_str());
+#else
+    setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID", 1);
+    setenv(name, list.c_str(), 1);
+#endif
+}
+
+/// The flags of a process that runs a part of the blocks, or its own blocks on the cards of --layer-split.
+struct StageFlags {
+    std::string layer_split, split_device;
+    std::string remote;
+    int worker_port = 0;
+    std::string bind_addr;
+    bool is_main() const { return !remote.empty(); }
+    bool linked() const { return is_main() || worker_port > 0; }
+    bool any() const { return linked() || !layer_split.empty() || !split_device.empty(); }
+};
+
+/// Turns the stage flags into the block range and the cards of `opts`, from the GGUF header alone.  With a remote stage or
+/// as a worker it also reads this PC's keys and makes its hello, all but the chunk.  Returns why the start is refused, or
+/// an empty string.
+std::string prepare_stage(const StageFlags& f, NcEngineOpts& opts, strata::net::StageHello& hello,
+                          std::shared_ptr<strata::net::TlsCredentials>& cred) {
+    if (f.is_main() && f.worker_port > 0) return "--remote-stage and --stage-worker exclude each other";
+    if (f.is_main() && (opts.block_begin > 0 || opts.block_end >= 0))
+        return "--remote-stage takes its blocks from --layer-split, not from --stage-begin and --stage-end";
+    if (f.worker_port > 0 && opts.block_end >= 0) return "--stage-worker runs all blocks from --stage-begin on: no --stage-end";
+    if (f.linked() && (opts.elastic || opts.load_mtp || opts.lookup_min_match > 0))
+        return "--elastic, --mtp and --lookup do not work with blocks on another PC yet";
+
+    NcGgufDir gguf;
+    NcConfig cfg;
+    std::string err;
+    if (!NcGgufDir::is_gguf_path(opts.model_dir)) return "--layer-split, --remote-stage and --stage-worker need a GGUF model";
+    if (!gguf.open(opts.model_dir, err) || !parse_nc_config_from_gguf(gguf, cfg, err)) return err;
+    const int n = cfg.num_blocks();
+    int first_remote = opts.block_begin;
+    err = nc_read_layer_split(f.layer_split, f.split_device, f.is_main(), opts.block_begin, n, first_remote,
+                              opts.split_block, opts.gpu_ids);
+    if (!err.empty() || !f.linked()) return err;
+    if (first_remote < 1 || first_remote >= n) return "--stage-worker needs --stage-begin K, 1 to " + std::to_string(n - 1);
+    if (f.is_main()) opts.block_end = first_remote;
+
+    uint64_t hash = 0;
+    if (!nc_model_hash(gguf, first_remote, hash, err)) return err;
+    hello = nc_stage_hello(cfg, first_remote, (int)opts.kv_type, opts.max_ctx, 0, hash);
+    if (f.is_main() && !nc_ask_rows(hello, err)) return err;
+    cred = strata::net::TlsCredentials::load(strata::net::stage_tls_dir(), err);
+    return cred ? "" : "remote stage: " + err;
+}
+
+std::atomic<bool> g_stop_worker{false};
+
+/// Serves the loaded blocks to a main process until SIGTERM or SIGINT.
+int run_worker(NcEngine& eng, const StageFlags& f, const strata::net::StageHello& hello,
+               std::shared_ptr<strata::net::TlsCredentials> cred) {
+    float* buffer = nullptr;
+    if (cudaMallocHost(&buffer, nc_stage_buffer_floats(hello) * sizeof(float)) != cudaSuccess) {
+        std::fprintf(stderr, "strata serve: the stage worker's row buffers do not fit in RAM\n");
+        return 1;
+    }
+    nc_print_start_lines(eng.placement(), NEMOCHONK_VERSION);
+    std::signal(SIGTERM, [](int) { g_stop_worker = true; });
+    std::signal(SIGINT, [](int) { g_stop_worker = true; });
+    NcWorkerBlocks blocks;
+    blocks.forward = [&eng](const float* rows, int T, int skip, float* out, std::string& err) {
+        return eng.forward_rows(rows, T, skip, out, err);
+    };
+    blocks.pos = [&eng] { return eng.cur_pos(); };
+    blocks.reset = [&eng] { eng.reset_state(); };
+    blocks.quit = [&eng] {
+        eng.unload();
+        std::_Exit(0);
+    };
+    const int rc = nc_serve_stage(f.bind_addr, f.worker_port, std::move(cred), hello, blocks, buffer, &g_stop_worker);
+    cudaFreeHost(buffer);
+    return rc;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -810,6 +907,7 @@ int main(int argc, char** argv) {
     std::string reasoning_effort = "low";
     std::string pp_csv = "512,2048";
     std::string replay_dir;
+    StageFlags stage_flags;
     int gen_n = 128;
     int bench_tg = 128;
     int bench_repeats = 1;
@@ -839,7 +937,7 @@ int main(int argc, char** argv) {
         else if (a == "--port") http_port = std::atoi(nx().c_str());
         else if (a == "--host") http_cfg.host = nx();
         else if (a == "--served-model-name") http_cfg.served_model_name = nx();
-        else if (a == "--model") opts.model_dir = nx();
+        else if (a == "--model" || a == "--native") opts.model_dir = nx();
         else if (a == "--chat") chat_msg = nx();
         else if (a == "--system") system_msg = nx();
         else if (a == "--reasoning") reasoning_effort = nx();
@@ -852,10 +950,33 @@ int main(int argc, char** argv) {
         else if (a == "--peer-direct") opts.peer_direct_signal = std::atoi(nx().c_str());
         else if (a == "--peer-auto") peer_auto = std::atoi(nx().c_str()) != 0;
         else if (a == "--split") opts.split_block = std::atoi(nx().c_str());
-        else if (a == "--ctx") opts.max_ctx = std::atoi(nx().c_str());
-        else if (a == "--chunk") opts.max_chunk = std::max(0, std::atoi(nx().c_str()));
+        else if (a == "--ctx" || a == "--max-context") opts.max_ctx = std::atoi(nx().c_str());
+        else if (a == "--chunk" || a == "--prefill") opts.max_chunk = std::max(0, std::atoi(nx().c_str()));
         else if (a == "--vram-experts-gb") opts.vram_experts_cap_gib = std::atof(nx().c_str());
         else if (a == "--vram-reserve-gb") opts.vram_reserve_gib = std::atof(nx().c_str());
+        else if (a == "--vram-reserve-mib" || a == "--vram-reserve-later-mib") {
+            int mib = 0;
+            if (!parse_i32_safe(nx(), mib) || mib < 0) {
+                std::fprintf(stderr, "%s needs a number of MiB\n", a.c_str());
+                return 2;
+            }
+            (a == "--vram-reserve-mib" ? opts.vram_reserve_gib : opts.vram_reserve_later_gib) = mib / 1024.0;
+        }
+        else if (a == "--gpu") {
+            show_cards(nx());
+            opts.gpu_ids = {0};
+            explicit_gpu_ids = true;
+        }
+        else if (a == "--layer-split") stage_flags.layer_split = nx();
+        else if (a == "--split-device") stage_flags.split_device = nx();
+        else if (a == "--remote-stage") stage_flags.remote = nx();
+        else if (a == "--stage-bind") stage_flags.bind_addr = nx();
+        else if (a == "--stage-worker") {
+            if (!parse_i32_safe(nx(), stage_flags.worker_port) || stage_flags.worker_port < 1 || stage_flags.worker_port > 65535) {
+                std::fprintf(stderr, "--stage-worker needs a port\n");
+                return 2;
+            }
+        }
         else if (a == "--elastic") {
             const std::string v = nx();
             opts.elastic = (v == "1" || v == "on" || v == "true");
@@ -920,9 +1041,17 @@ int main(int argc, char** argv) {
     }
     if (do_info) return run_info(opts.model_dir);
     if (do_plan_sizes) return nc_plan_sizes(opts);
-    if (replay_dir.empty() && (opts.block_begin > 0 || (opts.block_end >= 0 && opts.dump_rows_dir.empty()))) {
-        std::fprintf(stderr, "ERROR: --stage-begin and --stage-end load a part of the model: they need --replay-rows "
-                             "(or --stage-end alone --dump-rows)\n");
+    if (stage_flags.linked() && (http_port > 0 || !replay_dir.empty())) {
+        std::fprintf(stderr, "ERROR: --remote-stage and --stage-worker do not work with --port and --replay-rows\n");
+        return 2;
+    }
+    if (stage_flags.worker_port > 0 && !do_serve) {
+        std::fprintf(stderr, "ERROR: --stage-worker needs --serve\n");
+        return 2;
+    }
+    if (stage_flags.worker_port == 0 && replay_dir.empty() && (opts.block_begin > 0 || (opts.block_end >= 0 && opts.dump_rows_dir.empty()))) {
+        std::fprintf(stderr, "ERROR: --stage-begin and --stage-end load a part of the model: they need --stage-worker or "
+                             "--replay-rows (or --stage-end alone --dump-rows)\n");
         return 2;
     }
     if (!replay_dir.empty() && (do_serve || do_bench || http_port > 0 || !opts.mmproj_path.empty() ||
@@ -943,6 +1072,16 @@ int main(int argc, char** argv) {
     if (num_gpus_flag > 0 && !explicit_gpu_ids) {
         opts.gpu_ids.clear();
         for (int g = 0; g < num_gpus_flag; ++g) opts.gpu_ids.push_back(g);
+    }
+
+    strata::net::StageHello hello;
+    std::shared_ptr<strata::net::TlsCredentials> cred;
+    if (stage_flags.any()) {
+        const std::string why = prepare_stage(stage_flags, opts, hello, cred);
+        if (!why.empty()) {
+            std::fprintf(stderr, "strata generate: %s\n", why.c_str());
+            return 2;
+        }
     }
 
     // --peer-auto (opt-in): Peer-Direct puts every dense layer, the KV cache, the LRU promotions and the per-layer
@@ -1002,8 +1141,20 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    hello.chunk = eng.max_chunk();
+    if (stage_flags.worker_port > 0) return run_worker(eng, stage_flags, hello, std::move(cred));
+    std::unique_ptr<NcStageMain> stage;
+    if (stage_flags.is_main()) {
+        stage = std::make_unique<NcStageMain>(stage_flags.remote, hello, std::move(cred));
+        if (!stage->connect(err)) {
+            std::fprintf(stderr, "strata serve: %s\n", err.c_str());
+            return 1;
+        }
+        eng.set_remote(stage.get());
+    }
+
     if (!replay_dir.empty()) return run_replay(eng, replay_dir, opts.block_begin, bench_repeats);
-    if (do_serve) return run_serve(eng, opts);
+    if (do_serve) return run_serve(eng, opts, stage.get());
     if (http_port > 0) {
         http_cfg.port = http_port;
         http_cfg.default_reasoning_effort = reasoning_effort;
