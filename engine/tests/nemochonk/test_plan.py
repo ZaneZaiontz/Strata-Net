@@ -89,13 +89,14 @@ class PlanTest(unittest.TestCase):
         self.assertEqual((got["row_bytes"], got["prompt_row_bytes"], got["drafter_rows"]), (3 * DIM * 4, 3 * DIM * 4, 0))
         self.assertEqual((got["kv_host_layer"], got["vram_keep_main_mib"] - got["vram_keep_node_mib"]), (0, 1))
         self.assertEqual(got["cache_token_bytes"], [0, 4 * KEY + 2 * INDEX_KEY, 0, 0])
-        longer = sizes(self.model, "--ctx", 1000, "--chunk", 128)
-        self.assertGreater(longer["session_base_bytes"], got["session_base_bytes"])
+        longer = sizes(self.model, "--ctx", 1000, "--chunk", 1024)
+        self.assertEqual((longer["session_base_bytes"], got["session_base_bytes"]), (0, 0))
+        self.assertGreater(longer["vram_keep_node_mib"], got["vram_keep_node_mib"])
 
     def test_the_pools_names_of_the_flags(self):
         pool = ("--serve", "--native", self.model, "--max-context", 1000, "--prefill", 64, "--vram-reserve-mib", 1024, "--vram-reserve-later-mib", 512,
                 "--gpu", "1,0", "--layer-split", "1,2", "--split-device", 1, "--remote-stage", "192.0.2.1:7841", "--mtp", 0)
-        own = ("--model", self.model, "--ctx", 1000, "--chunk", 64, "--vram-reserve-gb", 1)
+        own = ("--model", self.model, "--ctx", 1000, "--chunk", 64, "--vram-reserve-gb", 1, "--vram-reserve-later-mib", 512)
         self.assertEqual(run(EXE, *pool, "--plan-sizes").stdout, run(EXE, *own, "--plan-sizes").stdout)
 
     def test_gpu_says_that_it_overrides_the_environment(self):

@@ -71,6 +71,25 @@ bool has(const std::string& lines, const std::string& line) {
     return ("\n" + lines).find("\n" + line + "\n") != std::string::npos;
 }
 
+/// The model's config from the header at `path`.
+NcConfig cfg_of(const std::string& path) {
+    NcGgufDir gguf;
+    NcConfig cfg;
+    std::string err;
+    check(gguf.open(path, err) && parse_nc_config_from_gguf(gguf, cfg, err), "the header is read");
+    return cfg;
+}
+
+/// The whole number of the line `key`=N.
+uint64_t number(const std::string& lines, const std::string& key) {
+    return std::strtoull(lines.c_str() + ("\n" + lines).find("\n" + key + "=") + key.size() + 1, nullptr, 10);
+}
+
+/// The VRAM the pool takes off a node's `cards` cards before its blocks: the keep once per card, the base once per PC.
+uint64_t node_charge(const std::string& lines, uint64_t cards) {
+    return cards * (number(lines, "vram_keep_node_mib") << 20) + number(lines, "session_base_bytes");
+}
+
 /// Three blocks: a dense one, attention with MXFP4 experts, and one with Q4_K experts whose size needs padding.
 void test_small_model(const std::string& path) {
     constexpr uint64_t MXFP4_EXPERT = 2 * 256 * 512 / 32 * 17, Q4_EXPERT = 2 * 256 * 768 / 256 * 144;
@@ -103,7 +122,16 @@ void test_small_model(const std::string& path) {
     check(has(lines, "session_layer_bytes=" + nc_plan_list({512 * 144 + STATE, 256 * 128 * 2 + 1000 * (4 * 32 + 2 * 16), STATE})),
           "dense weights, K/V and state per block");
     check(has(lines, "row_bytes=3072") && has(lines, "prompt_row_bytes=3072") && has(lines, "drafter_rows=0"), "row sizes");
-    check(has(lines, "vram_keep_main_mib=1025") && has(lines, "vram_keep_node_mib=1024"), "the VRAM kept, the head on the main");
+    const uint64_t card = (1024ull << 20) + nc_plan_scratch_bytes(cfg_of(path), o, Q4_EXPERT), page = 1ull << 20;
+    check(node_charge(lines, 1) >= card && node_charge(lines, 1) < card + page, "one card: its reserve and work buffers");
+    check(node_charge(lines, 2) >= 2 * card && node_charge(lines, 2) < 2 * (card + page), "two cards: both on each of them");
+    check(number(lines, "vram_keep_main_mib") == number(lines, "vram_keep_node_mib") + 1, "the head on the main");
+    o.vram_reserve_later_gib = 0.125;
+    std::string later;
+    check(nc_plan_lines(o, later, err) && number(later, "vram_keep_node_mib") + 256 == number(lines, "vram_keep_node_mib") &&
+              number(later, "vram_keep_main_mib") == number(lines, "vram_keep_main_mib"),
+          "--vram-reserve-later-mib is a node's reserve");
+    o.vram_reserve_later_gib = -1.0;
     check(has(lines, "cache_token_bytes=0,160,0"), "the cache of one token per block");
 
     o.kv_type = NcKvType::Q8_0;

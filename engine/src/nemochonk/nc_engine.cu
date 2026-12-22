@@ -4522,7 +4522,7 @@ bool NcEngine::run_blocks(int chunk, int done, bool do_dump, std::string& err) {
     const int H = cfg_.dim;
     const int R = cfg_.num_residuals;
     const int n_gpus = (int)impl_->gpus.size();
-    const bool timed = remote_ != nullptr && chunk > 1 && nc_remote_timing();
+    const bool timed = (remote_ != nullptr || n_gpus > 1) && chunk > 1 && nc_remote_timing();
     for (int gi = 0; gi < n_gpus; ++gi) {
         const auto t0 = std::chrono::steady_clock::now();
         auto& g = impl_->gpus[(size_t)gi];
@@ -4633,7 +4633,7 @@ bool NcEngine::run_blocks(int chunk, int done, bool do_dump, std::string& err) {
         if (timed) {
             NC_CUDA_CHECK(cudaStreamSynchronize(g.stream));
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-            if (gi + 1 < n_gpus)
+            if (gi + 1 < n_gpus || remote_ == nullptr)
                 std::fprintf(stderr, "strata prefill: CUDA%d layers %d-%d, chunk T=%d at %d: own %.0f ms\n",
                              g.dev_id, b0, b1 - 1, chunk, cur_pos_, ms);
             else
