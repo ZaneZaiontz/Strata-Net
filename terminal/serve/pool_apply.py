@@ -314,7 +314,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     if not (g.get("main") or {}).get("picked") and p.config.get("backend") not in ("hip", "sycl"):
         largest = pools.cards_in_use(here, {"cards": one})[-1:]
         cards = default_cards(here, largest, pool_check.MAIN, False, args, main_keeps(p, args, env),
-                              span=spans.get(g["here"]))[0]
+                              span=None if stage_tune.takes_tier(p.config) else spans.get(g["here"]))[0]
         by_default(g["here"], pool_check.MAIN, here, cards, one)
     for pid in members:
         if pid not in g["approved"]:
@@ -386,7 +386,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
         cfg.pop("log")
         if "log" in p.written:
             cfg["log"] = p.written["log"]
-    fresh = "pool_args" in p.written and not pools.args_differ(cfg["args"], p.written["pool_args"])
+    layout_flags = pools.layout_flags(cfg)
+    fresh = "pool_args" in p.written and not pools.args_differ(cfg["args"], p.written["pool_args"], layout_flags)
     facts = p.facts if fresh or not alone else {}
     copies = []
     for pid, spec in zip(members, reqs):
@@ -499,7 +500,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     line = neighbours(p, g, members, infos, local, lambda pid: node(specs[pid], names[pid]))
     if line:
         return line, None
-    spawn = respawned(p.svc.engine.spawn, cfg, pools.LAYOUT + (("--prefill", "--max-context") if alone else ()))
+    spawn = respawned(p.svc.engine.spawn, cfg, layout_flags + (("--prefill", "--max-context") if alone else ()))
     if alone:
         spawn[4].update({k: cfg["env"][k] for k in ("STRATA_STAGE_TLS", "STRATA_REMOTE_TIMING")})
     return None, {"pool": pool, "cfg": cfg, "reqs": reqs, "old": old, "strays": strays, "ctx": ctx, "outdir": outdir,
@@ -554,7 +555,8 @@ def default_cards(info: dict, one: list, name: str, member: bool, args, keeps: s
     stays on `one` although two could serve, None else.  Why: DEFAULT_WHY of several()'s line for a member (a `relay`,
     an older agent, or the main's engine `args` asking for checkpoints); MAIN_KEEPS when the main PC `keeps` something
     its engine turns off on two cards (main_keeps); FEW_LAYERS when its layers `span` (FIRST, END) cannot be cut between
-    them (stage_node.card_cuts). An END that is not known (None) keeps `one`, unsaid."""
+    them (stage_node.card_cuts). An END that is not known (None) keeps `one`, unsaid; no `span` for a main PC whose
+    engine takes_tier, as its cards share no layers."""
     two = usable(info)
     if len(two) < 2:
         return one, None
@@ -598,8 +600,9 @@ def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None
     whose agent does not answer as "gone", the workers an unfinished first layout may have left that still run as
     "strays", no new worker, the run config less POOL_KEYS and the layout flags
     (pool.LAYOUT), and the engine's spawn without them.  With a pick (the "main" block's "cards") it runs on the
-    largest card of it alone, as its "gpu" when that differs; without one the run config stays as it is.  Both cards
-    with no pool is a Settings start (a plain local split of every layer), not a pool's."""
+    largest card of it alone, as its "gpu" when that differs, or for an engine that takes_tier on both, the larger
+    first and the other for experts, as in a pool; without one the run config stays as it is.  Both cards sharing the
+    layers with no pool is a Settings start (a plain local split of every layer), not a pool's."""
     outdir = p.run_config.parent if p.run_config else None
     if outdir is None or not alone and ("pool_members" not in p.written or not (outdir / "nodes.json").exists()):
         return OLD_CONFIG, None
@@ -622,13 +625,15 @@ def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None
     gone = [s for s in old if not member_node(g, s).call("/info", timeout=ASK_S).get("ok")]
     strays = [s for s in pools.first_left(outdir) if runs(member_node(g, s).call("/info", timeout=ASK_S), s["port"])]
     cfg = {k: v for k, v in p.written.items() if k not in POOL_KEYS}
-    cfg["args"] = without(cfg["args"], pools.LAYOUT)
-    largest = pools.cards_in_use(info, g.get("main"))[-1:] if (g.get("main") or {}).get("picked") else []
-    if largest and largest != gpu_list(cfg):
-        cfg["gpu"] = largest
+    cards = pools.cards_in_use(info, g.get("main")) if (g.get("main") or {}).get("picked") else []
+    layout, tier = pools.layout_flags(cfg), len(cards) > 1 and stage_tune.takes_tier(cfg)
+    cfg["args"] = without(cfg["args"], layout if cards else pools.LAYOUT) + (stage_tune.TIER_ARGS if tier else [])
+    cards = cards[::-1] if tier else cards[-1:]
+    if cards and cards != gpu_list(cfg):
+        cfg["gpu"] = cards
     return None, {"pool": pool, "cfg": cfg, "reqs": [], "old": old, "strays": strays, "ctx": ctx, "outdir": outdir,
-                  "node": lambda s: member_node(g, s), "spawn": respawned(p.svc.engine.spawn, cfg), "probe": False,
-                  "copies": [], "gone": gone}
+                  "node": lambda s: member_node(g, s), "spawn": respawned(p.svc.engine.spawn, cfg, layout),
+                  "probe": False, "copies": [], "gone": gone}
 
 
 def runs(info: dict, port: int) -> bool:
@@ -812,7 +817,7 @@ def respawned(spawn: tuple, cfg: dict, swap: tuple = pools.LAYOUT) -> tuple:
     the run config's MTP ones, as a server start on that run config decides (drafting.blocked_by: DFlash2 does not run
     beside a remote stage, and the engine ends at once without an MTP to fall back on).  A `cfg` that names its cards
     ("gpu", a CUDA engine) sets CUDA_VISIBLE_DEVICES to them in that order, as a server start does beside
-    --layer-split."""
+    --layer-split or --peer-device."""
     args, given, mtp = list(spawn[1]), pools.flags(cfg["args"]), []
     if "--remote-stage" in given and pools.flags(args).get("--draft") == "dflash2":
         args, swap = drafting.strip_mtp_flags(drafting.strip_draft_flags(args)), swap + ("--spec",)

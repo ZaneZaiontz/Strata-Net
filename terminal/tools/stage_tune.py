@@ -119,6 +119,8 @@ SHORT_ANSWER = 256
 MODEL_HINT = ("; either name a model in its data folder as its cluster.json entry's \"model\" (`stage_fetch.py start "
               "... --pack PACK --profile PROFILE --cluster FILE` writes it), or enter the three in its node.json by "
               "hand")
+TIER_ARGS = ["--peer-device", "1", "--peer-direct", "1"]
+TIER = tuple(TIER_ARGS[::2])
 PROBE_MIB = 1
 LINK_TEST_S = 5.0
 
@@ -240,14 +242,16 @@ class Main:
         self.log_path = outdir / "main-engine.log"
 
     def config(self, splits: list[int], chunk: int, first: Node, timing: bool, max_context: int, extra=(),
-               park: bool = False, cards: list[int] | None = None, cuts: list[int] = ()) -> dict:
+               park: bool = False, cards: list[int] | None = None, cuts: list[int] = (), tier: bool = False) -> dict:
         """The base config run on this split: every copy of its layout flags dropped before the new ones are added (a
         base that already is a pool's) and "-stages" added to its model name once.  Parking
         (--conversation-cache-mib, docs/remote-stage/PARKING.md) is not what is tuned, so it is off unless `park`.
         `cards` (nvidia-smi numbers, in the order they run) become its "gpu" when given, and `cuts` the cuts between
-        them before the pool's, each later card one more --split-device."""
+        them before the pool's, each later card one more --split-device.  With `tier` the first card runs every layer
+        and the second only holds experts for it (TIER_ARGS); old TIER flags of a base that takes_tier are dropped."""
         args = list(self.base["args"])
-        drop = ["--layer-split", "--split-device", "--remote-stage"] + ([] if park else ["--conversation-cache-mib"])
+        drop = ["--layer-split", "--split-device", "--remote-stage"] + ([] if park else ["--conversation-cache-mib"]) \
+            + (list(TIER) if takes_tier(self.base) else [])
         for flag in drop:
             while flag in args:
                 i = args.index(flag)
@@ -256,7 +260,7 @@ class Main:
         args = with_arg(args, "--max-context", str(max_context))
         devices = ",".join(map(str, range(1, len(cuts) + 1))) or "0"
         args += ["--layer-split", ",".join(map(str, [*cuts, splits[0]])), "--split-device", devices,
-                 "--remote-stage", first.stage_addr]
+                 *(TIER_ARGS if tier else []), "--remote-stage", first.stage_addr]
         args += [str(a) for a in self.spec.get("extra", [])] + [str(a) for a in extra]
         cfg = {**self.base, **({"gpu": cards} if cards is not None else {})}
         env = dict(cfg.get("env") or {})
@@ -764,22 +768,36 @@ def main_cards(cfg: dict) -> list[int] | None:
     return gpu_list(cfg) or None
 
 
+def takes_tier(cfg: dict) -> bool:
+    """Whether the engine of the run config `cfg` can run the main PC's layers on its larger card while the second one
+    only holds experts for it, also beside a remote stage: the NemoChonk engine's CUDA build on a GGUF."""
+    root = str(Path(__file__).resolve().parents[1])
+    if root not in sys.path:
+        sys.path.append(root)
+    from serve.nemochonk_kind import is_nemochonk
+    return is_nemochonk(cfg) and cfg.get("backend") not in ("hip", "sycl") and "--native" in (cfg.get("args") or [])
+
+
 def main_split(block, base: dict, cut: int) -> dict:
-    """Main.config's "cards" and "cuts" for layers 0 to `cut`: the cluster file's "main" `block`'s "cards" (the owner's
-    pick, at most CARDS_PER_PC), in the order they run on this PC's cards read now (stage_node.served_gpus) and cut
-    between them by stage_node.card_cuts; "cards" only when they differ from the run config `base`'s (main_cards).
-    {} without a pick, so the config stays as it is, whatever cards it names.  SystemExit when the cards cannot share
-    the layers."""
+    """Main.config's "cards", "cuts" and "tier" for layers 0 to `cut`: the cluster file's "main" `block`'s "cards" (the
+    owner's pick, at most CARDS_PER_PC), in the order they run on this PC's cards read now (stage_node.served_gpus) and
+    cut between them by stage_node.card_cuts; "cards" only when they differ from the run config `base`'s (main_cards).
+    Two cards of an engine that takes_tier are not cut: the larger comes first and runs every layer ("tier").  {}
+    without a pick, so the config stays as it is, whatever cards it names.  SystemExit when the cards cannot share the
+    layers."""
     picked = stage_node.member_cards(block).get("cards") if isinstance(block, dict) else None
     if not picked:
         return {}
     gpus = stage_node.gpu_info()
     cards = stage_node.served_gpus(gpus, picked)
+    tier = len(cards) > 1 and takes_tier(base)
     try:
-        cuts = stage_node.card_cuts(0, cut, [gpus[i] for i in cards])
+        cuts = [] if tier else stage_node.card_cuts(0, cut, [gpus[i] for i in cards])
     except ValueError as e:
         sys.exit(f"stage_tune: the main PC: {e}")
-    return {"cuts": cuts, **({"cards": cards} if cards and cards != main_cards(base) else {})}
+    cards = cards[::-1] if tier else cards
+    return {"cuts": cuts, **({"tier": True} if tier else {}),
+            **({"cards": cards} if cards and cards != main_cards(base) else {})}
 
 
 def free_mib(gpus: list, cards: list | None, default: int) -> int:
