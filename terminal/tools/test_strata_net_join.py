@@ -651,6 +651,41 @@ class NemoChonkTest(ToolCase):
             self.assertEqual((self.exe.read_text(), self.program.read_text()), ("0.1.90-net.1", before))
         self.assertFalse(self.node.exists())
 
+    def test_a_dry_run_names_the_download_and_the_block_and_does_neither(self):
+        fetch = (f"stratanet (dry run): get the NemoChonk engine, {self.ASSET}, into {self.exe.parent} when "
+                 "the release of this PC's CUDA 13 engine has it, and check it against SHA256.txt")
+        named = f'name it in {self.node} as "nemochonk"\n'
+        block = {"nemochonk": {"exe": str(self.program)}}
+        with mock.patch.object(snj, "start"), mock.patch.object(snj, "CLUSTER", self.root / "cluster.json"):
+            for args in (("--dry-run", INVITE), ("update", "--dry-run")):
+                for cfg, said in ((self.before, f"{fetch}, then {named}"), ({**self.before, **block}, f"{fetch}\n"),
+                                  ({**self.before, "nemochonk": None}, None),
+                                  ({**self.before, "exe": str(self.root / "own" / "strata")}, None)):
+                    with self.subTest(args=args, cfg=cfg):
+                        self.node.write_text(json.dumps(cfg))
+                        before = self.state()
+                        out = self.main(*args)
+                        self.assertEqual(out.count("NemoChonk"), bool(said), out)
+                        self.assertIn(said or "", out)
+                        self.assertEqual(self.state(), before)
+            self.node.unlink()
+            self.assertIn(f"{fetch}, then {named}", self.main("--dry-run", INVITE))
+            self.assertNotIn("NemoChonk", self.main("update", "--dry-run"))
+            snj.CLUSTER.write_text("{}")
+            self.assertIn(f"{fetch}\n", self.main("update", "--dry-run"))
+            self.exe.unlink()
+            self.assertIn(f"{fetch}, then {named}", self.main("--dry-run", INVITE))
+            self.assertFalse(self.program.exists() or self.node.exists())
+        self.engine("0.1.90-net.1")
+        self.node.write_text(json.dumps(self.before))
+        self.get()
+        self.node.write_text(json.dumps(self.before))
+        with mock.patch.object(snj, "start"):
+            self.assertIn(f"stratanet (dry run): name the NemoChonk engine, {self.program}, in {self.node} as "
+                          '"nemochonk"\n', self.main("--dry-run", INVITE))
+            self.node.write_text(json.dumps({**self.before, **block}))
+            self.assertNotIn("NemoChonk", self.main("--dry-run", INVITE))
+
     def test_a_join_gets_it_before_the_agent_starts_and_an_update_after_the_engine(self):
         named = []
         with mock.patch.object(sj, "join_command"), mock.patch.object(

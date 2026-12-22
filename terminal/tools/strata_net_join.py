@@ -330,34 +330,57 @@ def nemochonk_program() -> Path:
     return own.with_name(NEMOCHONK + own.suffix)
 
 
-def get_nemochonk(node: Path) -> None:
+def nemochonk_asset() -> str:
+    """The NemoChonk engine's zip in a release, for this system."""
+    return f"{NEMOCHONK}-gguf-{'windows' if WINDOWS else 'linux'}-x64.zip"
+
+
+def nemochonk_is(program: Path, link: str) -> bool:
+    """Whether `program` is there and from release `link`."""
+    return program.exists() and build_facts(program.with_name(NEMOCHONK_BUILD)).get("link") == link
+
+
+def get_nemochonk(node: Path, dry: bool = False, joins: Path | None = None) -> None:
     """Gets the second engine, for NemoChonk GGUF models, from the release this install's engine is from
     (install_nemochonk) and names it in a node.json without a "nemochonk" block.  Only for a PC whose node.json runs
     that engine, a CUDA 13 one from a release, and for a pool's main PC without a node.json (CLUSTER): there a line
     says where the program is and names the command that writes a run config (model).  A block of the owner's stays:
     with another program nothing is downloaded, and null keeps this engine off the PC.  A failure is one line, and what
-    was here stays."""
+    was here stays.  A dry run (`dry`) prints what would be fetched and written, without asking the release.  `joins` is
+    the engine a join's dry run names: the real join would first install that engine and write node.json."""
     try:
-        cfg, _, exe = stage_join.node_paths(node)
-        own = stage_join.default_exe()
+        cfg, _, exe = stage_join.node_paths(node, joins)
+        own, program = stage_join.default_exe(), nemochonk_program()
         link = build_facts(own.parent / "BUILD.json").get("link")
-        if exe.resolve() != own.resolve() or not from_release(own) or not link:
+        coming = joins is not None and not own.exists()
+        if exe.resolve() != own.resolve() or not (coming or from_release(own) and link):
             return
-        program = nemochonk_program()
-        if cfg is None:
-            if CLUSTER.exists() and install_nemochonk(program, link, stage_join.engine_libs(own)):
-                print(f"stratanet: the NemoChonk engine is at {program}. To serve a NemoChonk model, run {tool()} "
-                      "model FILE.gguf, which writes the run config.")
+        if cfg is None and joins is not None:
+            cfg = {}
+        if cfg is None and not CLUSTER.exists():
             return
-        block = cfg.get("nemochonk", {"exe": str(program)})
+        block = (cfg or {}).get("nemochonk", {"exe": str(program)})
         if block is None:
             return
         if Path(block["exe"]).resolve() != program.resolve():
             print(f"stratanet: node.json names a NemoChonk engine of your own, {block['exe']}, so it is left as it is.")
             return
-        if not install_nemochonk(program, link, cfg.get("lib_dirs", [])):
+        adds = cfg is not None and "nemochonk" not in cfg
+        if dry:
+            if joins is None or not nemochonk_is(program, link):
+                step(dry, f"get the NemoChonk engine, {nemochonk_asset()}, into {program.parent} when the release of "
+                          "this PC's CUDA 13 engine has it, and check it against SHA256.txt"
+                          + (f', then name it in {node} as "nemochonk"' if adds else ""))
+            elif adds:
+                step(dry, f'name the NemoChonk engine, {program}, in {node} as "nemochonk"')
             return
-        if "nemochonk" not in cfg:
+        if not install_nemochonk(program, link, stage_join.engine_libs(own) if cfg is None else
+                                 cfg.get("lib_dirs", [])):
+            return
+        if cfg is None:
+            print(f"stratanet: the NemoChonk engine is at {program}. To serve a NemoChonk model, run {tool()} "
+                  "model FILE.gguf, which writes the run config.")
+        elif adds:
             step(False, f"write {node}: this PC can serve NemoChonk models too, with {program}",
                  lambda: stage_join.write_json(node, {**cfg, "nemochonk": block}))
     except (Exception, SystemExit) as e:
@@ -374,10 +397,10 @@ def install_nemochonk(program: Path, link: str, lib_dirs: list[str]) -> bool:
     import setup
 
     eng, there = program.parent, program.exists()
-    if there and build_facts(eng / NEMOCHONK_BUILD).get("link") == link:
+    if nemochonk_is(program, link):
         return True
     base = setup.PREBUILT_TAG_URL.format(version=link)
-    asset = f"{NEMOCHONK}-gguf-{'windows' if WINDOWS else 'linux'}-x64.zip"
+    asset = nemochonk_asset()
     try:
         sums = sums_at(setup, base)
     except OSError:
@@ -921,8 +944,7 @@ def join(line: str, address: str | None, dry: bool, node: Path, settings: dict) 
          lambda: stage_join.join_command(line, node, exe, address, hint=False, settings=settings))
     for said in plan[1:]:
         step(dry, said)
-    if not dry:
-        get_nemochonk(node)
+    get_nemochonk(node, dry, target if dry else None)
     if WINDOWS:
         print(f"\nWindows firewall: once, in PowerShell as administrator, let the pool reach this PC:\n"
               f"    {firewall_line(node)}\n")
@@ -973,6 +995,8 @@ def update(dry: bool, node: Path) -> None:
         if not any(codes):
             step(dry, "update the engine as well when no model is installed here",
                  lambda: codes.append(subprocess.call([sys.executable, "-c", MEMBER_ENGINE], cwd=STRATA.parent)))
+        if dry:
+            get_nemochonk(node, dry)
         exe = stage_join.node_paths(node)[2].resolve()
         if exe.exists() and not (exe.parent / "BUILD.json").exists():
             print(f"stratanet: this PC's engine, {exe}, was not installed by setup, so update leaves it as it is. "
