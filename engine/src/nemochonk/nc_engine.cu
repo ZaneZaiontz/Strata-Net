@@ -2,6 +2,7 @@
 // Supports Mistral 5 NemoChonk-Nano-95B AND NemoChonk-Flash-422B (BF16 + FP8-E4M3 block-32 dense,
 // MXFP4 + Strata S4_K/S3_K/S2_K routed experts, GDP, DSA MQA, Wide Residual, MTP).
 #include "nc_engine.hpp"
+#include "nc_block_range.hpp"
 #include "nc_elastic.hpp"
 #define NC_MMPROJ_STB_IMPL
 #include "nc_mmproj.hpp"
@@ -3340,53 +3341,21 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
     placement_ = NcPlacementSummary{};
     placement_.num_gpus = n_gpus;
     placement_.gpu_ids = opts.gpu_ids;
-    placement_.block_start.resize((size_t)n_gpus);
-    placement_.block_end.resize((size_t)n_gpus);
     placement_.dense_gib.assign((size_t)n_gpus, 0.0);
     placement_.kv_state_gib.assign((size_t)n_gpus, 0.0);
     placement_.expert_vram_gib.assign((size_t)n_gpus, 0.0);
     placement_.vram_slots_per_moe.assign((size_t)n_gpus, 0);
 
-    if (n_gpus == 1) {
-        placement_.block_start[0] = 0;
-        placement_.block_end[0]   = n_blocks;
-    } else if (n_gpus == 2 && opts.split_block > 0 && opts.split_block < n_blocks) {
-        placement_.block_start[0] = 0;
-        placement_.block_end[0]   = opts.split_block;
-        placement_.block_start[1] = opts.split_block;
-        placement_.block_end[1]   = n_blocks;
-    } else if (n_gpus == 2 && n_blocks == 40 &&
-               std::abs((double)free_vram[0] - (double)free_vram[1]) < 0.15 * (double)std::max(free_vram[0], free_vram[1])) {
-        const int auto_split = (impl_->is_gguf && !(opts.load_mtp && cfg_.has_mtp)) ? 20 : 21;
-        placement_.block_start[0] = 0;
-        placement_.block_end[0]   = auto_split;
-        placement_.block_start[1] = auto_split;
-        placement_.block_end[1]   = n_blocks;
-    } else {
-        std::vector<double> w((size_t)n_gpus, 1.0);
-        double lm_head_reserve = (double)cfg_.vocab_size * (double)cfg_.dim * 2.0 + (opts.load_mtp ? 1.8e9 : 0.0);
-        double wsum = 0.0;
-        for (int i = 0; i < n_gpus; ++i) {
-            double avail = (double)free_vram[(size_t)i] - (i == n_gpus - 1 ? lm_head_reserve : 0.0);
-            w[(size_t)i] = std::max(1.0e9, avail);
-            wsum += w[(size_t)i];
-        }
-        int cur = 0;
-        for (int i = 0; i < n_gpus; ++i) {
-            placement_.block_start[(size_t)i] = cur;
-            int cnt = (i == n_gpus - 1) ? (n_blocks - cur) : std::max(1, (int)std::llround((double)n_blocks * w[(size_t)i] / wsum));
-            cnt = std::min(cnt, n_blocks - cur - (n_gpus - 1 - i));
-            cur += cnt;
-            placement_.block_end[(size_t)i] = cur;
-        }
+    if (opts_.block_end < 0) opts_.block_end = n_blocks;
+    if (const char* why = nc_block_range_refusal(opts_.block_begin, opts_.block_end, n_blocks, n_gpus)) {
+        err = why;
+        return false;
     }
-
-    auto gpu_of_block = [&](int b) -> int {
-        for (int i = 0; i < n_gpus; ++i) {
-            if (b >= placement_.block_start[(size_t)i] && b < placement_.block_end[(size_t)i]) return i;
-        }
-        return n_gpus - 1;
-    };
+    const bool has_head = opts_.block_begin == 0;
+    const int even_split = (impl_->is_gguf && !(opts.load_mtp && cfg_.has_mtp)) ? 20 : 21;
+    const double head_bytes = has_head ? (double)cfg_.vocab_size * (double)cfg_.dim * 2.0 + (opts.load_mtp ? 1.8e9 : 0.0) : 0.0;
+    nc_place_blocks(opts_.block_begin, opts_.block_end, n_blocks, opts.split_block, even_split, free_vram, head_bytes,
+                    placement_.block_start, placement_.block_end);
 
     if (!opts.quiet) {
         std::fprintf(stderr, "[nc] Loading Mistral 5 NemoChonk [%s] (%d blocks: %d GDP, %d DSA, %d MoE, %d Dense, H=%d) on %d GPU(s)...\n",
@@ -3394,7 +3363,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
                      n_blocks, cfg_.num_gdp_layers, cfg_.num_dsa_layers, cfg_.num_moe_layers, cfg_.num_dense_layers, cfg_.dim, n_gpus);
     }
 
-    if (impl_->is_gguf) {
+    if (has_head && impl_->is_gguf) {
         const GgufTensorInfo* te = impl_->gguf.find("token_embd.weight");
         if (!te) { err = "missing GGUF token_embd.weight"; return false; }
         impl_->tok_emb_qtype = te->qtype;
@@ -3406,7 +3375,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         size_t nb = (size_t)cfg_.vocab_size * impl_->tok_emb_row_bytes;
         impl_->tok_emb_raw.reset(new uint8_t[nb]);
         if (!impl_->gguf.read_tensor("token_embd.weight", impl_->tok_emb_raw.get(), nb, err)) return false;
-    } else {
+    } else if (has_head) {
         const size_t emb_elems = (size_t)cfg_.vocab_size * (size_t)cfg_.dim;
         impl_->tok_emb_qtype = NcQuantType::BF16;
         impl_->tok_emb_row_bytes = (size_t)cfg_.dim * 2;
@@ -3577,15 +3546,17 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
 
     for (int b = 0; b < n_blocks; ++b) {
         const auto& spec = cfg_.blocks[(size_t)b];
-        int gi = gpu_of_block(b);
+        const int gi = nc_gpu_of_block(placement_.block_start, placement_.block_end, b);
+        auto& bw = impl_->blocks[(size_t)b];
+        bw.gpu_slot = gi;
+        bw.spec = spec;
+        if (gi < 0) continue;
+
         auto& g = impl_->gpus[(size_t)gi];
         NC_CUDA_CHECK(cudaSetDevice(g.dev_id));
         size_t fb0 = 0, tb = 0;
         cudaMemGetInfo(&fb0, &tb);
 
-        auto& bw = impl_->blocks[(size_t)b];
-        bw.gpu_slot = gi;
-        bw.spec = spec;
         if (impl_->is_gguf) {
             std::string bpref = "blk." + std::to_string(b);
             if (!impl_->gguf_upload_bf16(g, bpref + ".attn_norm.weight", H, bw.attn_norm, err)) return false;
@@ -3694,7 +3665,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         placement_.dense_gib[(size_t)gi] += (double)used_b / (1024.0 * 1024.0 * 1024.0);
     }
 
-    {
+    if (has_head) {
         auto& gl = impl_->gpus[(size_t)(n_gpus - 1)];
         NC_CUDA_CHECK(cudaSetDevice(gl.dev_id));
         size_t fb0 = 0, tb = 0;
@@ -4003,12 +3974,14 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
 
     int total_vram_exp = 0;
     int total_peer_exp = 0;
-    int total_moe_exp = cfg_.num_moe_layers * cfg_.num_experts + (impl_->mtp.loaded ? cfg_.num_experts : 0);
+    int total_moe_exp = impl_->mtp.loaded ? cfg_.num_experts : 0;
     std::vector<int> blk_moe_idx(impl_->blocks.size(), -1);
     {
         int mi = 0;
         for (size_t b = 0; b < impl_->blocks.size(); ++b) {
-            if (impl_->blocks[b].spec.ffn == FfnKind::MOE) blk_moe_idx[b] = mi++;
+            if (impl_->blocks[b].spec.ffn != FfnKind::MOE) continue;
+            blk_moe_idx[b] = mi++;
+            if (impl_->blocks[b].gpu_slot >= 0) total_moe_exp += cfg_.num_experts;
         }
     }
     for (int gi = 0; gi < n_gpus; ++gi) {
@@ -4191,7 +4164,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         }
         std::fprintf(stderr, "[nc]   Total VRAM experts: %d/%d (%.1f%%, peer=%d) | Host RAM experts: %.2f GiB\n",
                      total_vram_exp + total_peer_exp, total_moe_exp,
-                     100.0 * (total_vram_exp + total_peer_exp) / total_moe_exp,
+                     100.0 * (total_vram_exp + total_peer_exp) / std::max(1, total_moe_exp),
                      total_peer_exp, placement_.expert_ram_gib);
     }
     return true;
@@ -4209,6 +4182,7 @@ void NcEngine::reset_state() {
     impl_->mtp_cooldown = 0;
     for (int b = 0; b < (int)impl_->blocks.size(); ++b) {
         const auto& bw = impl_->blocks[(size_t)b];
+        if (bw.gpu_slot < 0) continue;
         auto& g = impl_->gpus[(size_t)bw.gpu_slot];
         cudaSetDevice(g.dev_id);
         if (bw.spec.mixer == MixerKind::GDP) {
@@ -4256,7 +4230,7 @@ bool NcEngine::save_prefix_checkpoint() {
 
     for (int b = 0; b < (int)impl_->blocks.size(); ++b) {
         const auto& bw = impl_->blocks[(size_t)b];
-        if (bw.spec.mixer != MixerKind::GDP) continue;
+        if (bw.spec.mixer != MixerKind::GDP || bw.gpu_slot < 0) continue;
         auto& g = impl_->gpus[(size_t)bw.gpu_slot];
         NC_CUDA_CHECK(cudaSetDevice(g.dev_id));
         const auto& gs = impl_->gdp_states[(size_t)bw.spec.gdp_idx];
@@ -4344,7 +4318,7 @@ int NcEngine::reuse_prefix(const int* token_ids, int prompt_len, std::string& er
 
     for (int b = 0; b < (int)impl_->blocks.size(); ++b) {
         const auto& bw = impl_->blocks[(size_t)b];
-        if (bw.spec.mixer != MixerKind::GDP) continue;
+        if (bw.spec.mixer != MixerKind::GDP || bw.gpu_slot < 0) continue;
         auto& g = impl_->gpus[(size_t)bw.gpu_slot];
         if (!cuda_chk(cudaSetDevice(g.dev_id))) return -1;
         auto& gs = impl_->gdp_states[(size_t)bw.spec.gdp_idx];
@@ -4613,6 +4587,11 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
     if (T <= 0) return true;
     if (!token_ids && !emb_bf16) {
         err = "forward_input_impl: both token_ids and emb_bf16 are null";
+        return false;
+    }
+    if (opts_.block_begin > 0) {
+        err = "blocks " + std::to_string(opts_.block_begin) + " and up are loaded without the embeddings and the head: "
+              "they take rows, not tokens";
         return false;
     }
     if (cur_pos_ + T > opts_.max_ctx) {

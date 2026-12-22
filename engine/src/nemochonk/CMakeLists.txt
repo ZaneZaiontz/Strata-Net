@@ -206,6 +206,12 @@ if(_nc_standalone OR STRATA_BUILD_TESTS)
   add_test(NAME nc_unit_test COMMAND nc_unit_test)
 endif()
 
+# which blocks one process loads and which GPU runs each (header-only, CPU)
+add_executable(nc_block_range_test nc_block_range_test.cpp)
+if(_nc_standalone OR STRATA_BUILD_TESTS)
+  add_test(NAME nc_block_range_test COMMAND nc_block_range_test)
+endif()
+
 # ---- ncx: .strata v3.1 pack runtime (nc-cuda lane): PR kernels + codec-aware routed experts ----
 enable_language(C)
 set(_ncx_zd "${_engine_root}/third_party/zstd-dec")
