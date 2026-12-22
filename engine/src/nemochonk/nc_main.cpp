@@ -275,7 +275,7 @@ int run_replay(NcEngine& eng, const std::string& dir, int block_begin, int repea
             writing = writing || T == 1;
             int next_id = 0;
             const auto t0 = std::chrono::steady_clock::now();
-            const bool ok = block_begin > 0 ? eng.forward_rows(rows.data(), T, T - 1, last.data(), err)
+            const bool ok = block_begin > 0 ? eng.forward_rows(rows.data(), T, T - 1, false, last.data(), err)
                                             : eng.forward_tokens(s.ids.data(), T, false, nullptr, &next_id, err);
             secs[writing] += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             n_rows[writing] += (size_t)T;
@@ -917,7 +917,7 @@ int run_worker(NcEngine& eng, const StageFlags& f, const strata::net::StageHello
     std::signal(SIGINT, [](int) { g_stop_worker = true; });
     NcWorkerBlocks blocks;
     blocks.forward = [&eng](const float* rows, int T, int skip, float* out, std::string& err) {
-        return eng.forward_rows(rows, T, skip, out, err);
+        return eng.forward_rows(rows, T, skip, false, out, err);
     };
     blocks.pos = [&eng] { return eng.cur_pos(); };
     blocks.reset = [&eng] { eng.reset_state(); };

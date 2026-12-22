@@ -21,7 +21,7 @@ EXE = os.environ.get("STRATA_NEMOCHONK_EXE", "")
 PLAN_EXE = os.environ.get("STRATA_PLAN_EXE", "")
 TYPES = {"F32": (0, 1, 4), "Q4_K": (12, 256, 144), "BF16": (30, 1, 2), "MXFP4": (39, 32, 17), "IQ2_XXS": (16, 256, 66)}
 DIM, EXPERTS, LATENT, INNER, KEY, INDEX_KEY, VOCAB = 256, 4, 256, 512, 32, 16, 100
-GDP_STATE = (32 + 96 + 48) * 3 * 2 + 2 * 8 * 16 * 4
+GDP_STATE = 7 * ((32 + 96 + 48) * 3 * 2 + 2 * 8 * 16 * 4)
 
 
 def size(kind: str, *dims: int) -> int:

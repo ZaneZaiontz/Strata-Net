@@ -3605,7 +3605,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
                 if (!(gs.k_conv = g.dev_alloc<__nv_bfloat16>((size_t)cfg_.gdp_k_dim() * 3, err))) return false;
                 if (!(gs.v_conv = g.dev_alloc<__nv_bfloat16>((size_t)cfg_.gdp_v_dim() * 3, err))) return false;
                 if (!(gs.ssm    = g.dev_alloc<float>((size_t)cfg_.gdp_n_v_heads * cfg_.gdp_v_head_dim * cfg_.gdp_qk_head_dim, err))) return false;
-                if ((opts.load_mtp && cfg_.has_mtp) || opts.lookup_min_match > 0) {
+                if ((opts.load_mtp && cfg_.has_mtp) || opts.lookup_min_match > 0 || opts.block_begin > 0) {
                     if (!(gs.q_conv_hist = g.dev_alloc<__nv_bfloat16>((size_t)6 * cfg_.gdp_q_dim() * 3, err))) return false;
                     if (!(gs.k_conv_hist = g.dev_alloc<__nv_bfloat16>((size_t)6 * cfg_.gdp_k_dim() * 3, err))) return false;
                     if (!(gs.v_conv_hist = g.dev_alloc<__nv_bfloat16>((size_t)6 * cfg_.gdp_v_dim() * 3, err))) return false;
@@ -4522,7 +4522,7 @@ bool NcEngine::run_blocks(int chunk, int done, bool do_dump, std::string& err) {
     const int H = cfg_.dim;
     const int R = cfg_.num_residuals;
     const int n_gpus = (int)impl_->gpus.size();
-    const bool timed = (remote_ != nullptr || n_gpus > 1) && chunk > 1 && nc_remote_timing();
+    const bool timed = (remote_ != nullptr || n_gpus > 1) && chunk > 1 && !impl_->record_gdp_hist && nc_remote_timing();
     for (int gi = 0; gi < n_gpus; ++gi) {
         const auto t0 = std::chrono::steady_clock::now();
         auto& g = impl_->gpus[(size_t)gi];
@@ -4675,7 +4675,7 @@ bool NcEngine::run_remote_blocks(const int* token_ids, int chunk, bool head, std
     return true;
 }
 
-bool NcEngine::forward_rows(const float* rows, int T, int skip, float* out, std::string& err) {
+bool NcEngine::forward_rows(const float* rows, int T, int skip, bool drafted, float* out, std::string& err) {
     if (T <= 0 || T > opts_.max_chunk || skip < 0 || skip > T || cur_pos_ + T > opts_.max_ctx) {
         err = "forward_rows: " + std::to_string(T) + " rows at position " + std::to_string(cur_pos_) +
               " do not fit the chunk (" + std::to_string(opts_.max_chunk) + ") or the context (" +
@@ -4688,7 +4688,10 @@ bool NcEngine::forward_rows(const float* rows, int T, int skip, float* out, std:
     NC_CUDA_CHECK(cudaSetDevice(g0.dev_id));
     NC_CUDA_CHECK(cudaMemcpyAsync(g0.d_streams, rows, (size_t)T * row * sizeof(float), cudaMemcpyHostToDevice, g0.stream));
     cudaGetLastError();
-    if (!run_blocks(T, 0, false, err)) return false;
+    impl_->record_gdp_hist = drafted;
+    const bool ran = run_blocks(T, 0, false, err);
+    impl_->record_gdp_hist = false;
+    if (!ran) return false;
     const cudaError_t ke = cudaGetLastError();
     if (ke != cudaErrorNotReady) NC_CUDA_CHECK(ke);
     cur_pos_ += T;
@@ -4699,6 +4702,12 @@ bool NcEngine::forward_rows(const float* rows, int T, int skip, float* out, std:
                                       cudaMemcpyDeviceToHost, gl.stream));
     }
     NC_CUDA_CHECK(cudaStreamSynchronize(gl.stream));
+    return true;
+}
+
+bool NcEngine::keep_rows(int T, int n_keep, std::string& err) {
+    if (!rollback_gdp_state(n_keep - 1, err)) return false;
+    cur_pos_ -= T - n_keep;
     return true;
 }
 

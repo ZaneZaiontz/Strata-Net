@@ -289,9 +289,12 @@ public:
 
     // Runs the loaded blocks on `T` rows (at most max_chunk) that come from the block before the first loaded one: T x
     // num_residuals x dim floats.  `out` receives the rows [skip, T) as they leave the last loaded block; none with
-    // `skip` = `T`.
+    // `skip` = `T`.  With `drafted`, `T` is at most 6 and `keep_rows` may follow.
     // After an error the blocks may stand at different positions: call reset_state before the next pass.
-    bool forward_rows(const float* rows, int T, int skip, float* out, std::string& err);
+    bool forward_rows(const float* rows, int T, int skip, bool drafted, float* out, std::string& err);
+
+    // Rolls the loaded blocks back to the state after the first `n_keep` of the `T` drafted rows they ran last.
+    bool keep_rows(int T, int n_keep, std::string& err);
 
     // Save and restore the running state of the loaded blocks, for a worker whose main process decides when.  Only the
     // GDP state is copied: the KV rows below `pos` must not have changed since the save.
