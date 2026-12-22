@@ -144,6 +144,7 @@ KEEPS_ENV = ("STRATA_SPLIT_OVERLAP", "STRATA_ADAPT_OVERLAP", "STRATA_PCIE_BALANC
 SESSIONS = "session files (slot_save_path)"
 FLAGS = ("{pc}'s agent would refuse {flags}: add each to extra_allow in its node.json, or take it out of the "
          "cluster file.")
+PROGRAM_FLAGS = "{pc}'s NemoChonk engine does not take {flags}: remove that from its entry in the cluster file."
 NOT_HELD = "{pc} does not hold layers {layers} on its drive, and they cannot be copied there: the server's log says why."
 FOREIGN = "{pc} already runs a worker on its port that this pool did not start."
 OUTSIDE = ("The pool was changed from outside since it was started: start it again by hand (stage_tune.py start), "
@@ -239,7 +240,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     (stage_tune.prepare from the run config as its file holds it) cannot be made; a member whose agent does not take
     --lookup-max-t (an older agent: its worker would run its own verify window, which may be smaller than the one the
     others are told, stage_tune.agreed_flags, and the link is then refused) or would refuse a flag of its new worker
-    (its /info's "extra_allow"; an agent too old to list them is not checked), or that does not hold every byte of its
+    (its /info's "extra_allow"; an agent too old to list them is not checked), or for a NemoChonk model a flag that
+    engine does not take (stage_node.NEMOCHONK_ALLOWED) or a set "cache" (PROGRAM_FLAGS), or that does not hold every byte of its
     new layers (stage_tune.check_held, a member that names no model, or another one, given this PC's: pool_copy.model_for) and they cannot be copied there
     (NOT_HELD, pool_copy.planned), its drive is too full for them (pool_copy.short) or its RAM limit too small
     (pool_copy.over); a member's
@@ -373,6 +375,11 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     facts = p.facts if fresh or not alone else {}
     copies = []
     for pid, spec in zip(members, reqs):
+        if plain:
+            refused = stage_node.refused_flags(spec["extra"], stage_node.NEMOCHONK_ALLOWED) + \
+                ['"cache"'] * (str(spec["cache"]) != "auto")
+            if refused:
+                return PROGRAM_FLAGS.format(pc=names[pid], flags=", ".join(refused)), None
         allowed = infos[pid].get("extra_allow")
         if isinstance(allowed, list) and "--lookup-max-t" not in allowed:
             return OLD_AGENT.format(pc=names[pid]), None

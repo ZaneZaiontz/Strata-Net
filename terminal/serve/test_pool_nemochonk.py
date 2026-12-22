@@ -248,6 +248,15 @@ class ApplyTest(Nemochonk):
             self.assertEqual(self.cut_21()[0], "unchanged")
         self.assertEqual({c[1] for c in self.calls}, {"/info"})
 
+    def test_flash_next_settings_of_a_member_are_refused(self):
+        self.entry(extra=["--kv-resident", "32768"], cache=6000)
+        self.assertEqual(self.cut_21(), ("unchanged", "Server 2's NemoChonk engine does not take --kv-resident, "
+                                                      "\"cache\": remove that from its entry in the cluster file."))
+        self.assertEqual(self.starts(), [])
+        self.entry(extra=["--vram-reserve-mib", "900"], cache="auto")
+        self.assertEqual(self.cut_21()[0], "applied")
+        self.assertEqual(self.starts()[0]["extra"], ["--vram-reserve-mib", "900", "--max-context", "131072"])
+
     def test_main_pc_alone_needs_the_ram_for_every_expert(self):
         """44.6 GiB of experts fit 64 GiB of RAM; 32 GiB hold 23 of them and nothing is read from the drive, though the
         drive switch is on."""
