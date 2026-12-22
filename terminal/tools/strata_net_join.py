@@ -14,7 +14,7 @@ run it too.
     stratanet status                          show this PC's pool, agent, limits, data folder and engine
     stratanet update                          get the newest engine, and the newest code in a git checkout
     stratanet model FILE.gguf [--context N]   on the pool's main PC: write the run config that serves a NemoChonk
-                                              GGUF file (N tokens of context, 65536 by default)
+                                              GGUF file (N tokens of context, 262144 by default)
     stratanet --version                       show this install's Strata-Net and engine versions
     --dry-run                                 print each step, and what it writes, instead of doing it
 
@@ -76,7 +76,7 @@ MEMBER_ENGINE = ("import os, setup\n"
 NEMOCHONK = "strata-nemochonk"
 NEMOCHONK_BUILD = "BUILD-nemochonk.json"
 NEMOCHONK_TEXTS = ("BUILD.json", "LICENSE", "NOTICE-nemochonk-gguf.txt")
-MODEL_CONTEXT = 65536
+MODEL_CONTEXT = 262144
 MODEL_CHUNK = 1024
 NO_WINDOWS_FOLDER = re.compile(r"(con|prn|aux|nul|com\d|lpt\d)\s*(\..*)?|.*:.*", re.IGNORECASE)
 SERVER_KEYS = ("host", "port", "api_key", "allowed_hosts", "trusted_origins", "cors_origins")

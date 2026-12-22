@@ -165,8 +165,12 @@ make this PC's key. Then, on the main PC:
 1. Run `stratanet update` here and on each member.
 2. Run `stratanet model FILE.gguf`. The engine checks the file first. If it refuses the file, the command stops with
    the engine's own message. Otherwise the command gets the tokenizer (56 MB, once) and writes the run config into
-   `terminal/pool/NAME/`, where NAME is the file's name. The context is 65,536 tokens unless you add `--context N`.
-   `--dry-run` shows what it would write.
+   `terminal/pool/NAME/`, where NAME is the file's name. `--dry-run` shows what it would write.
+
+   The context is 262,144 tokens unless you add `--context N`. A smaller context saves card memory: each of the model's
+   attention blocks then leaves more of the card for experts. Neither this command nor Apply checks that the context
+   fits this PC's card. If the server does not start because the card is full, run the command again with a smaller
+   `--context`.
 3. If a server runs now, apply the main PC alone on its Map, then stop it. Start the new one with the
    `stratanet serve --config ...` line the command prints.
 4. Move layers to the other PCs on the Map and press **Apply**.

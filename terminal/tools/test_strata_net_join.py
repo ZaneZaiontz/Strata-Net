@@ -794,7 +794,7 @@ class ModelTest(ToolCase):
         self.assertEqual(cfg, {
             "exe": str(self.program), "lib_dirs": [str(self.exe.parent), "/cuda"], "cwd": str(snj.STRATA.parent),
             "arch": "nemochonk", "family": "nemochonk",
-            "args": ["--native", str(self.gguf), "--prefill", "1024", "--max-context", "65536"], "gpu": [0],
+            "args": ["--native", str(self.gguf), "--prefill", "1024", "--max-context", "262144"], "gpu": [0],
             "tokenizer": str(folder / "tokenizer-serve"), "model_name": self.NAME, "drafting": "off",
             "sampling": {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005},
             "log": str(folder / f"strata-{self.NAME}.log"), "port": 8080, "pool": str(self.cluster)})
@@ -802,7 +802,7 @@ class ModelTest(ToolCase):
                          {"vocab.json", "merges.txt", "token_type.json", "tokenizer.json", "chat_template.jinja"})
         self.assertEqual(self.runs.call_args.args[0],
                          [str(self.program), "--serve", *cfg["args"], "--plan-sizes"])
-        self.assertIn("3 layers, 65536 tokens of context. The experts take 45.0 GiB of RAM; this PC has 62.0 GiB.\n"
+        self.assertIn("3 layers, 262144 tokens of context. The experts take 45.0 GiB of RAM; this PC has 62.0 GiB.\n"
                       "The server listens on this PC only, on port 8080.", out)
         self.assertIn(f"\n    {sj.command_line(['stratanet', 'serve', '--config', config])}\n", out)
         self.assertTrue(out.endswith("Then move layers to them on the Map and press Apply.\n"), out)
@@ -896,7 +896,7 @@ class ModelTest(ToolCase):
                 got = json.loads(config.read_text())
                 self.assertEqual([k for k in got if k.startswith("pool")], ["pool"])
                 self.assertEqual((got["host"], got["args"][-1]),
-                                 ("192.0.2.10", "32768" if change == "the context" else "65536"))
+                                 ("192.0.2.10", "32768" if change == "the context" else "262144"))
 
     def test_a_file_the_engine_refuses_writes_nothing(self):
         said = "strata-nemochonk: --plan-sizes: unsupported GGUF expert types 143 and 143 in blk.3"
