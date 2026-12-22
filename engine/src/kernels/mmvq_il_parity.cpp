@@ -462,7 +462,7 @@ int check_tables() {
     }
     const bool ext_on = std::getenv("STRATA_MMVQ_IL_EXT") != nullptr &&
                         std::string(std::getenv("STRATA_MMVQ_IL_EXT")) == "1";
-    if (native_mmvq_il_rows_for(89, 99, 2, 2560) != 0 || native_mmvq_il_rows_for(89, 12, 5, 2560) != 0 ||
+    if (native_mmvq_il_rows_for(89, 99, 2, 2560) != 0 || native_mmvq_il_rows_for(89, 12, 9, 2560) != 0 ||
         native_mmvq_il_rows_for(86, 12, 5, 2560) != (ext_on ? 4 : 0) ||
         native_mmvq_il_rows_for(75, 23, 5, 6144) != (ext_on ? 2 : 0) ||
         native_mmvq_il_rows_for(120, 12, 9, 2560) != 0) {

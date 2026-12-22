@@ -1,7 +1,8 @@
 name: Backend compile checks
 
-# Compile and link every engine backend with a pinned toolchain, without a GPU: nothing is run, so a call into a kernel that only
+# Compile and link every engine backend with a pinned toolchain, without a GPU: no model is run, so a call into a kernel that only
 # exists for another backend (or an API a toolkit version dropped) fails here instead of on a user's machine.  Hardware runs are separate.
+# The CUDA jobs also run the built engine's flag parser on the flags the server and the app send. That needs no driver.
 #   CUDA 12.9 and 13.0   nvidia/cuda devel container   target strata (no MMQ, the default) (CMake preset cuda-compile)
 #   HIP (ROCm 7.2)       rocm/dev container            target strata                      (CMake preset hip-compile)
 #   SYCL (oneAPI 2026.1) ubuntu + Intel's apt repo     target strata of engine/sycl/             (the commands of tools/packaging/build_sycl_linux.sh)
@@ -22,6 +23,7 @@ on:
       - engine/third_party/**
       - engine/sycl/**
       - engine/metal/**
+      - terminal/serve/test_engine_flags.py
       - terminal/setup.py
       - tools/packaging/build_cuda_linux.sh
       - tools/packaging/build_hip_linux.sh
@@ -37,6 +39,7 @@ on:
       - engine/third_party/**
       - engine/sycl/**
       - engine/metal/**
+      - terminal/serve/test_engine_flags.py
       - terminal/setup.py
       - tools/packaging/build_cuda_linux.sh
       - tools/packaging/build_hip_linux.sh
@@ -71,7 +74,7 @@ jobs:
       - name: Tools
         run: |
           apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates cmake ninja-build ccache libssl-dev
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates cmake ninja-build ccache libssl-dev python3
           cmake --version | head -1
       - uses: actions/checkout@v4
         with:
@@ -89,6 +92,8 @@ jobs:
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache
       - name: Build strata
         run: cmake --build build --target strata -j "$(nproc)"
+      - name: Test the flag parser
+        run: STRATA_FLAGS_EXE=build/strata python3 terminal/serve/test_engine_flags.py
       - name: Cache statistics
         run: ccache -s | head -8
 
