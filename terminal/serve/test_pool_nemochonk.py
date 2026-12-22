@@ -85,6 +85,7 @@ class Nemochonk(Setup):
         self.svc.pool, self.p.waited = self.p, True
         for patch in (mock.patch.object(pool, "probed", real),
                       mock.patch.object(sn, "program_version", return_value=VERSION),
+                      mock.patch.object(pool_apply, "VERSION_WAIT_S", 0, create=True),
                       mock.patch.object(pool_estimate, "plan_split", side_effect=self.plan)):
             patch.start()
             self.addCleanup(patch.stop)
@@ -282,6 +283,32 @@ class ApplyTest(Nemochonk):
         self.assertEqual(self.cut_21()[0], "unchanged")
         self.agents.info["Server 2"]["nemochonk"] = {"version": VERSION}
         self.assertEqual(self.cut_21()[0], "applied")
+
+    def test_a_version_not_answered_yet_is_asked_once_more(self):
+        """The agent's first /info after a slow start may come before its engine said its version."""
+        real, asked = self.agents.call, []
+
+        def call(node, path, *a, **kw):
+            got = real(node, path, *a, **kw)
+            asked.append(path)
+            return {**got, "nemochonk": {"version": None}} if path == "/info" and asked.count("/info") == 1 else got
+        with mock.patch.object(self.agents, "call", call):
+            line, _ = pool_apply.refusal(self.p, self.p.gather(), {"name": "x", "model": "m", "pcs": [HERE, S2],
+                                                                         "cuts": [21], "path": "chain"})
+        self.assertEqual((line, asked[:2]), (None, ["/info", "/info"]))
+
+    def test_an_agent_that_refuses_the_model_at_the_start_gets_the_old_layout_back(self):
+        """It touched no worker, so none is stopped there again: the old one, stopped by the apply, is started."""
+        real = self.agents.call
+
+        def call(node, path, body=None, **kw):
+            got = real(node, path, body, **kw) if path != "/start" or body["begin"] == 23 else None
+            return got or {"ok": False, "error": "this model cannot run here: no m-00002-of-00002.gguf"}
+        with mock.patch.object(self.agents, "call", call):
+            got = self.cut_21()
+        self.assertEqual(got, ("back", pool_apply.BACK.format(pool="Cut 21", why=pool_apply.WHY_START.format(pc="Server 2"))))
+        self.assertEqual([(c[1], (c[2] or {}).get("begin")) for c in self.calls if c[1] in ("/stop", "/start")],
+                         [("/stop", None), ("/start", 23)])
 
     def test_flash_next_settings_of_a_member_are_refused(self):
         self.entry(extra=["--kv-resident", "32768"], cache=6000)

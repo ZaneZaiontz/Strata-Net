@@ -45,6 +45,7 @@ MAIN_READY_S = 300.0
 END_S = 60.0
 CALL_S = 660
 ASK_S = 10
+VERSION_WAIT_S = 2.0
 HELD_WAIT_S = 5.0
 BAD_APPLY = 'send {"name": NAME, "pcs": [IDS], "cuts": [CUTS]} of a saved pool'
 NO_POOL = "no saved pool of that name"
@@ -238,7 +239,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     caller that checks the layout it will put back later); this PC's picked cards when it cannot run on them (several)
     or when they changed on an AMD or Intel engine, which Apply does not move (MAIN_BACKEND);
     a member that is not approved, is out of use (pool.off), does not answer /info, runs another release (for a
-    NemoChonk model also of that engine: other_program), has no card or cannot run on the several it has (several); the
+    NemoChonk model also of that engine: other_program, a version not answered yet asked once more), has no card or cannot run on the several it has (several); the
     new run config and nodes.json entries
     (stage_tune.prepare from the run config as its file holds it) cannot be made; a member whose agent does not take
     --lookup-max-t (an older agent: its worker would run its own verify window, which may be smaller than the one the
@@ -335,6 +336,12 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
         if info.get("engine") != mine:
             theirs = info["engine"] if pool_check.RELEASE.fullmatch(str(info.get("engine") or "")) else "unknown"
             return RELEASE.format(pc=names[pid], theirs=theirs, mine=mine or "unknown"), None
+        if plain and info.get("nemochonk") and not info["nemochonk"].get("version"):
+            time.sleep(VERSION_WAIT_S)
+            info = node(specs[pid], names[pid]).call("/info", timeout=ASK_S)
+            if not info.get("ok"):
+                log(f"{names[pid]} does not answer: {info.get('error')!r}")
+                return SILENT.format(pc=names[pid]), None
         line = other_program(names[pid], info, program) if plain else None
         if line:
             return line, None
