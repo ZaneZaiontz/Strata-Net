@@ -635,6 +635,13 @@ class TierTest(Nemochonk):
                 self.applied(None)
                 self.assertEqual(self.runs(), ([1, 0], "1,0", TIER))
 
+    def test_a_run_config_with_its_own_card_flags_has_no_idle_card(self):
+        """Without them its engine runs on the first card "gpu" names."""
+        config = {**self.p.config, "gpu": [0, 1]}
+        self.assertEqual([pool.idle_card(config, args) for args in (
+            [], ["--gpus", "2"], ["--gpu-ids", "0,1"], ["--layer-split", "20", "--split-device", "1"], TIER)],
+            [True, False, False, False, False])
+
     def test_a_card_tick_keeps_the_members_figures(self):
         """The tier flags are in no key; Main PC's own key holds its cards in the order they run.  In a Flash Next run
         config they are settings like any other."""
