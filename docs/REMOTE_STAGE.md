@@ -952,6 +952,9 @@ node's come from its agent's `/info` as they were the last time no worker of tha
   `--kv-resident`, `layer_kv` (the full-attention layers, from the GGUF's `full_attention_interval`); from its env
   over this shell's, half the fp32 row size for each stream `STRATA_REMOTE_ROWS` sends as bf16 (the size given in
   `"facts"`, else the planner's), so `drafter_row_bytes=20480` with nothing set.
+- **For a model without a pack** (a NemoChonk GGUF) the engine's `--plan-sizes` gives the layers, the experts' sizes
+  (0 for a layer without experts), the bytes of a decode row and of a prompt row, and the prompt rows a drafter needs
+  back. Without drafting a window is one row and one token, and the estimates use that.
 - **From the engine:** `session_base_bytes`, `session_layer_bytes` (a range's session state and dense weights),
   `kv_host_layer` and a default `vram_keep_mib` for the main and for the nodes (below), from `strata --serve ARGS
   --plan-sizes` with the main's `exe` and the main config's args and env.
@@ -1476,8 +1479,9 @@ that starts the server is not seen, so put engine settings in the run config.
 A PC's figure for a layout adds the newest lines of its key until they hold 5,000 windows, and needs 200 of them. It
 takes the lines of that very layout first, so a cut that was served is priced from its own lines, then those of each
 other layout of its key, newest first, and keeps the first that gives a figure. A best row (see `POST /pool/estimate`)
-starts from the serving layout's lines. The worker also needs samples of two sizes, and each PC needs prompt chunks of
-two sizes, the larger at least twice the smaller. A line older than 7 days, or of a PC whose hardware or engine
+starts from the serving layout's lines. The worker also needs samples of two sizes (one is enough without drafting,
+when every window has one row), and each PC needs prompt chunks of two sizes, the larger at least twice the smaller. A
+line older than 7 days, or of a PC whose hardware or engine
 changed since, no longer counts. Past 1,000 lines each key keeps its newest lines up to 5,000 windows (at most 500
 lines), so one busy model never pushes out another's, and a line the server does not understand is skipped. A PC
 without a figure is named in the log once, with the reason.
@@ -1496,7 +1500,8 @@ figure is the engine's own time: a client sees its first token a little later.
 
 A pool's `"measured"` is what that very layout measured, each figure a number or null: `prose_tok_s` and `code_tok_s`
 pooled over its requests, `first_token_s`, `prompt_4k_s` and `prompt_30k_s` the median time to read prompts within 10%
-of 50 (without pictures), 3,804 and 30,137 tokens. It is null while the layout has no line that counts.
+of 50 (without pictures), 3,804 and 30,137 tokens (33, 2,766 and 21,512 for NemoChonk, whose tokenizer reads the
+benchmark's prompts as fewer tokens). It is null while the layout has no line that counts.
 
 The page's test buttons send `POST /pool/check` (JSON from the server's own page, with the API key when there is one).
 `{}` tests every pair of approved PCs whose link, or either PC's own entry, was never tested or needs a new test,
@@ -1804,8 +1809,9 @@ the engine holds, so the next turn of a chat reads its prompt again.
 
 **The figures**, with the page's own arithmetic, from the benchmark's own history rows (each found by its request's
 id): decode tok/s per kind pooled over the requests with 32 decode windows or more (an answer counts as code at 2.8
-tokens a window or more, so the short questions count as prose), and the median engine prompt time of the prompts
-within 10% of 50, 3,804 and 30,137 tokens read. One request may take at most 300 s and the whole benchmark at most
+tokens a window or more, so the short questions count as prose; the benchmark's code requests also count as code when
+no draft was offered), and the median engine prompt time of the prompts within 10% of 50, 3,804 and 30,137 tokens read
+(the model's own sizes, as above). One request may take at most 300 s and the whole benchmark at most
 900 s. The benchmark stops at the first request that fails, hits a cap or is cancelled, and keeps the figures of the
 requests that finished.
 
