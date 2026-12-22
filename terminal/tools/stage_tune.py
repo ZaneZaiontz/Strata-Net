@@ -907,7 +907,8 @@ def start_workers(ctx, nodes: list[dict], timeout: float = 900, node_of=None) ->
     for spec in reversed(nodes):
         n = (node_of or (lambda s: Node(s, ctx)))({"name": spec["name"], "agent": spec["agent"], "host": "-",
                                                    "port": spec["port"]})
-        req = {k: spec[k] for k in ("begin", "end", "next", "port", "prefill", "cache", "extra", "model") if k in spec}
+        req = {k: spec[k] for k in ("begin", "end", "next", "port", "prefill", "cache", "extra", "model", "gpu", "split")
+               if k in spec}
         r = n.call("/start", req, timeout=timeout)
         if not r.get("ok"):
             hint = MODEL_HINT if "node.json names no" in str(r.get("error")) else ""
