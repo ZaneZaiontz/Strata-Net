@@ -956,7 +956,9 @@ node's come from its agent's `/info` as they were the last time no worker of tha
   `"facts"`, else the planner's), so `drafter_row_bytes=20480` with nothing set.
 - **For a model without a pack** (a NemoChonk GGUF) the engine's `--plan-sizes` gives the layers, the experts' sizes
   (0 for a layer without experts), the bytes of a decode row and of a prompt row, and the prompt rows a drafter needs
-  back. Without drafting a window is one row and one token, and the estimates use that.
+  back. Without drafting a window is one row and one token, and the estimates use that. With drafting they start
+  from the same, and a pool's prose and code each get their own counts once 200 windows of that kind are measured.
+  `plan` has no such counts: give `window_tokens` and `window_rows` in `"facts"`.
 - **From the engine:** `session_base_bytes`, `session_layer_bytes` (a range's session state and dense weights),
   `kv_host_layer` and a default `vram_keep_mib` for the main and for the nodes (below), from `strata --serve ARGS
   --plan-sizes` with the main's `exe` and the main config's args and env.
@@ -1858,9 +1860,9 @@ the engine holds, so the next turn of a chat reads its prompt again.
 
 **The figures**, with the page's own arithmetic, from the benchmark's own history rows (each found by its request's
 id): decode tok/s per kind pooled over the requests with 32 decode windows or more (an answer counts as code at 2.8
-tokens a window or more, so the short questions count as prose; for a model with one-row windows the
-benchmark's own code requests count as code), and the median engine prompt time of the prompts within 10% of 50, 3,804
-and 30,137 tokens read
+tokens a window or more, so the short questions count as prose; for a NemoChonk model, with or without
+`--lookup`, the benchmark's own code requests count as code), and the median engine prompt time of the prompts within
+10% of 50, 3,804 and 30,137 tokens read
 (the model's own sizes, as above). One request may take at most 300 s and the whole benchmark at most
 900 s. The benchmark stops at the first request that fails, hits a cap or is cancelled, and keeps the figures of the
 requests that finished.
