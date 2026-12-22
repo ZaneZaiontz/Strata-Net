@@ -134,6 +134,9 @@ class KindTest(unittest.TestCase):
         self.assertEqual(v["experts"], {"vram": 6468, "total": 14336, "vram_share": 0.451})
         self.assertEqual((v["drafting"]["on"], v["drafting"]["acceptance_total"]), (True, 0.6))
         self.assertEqual((v["last_request"]["expert_hit_rate"], v["last_request"]["decode_tok_s"]), (0.75, 60.0))
+        v = K.stats_view({**info, "mtp": 0}, None, None, {"drafts_offered": 10, "drafts_accepted": 6})
+        self.assertTrue(v["drafting"]["on"])
+        self.assertFalse(K.stats_view({**info, "mtp": 0}, None, None)["drafting"]["on"])
         self.assertEqual(K.stats_view(None, None, None)["experts"], {"vram": None, "total": None, "vram_share": None})
 
     def test_prediction_text_and_the_predict_key(self):

@@ -16,7 +16,8 @@ The protocol (what nc_main.cpp --serve does today, checked against its source):
              worker's own error: `ERR remote stage (worker): ...`, and it ends.
     stdout   INFO engine=strata-nemochonk-serve-0 arch=nemochonk backend=cuda gpus=N blocks=N vocab=N chunk=N vram_experts=A/B mtp=0|1
              READY <max_ctx> stop
-             per request:  [RESUME n]  PP <done> <total> <ms> <tok/s>  (T <id>)...  DONE <made> <prompt_tokens> <prompt_ms> <decode_ms> <finish> <mtp_accepted> <mtp_drafted> <reused>      ERR <code or text>
+             per request:  [RESUME n]  PP <done> <total> <ms> <tok/s>  (T <id>)...  DONE <made> <prompt_tokens> <prompt_ms> <decode_ms> <finish> <drafts_accepted> <drafts_offered> <reused>      ERR <code or text>
+             The two draft fields count MTP and --lookup drafts together, in a pool --lookup drafts only.  An accepted draft past the answer's end is counted too.
              finish = stop | length | stopped (a STOP; the other engines say cancel: serve reads both)
     stdin    GEN <max_new> [temperature=T | temp=T] [top_p=P] [min_p=M] [top_k=K] [seed=S] [prefill=1] <id>,<id>,...      STOP      QUIT | EXIT
              Defaults of the engine: greedy (temperature 0), top_p 1.0, min_p 0.005, top_k 0, seed 42.  An unknown key=value is IGNORED (no error): `image=<path>` does nothing here yet.
@@ -534,7 +535,7 @@ def stats_view(info: dict | None, last: dict | None, stat: dict | None, totals: 
     return {
         "gpus": info.get("gpus"),
         "experts": {"vram": in_vram, "total": total, "vram_share": round(in_vram / total, 3) if in_vram is not None and total else None},
-        "drafting": {"on": str(info.get("mtp")) == "1", "acceptance": stat.get("spec_accept"), "tokens_per_verify": stat.get("tok_per_verify"),
+        "drafting": {"on": str(info.get("mtp")) == "1" or offered > 0, "acceptance": stat.get("spec_accept"), "tokens_per_verify": stat.get("tok_per_verify"),
                      "drafts_accepted_total": accepted, "drafts_offered_total": offered, "acceptance_total": round(accepted / offered, 3) if offered else None},
         "images": None if info.get("images") is None else str(info.get("images")) == "1",
         "last_request": {
