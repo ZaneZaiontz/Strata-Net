@@ -576,6 +576,20 @@ class NearTest(Job):
             got = self.found()
         self.assertEqual((got["result"], self.kept()), ("ok", None))
 
+    def test_an_older_result_that_is_being_read_is_removed_too(self):
+        """Windows refuses the removal while GET /pool reads the file; the next try removes it."""
+        path, real, refused = self.tmp / pool_fastest.FILE, Path.unlink, [PermissionError()]
+        path.write_text("{}")
+
+        def unlink(p, *a, **kw):
+            if p == path and refused:
+                raise refused.pop()
+            real(p, *a, **kw)
+        with mock.patch.object(pool_check, "write_results", side_effect=OSError("disk full")), \
+                mock.patch.object(Path, "unlink", unlink), contextlib.redirect_stdout(io.StringIO()):
+            pool_fastest.keep(self.p, {})
+        self.assertEqual((refused, path.exists()), ([], False))
+
     def test_the_kept_setup_can_be_saved_and_applied_again_by_the_routes_that_exist(self):
         self.found()
         self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30]), ("applied", "Pool A serves now."))

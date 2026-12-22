@@ -605,7 +605,7 @@ def keep(p, result: dict) -> None:
     except OSError as e:
         log(f"{FILE} cannot be written: {e}")
         with contextlib.suppress(OSError):
-            path.unlink(missing_ok=True)
+            pool_apply.unlinked(path)
 
 
 def saved(p) -> dict | None:
