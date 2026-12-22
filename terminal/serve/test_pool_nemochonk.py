@@ -13,6 +13,7 @@ from unittest import mock
 
 from serve.test_pool import gguf
 from serve.test_pool_apply import HERE, MODEL, S2, Setup
+from serve.test_pool_apply import ARGS as FLASH_ARGS, FACTS as FLASH_FACTS
 from serve.test_pool_bench import Requests
 from serve import pool, pool_apply, pool_bench, pool_copy
 import pool_check
@@ -426,14 +427,41 @@ class ApplyTest(Nemochonk):
         self.assertEqual([(c[1], (c[2] or {}).get("begin")) for c in self.calls if c[1] in ("/stop", "/start")],
                          [("/stop", None), ("/start", 23)])
 
-    def test_flash_next_settings_of_a_member_are_refused(self):
-        self.entry(extra=["--kv-resident", "32768"], cache=6000)
-        self.assertEqual(self.cut_21(), ("unchanged", "Server 2's NemoChonk engine does not take --kv-resident, "
-                                                      "\"cache\": remove that from its entry in the cluster file."))
-        self.assertEqual(self.starts(), [])
-        self.entry(extra=["--vram-reserve-mib", "900"], cache="auto")
-        self.assertEqual(self.cut_21()[0], "applied")
-        self.assertEqual(self.starts()[0]["extra"], ["--vram-reserve-mib", "900", "--max-context", "131072"])
+    def test_flash_next_settings_of_a_member_are_left_out_and_kept(self):
+        """Applied for NemoChonk, for Flash Next from its own folder, and for NemoChonk again: only the Flash Next
+        worker gets Flash Next's settings, and the cluster file never changes."""
+        kept = ["--vram-reserve-mib", "900"]
+        extra = ["--kv-resident", "32768", *kept, "--kv", "int8", "--vision", "--prefill", "4096", "--adapt-decay",
+                 "-1"]
+        self.entry(extra=extra, cache=6000)
+        self.agents.info["Server 2"]["extra_allow"] = sn.allowed_flags({"extra_allow": ["--prefill", "-1"]})
+        before = (self.tmp / "cluster.json").read_bytes()
+        left = ("Cut {} serves now. Saved settings not used for this model: --kv-resident, --kv, --vision, --prefill, "
+                "--adapt-decay, \"cache\" (Server 2). They stay saved.")
+        self.assertEqual(self.cut_21(), ("applied", left.format(21)))
+        self.assertEqual(pool_apply.shown(self.p)["line"], left.format(21))
+
+        folder, spawn = self.tmp / "flash", self.engine.spawn
+        folder.mkdir()
+        cfg = {**self.cfg, "exe": "strata", "args": FLASH_ARGS, "pool_args": FLASH_ARGS, "pool_cuts": [21],
+               "pool_facts": FLASH_FACTS}
+        (folder / "main.json").write_text(json.dumps(cfg))
+        (folder / "nodes.json").write_bytes((self.tmp / "nodes.json").read_bytes())
+        flash = pool.Pool(self.svc, self.tmp / "cluster.json", FLASH_FACTS, [21], cfg, copy.deepcopy(cfg),
+                          folder / "main.json")
+        self.engine.spawn, self.svc.pool, flash.waited = ("strata", FLASH_ARGS, *spawn[2:]), flash, True
+        self.pools = [{"name": "Cut 23", "model": "m", "pcs": [HERE, S2], "cuts": [23], "path": "chain"}]
+        self.save_pools()
+        with mock.patch.object(pool, "probed", return_value={"why": "needs test"}):
+            self.assertEqual(pool_apply.apply(flash, "Cut 23", [HERE, S2], [23]), ("applied", "Cut 23 serves now."))
+
+        self.engine.spawn, self.svc.pool = spawn, self.p
+        self.agents.ports["Server 2"]["7841"]["begin"] = 21
+        self.assertEqual(pool_apply.apply(self.p, "Cut 23", [HERE, S2], [23]), ("applied", left.format(23)))
+        nemochonk = ("auto", [*kept, "--max-context", "131072"])
+        self.assertEqual([(b["cache"], b["extra"]) for b in self.starts()],
+                         [nemochonk, (6000, [*extra, "--max-context", "131072", "--lookup-max-t", "16"]), nemochonk])
+        self.assertEqual((self.tmp / "cluster.json").read_bytes(), before)
 
     def test_main_pc_alone_needs_the_ram_for_every_expert(self):
         """44.6 GiB of experts fit 64 GiB of RAM; 32 GiB hold 23 of them and nothing is read from the drive, though the
