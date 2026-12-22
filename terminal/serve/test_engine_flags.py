@@ -1,0 +1,168 @@
+"""Checks engine/src/program/generate.cpp for merge mistakes that still compile.
+
+- every flag the server, the pool, the node agent, setup and the app put on the engine's command line is one its parser takes;
+- every part of the parser's flag chain sets parsed the way the next part needs it;
+- every Verifier gets its CUDA providers before it starts.
+
+SOURCES is the code that builds or edits this engine's arguments. setup.py and `strata launch` are covered only by the command lines saved
+in the config snapshot and by FROM_SETUP, the flags setup.py adds that the snapshot does not show. A flag in SOURCES that is not for this
+parser goes in one of the lists below: another model family's engine (or an old spelling the server still reads or removes), the picture
+reader, a flag the engine answers before its parser starts, or another program (the server, setup, the download and pool tools, git).
+
+With STRATA_FLAGS_EXE set to a built strata, the same flags go through the real parser too. That needs no GPU and no model:
+
+    STRATA_FLAGS_EXE=build/strata python3 terminal/serve/test_engine_flags.py
+"""
+import json
+import os
+import re
+import subprocess
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+TERMINAL = ROOT / "terminal"
+GENERATE = ROOT / "engine" / "src" / "program" / "generate.cpp"
+
+SOURCES = [
+    *(p for d in ("serve", "serve/server_parts") for p in sorted((TERMINAL / d).glob("*.py"))
+      if not re.match(r"test_|hy4_|inkling_|ling32_|nemochonk_|images|lastrun|mcp_fake", p.name)),
+    *(TERMINAL / "tools" / f"{n}.py" for n in ("stage_node", "stage_tune", "pool_estimate")),
+    *(TERMINAL / "strata_control" / f"{n}.py" for n in ("setup_config", "drafting", "tune_knobs", "user_args", "conversation_cache_size",
+                                                         "vram_fit", "gpu_fit", "arg_layers", "calibration", "mac_fit")),
+    *(ROOT / "app" / "host" / "server" / f"native-{n}.mjs" for n in ("control", "resources", "user-args")),
+]
+
+OTHER_ENGINES = {"--context", "--cpu", "--ctx", "--device", "--draft-max", "--dspark", "--engram", "--expert-vram", "--hybrid-rows", "--max-ctx",
+                 "--model", "--parallel", "--reasoning-effort", "--threads", "--vision-device", "--vision-max-pixels", "--vision-shard",
+                 "--vram-reserve"}
+PICTURE_READER = {"--max-tokens", "--min-tokens", "--mmproj"}
+BEFORE_THE_PARSER = {"--export-tokenizer", "--info", "--list-devices", "--plan-split"}
+OTHER_PROGRAMS = {"--always", "--api-key", "--compat-bf16", "--config", "--data-dir", "--engine", "--facts-only", "--ff-only", "--host", "--json",
+                  "--jsonl", "--members", "--porcelain", "--port", "--rollback-engine", "--root", "--src", "--tags", "--update"}
+FROM_SETUP = {"--embd-gguf", "--peer-reserve-mib", "--remote-expert-opt"}
+OTHER = OTHER_ENGINES | PICTURE_READER | BEFORE_THE_PARSER | OTHER_PROGRAMS
+
+
+def engine_source() -> str:
+    """generate.cpp without its comments, on the same line numbers."""
+    return re.sub(r"""("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])')|//[^\n]*|/\*.*?\*/""", lambda m: m[1] or "\n" * m[0].count("\n"),
+                  GENERATE.read_text(encoding="utf-8", errors="replace"), flags=re.S)
+
+
+def flag_chain(src: str) -> str:
+    start, end = src.find("bool parsed = true;"), src.find('"unknown argument: %s')
+    if not 0 <= start < end:
+        raise AssertionError("the flag parser is no longer found in generate.cpp (update flag_chain)")
+    return src[start:end]
+
+
+def flags_in(text: str) -> set[str]:
+    return set(re.findall(r'\ba == "(--[a-z0-9-]+)"', text))
+
+
+def lost_parts(chain: str) -> list[str]:
+    """The middle parts of the chain that do not set parsed again: a flag matched there ends as "unknown argument"."""
+    return [part for part in chain.split("if (!parsed) {")[1:-1] if not part.lstrip().startswith("parsed = true;")]
+
+
+def every_build(chain: str) -> str:
+    """The chain without the lines inside an #if."""
+    lines, depth = [], 0
+    for line in chain.splitlines():
+        directive = re.match(r"\s*#\s*(if|endif)", line)
+        if directive:
+            depth += 1 if directive[1] == "if" else -1
+        elif depth == 0:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def value_counts(chain: str) -> dict[str, int]:
+    """Each flag the parser takes in every build, with the number of values it reads."""
+    branches = re.split(r"^ {8}(?:else )?if \((?=a == )", every_build(chain), flags=re.M)[1:]
+    return {flag: len(re.findall(r"\bnext\(", branch)) for branch in branches for flag in flags_in(branch)}
+
+
+def snapshot_flags() -> set[str]:
+    """The flags of every command line in the config snapshot: what setup, `strata launch` and the app save and start."""
+    flags = set()
+    for path in (TERMINAL / "tests" / "snapshot" / "golden").rglob("*.json"):
+        for entry in json.loads(path.read_text(encoding="utf-8"))["entries"].values():
+            for args in ((entry.get("config_file") or {}).get("args"), (entry.get("engine") or {}).get("argv")):
+                flags |= {a for a in args or [] if a.startswith("--")}
+    return flags
+
+
+def sent_flags() -> set[str]:
+    """The flags in SOURCES, FROM_SETUP and the snapshot, without OTHER and the options the sources define for their own command line."""
+    flags = snapshot_flags() | FROM_SETUP
+    for path in SOURCES:
+        text = re.sub(r'add_argument\((?:\s*"[^"]*",?)+', "", path.read_text(encoding="utf-8"))
+        flags |= set(re.findall(r"""["'](--[a-z][a-z0-9-]*)=?["']""", text))
+    return flags - OTHER
+
+
+def verifier_starts(src: str) -> dict[str, bool]:
+    """Each Verifier::init call, and whether bind_providers comes before it on the same object in the same block."""
+    code = re.sub(r"""("|')(?:\\.|(?!\1)[^\\\n])*\1""", '""', src)
+    names = "|".join(sorted({*re.findall(r"\bVerifier[&*]? (\w+)(?: =|;)", code),
+                             *re.findall(r"(\w+) = std::make_unique<[\w:]*\bVerifier>", code)}))
+    starts = {}
+    for call in re.finditer(rf"(?<![\w.>])((?:\w+(?:\.|->))*(?:{names})(?:\.|->))init\(", code):
+        start, depth = call.start(), 0
+        while depth >= 0:
+            start -= 1
+            depth += {"}": 1, "{": -1}.get(code[start], 0)
+        line = code.count("\n", 0, call.start()) + 1
+        starts[f"generate.cpp:{line}: {call[0]}"] = f"{call[1]}bind_providers(" in code[start:call.start()]
+    return starts
+
+
+class EngineSource(unittest.TestCase):
+    def test_the_parts_of_the_flag_chain_set_parsed(self):
+        """The flag parser is one else-if chain cut into parts for MSVC's nesting limit. A middle part starts with parsed = true, and every
+        part but the last ends with parsed = false; without that the flags of the later parts are ignored without a word."""
+        chain = flag_chain(engine_source())
+        self.assertEqual([re.search(r"if \(a == .*", part)[0] for part in lost_parts(chain)], [], "parts without parsed = true")
+        unended = [part for part in chain.split("if (!parsed) {")[:-1] if "else parsed = false;" not in part]
+        self.assertEqual([re.search(r"if \(a == .*", part)[0] for part in unended], [], "parts without else parsed = false")
+
+    def test_the_parser_takes_every_flag_it_is_sent(self):
+        """Only the --loop-* flags may be missing from some builds."""
+        chain = flag_chain(engine_source())
+        sent = sent_flags()
+        for must in ("--pack", "--remote-stage", "--stage-worker", "--tail-role-token", "--vram-reserve-mib"):
+            self.assertIn(must, sent, "the search no longer finds this flag (update this test)")
+        taken = flags_in(every_build(chain)) | {flag for flag in flags_in(chain) if flag.startswith("--loop-")}
+        self.assertEqual(sorted(sent - taken | sent & flags_in("".join(lost_parts(chain)))), [],
+                         "the engine's parser refuses these flags, in some builds or in all "
+                         "(one that is not for this parser goes in the lists at the top)")
+
+    def test_every_verifier_has_its_providers(self):
+        starts = verifier_starts(engine_source())
+        self.assertTrue(starts, "no Verifier::init call found (update this test)")
+        self.assertEqual([call for call, bound in starts.items() if not bound], [],
+                         "a CUDA engine does not start if Verifier::init runs without bind_providers")
+
+
+@unittest.skipUnless(os.environ.get("STRATA_FLAGS_EXE"), "needs STRATA_FLAGS_EXE: a built strata")
+class EngineParser(unittest.TestCase):
+    def run_engine(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run([os.path.abspath(os.environ["STRATA_FLAGS_EXE"]), *args, "--help"], capture_output=True, text=True,
+                              errors="replace", stdin=subprocess.DEVNULL, timeout=60)
+
+    def test_the_built_parser_takes_every_flag_it_is_sent(self):
+        """--help exits with 0 after the flags before it are read. Exit 2 is fine too: the flag is known but refuses the value 1."""
+        self.assertEqual(self.run_engine().returncode, 0, "the engine does not start here")
+        self.assertIn("unknown argument: --no-such-flag", self.run_engine("--no-such-flag").stderr)
+        counts = value_counts(flag_chain(engine_source()))
+        for flag in sorted(flag for flag in sent_flags() if not flag.startswith("--loop-")):
+            with self.subTest(flag):
+                done = self.run_engine(flag, *["1"] * counts[flag])
+                self.assertEqual(re.findall(r"(?m)^unknown argument: .*", done.stderr), [])
+                self.assertIn(done.returncode, (0, 2), done.stderr[-500:])
+
+
+if __name__ == "__main__":
+    unittest.main()
