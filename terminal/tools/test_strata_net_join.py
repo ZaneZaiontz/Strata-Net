@@ -433,7 +433,9 @@ class MemberInstallTest(ToolCase):
         self.node.write_text(json.dumps({"exe": str(self.exe), "lib_dirs": ["/cuda"]}))
         dry = self.update("--dry-run")
         self.assertIn(f"stratanet (dry run): {installs}", dry)
-        self.assertIn(f"stratanet (dry run): get the NemoChonk engine, {snj.nemochonk_asset()}, into", dry)
+        with self.windows(False):
+            asset = snj.nemochonk_asset()
+        self.assertIn(f"stratanet (dry run): get the NemoChonk engine, {asset}, into", dry)
         self.assertEqual((self.fetched, self.exe.exists()), ([], False))
         with mock.patch.object(sj.stage_node, "program_version", return_value="0.1.90"):
             out = self.update()
