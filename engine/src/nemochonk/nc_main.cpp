@@ -286,6 +286,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
     double total_expert_vram_gib = pl.peer_expert_vram_gib;
     for (double g : pl.expert_vram_gib) total_expert_vram_gib += g;
     const int expert_cache_mib = (int)std::llround(total_expert_vram_gib * 1024.0);
+    nc_print_start_lines(pl, NEMOCHONK_VERSION);
     std::printf("INFO engine=strata-nemochonk-serve-0 arch=nemochonk backend=cuda gpus=%d blocks=%d vocab=%d chunk=%d "
                 "vram_experts=%d/%d expert_slots=%d experts=%d expert_cache_mib=%d mtp=%d images=%d\n",
                 pl.num_gpus, cfg.num_blocks(), cfg.vocab_size, eng.max_chunk(),
@@ -991,6 +992,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "[nc] Tekken v15 tokenizer loaded (%d vocab) in %.2fs\n", tok.vocab_size, ts);
     }
 
+    if (do_serve) nc_print_card_links(opts.gpu_ids);
     NcEngine eng;
     if (!eng.load(opts, err)) {
         std::fprintf(stderr, "ERROR loading engine: %s\n", err.c_str());

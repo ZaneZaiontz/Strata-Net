@@ -1,5 +1,5 @@
-// engine/src/nemochonk/nc_plan.hpp - what the pool's planner asks the engine: --plan-sizes and --plan-split.
-// Neither calls CUDA, so both work on a PC whose cards are busy or absent.
+// engine/src/nemochonk/nc_plan.hpp - what the engine prints for the pool: --plan-sizes, --plan-split and
+// its start lines.  The first two do not call CUDA, so they work on a PC whose cards are busy or absent.
 #pragma once
 
 #include "nc_engine.hpp"
@@ -160,6 +160,26 @@ inline int nc_plan_split(const std::string& path) {
     const strata::pool::SplitPlan plan = strata::pool::plan_split_facts(facts);
     std::printf("%s\n", strata::pool::split_plan_json(facts, plan).c_str());
     return plan.ok ? 0 : 3;
+}
+
+/// Measures each card's host link before the load and prints it for the pool's tools, worded as the Flash Next engine
+/// words it: the first card's line, then one for each later card by its place in `gpu_ids`.
+inline void nc_print_card_links(const std::vector<int>& gpu_ids) {
+    for (size_t i = 0; i < gpu_ids.size(); ++i) {
+        const NcHostLink link = nc_probe_host_link(gpu_ids[i]);
+        if (!link.ok) continue;
+        if (i == 0) std::fprintf(stderr, "strata generate: PCIe probe: %.1f GB/s host->device\n", link.h2d_gbs);
+        else std::fprintf(stderr, "strata generate: layer split: CUDA%zu PCIe probe %.1f GB/s\n", i, link.h2d_gbs);
+    }
+}
+
+/// The two lines of a finished start that the pool's tools read from a log, worded as the Flash Next engine words them.
+inline void nc_print_start_lines(const NcPlacementSummary& pl, const char* version) {
+    double gib = pl.peer_expert_vram_gib;
+    for (double g : pl.expert_vram_gib) gib += g;
+    std::fprintf(stderr, "strata generate: expert cache %d slots, %.2f GiB of VRAM\n",
+                 pl.total_vram_experts + pl.total_peer_experts, gib);
+    std::fprintf(stderr, "strata generate: session is up (engine %s)\n", version);
 }
 
 }  // namespace strata::nemochonk
