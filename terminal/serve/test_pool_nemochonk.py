@@ -208,11 +208,31 @@ class MeasuredTest(Nemochonk):
             self.assertEqual((got["row_bytes"], got["prompt_row_bytes"], got["drafter_rows"]), (size, size, 0), host)
 
 
+DRAFTING = {k: v for k, v in FACTS.items() if k not in ("window_tokens", "window_rows")}
 DRAFTED = LOG[0].replace("T=1 at 90, 9.2 = 8.0", "T=6 at 154, 14.2 = 13.0")
 
 
 class DraftedTest(Nemochonk):
     """The same chain with --lookup 3: windows of one row and of up to six."""
+
+    def serve(self, lines: list[str], *rows: dict) -> None:
+        """Collects the engine's timing `lines` and the finished requests `rows`, and makes the estimates."""
+        self.engine.spawn = (self.engine.spawn[0], [*self.args, "--lookup", "3"], *self.engine.spawn[2:])
+        self.p.facts = DRAFTING
+        log = self.tmp / "engine.log"
+        log.write_text("\n".join([LOG[1], LOG[2], *lines, *LOG[1:]]) + "\n", encoding="utf-8")
+        self.engine.log_path, self.engine.first_log_start, self.engine.log_start = str(log), 0, 0
+        self.engine.gen, self.engine.ready_at = 1, None
+        self.svc.history.extend(rows)
+        g = self.p.gather()
+        self.p.collect(g)
+        self.p.make_estimates(g)
+
+    @staticmethod
+    def row(rid: str, tokens: int, kept: int, offered: int, decode: float) -> dict:
+        """A finished request that wrote `tokens` tokens and accepted `kept` of `offered` drafts."""
+        return {"id": rid, "finish": "stop", "gen": 1, "output_tokens": tokens, "drafts_accepted": kept,
+                "drafts_offered": offered, "decode_ms": decode, "prompt_read": 25, "prompt_ms": 300.0, "pictures": 0}
 
     def test_the_log_reader_takes_drafted_windows_up_to_the_engines_widest(self):
         for more, want in (((), (2, 1, 6)), (("--lookup-max-t", "4"), (1, 1, 1))):
@@ -224,6 +244,44 @@ class DraftedTest(Nemochonk):
                 self.svc.stages.poll(self.engine)
                 got = self.svc.stages.main_log.take()["samples"]
                 self.assertEqual((got["n"], got["lo"], got["hi"]), want)
+
+    def test_the_counted_drafts_replace_one_token_a_window(self):
+        """Below 200 windows both kinds are priced as if nothing was drafted.  From 200 on each has its own counts:
+        prose 250 tokens in 200 windows of 1.5 rows, code 480 in 240 of 2.5.  That is below 2.8 tokens a window, so only
+        the benchmark's mark makes it code."""
+        self.p.code_ids |= {"code", "code 2"}
+        self.serve([LOG[0], DRAFTED], self.row("prose", 200, 40, 80, 4000.0), self.row("code", 80, 40, 60, 1000.0))
+        est = self.p.view()["serving"]["estimate"]
+        self.assertEqual((est["ok"], est["prose_tok_s"]), (True, est["code_tok_s"]))
+        self.assertTrue({"prose counts", "code counts"} <= set(est["assumed"]))
+        self.assertTrue(self.sent and all("window_tokens=1\n" in x for x in self.sent))
+        self.sent.clear()
+        self.serve([LOG[0], DRAFTED], self.row("prose 2", 50, 10, 20, 1000.0),
+                   self.row("code 2", 400, 200, 300, 5000.0))
+        got = pool.counts([x for x in self.p.lines if x["key"]["role"] == "main"][-1]["sums"])
+        self.assertEqual(got, {"code": {"window_tokens": 2.0, "window_rows": 2.5}})
+        est = self.p.view()["serving"]["estimate"]
+        self.assertFalse({"prose counts", "code counts"} & set(est["assumed"]))
+        self.assertTrue({"window_tokens=1.25", "window_tokens=2.0"} <= {x for t in self.sent for x in t.splitlines()})
+        self.assertGreater(est["code_tok_s"][0], est["prose_tok_s"][0])
+
+    def test_the_benchmarks_code_counts_as_code_below_the_code_rate(self):
+        """Its code requests write 2 tokens a window, its prose 1.25."""
+        Requests(self.svc)
+        self.p.facts, self.p.bench_state = DRAFTING, {}
+        times = {8: (2, 0, 0, 40.0, 22, 30.0), 400: (300, 60, 120, 5000.0, 25, 40.0),
+                 500: (500, 250, 375, 6250.0, 37, 40.0), 200: (100, 20, 40, 2000.0, 33, 390.0), 32: (9, 0, 0, 200.0, 2766, 3600.0)}
+        run = types.SimpleNamespace(cancel=threading.Event(), request=None)
+        with mock.patch.dict("serve.test_pool_bench.TIMES", times):
+            got = pool_bench.measure(self.p, run, False)["measured"]
+        self.assertEqual((got["prose_tok_s"], got["code_tok_s"]), (57.14, 80.0))
+
+    def test_text_that_never_repeats_still_gives_figures(self):
+        """Every sampled window has one row.  Samples of six rows alone give none: they say nothing about one row."""
+        self.serve([LOG[0]], self.row("prose", 300, 4, 20, 6000.0))
+        self.assertTrue(self.p.view()["serving"]["estimate"]["ok"])
+        six = {"n": 3, "x": 18.0, "xx": 108.0, "y": 39.0, "xy": 234.0, "lo": 6, "hi": 6}
+        self.assertIsNone(pool.window_line(six, True))
 
 
 class MemoryTest(Nemochonk):

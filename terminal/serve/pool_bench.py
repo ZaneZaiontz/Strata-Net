@@ -145,8 +145,8 @@ def measure(p, run, long: bool) -> dict:
     "cancelled" when `run.cancel` is set).  GET /pool's "bench" follows each request.  Returns a row's part:
     "measured" (the five figures of the requests that finished, the warm-up left out; the 30K prompt None when it is
     not sent, and then named in "skipped"), "requests" ([answered, sent]), "wall_s", "result" ("ok" or one of the
-    three) and "line".  The code requests are marked as such (Pool.code_ids) only for a model whose windows have one
-    row, as no draft tells them from prose there."""
+    three) and "line".  The code requests are marked as such (Pool.code_ids) only for a model with
+    Pool.mostly_one_row, which drafts too little to tell them from prose."""
     asked, t0, rows, sent = requests(long), time.monotonic(), [], 0
     result, line = "ok", None
     for n, (text, most) in enumerate(asked, 1):
@@ -161,7 +161,7 @@ def measure(p, run, long: bool) -> dict:
         timer = threading.Timer(min(REQUEST_S, left), cancel.set)
         timer.start()
         try:
-            code = p.one_row() and text.endswith(SHORT["code"])
+            code = p.mostly_one_row() and text.endswith(SHORT["code"])
             got = send(p.svc, text, most, cancel, p.code_ids if code else None)
             sent += 1
         finally:
