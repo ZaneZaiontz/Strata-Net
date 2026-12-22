@@ -167,6 +167,14 @@ class MeasuredTest(Nemochonk):
         for size in (33, 2766, 21512):
             self.assertTrue(any(f"prompt_tokens={size}\n" in x for x in self.sent), size)
 
+    def test_accepted_drafts_make_code_whatever_was_offered(self):
+        """At 2.8 tokens a window with no draft counted as offered; a slower one is code only by the benchmark's mark."""
+        def kinds(kept: int, code: set = frozenset()) -> list:
+            row = {"id": "r", "finish": "stop", "output_tokens": 280, "drafts_accepted": kept, "drafts_offered": 0,
+                   "decode_ms": 1000.0}
+            return list(pool.sums([row], code=code)["counts"])
+        self.assertEqual((kinds(180), kinds(0), kinds(0, {"r"})), (["code"], ["prose"], ["code"]))
+
     def test_a_short_prompt_without_a_chunk_of_its_size_was_not_read_as_windows(self):
         """This engine cuts a prompt at the last turn's end, so 60 tokens can leave no chunk line of 50 to 64."""
         line = {"layers": 23, "sums": {"main": {"w": 300, "ms": 3000.0, "rows": 300, "lo": 1.0, "hi": 1.0},

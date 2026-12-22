@@ -302,14 +302,14 @@ def prompt_kind(r: dict, sizes: dict | None = None) -> str | None:
 
 def sums(rows: list[dict], sizes: dict | None = None, code: set = frozenset()) -> dict:
     """What a main's line sums from the server's history rows `rows`: "counts" per kind of the requests that count (see
-    windows; a request is "code" at CODE tokens a window or more, and one that was offered no draft when its id is in
-    `code`, the benchmark's own: n, w, o the drafts offered, ms) and "prompts" (each prompt figure's times in ms, see
+    windows; a request is "code" at CODE tokens a window or more, or when its id is in `code`, the benchmark's own
+    where nothing is drafted: n, w, o the drafts offered, ms) and "prompts" (each prompt figure's times in ms, see
     prompt_kind, which takes `sizes`)."""
     own: dict = {"counts": {}, "prompts": {}}
     for r in rows:
         w = windows(r)
         if w:
-            coded = r["output_tokens"] / w >= CODE if r["drafts_offered"] else r.get("id") in code
+            coded = r["output_tokens"] / w >= CODE or r.get("id") in code
             c = own["counts"].setdefault("code" if coded else "prose",
                                          {"n": 0, "w": 0, "o": 0, "ms": 0.0})
             c.update(n=c["n"] + r["output_tokens"], w=c["w"] + w, o=c["o"] + r["drafts_offered"],
