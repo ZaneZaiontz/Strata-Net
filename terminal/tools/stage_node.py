@@ -909,12 +909,25 @@ def model_shards(native: Path) -> list[Path]:
         if split else [native]
 
 
-def experts_mib(native: str, begin: int, end: int | None) -> float:
+def check_family(heads: list, family: str) -> None:
+    """ValueError unless the shards whose headers are `heads` are a model of `family`: no shard names another
+    general.architecture (a later shard often names none), and the first one has the family's block count."""
+    for head in heads:
+        arch = head.metadata.get("general.architecture", family)
+        if arch != family:
+            raise ValueError(f"{head.path.name} is a {arch} model, not a {family} one")
+    if f"{family}.block_count" not in heads[0].metadata:
+        raise ValueError(f"{heads[0].path.name} has no {family}.block_count")
+
+
+def experts_mib(native: str, begin: int, end: int | None, family: str | None = None) -> float:
     """The MiB the experts of layers `begin` to `end` (not included; to the trunk's last when None) take in RAM, from
     the headers of every shard of the model file `native` (gguf_reader.GGUFFile).  OSError or ValueError when a shard
-    is missing or a header does not read."""
+    is missing, a header does not read or the model is not of `family`, when given (check_family)."""
     from gguf_reader import GGUFFile
     heads = [GGUFFile(s) for s in model_shards(Path(native))]
+    if family is not None:
+        check_family(heads, family)
     meta = heads[0].metadata
     arch = meta.get("general.architecture")
     blocks = meta.get(f"{arch}.block_count")
@@ -1839,8 +1852,9 @@ class Workers:
         set VRAM or layers whose experts take more RAM than this PC lends, lent, or than its available RAM less
         FREE_KEEP_MIB, what it keeps for the worker itself, as the pool's server counts it); None when it can.  The
         available RAM is read now, or while a worker of this agent runs (its RAM comes back when it stops) it is the
-        reading from before it started (note_idle).  Without a RAM limit, layers whose size cannot be read are not
-        refused."""
+        reading from before it started (note_idle).  A model without a pack is refused when a shard is missing or cannot
+        be read, or is another family's; with a pack, layers whose size cannot be read are refused only under a RAM
+        limit."""
         try:
             int(req.get("port", 7841)), int(req["begin"]), int(req.get("prefill", 2048))
             if req.get("end") is not None:
@@ -1876,9 +1890,12 @@ class Workers:
                                           f"so its expert cache must be auto, not {req['cache']}"}
         free = (self.idle if self.running() else ram_info()).get("available_mib")
         end = None if req.get("end") is None else int(req["end"])
+        size = functools.partial(experts_mib, family="nemochonk") if plain else experts_mib
         try:
-            need = experts_mib(native, int(req["begin"]), end)
+            need = size(native, int(req["begin"]), end)
         except (OSError, ValueError) as e:
+            if plain:
+                return {"ok": False, "error": f"this model cannot run here: {e}"}
             if ram is None:
                 return None
             return {"ok": False, "error": f"this PC lends at most {ram / 1024:g} GB of RAM (node.json max_ram_gb), and "

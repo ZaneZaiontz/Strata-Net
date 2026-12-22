@@ -599,6 +599,45 @@ class NemoChonkTest(unittest.TestCase):
             with free:
                 self.assertIn("for the worker itself", w.start(ask)["error"])
 
+    def test_files_that_cannot_run_leave_the_old_worker_running(self):
+        """No RAM limit is set.  A missing or unreadable shard, a folder and another model's file are refused while the
+        worker on the port runs; the same model with its architecture named reaches the stop."""
+        first, second = (Path(self.tmp.name, "models", "nc", f"nc-0000{i}-of-00002.gguf") for i in (1, 2))
+        ask = {"begin": 36, "model": self.MODEL}
+        other = {"general.architecture": "qwen4exp", "qwen4exp.block_count": 48}
+
+        def folder():
+            first.unlink()
+            first.mkdir()
+
+        def start(spoil) -> tuple[dict, mock.Mock]:
+            w = self.nc_workers()
+            spoil()
+            old = w.procs[7841] = mock.Mock(**{"poll.return_value": None})
+            w.reqs[7841] = {"begin": 30}
+            with mock.patch.object(sn.subprocess, "Popen", side_effect=OSError("not started (test)")):
+                answer = w.start(ask)
+            self.assertEqual(w.reqs.get(7841), None if old.terminate.called else {"begin": 30})
+            return answer, old
+
+        named = {"general.architecture": "nemochonk", "nemochonk.block_count": 40}
+        answer, old = start(lambda: write_gguf(first, ("blk.36.a",), named))
+        self.assertIn("cannot start the worker", answer["error"])
+        old.terminate.assert_called_once()
+        for name, spoil, why in (
+                ("second shard missing", second.unlink, second.name),
+                ("second shard is text", lambda: second.write_text("not a model " * 9), "not a GGUF file"),
+                ("second shard of another model", lambda: write_gguf(second, ("blk.36.a",), other), "qwen4exp"),
+                ("first shard is text", lambda: first.write_text("not a model " * 9), "not a GGUF file"),
+                ("another model", lambda: write_gguf(first, ("blk.36.a",), other), "qwen4exp"),
+                ("no model facts", lambda: write_gguf(first, ("blk.36.a",)), "nemochonk.block_count"),
+                ("a folder", folder, first.name)):
+            with self.subTest(name):
+                answer, old = start(spoil)
+                old.terminate.assert_not_called()
+                self.assertIn("this model cannot run here: ", answer["error"])
+                self.assertIn(why, answer["error"])
+
     def test_the_block_is_checked(self):
         sn.check_nemochonk(None)
         sn.check_nemochonk(self.PROGRAM)
@@ -2088,11 +2127,12 @@ class GgufItemsTest(unittest.TestCase):
 
 def write_gguf(path: Path, names: tuple, meta: dict | None = None) -> None:
     """A GGUF v3 of F32[8] tensors (32 bytes each, back to back) after a 32-byte-aligned data start, with `meta`'s
-    keys as UINT32 values."""
+    keys as UINT32 values, or STRING for a text."""
     meta = meta or {}
     b = bytearray(struct.pack("<IIQQ", 0x46554747, 3, len(names), len(meta)))
     for k, v in meta.items():
-        b += struct.pack("<Q", len(k)) + k.encode() + struct.pack("<II", 4, v)
+        b += struct.pack("<Q", len(k)) + k.encode()
+        b += struct.pack("<IQ", 8, len(v)) + v.encode() if isinstance(v, str) else struct.pack("<II", 4, v)
     for i, n in enumerate(names):
         b += struct.pack("<Q", len(n)) + n.encode() + struct.pack("<IQIQ", 1, 8, 0, 32 * i)
     path.write_bytes(bytes(b) + bytes(-len(b) % 32) + os.urandom(32 * len(names)))
