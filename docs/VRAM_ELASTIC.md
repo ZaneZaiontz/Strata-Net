@@ -43,6 +43,7 @@ Content-Type: application/json          (anything else: 415)
 |---|---|---|
 | Done (or nothing to do) | 200 | `{"status": "ok", "reserve_mib", "expert_slots", "expert_slots_full", "expert_cache_mib", "expert_cache_full_mib", "vram_free_mib", "prompt_chunk"}` plus a `"per_device"` map (`"<cuda index>": {"mapped_mib", "free_mib"}`, every card after the call) and, when one device was named, `"device"` and `"vram_free_on_device_mib"` |
 | The model is unloaded | 200 | `{"status": "not loaded", "reserve_mib": N, "note": "applied when the model loads"}` |
+| A NemoChonk model, loaded or not | 400 | `invalid_request_error`, `this engine cannot resize its VRAM use` |
 | Bad `reserve_mib` | 400 | `invalid_request_error` |
 | The engine refuses the command | 400 | `invalid_request_error`, the engine's reason in `message`. The engine stays up. |
 | Not from Strata's own page, or wrong content type | 403 / 415 | |

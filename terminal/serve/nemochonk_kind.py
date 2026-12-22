@@ -53,7 +53,8 @@ REFUSED = {"logprobs": "logprobs: not supported by the NemoChonk-Nano-95B-A7B en
            "logit_bias": "logit_bias: not supported by the NemoChonk-Nano-95B-A7B engine",
            "repetition_penalty": "repetition_penalty: not supported by the NemoChonk-Nano-95B-A7B engine (the model card: never use one, it crushes the structural tokens)",
            "frequency_penalty": "frequency_penalty: not supported by the NemoChonk-Nano-95B-A7B engine",
-           "presence_penalty": "presence_penalty: not supported by the NemoChonk-Nano-95B-A7B engine"}
+           "presence_penalty": "presence_penalty: not supported by the NemoChonk-Nano-95B-A7B engine",
+           "session_files": "session files: not supported by the NemoChonk-Nano-95B-A7B engine"}
 #: the START wait: the expert store fills (the card's hot experts, the pinned RAM) before READY, and a 47 GiB pack is read from the disk.  Serve's READY deadline moves with every sign of life
 #: (the engine's log, bytes read); this is the window (seconds) used when the config says none ("engine_ready_s").
 READY_WINDOW_S = 1800.0
