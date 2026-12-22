@@ -255,8 +255,9 @@ public:
     // Hands the blocks after the loaded ones to `remote`, which must outlive the engine's use of it: from now on the head
     // reads the rows that come back from there.  The loaded blocks must be the model's first ones.  Only a chunk's last row
     // comes back, so the other rows of --dump-taps' final_norm.bin are those of the last loaded block.  The remote blocks
-    // keep their part of every prefix checkpoint, under a number that is used once.
-    void set_remote(NcRemoteBlocks* remote) { remote_ = remote; }
+    // keep their part of every prefix checkpoint, under a number that is used once.  Takes one more host buffer of
+    // max_chunk rows.
+    bool set_remote(NcRemoteBlocks* remote, std::string& err);
 
     // Reset sequence state (KV caches, indexer K caches, GDP conv+ssm states, pos=0)
     // With remote blocks they are reset too; if that fails, the next forward or reuse_prefix returns the error.
@@ -287,7 +288,8 @@ public:
                             uint64_t rng_seed, int* out_id, std::string& err);
 
     // Runs the loaded blocks on `T` rows (at most max_chunk) that come from the block before the first loaded one: T x
-    // num_residuals x dim floats.  `out` receives the rows [skip, T) as they leave the last loaded block.
+    // num_residuals x dim floats.  `out` receives the rows [skip, T) as they leave the last loaded block; none with
+    // `skip` = `T`.
     // After an error the blocks may stand at different positions: call reset_state before the next pass.
     bool forward_rows(const float* rows, int T, int skip, float* out, std::string& err);
 
@@ -347,9 +349,10 @@ private:
     // `done` is how many rows of the same call ran before this chunk, `do_dump` writes the --dump-taps files.
     bool run_blocks(int chunk, int done, bool do_dump, std::string& err);
 
-    // Sends the `chunk` rows in the last GPU's streams through the remote blocks and puts the last one, all that the
-    // head reads, back in its place.
-    bool run_remote_blocks(const int* token_ids, int chunk, std::string& err);
+    // Sends the `chunk` rows in the last GPU's streams through the remote blocks.  With `head` the last one, all that the
+    // head reads, is put back in its place; without, the remote blocks still run on the rows when this returns, and the
+    // next chunk uses the other of the two host buffers.
+    bool run_remote_blocks(const int* token_ids, int chunk, bool head, std::string& err);
 
     struct Impl;
     std::unique_ptr<Impl> impl_;

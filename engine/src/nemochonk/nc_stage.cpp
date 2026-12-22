@@ -14,6 +14,7 @@
 #include <fstream>
 #include <map>
 #include <sstream>
+#include <utility>
 
 namespace strata::nemochonk {
 
@@ -233,7 +234,7 @@ bool NcStageMain::connect(std::string& err) {
     return true;
 }
 
-/// Remembers the error that ended the worker's session.  Returns false.
+/// Keeps the error that ended the worker's session: every call returns it until a reset links again.  Returns false.
 bool NcStageMain::fail(const std::string& err) {
     failed_ = err;
     return false;
@@ -241,7 +242,7 @@ bool NcStageMain::fail(const std::string& err) {
 
 bool NcStageMain::ready() {
     std::string err;
-    return failed_.empty() && (link_.alive(err) || fail(err));
+    return settle(err) && (link_.alive(err) || fail(err));
 }
 
 bool NcStageMain::reset(std::vector<int64_t>& held, std::string& err) {
@@ -265,10 +266,7 @@ bool NcStageMain::reset(std::vector<int64_t>& held, std::string& err) {
 }
 
 bool NcStageMain::save(int64_t id, int pos, const std::vector<int64_t>& held, std::string& err) {
-    if (!failed_.empty()) {
-        err = failed_;
-        return false;
-    }
+    if (!settle(err)) return false;
     const Waiting waiting(*this);
     bool stored = false;
     if (!link_.ckpt_save(id, pos, held, stored, err)) return fail(err);
@@ -279,10 +277,11 @@ bool NcStageMain::save(int64_t id, int pos, const std::vector<int64_t>& held, st
 }
 
 bool NcStageMain::restore(int64_t id, int pos, const std::vector<int64_t>& held) {
-    const Waiting waiting(*this);
-    std::string err = failed_;
+    std::string err;
     bool missing = false;
-    if (err.empty() && link_.ckpt_restore(id, pos, held, missing, err, stop_)) {
+    const bool up = settle(err);
+    const Waiting waiting(*this);
+    if (up && link_.ckpt_restore(id, pos, held, missing, err, stop_)) {
         std::fprintf(stderr, "strata serve: remote stage: checkpoint %lld at %d tokens restored on the worker\n",
                      (long long)id, pos);
         return true;
@@ -305,24 +304,36 @@ void NcStageMain::note_gap() {
     gap_ms_ = 0.0;
 }
 
-bool NcStageMain::forward(const int* ids, int T, int pos, int skip, const float* rows, float* out, std::string& err) {
-    const size_t row = (size_t)hello_.handoff_floats;
+/// Reads the reply to the last prompt chunk, unless that is done (`chunk_T_` is 0).
+bool NcStageMain::settle(std::string& err) {
     if (!failed_.empty()) {
         err = failed_;
         return false;
     }
-    if (T > 1) {
+    if (chunk_T_ == 0) return true;
+    const Waiting waiting(*this);
+    const int T = std::exchange(chunk_T_, 0);
+    return (sender_.wait(err) && link_.prefill_recv(chunk_rows_, (size_t)hello_.handoff_floats, T, chunk_skip_, err)) ||
+           fail(err);
+}
+
+bool NcStageMain::forward(const int* ids, int T, int pos, int skip, float* rows, std::string& err) {
+    const size_t row = (size_t)hello_.handoff_floats;
+    if (!settle(err)) return false;
+    if (T > 1 || skip == T) {
         last_window_ = {};
         tokens_.assign((size_t)T, -1);
         if (ids != nullptr) std::copy(ids, ids + T, tokens_.begin());
-        const Waiting waiting(*this);
-        return (link_.prefill_send(tokens_.data(), T, pos, 0, rows, row, skip, err) &&
-                link_.prefill_recv(out, row, T, skip, err)) || fail(err);
+        if (!sender_.send(tokens_.data(), T, pos, 0, rows, row, skip, err)) return fail(err);
+        chunk_rows_ = rows;
+        chunk_T_ = T;
+        chunk_skip_ = skip;
+        return skip == T || settle(err);
     }
     note_gap();
     const int32_t token = ids != nullptr ? ids[0] : -1;
     const Waiting waiting(*this);
-    const bool ok = link_.run(1, &token, pos, rows, row, out, row, err) && link_.commit(1, err);
+    const bool ok = link_.run(1, &token, pos, rows, row, rows, row, err) && link_.commit(1, err);
     last_window_ = Clock::now();
     return ok || fail(err);
 }

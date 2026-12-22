@@ -27,7 +27,7 @@ namespace net = strata::net;
 
 namespace {
 
-constexpr int kCut = 2, kContext = 4096, kChunk = 8, kBadToken = 5000, kHangToken = 5001;
+constexpr int kCut = 2, kContext = 4096, kChunk = 8, kBadToken = 5000, kHangToken = 5001, kSlowToken = 6000;
 constexpr int kHangSave = 701, kHangRestore = 702;
 int g_fail = 0;
 
@@ -72,8 +72,9 @@ std::vector<int> expected(int prompt, int n) {
 
 std::atomic<bool> g_stop{false};
 
-/// `worker PORT`: serves blocks that add up their rows; the row of kBadToken fails, that of kHangToken makes progress for
-/// 6 s and then never returns.  Saving the sum kHangSave and restoring the sum kHangRestore never return either.
+/// `worker PORT`: serves blocks that add up their rows; the row of kBadToken fails, that of kSlowToken takes 50 ms, that of
+/// kHangToken makes progress for 6 s and then never returns.  Saving the sum kHangSave and restoring the sum kHangRestore
+/// never return either.
 int worker_child(int port) {
     std::signal(SIGTERM, [](int) { g_stop = true; });
     const net::StageHello hello = hello_of(kCut, kChunk, 1);
@@ -84,6 +85,7 @@ int worker_child(int port) {
     blocks.forward = [&](const float* rows, int T, int skip, float* out, std::string& err) {
         for (int t = 0; t < T; ++t) {
             const float* in = rows + (size_t)t * row;
+            if ((int)in[0] == kSlowToken) std::this_thread::sleep_for(std::chrono::milliseconds(50));
             if ((int)in[0] == kBadToken) {
                 err = "this worker's own error";
                 return false;
@@ -126,8 +128,8 @@ int worker_child(int port) {
 }
 
 /// `main ADDR CUT CHUNK HASH`: answers `GEN n prompt` lines from stdin as the engine's serve loop does.  Its own blocks
-/// make a row of the token; `BAD` sends the token the worker fails on, `BADS` does too and never finishes the unload,
-/// `HANG` sends the one it hangs on.
+/// make a row of the token; `BAD` sends the token the worker fails on in the first of two prompt chunks, `BADS` does too
+/// and never finishes the unload, `HANG` the one it hangs on.
 int main_child(const std::string& addr, int cut, int chunk, uint64_t hash) {
     const net::StageHello hello = hello_of(cut, chunk, hash);
     const size_t row = (size_t)hello.handoff_floats;
@@ -178,20 +180,27 @@ int main_child(const std::string& addr, int cut, int chunk, uint64_t hash) {
         std::istringstream(line.substr(4)) >> n >> prompt;
         std::vector<int> ids((size_t)prompt);
         std::iota(ids.begin(), ids.end(), 1);
-        if (line.rfind("BAD", 0) == 0) ids = {kBadToken};
-        if (line == "HANG") ids = {kHangToken};
-        std::vector<float> rows((size_t)hello.chunk * row);
+        if (line.rfind("BAD", 0) == 0 || line == "HANG") {
+            ids.assign((size_t)hello.chunk + 1, 1);
+            ids[0] = line == "HANG" ? kHangToken : kBadToken;
+        }
+        std::vector<float> buffers[2];
+        for (auto& b : buffers) b.resize((size_t)hello.chunk * row);
+        bool last = true;
         std::vector<int64_t> held;
         bool ok = stage.reset(held, err) && err.empty();
         const auto pass = [&](const int* t, int T) {
+            std::vector<float>& rows = buffers[(size_t)(pos / hello.chunk) % 2];
             for (int i = 0; i < T; ++i) std::fill_n(rows.begin() + (std::ptrdiff_t)((size_t)i * row), row, (float)t[i]);
-            ok = stage.forward(t, T, pos, T - 1, rows.data(), rows.data(), err);
+            ok = stage.forward(t, T, pos, last ? T - 1 : T, rows.data(), err);
             pos += T;
             return (int)rows[(size_t)(T - 1) * row];
         };
         int next = 0;
-        for (size_t at = 0; ok && at < ids.size(); at += (size_t)hello.chunk)
+        for (size_t at = 0; ok && at < ids.size(); at += (size_t)hello.chunk) {
+            last = at + (size_t)hello.chunk >= ids.size();
             next = pass(ids.data() + at, (int)std::min(ids.size() - at, (size_t)hello.chunk));
+        }
         for (int i = 0; ok && i < n; ++i) {
             std::printf("T %d\n", next);
             std::fflush(stdout);
@@ -456,9 +465,18 @@ struct Reader {
         const std::vector<int> ids((size_t)T, id);
         rows.assign((size_t)T * row, (float)id);
         err.clear();
-        if (!stage.forward(ids.data(), T, pos, T - 1, rows.data(), rows.data(), err)) return -1;
+        if (!stage.forward(ids.data(), T, pos, T - 1, rows.data(), err)) return -1;
         pos += T;
         return (int)rows.back();
+    }
+    /// Sends `T` times the token `id` and does not wait for the worker.
+    bool send(int id, int T) {
+        const std::vector<int> ids((size_t)T, id);
+        sent.assign((size_t)T * (size_t)hello.handoff_floats, (float)id);
+        err.clear();
+        if (!stage.forward(ids.data(), T, pos, T, sent.data(), err)) return false;
+        pos += T;
+        return true;
     }
     bool save(int64_t id, const std::vector<int64_t>& held) {
         err.clear();
@@ -476,10 +494,29 @@ struct Reader {
 
     const net::StageHello hello;
     NcStageMain stage;
-    std::vector<float> rows;
+    std::vector<float> rows, sent;
     std::string err;
     int pos = 0;
 };
+
+/// Prompt chunks that ask for no row: the main process goes on while the worker runs them.
+void test_overlap() {
+    Reader m("127.0.0.1:" + g_port);
+    std::vector<int64_t> held;
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto ms = [&t0] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); };
+    check(m.stage.connect(m.err) && m.send(1, 8), "a chunk that asks for no row is sent");
+    check(m.read(2, 8) == 24, "the next chunk gets its own reply, not the late one");
+    const double before = ms();
+    check(m.send(kSlowToken, 8) && ms() - before < 200, "a chunk of 400 ms: the main process goes on at once");
+    check(m.stage.settle(m.err) && ms() - before >= 400, "and waits for the rest when it asks");
+    check(m.send(3, 8) && m.save(1, {1}) && m.send(4, 1) && m.restore(1, 32, {1}) && m.read(1, 1) == 49,
+          "a save and a restore read the late reply first");
+    check(m.send(5, 8) && m.stage.ready() && m.reset(held) && m.read(7, 1) == 7, "so do the end of a request and a reset");
+    check(m.send(kBadToken, 8) && m.read(1, 1) == -1 && contains(m.err, "remote stage (worker): this worker's own error"),
+          "an error in such a chunk comes with the next call");
+    check(!m.stage.ready() && !m.reset(held) && contains(m.err, "this worker's own error"), "and a reset does not hide it");
+}
 
 /// The worker's part of the prefix checkpoints: saved, restored and dropped by the main process's numbers, and gone with
 /// the link.
@@ -556,6 +593,7 @@ void test_processes() {
               std::string(w.what) + ": refused at the start");
     }
     test_worker_checks();
+    test_overlap();
     test_checkpoints(worker);
     if (!worker) return;
 
@@ -602,7 +640,8 @@ void test_processes() {
     worker = start_worker();
     m->send("BAD ");
     check(worker && m->ended(8) && m->code == 1, "a worker's own error: the main process ends with its input still open");
-    check(m->says("ERR remote stage (worker): this worker's own error\nUNLOADED\n", 0), "with ERR first, then the unload");
+    check(m->says("ERR remote stage (worker): this worker's own error\nUNLOADED\n", 0) && !m->says("ERR ", 0, 5),
+          "with ERR first and once, then the unload");
     m = start_main();
     check(m->says("READY", 5), "a third main process links");
     m->send("BADS");

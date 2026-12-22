@@ -1169,6 +1169,7 @@ int main(int argc, char** argv) {
     }
 
     if (do_serve) nc_print_card_links(opts.gpu_ids);
+    std::unique_ptr<NcStageMain> stage;
     NcEngine eng;
     if (!eng.load(opts, err)) {
         std::fprintf(stderr, "ERROR loading engine: %s\n", err.c_str());
@@ -1177,14 +1178,12 @@ int main(int argc, char** argv) {
 
     hello.chunk = eng.max_chunk();
     if (stage_flags.worker_port > 0) return run_worker(eng, stage_flags, hello, std::move(cred));
-    std::unique_ptr<NcStageMain> stage;
     if (stage_flags.is_main()) {
         stage = std::make_unique<NcStageMain>(stage_flags.remote, hello, std::move(cred));
-        if (!stage->connect(err)) {
+        if (!stage->connect(err) || !eng.set_remote(stage.get(), err)) {
             std::fprintf(stderr, "strata serve: %s\n", err.c_str());
             return 1;
         }
-        eng.set_remote(stage.get());
     }
 
     if (!replay_dir.empty()) return run_replay(eng, replay_dir, opts.block_begin, bench_repeats);

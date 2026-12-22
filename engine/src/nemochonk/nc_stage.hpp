@@ -76,8 +76,11 @@ public:
     /// returns false, only reset helps.
     virtual bool restore(int64_t id, int pos, const std::vector<int64_t>& held) = 0;
     /// Runs the blocks on `T` rows of the tokens `ids` (nullptr for image rows) at position `pos`.  The rows [skip, T)
-    /// come back at their own places in `out`, which has room for `T` rows and may be `rows`.
-    virtual bool forward(const int* ids, int T, int pos, int skip, const float* rows, float* out, std::string& err) = 0;
+    /// come back in place.  With `skip` = `T` none do and the call returns while the blocks still run: `rows` must not
+    /// change until `settle`, which every other call does first.
+    virtual bool forward(const int* ids, int T, int pos, int skip, float* rows, std::string& err) = 0;
+    /// Waits for the rows that are still running.  False with `err` when they failed.
+    virtual bool settle(std::string& err) = 0;
 };
 
 /// The main process's end of the link.
@@ -100,7 +103,8 @@ public:
     bool save(int64_t id, int pos, const std::vector<int64_t>& held, std::string& err) override;
     bool restore(int64_t id, int pos, const std::vector<int64_t>& held) override;
 
-    bool forward(const int* ids, int T, int pos, int skip, const float* rows, float* out, std::string& err) override;
+    bool forward(const int* ids, int T, int pos, int skip, float* rows, std::string& err) override;
+    bool settle(std::string& err) override;
 
 private:
     using Clock = std::chrono::steady_clock;
@@ -121,9 +125,13 @@ private:
     const net::StageHello hello_;
     net::StageHello peer_;
     net::StageClient link_;
+    net::StageRelay sender_{link_};
     const std::atomic<bool>* stop_ = nullptr;
     std::vector<int64_t> tokens_;
-    std::string failed_;   ///< the first error since the last reset that worked
+    std::string failed_;
+    float* chunk_rows_ = nullptr;
+    int chunk_T_ = 0;
+    int chunk_skip_ = 0;
 
     Clock::time_point last_window_{};
     double gap_ms_ = 0.0;

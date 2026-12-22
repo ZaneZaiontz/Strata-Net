@@ -656,7 +656,9 @@ struct NcEngine::Impl {
     size_t tok_emb_row_bytes = 0;
     std::vector<float> tok_emb_f32_tmp;
     uint16_t* h_emb_stage = nullptr;       // pinned
-    float*    h_streams_bridge = nullptr;  // pinned
+    float*    h_streams_bridge[2] = {};    // pinned
+    int       next_bridge = 0;
+    double    last_gpu_ms = 0.0;
     bool p2p_ok = false;
     std::vector<bool> p2p_pair; // p2p_pair[gi] = true if GPU gi-1 <-> GPU gi supports peer access
     bool taps_dumped = false;
@@ -1006,7 +1008,8 @@ struct NcEngine::Impl {
 
     ~Impl() {
         if (h_emb_stage) cudaFreeHost(h_emb_stage);
-        if (h_streams_bridge) cudaFreeHost(h_streams_bridge);
+        for (float* p : h_streams_bridge)
+            if (p) cudaFreeHost(p);
     }
 
     // Adds the first `n` floats of the streams on GPU `gpu_slot` to the --dump-rows file of block `b`, if there is one.
@@ -3084,6 +3087,7 @@ NcEngine::~NcEngine() { unload(); }
 
 void NcEngine::unload() {
     if (!impl_) return;
+    if (remote_) remote_->settle(remote_err_);
     if (!impl_->eprof_path.empty() && cfg_.num_moe_layers > 0 && cfg_.num_experts > 0) {
         std::vector<uint64_t> merged((size_t)cfg_.num_moe_layers * cfg_.num_experts, 0);
         Impl::read_eprof_file(impl_->eprof_path, cfg_.num_moe_layers, cfg_.num_experts, merged);
@@ -3130,7 +3134,8 @@ void NcEngine::unload() {
     impl_->tok_emb_raw.reset();
     impl_->tok_emb_f32_tmp.clear();
     if (impl_->h_emb_stage) { cudaFreeHost(impl_->h_emb_stage); impl_->h_emb_stage = nullptr; }
-    if (impl_->h_streams_bridge) { cudaFreeHost(impl_->h_streams_bridge); impl_->h_streams_bridge = nullptr; }
+    for (float*& p : impl_->h_streams_bridge)
+        if (p) { cudaFreeHost(p); p = nullptr; }
     impl_->cpu_pool.reset();
     impl_->st.close();
     impl_->gguf.close();
@@ -3456,7 +3461,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
     const int K = cfg_.num_experts_per_tok;
 
     NC_CUDA_CHECK(cudaMallocHost(&impl_->h_emb_stage, (size_t)Tmax * H * sizeof(uint16_t)));
-    NC_CUDA_CHECK(cudaMallocHost(&impl_->h_streams_bridge, (size_t)Tmax * R * H * sizeof(float)));
+    NC_CUDA_CHECK(cudaMallocHost(&impl_->h_streams_bridge[0], (size_t)Tmax * R * H * sizeof(float)));
 
     for (int gi = 0; gi < n_gpus; ++gi) {
         auto& g = impl_->gpus[(size_t)gi];
@@ -4207,6 +4212,13 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
     return true;
 }
 
+bool NcEngine::set_remote(NcRemoteBlocks* remote, std::string& err) {
+    const size_t row = (size_t)cfg_.num_residuals * (size_t)cfg_.dim;
+    NC_CUDA_CHECK(cudaMallocHost(&impl_->h_streams_bridge[1], (size_t)opts_.max_chunk * row * sizeof(float)));
+    remote_ = remote;
+    return true;
+}
+
 void NcEngine::reset_state() {
     cur_pos_ = 0;
     active_tokens_.clear();
@@ -4527,9 +4539,9 @@ bool NcEngine::run_blocks(int chunk, int done, bool do_dump, std::string& err) {
             } else {
                 cudaSetDevice(gprev.dev_id);
                 cudaStreamSynchronize(gprev.stream);
-                NC_CUDA_CHECK(cudaMemcpy(impl_->h_streams_bridge, gprev.d_streams, sbytes, cudaMemcpyDeviceToHost));
+                NC_CUDA_CHECK(cudaMemcpy(impl_->h_streams_bridge[impl_->next_bridge], gprev.d_streams, sbytes, cudaMemcpyDeviceToHost));
                 cudaSetDevice(g.dev_id);
-                NC_CUDA_CHECK(cudaMemcpyAsync(g.d_streams, impl_->h_streams_bridge, sbytes, cudaMemcpyHostToDevice, g.stream));
+                NC_CUDA_CHECK(cudaMemcpyAsync(g.d_streams, impl_->h_streams_bridge[impl_->next_bridge], sbytes, cudaMemcpyHostToDevice, g.stream));
             }
         }
 
@@ -4625,24 +4637,38 @@ bool NcEngine::run_blocks(int chunk, int done, bool do_dump, std::string& err) {
                 std::fprintf(stderr, "strata prefill: CUDA%d layers %d-%d, chunk T=%d at %d: own %.0f ms\n",
                              g.dev_id, b0, b1 - 1, chunk, cur_pos_, ms);
             else
-                std::fprintf(stderr, "strata prefill: layers %d-%d, chunk T=%d at %d: own %.0f ms, waited 0 ms for the "
-                                     "previous send (CUDA%d)\n", b0, b1 - 1, chunk, cur_pos_, ms, g.dev_id);
+                impl_->last_gpu_ms = ms;
         }
     }
     return impl_->save_rows(opts_.block_end, n_gpus - 1, (size_t)chunk * R * H, err);
 }
 
-bool NcEngine::run_remote_blocks(const int* token_ids, int chunk, std::string& err) {
+bool NcEngine::run_remote_blocks(const int* token_ids, int chunk, bool head, std::string& err) {
     const size_t row = (size_t)cfg_.num_residuals * (size_t)cfg_.dim;
     const size_t last = (size_t)(chunk - 1) * row;
-    float* rows = impl_->h_streams_bridge;
+    float* rows = impl_->h_streams_bridge[impl_->next_bridge];
     auto& gl = impl_->gpus.back();
     NC_CUDA_CHECK(cudaSetDevice(gl.dev_id));
     NC_CUDA_CHECK(cudaMemcpyAsync(rows, gl.d_streams, (size_t)chunk * row * sizeof(float), cudaMemcpyDeviceToHost, gl.stream));
     NC_CUDA_CHECK(cudaStreamSynchronize(gl.stream));
-    if (!remote_->forward(token_ids, chunk, cur_pos_, chunk - 1, rows, rows, err)) {
+    const auto t0 = std::chrono::steady_clock::now();
+    if (!remote_->settle(err)) {
         remote_err_ = err;
         return false;
+    }
+    if (chunk > 1 && nc_remote_timing()) {
+        const double waited = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        std::fprintf(stderr, "strata prefill: layers %d-%d, chunk T=%d at %d: own %.0f ms, waited %.0f ms for the previous "
+                             "send (CUDA%d)\n", placement_.block_start.back(), placement_.block_end.back() - 1, chunk,
+                     cur_pos_, impl_->last_gpu_ms, waited, gl.dev_id);
+    }
+    if (!remote_->forward(token_ids, chunk, cur_pos_, head ? chunk - 1 : chunk, rows, err)) {
+        remote_err_ = err;
+        return false;
+    }
+    if (!head) {
+        impl_->next_bridge ^= 1;
+        return true;
     }
     NC_CUDA_CHECK(cudaMemcpyAsync(gl.d_streams + last, rows + last, row * sizeof(float), cudaMemcpyHostToDevice, gl.stream));
     NC_CUDA_CHECK(cudaStreamSynchronize(gl.stream));
@@ -4650,7 +4676,7 @@ bool NcEngine::run_remote_blocks(const int* token_ids, int chunk, std::string& e
 }
 
 bool NcEngine::forward_rows(const float* rows, int T, int skip, float* out, std::string& err) {
-    if (T <= 0 || T > opts_.max_chunk || skip < 0 || skip >= T || cur_pos_ + T > opts_.max_ctx) {
+    if (T <= 0 || T > opts_.max_chunk || skip < 0 || skip > T || cur_pos_ + T > opts_.max_ctx) {
         err = "forward_rows: " + std::to_string(T) + " rows at position " + std::to_string(cur_pos_) +
               " do not fit the chunk (" + std::to_string(opts_.max_chunk) + ") or the context (" +
               std::to_string(opts_.max_ctx) + ")";
@@ -4668,8 +4694,10 @@ bool NcEngine::forward_rows(const float* rows, int T, int skip, float* out, std:
     cur_pos_ += T;
     auto& gl = impl_->gpus.back();
     NC_CUDA_CHECK(cudaSetDevice(gl.dev_id));
-    NC_CUDA_CHECK(cudaMemcpyAsync(out, gl.d_streams + (size_t)skip * row, (size_t)(T - skip) * row * sizeof(float),
-                                  cudaMemcpyDeviceToHost, gl.stream));
+    if (skip < T) {
+        NC_CUDA_CHECK(cudaMemcpyAsync(out, gl.d_streams + (size_t)skip * row, (size_t)(T - skip) * row * sizeof(float),
+                                      cudaMemcpyDeviceToHost, gl.stream));
+    }
     NC_CUDA_CHECK(cudaStreamSynchronize(gl.stream));
     return true;
 }
@@ -4750,10 +4778,18 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
         }
 
         if (!run_blocks(chunk, done, do_dump, err)) return false;
-        if (remote_ && !run_remote_blocks(token_ids ? token_ids + done : nullptr, chunk, err)) return false;
+        const bool head = !remote_ || (is_last_chunk && (need_full_logits || out_greedy_id != nullptr || do_dump));
+        if (remote_ && !run_remote_blocks(token_ids ? token_ids + done : nullptr, chunk, head, err)) return false;
 
         const bool had_prev = (cur_pos_ > 0);
         cur_pos_ += chunk;
+        for (int ci = 0; ci < chunk; ++ci) {
+            active_tokens_.push_back(token_ids ? token_ids[done + ci] : -1);
+        }
+        if (!head) {
+            done += chunk;
+            continue;
+        }
         auto& gl = impl_->gpus[(size_t)(n_gpus - 1)];
         NC_CUDA_CHECK(cudaSetDevice(gl.dev_id));
         uint8_t* head_q8 = (chunk <= 6 && is_last_chunk && (!token_ids || !impl_->mtp.loaded) &&
@@ -4783,9 +4819,6 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
         cudaMemcpyAsync(gl.d_saved_last_h, last_h, (size_t)H * 2, cudaMemcpyDeviceToDevice, gl.stream);
 
         done += chunk;
-        for (int ci = 0; ci < chunk; ++ci) {
-            active_tokens_.push_back(token_ids ? token_ids[done - chunk + ci] : -1);
-        }
 
         if (is_last_chunk) {
             if (do_dump) {
