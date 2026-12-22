@@ -4,6 +4,7 @@
 #include "nc_engine.hpp"
 #include "nc_block_range.hpp"
 #include "nc_elastic.hpp"
+#include "nc_plan.hpp"
 #include "nc_row_files.hpp"
 #include "nc_stage.hpp"
 #define NC_MMPROJ_STB_IMPL
@@ -444,6 +445,8 @@ struct GpuCtx {
     std::vector<int> elastic_moe_max_slots;
     std::vector<DsaCache*> elastic_dsas;
     int kv_mapped_tokens = 0;
+    size_t allocated = 0;       // bytes of dev_alloc so far
+    size_t scratch_bytes = 0;   // those of the buffers that every card gets, whatever blocks it holds
 
     template <typename T>
     T* dev_alloc(size_t count, std::string& err) {
@@ -455,6 +458,7 @@ struct GpuCtx {
             return nullptr;
         }
         allocs.push_back(p);
+        allocated += count * sizeof(T);
         return static_cast<T*>(p);
     }
 
@@ -3556,6 +3560,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
             NC_CUDA_CHECK(cudaEventCreateWithFlags(&g.cpu_ring_ev[ri], cudaEventDisableTiming));
             g.cpu_ring_busy[ri] = false;
         }
+        g.scratch_bytes = g.allocated;
 
         size_t fb1 = 0;
         cudaMemGetInfo(&fb1, &tb);
@@ -3759,6 +3764,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
     for (int gi = 0; gi < n_gpus; ++gi) {
         auto& g = impl_->gpus[(size_t)gi];
         NC_CUDA_CHECK(cudaSetDevice(g.dev_id));
+        const size_t allocated_before = g.allocated;
         size_t need = 0;
         const size_t max_q = std::max(g.max_fp8_elems, g.max_deq_elems);
         const size_t f32_io_need = (size_t)2 * (size_t)Tmax * g.max_linear_io;
@@ -3894,6 +3900,11 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
                 g.cold_stage_min_t = cold_min_t;
             }
         }
+        g.scratch_bytes += g.allocated - allocated_before;
+        const size_t planned = nc_plan_scratch_bytes(cfg_, opts_, impl_->max_eb_total) + (4u << 20);
+        if (g.scratch_bytes > planned)
+            std::fprintf(stderr, "[nc] WARNING: GPU %d takes %zu MiB for its work buffers, --plan-sizes counts %zu MiB\n",
+                         g.dev_id, g.scratch_bytes >> 20, planned >> 20);
     }
 
     int peer_slots_per_layer = 0;
