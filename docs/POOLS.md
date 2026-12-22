@@ -173,9 +173,10 @@ make this PC's key. Then, on the main PC:
 
 The server uses the address, port and API key of the run config in `terminal/` that names this pool. When there is
 none or more than one, it listens on this PC only, on port 8080. Running the command again keeps your changes to the
-file. To go back to Qwen, do step 3 with its run config. A member's `"extra"` and `"cache"` count for both models, so
-read [Another model](REMOTE_STAGE.md#applying-a-layout-post-poolapply) before you switch. If the main PC's RAM cannot
-hold every expert, that part also says how to start with another PC.
+file. To go back to Qwen, do step 3 with its run config. The settings a member has for Qwen can stay in the cluster
+file: Apply leaves out the ones NemoChonk does not use and names them in its result, and Qwen gets them again
+([Another model](REMOTE_STAGE.md#applying-a-layout-post-poolapply)). If the main PC's RAM cannot hold every expert, that
+part also says how to start with another PC.
 
 The join takes a few more options. `--data-dir DIR` is where this PC keeps models (`data_dir` in `node.json`); the
 join prints it with its drive's free space and stops when this PC cannot write there. Downloads onto this PC are off:

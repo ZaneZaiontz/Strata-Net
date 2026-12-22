@@ -1668,7 +1668,6 @@ stopped, and nothing is written but, at the last check, the neighbours' certific
 | The new run config cannot be made (`stage_tune.py`'s own checks of the split, the members and their trust) | The new run config could not be made: the server's log says why. |
 | A member's model is set in its own `node.json` | PC 3's model is set in its node.json, so this server cannot see its files: name the model in the cluster file. |
 | A member's agent would refuse a flag its new worker gets (the agent's `/info` lists what it allows in `"extra_allow"`; an agent too old to list them is not checked, and refuses at the start as before) | PC 3's agent would refuse --bad-flag: add each to extra_allow in its node.json, or take it out of the cluster file. |
-| With a NemoChonk model: a member's entry in the cluster file has an `"extra"` flag that engine does not take, or a `"cache"` other than `auto` | PC 3's NemoChonk engine does not take --kv-resident, "cache": remove that from its entry in the cluster file. |
 | A member lacks a byte of its new layers (the same check as `start`'s, above) | PC 3 does not hold layers 30 to 47 on its drive: download the model there (stage_fetch.py), then apply. |
 | A member's new port runs, supervises or is about to restart a worker the old `nodes.json` does not name | PC 3 already runs a worker on its port that this pool did not start. |
 | An old worker no longer runs the layers of the old `nodes.json`, or the engine does not link to its first worker | The pool was changed from outside since it was started: start it again by hand (stage_tune.py start), then apply. |
@@ -1711,10 +1710,14 @@ it. The entry stays as it is.
 
 - **A folder for each run config.** `nodes.json` and `apply.json` lie beside the run config the server runs, and
   `stage_tune.py start` writes `main.json` there too, so two models in one folder would overwrite each other's files.
-- **One set of settings for each member.** An entry's `"extra"` and `"cache"` count for whichever model is served, and a
-  NemoChonk layout is refused while they hold a setting its engine does not take. Before the switch, note those settings
-  and remove them from the entry. Put them back by hand before you apply Flash Next again: without them its workers
-  start on their defaults, and nothing warns you.
+- **One set of settings for each member.** Flash Next's workers get all of an entry's `"extra"` and `"cache"`. A
+  NemoChonk worker gets only what its engine takes: `--vram-reserve-mib`, `--vram-reserve-later-mib`, `--stage-bind` and
+  `--max-context` (where Main PC's value wins, as for Flash Next). `--kv` always comes from Main PC's run config: every
+  PC needs the same one, and the two models take different values. All other flags are left out, and `"cache"` counts
+  as `auto`. The entry is not changed, so the next Flash Next layout uses all of it again. The apply's result names
+  what was left out: "Pool B serves now. Saved settings not used for this model: --kv-resident, "cache" (PC 3).
+  They stay saved." `stage_tune.py start` prints them too. If you set `"cache"` to keep VRAM free on a member, set
+  its VRAM limit instead: that one counts for both models.
 - **When Main PC cannot hold the whole model.** To serve a NemoChonk model alone, its RAM must hold every expert. With
   less, you cannot go through Main PC alone, to that model or away from it. Switch from the command line instead: stop
   the server, stop the workers with `stage_tune.py stop CLUSTER OLD_FOLDER`, run `stage_tune.py start CLUSTER NEW_FOLDER
