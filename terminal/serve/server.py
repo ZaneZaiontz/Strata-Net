@@ -1663,7 +1663,10 @@ class StrataEngine:
         """#533: `VRAM <reserve_mib>` between requests (the caller holds the service's FIFO): the engine shrinks its
         expert cache until that much VRAM is free, or grows it back when more is free; None: back to the reserve it
         started with.  -> the engine's figures (expert_slots, expert_cache_mib, vram_free_mib, ...); raises ValueError
-        with the engine's reason (e.g. it was not started with --vram-elastic), EngineDied when it ended."""
+        with the engine's reason (e.g. it was not started with --vram-elastic), or before anything is sent for the
+        NemoChonk engine, which would not answer; EngineDied when it ended."""
+        if getattr(self, "nemochonk_engine", False):
+            raise ValueError("this engine cannot resize its VRAM use")
         if not self.alive():
             raise EngineDied("the engine is not running")
         if device is not None and reserve_mib is None:   # per-GPU (#533): a device only makes sense with an explicit reserve.
@@ -6407,8 +6410,10 @@ class Service:
         """#533, POST /v1/vram: keep `reserve_mib` of VRAM free for other programs (None: the reserve the engine
         started with), applied between requests - a request that is running finishes first (up to wait_s).  Only an
         engine started with --vram-elastic (the config's "vram_elastic": true) can do it; it never resizes on its own.
-        An unloaded engine applies it when it loads.  -> {"status": ..., and the engine's figures}."""
-        if not hasattr(self.engine, "vram") or (self.loaded() and not self._engine_has_vram_command()):
+        An unloaded engine applies it when it loads.  ValueError for the NemoChonk engine, loaded or not: it has no such
+        command.  -> {"status": ..., and the engine's figures}."""
+        if (not hasattr(self.engine, "vram") or getattr(self.engine, "nemochonk_engine", False)
+                or (self.loaded() and not self._engine_has_vram_command())):
             raise ValueError("this engine cannot resize its VRAM use")
         if not self.fifo.acquire(timeout=self.vram_wait_s):
             raise ModelBusy("a request is still running; try again when it has finished")

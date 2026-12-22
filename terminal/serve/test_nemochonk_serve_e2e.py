@@ -594,6 +594,28 @@ class NemochonkServeE2E(unittest.TestCase):
             engine.session_file("save", "a.bin")
         engine.proc.stdin.write.assert_not_called()
 
+    def test_a_vram_reserve_is_refused_loaded_or_not(self):
+        """A reserve set while the model was unloaded made the first chat after every load wait 120 s for an answer."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td, Harness(Path(td), ["Hi" + EOS]) as h:
+            for unload in (False, True):
+                if unload:
+                    post_json(f"{h.base}/unload", {})
+                code, body = post_error(f"{h.base}/v1/vram", {"reserve_mib": 1000})
+                self.assertEqual((code, body["error"]["message"]), (400, "this engine cannot resize its VRAM use"))
+            post_json(f"{h.base}/v1/chat/completions", {"messages": [{"role": "user", "content": "x"}]})
+
+    def test_an_image_job_sends_the_engine_no_vram_command(self):
+        """The image setting "shrink" asks the engine itself, without the server's check."""
+        from unittest import mock
+        from serve import server
+        engine = object.__new__(server.StrataEngine)
+        engine.batch, engine.nemochonk_engine, engine.proc = 0, True, mock.Mock()
+        engine.proc.poll.return_value = None
+        engine.lines = mock.Mock(get=mock.Mock(side_effect=server.queue.Empty))
+        with self.assertRaisesRegex(ValueError, "cannot resize"):
+            engine.vram(1000)
+        engine.proc.stdin.write.assert_not_called()
+
     def test_other_engines_have_no_nemochonk_block(self):
         import inspect
         from serve import server
