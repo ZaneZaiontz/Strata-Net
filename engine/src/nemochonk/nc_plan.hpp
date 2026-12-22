@@ -1,0 +1,185 @@
+// engine/src/nemochonk/nc_plan.hpp - what the engine prints for the pool: --plan-sizes, --plan-split and
+// its start lines.  The first two do not call CUDA, so they work on a PC whose cards are busy or absent.
+#pragma once
+
+#include "nc_engine.hpp"
+#include "strata/net/stage_split_facts.hpp"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+namespace strata::nemochonk {
+
+/// The chunk --plan-sizes counts with when --chunk is 0: the engine then picks 256 to 4096 from the free VRAM.
+constexpr int64_t kPlanAutoChunk = 1024;
+/// VRAM used on each card on top of what --plan-sizes counts: the CUDA context, cuBLAS and rounding.  Set above
+/// the 500 to 610 MiB that two loads of the 95B model needed for it on a 10 GiB card.
+constexpr int64_t kPlanContextMib = 640;
+
+/// "a,b,c" for the per-block lines.
+inline std::string nc_plan_list(const std::vector<uint64_t>& v) {
+    std::string s;
+    for (uint64_t x : v) s += (s.empty() ? "" : ",") + std::to_string(x);
+    return s;
+}
+
+/// The block a tensor name belongs to ("blk.7.attn_q.weight" gives 7), -1 for a tensor outside the blocks.
+inline int nc_plan_block_of(const std::string& name) {
+    return name.rfind("blk.", 0) == 0 ? std::atoi(name.c_str() + 4) : -1;
+}
+
+/// The VRAM of a dense tensor: its bytes in the file, or its BF16 size for MXFP4.  From 1 MiB on it is rounded up to
+/// 2 MiB pages, as CUDA allocates them.  The small F32 norms and convolutions are counted as they are in the file, but
+/// the engine keeps them as BF16.
+inline uint64_t nc_plan_card_bytes(const GgufTensorInfo& t) {
+    const uint64_t bytes = t.qtype == NcQuantType::MXFP4_BLK ? t.nbytes / 17 * 64 : t.nbytes;
+    const uint64_t page = 2ull << 20;
+    return bytes < page / 2 ? bytes : (bytes + page - 1) / page * page;
+}
+
+/// The bytes of one expert of block `b` as NcEngine lays it out in a cache slot, 0 for a block without experts.
+/// False with `err` for expert types the engine does not load.
+inline bool nc_plan_slot_bytes(const NcGgufDir& gguf, const NcConfig& cfg, int b, uint64_t& slot, std::string& err) {
+    slot = 0;
+    if (cfg.blocks[(size_t)b].ffn != FfnKind::MOE) return true;
+    const std::string pre = "blk." + std::to_string(b);
+    const GgufTensorInfo* up = gguf.find(pre + ".ffn_up_exps.weight");
+    const GgufTensorInfo* down = gguf.find(pre + ".ffn_down_exps.weight");
+    if (!up || !down) { err = "missing GGUF routed expert tensors for " + pre; return false; }
+    const bool mxfp4 = up->qtype == NcQuantType::MXFP4_BLK && down->qtype == NcQuantType::MXFP4_BLK;
+    if (!mxfp4 && !(nc_qtype_is_kquant(up->qtype) && nc_qtype_is_kquant(down->qtype))) {
+        err = "unsupported GGUF expert types " + std::to_string(up->gguf_type) + " and " +
+              std::to_string(down->gguf_type) + " in " + pre;
+        return false;
+    }
+    const uint64_t pad = mxfp4 ? 0 : 15, n = (uint64_t)cfg.num_experts;
+    slot = ((up->nbytes / n + pad) & ~pad) + ((down->nbytes / n + pad) & ~pad);
+    return true;
+}
+
+/// The VRAM of a block's running state: the K/V and indexer cache of an attention block, else the convolution and
+/// recurrence state, with six older copies when the engine drafts.
+inline uint64_t nc_plan_state_bytes(const NcConfig& cfg, const NcEngineOpts& o, int b) {
+    if (cfg.blocks[(size_t)b].mixer == MixerKind::DSA_MQA)
+        return (uint64_t)o.max_ctx * (2 * nc_kv_row_bytes(cfg.head_dim, o.kv_type) + (uint64_t)cfg.dsa_head_dim * 2);
+    const uint64_t one = (uint64_t)cfg.gdp_conv_dim() * 3 * 2 +
+                         (uint64_t)cfg.gdp_n_v_heads * cfg.gdp_v_head_dim * cfg.gdp_qk_head_dim * 4;
+    return one * ((o.load_mtp && cfg.has_mtp) || o.lookup_min_match > 0 ? 7 : 1);
+}
+
+/// The VRAM of the buffers NcEngine::load allocates on each card, whatever blocks it holds: the work rows of a prompt
+/// chunk, the indexer's scores, the room to unpack a dense weight in and to stage experts for a prompt.
+inline uint64_t nc_plan_scratch_bytes(const NcConfig& cfg, const NcEngineOpts& o, uint64_t slot_max) {
+    const uint64_t T = o.max_chunk > 0 ? (uint64_t)o.max_chunk : (uint64_t)kPlanAutoChunk;
+    const uint64_t H = cfg.dim, K = cfg.num_experts_per_tok, L = cfg.expert_latent_dim, I = cfg.expert_hidden_dim;
+    const uint64_t heads = cfg.gdp_n_v_heads * (1 + cfg.gdp_num_householder), q = cfg.n_heads * cfg.head_dim;
+    const uint64_t kv = 2 * cfg.head_dim, idx = cfg.dsa_head_dim, idx_heads = cfg.dsa_n_heads;
+    const uint64_t conv = cfg.gdp_conv_dim(), gate = cfg.gdp_o_dim();
+    const uint64_t gdp_fused = conv + gate + heads, dsa_fused = q + kv * cfg.n_kv_heads + idx + idx_heads;
+
+    const uint64_t bf16 = 9 * H + gdp_fused + dsa_fused + 2 * conv + 3 * gate + heads + 2 * q + kv +
+                          idx_heads * idx + 2 * idx + idx_heads + cfg.hidden_dim + I + 2 * L + K * I;
+    const uint64_t words = cfg.num_residuals * H + cfg.dsa_topk + q + 2 * cfg.n_heads + cfg.num_experts + 3 * L + 4 * K;
+    const uint64_t images = (1 + K) * nc_act_img_col_bytes((int)L) + K * nc_act_img_col_bytes((int)I);
+    const uint64_t groups = K * (4 * sizeof(void*) + sizeof(GpuExpertGroup));
+    const uint64_t rows = T * (2 * bf16 + 4 * words + images + groups);
+
+    const uint64_t scores = 4 * (uint64_t)o.max_ctx * (std::min<uint64_t>(T, 32) + 1);
+    const uint64_t widest = std::max<uint64_t>(gdp_fused, cfg.hidden_dim);
+    const uint64_t unpack = 2 * std::max(widest * H, 2 * T * (widest + H));
+    const uint64_t staged = slot_max ? std::clamp<uint64_t>((32ull << 20) / slot_max, 4, 32) : 0;
+    const uint64_t stage = 2 * (staged * slot_max + T * K * (sizeof(GpuExpertGroup) + 8));
+    return rows + scores + unpack + stage;
+}
+
+/// `--plan-sizes`: what the pool needs to know about the model, from the GGUF header alone, as `key=value` lines,
+/// one value per block where a line has a list.  The lines and their meaning are those of `strata --plan-sizes` and of
+/// the FACTS file of docs/REMOTE_STAGE.md.  The row sizes are fp32; the reader halves those it sends as bf16.
+inline int nc_plan_sizes(const NcEngineOpts& o) {
+    NcGgufDir gguf;
+    NcConfig cfg;
+    std::string err;
+    const auto fail = [&]() {
+        std::fprintf(stderr, "strata-nemochonk: --plan-sizes: %s\n", err.c_str());
+        return 1;
+    };
+    if (!NcGgufDir::is_gguf_path(o.model_dir)) { err = "needs a GGUF model"; return fail(); }
+    if (!gguf.open(o.model_dir, err) || !parse_nc_config_from_gguf(gguf, cfg, err)) return fail();
+    if (cfg.num_experts <= 0) { err = "nemochonk.expert_count must be more than 0"; return fail(); }
+
+    const int n = cfg.num_blocks();
+    std::vector<uint64_t> slots((size_t)n), arenas((size_t)n), session((size_t)n);
+    for (int b = 0; b < n; ++b) {
+        uint64_t& slot = slots[(size_t)b];
+        if (!nc_plan_slot_bytes(gguf, cfg, b, slot, err)) return fail();
+        arenas[(size_t)b] = ((slot + 63) & ~uint64_t(63)) * (uint64_t)cfg.num_experts;
+        session[(size_t)b] = nc_plan_state_bytes(cfg, o, b);
+    }
+    uint64_t head = 0;
+    for (const auto& [name, t] : gguf.tensors()) {
+        const int b = nc_plan_block_of(name);
+        if (b >= n || name == "token_embd.weight" || name.find("_exps.") != std::string::npos) continue;
+        if (t.qtype == NcQuantType::UNKNOWN) {
+            err = "unsupported GGUF dtype " + std::to_string(t.gguf_type) + " for " + name;
+            return fail();
+        }
+        (b < 0 ? head : session[(size_t)b]) += nc_plan_card_bytes(t);
+    }
+    const uint64_t base = nc_plan_scratch_bytes(cfg, o, *std::max_element(slots.begin(), slots.end()));
+    const int64_t keep = kPlanContextMib + (int64_t)std::ceil(o.vram_reserve_gib * 1024.0);
+    const int row = cfg.num_residuals * cfg.dim * (int)sizeof(float);
+
+    std::printf("layers=%d\nexperts=%d\nslot_bytes=%s\nlayer_arena_bytes=%s\n", n, cfg.num_experts,
+                nc_plan_list(slots).c_str(), nc_plan_list(arenas).c_str());
+    std::printf("session_base_bytes=%llu\nsession_layer_bytes=%s\nkv_host_layer=0\n", (unsigned long long)base,
+                nc_plan_list(session).c_str());
+    std::printf("vram_keep_main_mib=%lld\nvram_keep_node_mib=%lld\n",
+                (long long)(keep + (int64_t)((head + (1u << 20) - 1) >> 20)), (long long)keep);
+    std::printf("row_bytes=%d\nprompt_row_bytes=%d\ndrafter_rows=0\n", row, row);
+    return 0;
+}
+
+/// `--plan-split FACTS`: the planner's answer for the facts file at `path` as one line of JSON, with the exit codes of
+/// `strata --plan-split`: 0 for a split, 2 for bad facts, 3 when nothing fits.  A profile is refused: the facts name
+/// one in the format of the Flash Next engine, which this engine does not read.
+inline int nc_plan_split(const std::string& path) {
+    strata::pool::SplitFacts facts;
+    std::string err;
+    bool ok = strata::pool::read_split_facts(path, facts, err);
+    if (ok && !facts.profile.empty()) {
+        err = "this engine reads no profile: leave it out";
+        ok = false;
+    }
+    if (!ok) {
+        std::fprintf(stderr, "strata-nemochonk: --plan-split FACTS: %s\n", err.c_str());
+        return 2;
+    }
+    const strata::pool::SplitPlan plan = strata::pool::plan_split_facts(facts);
+    std::printf("%s\n", strata::pool::split_plan_json(facts, plan).c_str());
+    return plan.ok ? 0 : 3;
+}
+
+/// Measures each card's host link before the load and prints it for the pool's tools, worded as the Flash Next engine
+/// words it: the first card's line, then one for each later card by its place in `gpu_ids`.
+inline void nc_print_card_links(const std::vector<int>& gpu_ids) {
+    for (size_t i = 0; i < gpu_ids.size(); ++i) {
+        const NcHostLink link = nc_probe_host_link(gpu_ids[i]);
+        if (!link.ok) continue;
+        if (i == 0) std::fprintf(stderr, "strata generate: PCIe probe: %.1f GB/s host->device\n", link.h2d_gbs);
+        else std::fprintf(stderr, "strata generate: layer split: CUDA%zu PCIe probe %.1f GB/s\n", i, link.h2d_gbs);
+    }
+}
+
+/// The two lines of a finished start that the pool's tools read from a log, worded as the Flash Next engine words them.
+inline void nc_print_start_lines(const NcPlacementSummary& pl, const char* version) {
+    double gib = pl.peer_expert_vram_gib;
+    for (double g : pl.expert_vram_gib) gib += g;
+    std::fprintf(stderr, "strata generate: expert cache %d slots, %.2f GiB of VRAM\n",
+                 pl.total_vram_experts + pl.total_peer_experts, gib);
+    std::fprintf(stderr, "strata generate: session is up (engine %s)\n", version);
+}
+
+}  // namespace strata::nemochonk

@@ -4,6 +4,7 @@
 #include "nc_tekken.hpp"
 #include "nc_http_server.hpp"
 #include "nc_row_files.hpp"
+#include "nc_plan.hpp"
 #include "nc_sampling.hpp"
 
 #include <algorithm>
@@ -29,6 +30,9 @@
 
 #ifndef NEMOCHONK_VERSION
 #define NEMOCHONK_VERSION "0.1.83"
+#endif
+#ifndef NEMOCHONK_RELEASE
+#define NEMOCHONK_RELEASE NEMOCHONK_VERSION
 #endif
 
 using namespace strata::nemochonk;
@@ -100,6 +104,8 @@ void print_usage() {
         "strata-nemochonk %s - Native Strata engine for Mistral 5 NemoChonk (Nano-95B & Flash-422B)\n\n"
         "Usage:\n"
         "  strata-nemochonk --info --model DIR\n"
+        "  strata-nemochonk --plan-sizes --model GGUF [options]\n"
+        "  strata-nemochonk --plan-split FACTS\n"
         "  strata-nemochonk --model DIR (--chat TEXT | --prompt TEXT | --ids 1,2,3) [--gen N] [options]\n"
         "  strata-nemochonk --model DIR --bench [--pp 512,2048,4096] [--tg 128] [--repeats 1] [options]\n"
         "  strata-nemochonk --model DIR --serve [options]\n"
@@ -162,6 +168,8 @@ void print_usage() {
         "  --port N               Run OpenAI-compatible HTTP+SSE server on port N (Strata Web UI & bench)\n"
         "  --host ADDR            Bind address for --port server (default: 127.0.0.1)\n"
         "  --served-model-name S  Model ID advertised by /v1/models (default: basename of --model)\n"
+        "  --plan-sizes           Print the sizes the pool's planner needs, from the GGUF header alone (no GPU)\n"
+        "  --plan-split FACTS     Print the split the pool's planner picks for a facts file (no GPU)\n"
         "  --version              Print version\n",
         NEMOCHONK_VERSION);
 }
@@ -281,6 +289,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
     double total_expert_vram_gib = pl.peer_expert_vram_gib;
     for (double g : pl.expert_vram_gib) total_expert_vram_gib += g;
     const int expert_cache_mib = (int)std::llround(total_expert_vram_gib * 1024.0);
+    nc_print_start_lines(pl, NEMOCHONK_VERSION);
     std::printf("INFO engine=strata-nemochonk-serve-0 arch=nemochonk backend=cuda gpus=%d blocks=%d vocab=%d chunk=%d "
                 "vram_experts=%d/%d expert_slots=%d experts=%d expert_cache_mib=%d mtp=%d images=%d\n",
                 pl.num_gpus, cfg.num_blocks(), cfg.vocab_size, eng.max_chunk(),
@@ -810,7 +819,7 @@ int main(int argc, char** argv) {
     float temp = 0.0f, top_p = 1.0f, min_p = 0.005f;
     int top_k = 0;
     uint64_t seed = 42;
-    bool do_info = false, do_bench = false, do_serve = false;
+    bool do_info = false, do_plan_sizes = false, do_bench = false, do_serve = false;
     NcHttpServerConfig http_cfg;
     int http_port = 0;
 
@@ -821,8 +830,10 @@ int main(int argc, char** argv) {
             return argv[++i];
         };
         if (a == "--help" || a == "-h") { print_usage(); return 0; }
-        else if (a == "--version") { std::printf("strata-nemochonk %s\n", NEMOCHONK_VERSION); return 0; }
+        else if (a == "--version") { std::printf("strata-nemochonk %s\n", NEMOCHONK_RELEASE); return 0; }
         else if (a == "--info") do_info = true;
+        else if (a == "--plan-sizes") do_plan_sizes = true;
+        else if (a == "--plan-split") return nc_plan_split(nx());
         else if (a == "--bench") do_bench = true;
         else if (a == "--serve") do_serve = true;
         else if (a == "--port") http_port = std::atoi(nx().c_str());
@@ -908,6 +919,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (do_info) return run_info(opts.model_dir);
+    if (do_plan_sizes) return nc_plan_sizes(opts);
     if (replay_dir.empty() && (opts.block_begin > 0 || (opts.block_end >= 0 && opts.dump_rows_dir.empty()))) {
         std::fprintf(stderr, "ERROR: --stage-begin and --stage-end load a part of the model: they need --replay-rows "
                              "(or --stage-end alone --dump-rows)\n");
@@ -983,6 +995,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "[nc] Tekken v15 tokenizer loaded (%d vocab) in %.2fs\n", tok.vocab_size, ts);
     }
 
+    if (do_serve) nc_print_card_links(opts.gpu_ids);
     NcEngine eng;
     if (!eng.load(opts, err)) {
         std::fprintf(stderr, "ERROR loading engine: %s\n", err.c_str());
