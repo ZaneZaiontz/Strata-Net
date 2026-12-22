@@ -43,6 +43,7 @@ td.log
 /terminal/run-*.sh
 /run-*.sh
 /terminal/strata-*.json
+/terminal/pool/
 /strata-*.json
 /terminal/strata-*.log
 /strata-*.log
