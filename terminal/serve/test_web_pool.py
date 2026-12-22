@@ -2213,17 +2213,21 @@ class PoolTab(unittest.TestCase):
 
     def test_an_engine_that_never_reads_the_drive_gets_no_drive_hint(self):
         """With GET pool's "drive_never" the main PC alone short of RAM is told to add a PC, and one with its RAM not
-        known to run a link test, under the totals and in the draft that cannot be applied; its panel has no drive switch."""
+        known to run a link test, under the totals and in the draft that cannot be applied; its panel has no drive
+        switch, and a member's does not say that the main PC reads from its drive."""
         short = ("Server 1's RAM holds about 47 of the 54 GiB the model needs there, and this model's engine cannot read "
                  "the rest from the drive: add a PC to this layout.")
         unknown = "Server 1's RAM is not known yet, so the fit cannot be checked: run a link test first."
         for memory, line in (([int(47.5 * 2**30), 54 * 2**30], short), (None, unknown)):
             p = fastest_state()
             p["pcs"][0].update(memory=memory, drive_read=False, drive_never=True)
-            els = self.fast_page(f"press('[data-edit]', {{edit: 'out:{S2}'}}); seen('out'); mapChoose('pc:{S1}'); seen('panel');", p)
+            els = self.fast_page(f"press('[data-edit]', {{edit: 'out:{S2}'}}); seen('out'); mapChoose('pc:{S1}'); seen('panel');"
+                                 f"mapChoose('pc:{S2}'); seen('member');", p)
             self.assertIn(f'aria-disabled="true" title="{line}">Apply', els["out"]["innerHTML"])
             self.assertIn("<h2>Server 1", els["panel"]["side"])
             self.assertNotIn("data-drive", els["panel"]["side"])
+            self.assertIn("<h2>Server 2", els["member"]["side"])
+            self.assertNotIn("reads from its drive", els["member"]["side"])
             p = apply_state()
             p["serving"].update(pcs=[S1], cuts=[])
             p["pcs"][0].update(memory=memory, drive_read=False, drive_never=True)
