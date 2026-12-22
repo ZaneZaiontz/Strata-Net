@@ -51,6 +51,8 @@ struct NcEngineOpts {
     NcKvType kv_type = NcKvType::BF16;  // --kv: DSA K/V cache format (bf16 | q8_0 | q4_0)
     std::string mmproj_path;            // --mmproj PATH: optional GGUF Pixtral vision projector
     std::string dump_taps_dir;          // optional directory to dump FP32 layer taps for parity checks
+    std::string dump_rows_dir;          // --dump-rows: optional directory for the rows leaving the last loaded block
+    std::vector<int> dump_rows_at;      // --dump-rows-at: blocks whose entering rows are saved there too
     bool quiet = false;
 };
 
@@ -306,6 +308,10 @@ public:
     bool forward_and_sample(const int* token_ids, int T,
                             float temp, float top_p, float min_p, int top_k,
                             uint64_t rng_seed, int* out_id, std::string& err);
+
+    // Runs the loaded blocks on `T` rows (at most max_chunk) that come from the block before the first loaded one: T x
+    // num_residuals x dim floats.  `out` receives the rows [skip, T) as they leave the last loaded block.
+    bool forward_rows(const float* rows, int T, int skip, float* out, std::string& err);
 
     // Process a batch of pre-projected BF16 embeddings (T * config().dim uint16_t elements, e.g. from
     // an external vision projector) without touching the token embedding table.

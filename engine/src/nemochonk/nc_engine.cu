@@ -4,6 +4,7 @@
 #include "nc_engine.hpp"
 #include "nc_block_range.hpp"
 #include "nc_elastic.hpp"
+#include "nc_row_files.hpp"
 #define NC_MMPROJ_STB_IMPL
 #include "nc_mmproj.hpp"
 #include "strata/spec/suffix_drafter.hpp"
@@ -653,6 +654,7 @@ struct NcEngine::Impl {
     bool p2p_ok = false;
     std::vector<bool> p2p_pair; // p2p_pair[gi] = true if GPU gi-1 <-> GPU gi supports peer access
     bool taps_dumped = false;
+    NcRowDump row_dump;             // --dump-rows
     bool record_gdp_hist = false;
     bool seg_graphs_on = false;     // --cuda-graph / STRATA_NC_CUDA_GRAPH
     bool capturing = false;         // a segment is being captured on the current GPU's stream
@@ -997,6 +999,17 @@ struct NcEngine::Impl {
     ~Impl() {
         if (h_emb_stage) cudaFreeHost(h_emb_stage);
         if (h_streams_bridge) cudaFreeHost(h_streams_bridge);
+    }
+
+    // Adds the first `n` floats of the streams on GPU `gpu_slot` to the --dump-rows file of block `b`, if there is one.
+    bool save_rows(int b, int gpu_slot, size_t n, std::string& err) {
+        if (!row_dump.wants(b)) return true;
+        auto& g = gpus[(size_t)gpu_slot];
+        std::vector<float> rows(n);
+        NC_CUDA_CHECK(cudaSetDevice(g.dev_id));
+        NC_CUDA_CHECK(cudaMemcpyAsync(rows.data(), g.d_streams, n * sizeof(float), cudaMemcpyDeviceToHost, g.stream));
+        NC_CUDA_CHECK(cudaStreamSynchronize(g.stream));
+        return row_dump.add_rows(b, rows.data(), n, err);
     }
 
     void dump_f32_device(int gpu_slot, const float* d_ptr, size_t n, const std::string& path) {
@@ -3120,6 +3133,7 @@ void NcEngine::unload() {
     impl_->mtp_gguf_bpref.clear();
     impl_->checkpoints.clear();
     impl_->prefix_kv.clear();
+    impl_->row_dump.close();
     cur_pos_ = 0;
     active_tokens_.clear();
 }
@@ -3351,6 +3365,8 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         err = why;
         return false;
     }
+    if (!opts.dump_rows_dir.empty() &&
+        !impl_->row_dump.open(opts.dump_rows_dir, opts.dump_rows_at, opts_.block_begin, opts_.block_end, err)) return false;
     const bool has_head = opts_.block_begin == 0;
     const int even_split = (impl_->is_gguf && !(opts.load_mtp && cfg_.has_mtp)) ? 20 : 21;
     const double head_bytes = has_head ? (double)cfg_.vocab_size * (double)cfg_.dim * 2.0 + (opts.load_mtp ? 1.8e9 : 0.0) : 0.0;
@@ -4495,6 +4511,7 @@ bool NcEngine::run_blocks(int chunk, int done, bool do_dump, std::string& err) {
         const int b0 = placement_.block_start[(size_t)gi];
         const int b1 = placement_.block_end[(size_t)gi];
         for (int b = b0; b < b1; ++b) {
+            if (!impl_->save_rows(b, gi, (size_t)chunk * R * H, err)) return false;
             auto& bw = impl_->blocks[(size_t)b];
             const auto& spec = bw.spec;
             Impl::MoeDispatchPlan moe_plan;
@@ -4576,6 +4593,30 @@ bool NcEngine::run_blocks(int chunk, int done, bool do_dump, std::string& err) {
             }
         }
     }
+    return impl_->save_rows(opts_.block_end, n_gpus - 1, (size_t)chunk * R * H, err);
+}
+
+bool NcEngine::forward_rows(const float* rows, int T, int skip, float* out, std::string& err) {
+    if (T <= 0 || T > opts_.max_chunk || skip < 0 || skip >= T || cur_pos_ + T > opts_.max_ctx) {
+        err = "forward_rows: " + std::to_string(T) + " rows at position " + std::to_string(cur_pos_) +
+              " do not fit the chunk (" + std::to_string(opts_.max_chunk) + ") or the context (" +
+              std::to_string(opts_.max_ctx) + ")";
+        return false;
+    }
+    if (!impl_->ensure_kv_mapped(cur_pos_ + T, cfg_, opts_, stats_, err)) return false;
+    const size_t row = (size_t)cfg_.num_residuals * (size_t)cfg_.dim;
+    auto& g0 = impl_->gpus[0];
+    NC_CUDA_CHECK(cudaSetDevice(g0.dev_id));
+    NC_CUDA_CHECK(cudaMemcpyAsync(g0.d_streams, rows, (size_t)T * row * sizeof(float), cudaMemcpyHostToDevice, g0.stream));
+    cudaGetLastError();
+    if (!run_blocks(T, 0, false, err)) return false;
+    NC_CUDA_CHECK(cudaGetLastError());
+    cur_pos_ += T;
+    auto& gl = impl_->gpus.back();
+    NC_CUDA_CHECK(cudaSetDevice(gl.dev_id));
+    NC_CUDA_CHECK(cudaMemcpyAsync(out, gl.d_streams + (size_t)skip * row, (size_t)(T - skip) * row * sizeof(float),
+                                  cudaMemcpyDeviceToHost, gl.stream));
+    NC_CUDA_CHECK(cudaStreamSynchronize(gl.stream));
     return true;
 }
 
@@ -4613,6 +4654,7 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
         // Update physical DSA KV token map and invalidate any prefix checkpoints whose KV range is overwritten
         impl_->prefix_kv.on_trunk_write(cur_pos_, token_ids ? (token_ids + done) : nullptr,
                                         chunk, impl_->checkpoints);
+        if (!impl_->row_dump.add_step(cur_pos_, token_ids ? (token_ids + done) : nullptr, chunk, err)) return false;
 
         if (token_ids) {
             impl_->stage_token_embeddings(token_ids + done, chunk, H, cfg_.vocab_size, impl_->h_emb_stage);
