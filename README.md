@@ -212,6 +212,7 @@ WSL2 decoded short prompts at 36.2 tok/s, against 39.9 for the 3080 alone
 | `stratanet resume` | Start it again, now and at login |
 | `stratanet leave` | Pause, and stop taking orders from the pool's main PC |
 | `stratanet update` | Get the newest engine, and the newest code in a git checkout |
+| `stratanet model FILE.gguf` | On the main PC: write the run config that serves a NemoChonk GGUF file |
 
 In a clone, use `./stratanet` (Linux) or `.\stratanet.cmd` (Windows) until the first join puts `stratanet` on your
 PATH. On Windows, open a new terminal after that join.

@@ -147,14 +147,35 @@ and restarts the agent if it was running. On a PC with no model it also updates 
 engine, and prints the line that installs the newest release's code. Run that, then `stratanet update` again.
 
 A join and an update also get the engine for NemoChonk GGUF models when this PC runs a CUDA 13 engine from a release
-that has one (`strata-nemochonk-gguf-*.zip`). It goes beside the first engine, so `setup.py --rollback-engine` rolls
-both back, and `node.json` gets a `"nemochonk"` block that names it. A `"nemochonk"` block of your own is kept, and
-`"nemochonk": null` keeps that engine off this PC.
+that has one (`strata-nemochonk-gguf-*.zip`), and `node.json` gets a `"nemochonk"` block that names it. A
+`"nemochonk"` block of your own is kept, and `"nemochonk": null` keeps that engine off this PC. In a git checkout, the
+first `stratanet update` from a release that did not have this engine yet does not get it. Run `stratanet update` a
+second time.
+
+The NemoChonk engine goes beside the first one. Once an update has replaced both, `setup.py --rollback-engine` rolls
+both back. After this engine's first install there is no older one, so only the first engine goes back and this one
+stays.
 
 The main PC needs the same release of that engine as its members. Run `stratanet update` there too, with the server
-stopped: on a main PC (it has `terminal/pool/cluster.json` and no `node.json`) it gets the engine the same way and
-prints its path. It changes no run config: put that path as `"exe"` in the NemoChonk model's run config yourself, with
-the `"lib_dirs"` of the main PC's other run config. The path stays the same at the next update.
+stopped: on a main PC (it has `terminal/pool/cluster.json` and no `node.json`) it gets the engine the same way.
+
+**Serve a NemoChonk GGUF file.** The pool must exist already ([On a LAN](#on-a-lan)), since only the normal engine can
+make this PC's key. Then, on the main PC:
+
+1. Run `stratanet update` here and on each member.
+2. Run `stratanet model FILE.gguf`. The engine checks the file first. If it refuses the file, the command stops with
+   the engine's own message. Otherwise the command gets the tokenizer (56 MB, once) and writes the run config into
+   `terminal/pool/NAME/`, where NAME is the file's name. The context is 65,536 tokens unless you add `--context N`.
+   `--dry-run` shows what it would write.
+3. If a server runs now, apply the main PC alone on its Map, then stop it. Start the new one with the
+   `stratanet serve --config ...` line the command prints.
+4. Move layers to the other PCs on the Map and press **Apply**.
+
+The server uses the address, port and API key of the run config in `terminal/` that names this pool. When there is
+none or more than one, it listens on this PC only, on port 8080. Running the command again keeps your changes to the
+file. To go back to Qwen, do step 3 with its run config. A member's `"extra"` and `"cache"` count for both models, so
+read [Another model](REMOTE_STAGE.md#applying-a-layout-post-poolapply) before you switch. If the main PC's RAM cannot
+hold every expert, that part also says how to start with another PC.
 
 The join takes a few more options. `--data-dir DIR` is where this PC keeps models (`data_dir` in `node.json`); the
 join prints it with its drive's free space and stops when this PC cannot write there. Downloads onto this PC are off:
