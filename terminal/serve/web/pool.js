@@ -959,14 +959,17 @@ function servingOf(p) {
 /**
  * Returns the line for the main PC alone (ids) when GET pool's "memory" of it is not known or short of what the model
  * needs in RAM: about how many GiB it holds and that the rest is read from its drive, which is slower; when off, why
- * the server refuses it instead (its NO_RAM and NO_DRIVE). Else "".
+ * the server refuses it instead (its NO_RAM and NO_DRIVE). With its "drive_never" (the engine never reads the drive) it
+ * is always the server's NO_RAM or NO_TIER. Else "".
  */
 function driveLine(p, ids, off = false) {
   const pc = ids.length === 1 && ids[0] === p.self && pcOf(p.pcs, p.self), m = pc && pc.memory;
   if (!pc || (m && m[0] >= m[1])) return "";
-  if (!m) return off ? `${esc(pc.name)}'s RAM is not known yet, so the fit cannot be checked: run a link test first.`
+  if (!m) return off || pc.drive_never ? `${esc(pc.name)}'s RAM is not known yet, so the fit cannot be checked: run a link test first.`
     : `${esc(pc.name)}'s RAM is not known yet. If the model does not fit, the rest is read from its drive, which is slower.`;
-  return `${esc(pc.name)}'s RAM holds about ${Math.floor(m[0] / 2 ** 30)} of the ${Math.round(m[1] / 2 ** 30)} GiB the model needs there. ${off
+  const holds = `${esc(pc.name)}'s RAM holds about ${Math.floor(m[0] / 2 ** 30)} of the ${Math.round(m[1] / 2 ** 30)} GiB the model needs there`;
+  if (pc.drive_never) return `${holds}, and this model's engine cannot read the rest from the drive: add a PC to this layout.`;
+  return `${holds}. ${off
     ? `Turn on &quot;${MAP_DRIVE}&quot; in its panel to apply this layout.` : "The rest is read from its drive, which is slower."}`;
 }
 

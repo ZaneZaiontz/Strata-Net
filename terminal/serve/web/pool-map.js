@@ -807,8 +807,9 @@ function speedText(g) {
   return g.link_gbps == null ? "" : `${fmt(g.link_gbps, 1)} GB/s${ago}`;
 }
 
-/** Returns the main PC's switch for reading from its drive when its memory is short, with its note. */
+/** Returns the main PC's switch for reading from its drive when its memory is short, with its note, or "" when its engine never does. */
 function driveHtml(pc) {
+  if (pc.drive_never) return "";
   return `<div class="limit"><label><input type="checkbox" data-drive${pc.drive_read ? " checked" : ""} aria-disabled="${memberBlocked("drive")}"> ${MAP_DRIVE}</label>
     <span class="small muted">Lets this PC alone be applied when the model looks too big for its memory. The engine decides what it reads from the drive.</span></div>`;
 }
