@@ -411,6 +411,68 @@ class MemberInstallTest(ToolCase):
         self.assertEqual(self.fetched, [])
         self.assertNotIn("not set up", out)
 
+    def update(self, *args: str) -> str:
+        """stratanet update, with the new Python it starts run in this one and setup.py --update left out."""
+        def call(argv, cwd):
+            if argv[1] == "-c":
+                exec(argv[2], {})
+            return 0
+        with self.windows(False), mock.patch.object(snj.subprocess, "call", side_effect=call):
+            return self.main("update", *args)
+
+    def test_an_update_installs_an_engine_only_for_a_member_that_has_none(self):
+        """No engine: the install of a first join.  One without BUILD.json: left, with what to do.  One from setup:
+        only setup's update.  No node.json, or an engine elsewhere: nothing."""
+        installs = "install what a pool member needs, no model: the engine for this PC's NVIDIA card from"
+        left = (f"stratanet: this PC's engine, {self.exe.resolve()}, was not installed by setup, so update leaves it "
+                "as it is. To get the release's engine, move that file away, then run stratanet update again.\n")
+        self.assertNotIn(installs, self.update())
+        self.node.parent.mkdir()
+        self.node.write_text(json.dumps({"exe": str(self.root / "own" / "strata")}))
+        self.assertNotIn(installs, self.update())
+        self.node.write_text(json.dumps({"exe": str(self.exe), "lib_dirs": ["/cuda"]}))
+        dry = self.update("--dry-run")
+        self.assertIn(f"stratanet (dry run): {installs}", dry)
+        self.assertIn(f"stratanet (dry run): get the NemoChonk engine, {snj.nemochonk_asset()}, into", dry)
+        self.assertEqual((self.fetched, self.exe.exists()), ([], False))
+        with mock.patch.object(sj.stage_node, "program_version", return_value="0.1.90"):
+            out = self.update()
+        self.assertIn(f"stratanet: {installs}", out)
+        self.assertTrue(self.exe.exists())
+        self.mocks["get_prebuilt"].assert_called_once_with(self.base, mock.ANY, "none", toolkit=13)
+        self.mocks["pip_cuda_libs"].assert_called_once_with(13)
+        for args in ((), ("--dry-run",)):
+            out = self.update(*args)
+            self.assertIn(left, out)
+            self.assertNotIn(installs, out)
+        (self.exe.parent / "BUILD.json").write_text('{"source": "release"}')
+        with mock.patch.object(self.setup, "update_installed_engine") as updated:
+            out = self.update()
+        updated.assert_called_once()
+        self.assertNotIn("not installed by setup", out)
+        self.assertNotIn(installs, out)
+        self.mocks["get_prebuilt"].assert_called_once()
+
+    def test_an_update_says_when_node_json_does_not_fit_the_engine_it_installed(self):
+        """Another CUDA version than before, or "lib_dirs" without the libraries the engine needs."""
+        self.node.parent.mkdir()
+        before = json.dumps({"exe": str(self.exe), "lib_dirs": ["/gone"]})
+        self.node.write_text(before)
+        for driver, toolkit in (("590.48", 13), ("560.94", 12)):
+            self.sums = f"{hashlib.sha256(self.zip).hexdigest()} *" + (
+                self.setup.CUDA12_ASSET if toolkit == 12 else self.setup.PREBUILT_ASSET) + "\n"
+            self.mocks["update_engine_gpu"].return_value = {"name": "RTX 3080", "arch": "86", "driver": driver}
+            with self.subTest(toolkit), mock.patch.object(sj.stage_node, "program_version", return_value=None), \
+                    mock.patch.object(sj, "engine_libs", return_value=["/cuda"]), \
+                    self.assertRaises(SystemExit) as e:
+                self.update()
+            self.assertEqual(str(e.exception), (
+                f'stratanet: the engine was installed but does not start with {self.node} as it is. Set "exe" there '
+                f'to {json.dumps(str(self.engine_dir(toolkit) / self.exe.name))} and "lib_dirs" to ["/cuda"], then '
+                "run stratanet update again."))
+            self.assertEqual(self.node.read_text(), before)
+            self.exe.unlink(missing_ok=True)
+
     def test_a_pc_without_an_nvidia_card_or_with_a_very_old_one_gets_one_line(self):
         for gpu, said in ((None, "no NVIDIA card here"),
                           ({"name": "GTX 980", "arch": "52", "driver": "590.48"}, "docs/OLDER_GPUS.md says what runs"),

@@ -20,9 +20,10 @@ run it too.
 
 Any other command goes to this install's strata command: stratanet serve runs strata serve.
 
-It checks that setup ran here (the engine and its libraries), and on a PC where setup never ran it first installs
-what a member needs (install_member).  Where the engine is a release's, a join and an update also get that release's
-engine for NemoChonk models, when it has one (get_nemochonk).  Then it joins as tools/stage_join.py join does, and
+It checks that setup ran here (the engine and its libraries), and on a PC where setup never ran it first installs what
+a member needs (install_member).  An update does that too for a member whose engine is gone.  Where the engine is a
+release's, a join and an update also get that release's engine for NemoChonk models, when it has one
+(get_nemochonk).  Then it joins as tools/stage_join.py join does, and
 starts the agent (tools/stage_node.py ~/strata-node/node.json) without an administrator: from a .cmd file in the
 user's Startup folder (%APPDATA%/Microsoft/Windows/Start Menu/Programs/Startup) on Windows, from a systemd user unit
 ($XDG_CONFIG_HOME/systemd/user, else ~/.config/systemd/user) on Linux.  The Windows firewall rule and Linux's
@@ -72,7 +73,10 @@ MEMBER_ENGINE = ("import os, setup\n"
                  "import sys\n"
                  "sys.path.insert(0, 'tools')\n"
                  "import strata_net_join\n"
+                 "strata_net_join.get_member_engine(strata_net_join.node_json())\n"
                  "strata_net_join.get_nemochonk(strata_net_join.node_json())\n")
+MEMBER_INSTALL = ("install what a pool member needs, no model: the engine for this PC's NVIDIA card from Strata-Net's "
+                  "release, checked against its SHA256.txt, and NVIDIA's CUDA libraries")
 NEMOCHONK = "strata-nemochonk"
 NEMOCHONK_BUILD = "BUILD-nemochonk.json"
 NEMOCHONK_TEXTS = ("BUILD.json", "LICENSE", "NOTICE-nemochonk-gguf.txt")
@@ -293,6 +297,25 @@ def install_member() -> None:
         sys.exit("stratanet: the engine does not start on this PC (the lines above say why).")
 
 
+def get_member_engine(node: Path, dry: bool = False) -> Path | None:
+    """Installs a pool member's engine (install_member) when node.json names one of this install's (own_engines) and
+    none is there, and returns that engine.  None when there is nothing to install: an engine is there, whoever put it
+    there, or node.json names one elsewhere.  SystemExit when the new engine does not start as node.json names it:
+    that file is the owner's, so it is not changed."""
+    cfg, _, exe = stage_join.node_paths(node)
+    if cfg is None or exe.exists() or exe.resolve() not in [e.resolve() for e in own_engines()]:
+        return None
+    step(dry, MEMBER_INSTALL, install_member)
+    if not dry:
+        new = next((e for e in own_engines() if missing(node, e) is None), exe)
+        if new.resolve() != exe.resolve() or not stage_join.stage_node.program_version(str(exe),
+                                                                                      cfg.get("lib_dirs", [])):
+            sys.exit(f'stratanet: the engine was installed but does not start with {node} as it is. Set "exe" there '
+                     f'to {json.dumps(str(new))} and "lib_dirs" to {json.dumps(stage_join.engine_libs(new))}, then '
+                     f"run {tool()} update again.")
+    return exe
+
+
 def get_engine(setup, gpu: dict, toolkit: int, libs: str) -> None:
     """Downloads the ready-made CUDA `toolkit` engine for `gpu` from Strata-Net's release (release_sums) and checks it
     against that release's SHA256.txt before setup unpacks it (setup.get_prebuilt).  setup's own check of the same
@@ -348,7 +371,8 @@ def get_nemochonk(node: Path, dry: bool = False, joins: Path | None = None) -> N
     says where the program is and names the command that writes a run config (model).  A block of the owner's stays:
     with another program nothing is downloaded, and null keeps this engine off the PC.  A failure is one line, and what
     was here stays.  A dry run (`dry`) prints what would be fetched and written, without asking the release.  `joins` is
-    the engine a join's dry run names: the real join would first install that engine and write node.json."""
+    the engine a dry run names when the real run would first install it: a join, which writes node.json too, or an
+    update of a member without one."""
     try:
         cfg, _, exe = stage_join.node_paths(node, joins)
         own, program = stage_join.default_exe(), nemochonk_program()
@@ -953,9 +977,7 @@ def join(line: str, address: str | None, dry: bool, node: Path, settings: dict) 
     why = missing(node, exe)
     target = stage_join.node_paths(node, exe)[2].resolve()
     if why and target in [e.resolve() for e in own_engines()] and (not target.exists() or from_release(target)):
-        step(dry, "install what a pool member needs, no model: the engine for this PC's NVIDIA card from "
-                  "Strata-Net's release, checked against its SHA256.txt, and NVIDIA's CUDA libraries",
-             install_member)
+        step(dry, MEMBER_INSTALL, install_member)
         if dry:
             why = None
         else:
@@ -1011,10 +1033,11 @@ def update(dry: bool, node: Path) -> None:
     """Updates this install: stops the agent when it runs (Windows keeps a running engine locked), runs setup.py
     --update in a git checkout (the newest code, the Python packages and the engine), then MEMBER_ENGINE in a new
     Python, so it runs the new code: setup.py --update skips the engine when no model is installed, and a pool member
-    has none.  MEMBER_ENGINE then gets the NemoChonk engine (get_nemochonk).  An install from the releases page is not
-    a git checkout: its code is not updated (one line says how) and only MEMBER_ENGINE runs.  An engine with no
-    BUILD.json beside it was not installed by setup and is left as it is, with one line saying so.  Starts the agent
-    again when it ran, and exits with setup's code when it fails."""
+    has none.  MEMBER_ENGINE then installs a member's engine that is not there (get_member_engine) and gets the
+    NemoChonk engine (get_nemochonk).  An install from the releases page is not a git checkout: its code is not
+    updated (one line says how) and only MEMBER_ENGINE runs.  An engine with no BUILD.json beside it was not installed
+    by setup and is left as it is, with one line saying so and what to do.  Starts the agent again when it ran, and
+    exits with setup's code when it fails."""
     running = agent_running(node)
     if running:
         stop(dry, node)
@@ -1030,11 +1053,13 @@ def update(dry: bool, node: Path) -> None:
             step(dry, "update the engine as well when no model is installed here",
                  lambda: codes.append(subprocess.call([sys.executable, "-c", MEMBER_ENGINE], cwd=STRATA.parent)))
         if dry:
-            get_nemochonk(node, dry)
+            get_nemochonk(node, dry, get_member_engine(node, dry))
         exe = stage_join.node_paths(node)[2].resolve()
         if exe.exists() and not (exe.parent / "BUILD.json").exists():
             print(f"stratanet: this PC's engine, {exe}, was not installed by setup, so update leaves it as it is. "
-                  "To rebuild it by hand, see Build in docs/AMD_HIP.md.")
+                  + (f"To get the release's engine, move that file away, then run {tool()} update again."
+                     if exe in [e.resolve() for e in own_engines()] else
+                     "To rebuild it by hand, see Build in docs/AMD_HIP.md."))
     finally:
         if running:
             start(dry, node)
