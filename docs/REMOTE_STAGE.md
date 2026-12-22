@@ -1496,6 +1496,8 @@ per window of prose and of code, the prompt times, and how many text prompts rea
 chunk lines of that size there were (fewer chunk lines than prompts means the main reads such prompts as windows). A
 main on several cards counts each chunk as its slowest card (the cards work on different chunks at once), and adds once
 per prompt the time the last card waits for the first chunk: the other cards' own time on it, fitted against its size.
+With NemoChonk the main's cards read a chunk one after the other, so a chunk counts as the sum of its cards. Its chunks
+15,000 tokens or more into a prompt, once there are any, set the time of a chunk with its experts in VRAM.
 No address, host or user name, path, PC name, prompt or answer goes into a line.
 
 A line's key is the PC, its role, the model, the size of the model's files and a short hash of the engine's settings:

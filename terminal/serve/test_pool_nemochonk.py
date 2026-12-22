@@ -285,6 +285,46 @@ class DraftedTest(Nemochonk):
         self.assertIsNone(pool.window_line(six, True))
 
 
+def card_lines(t: int, at: int, first: int, last: int, wait: int, rows: int, worker: int) -> list[str]:
+    """The engine's lines of a prompt chunk read by a main on two cards and its worker."""
+    return [f"strata prefill: CUDA0 layers 0-8, chunk T={t} at {at}: own {first} ms",
+            f"strata prefill: layers 9-22, chunk T={t} at {at}: own {last} ms, waited {wait} ms for the previous send "
+            "(CUDA1)", f"strata remote: chunk T={t}: {rows} ms from its send to its rows = worker {worker} + link and "
+            f"queue {rows - worker} (0 rows back)"]
+
+
+RUN = [card_lines(*x) for x in (
+    (23, 0, 26, 53, 0, 55, 47), (2, 23, 4, 8, 0, 8, 7), (32, 0, 50, 135, 0, 99, 90), (1024, 0, 520, 2828, 0, 2423, 453),
+    (1024, 1024, 369, 2049, 0, 1333, 454), (716, 2048, 216, 1114, 0, 625, 399), (1024, 0, 220, 1172, 0, 1209, 426),
+    (1024, 15360, 219, 309, 188, 703, 382), (1024, 20480, 221, 311, 182, 729, 407))]
+
+
+class RealPromptTest(Nemochonk):
+    """Cut 23 with the main on two cards on 2026-12-22: lines of the main's log and the times of the requests they are
+    from.  The 4K prompt came right after an answer, so many of its experts were not in VRAM."""
+
+    def setUp(self):
+        super().setUp()
+        log = self.tmp / "engine.log"
+        log.write_text("\n".join([*RUN[0], *sum(RUN, []), LOG[0]]) + "\n", encoding="utf-8")
+        self.engine.log_path, self.engine.first_log_start, self.engine.log_start = str(log), 0, 0
+        self.engine.gen, self.engine.ready_at = 1, None
+        self.svc.history.extend(
+            {"id": str(read), "finish": "stop", "gen": 1, "output_tokens": tokens, "drafts_accepted": 0,
+             "drafts_offered": 0, "decode_ms": decode, "prompt_read": read, "prompt_ms": prompt, "pictures": 0}
+            for read, tokens, decode, prompt in ((27, 311, 4414.4, 157.6), (32, 178, 2661.3, 207.2),
+                                                 (2766, 9, 148.8, 7765.7), (21512, 9, 138.5, 17473.9)))
+
+    def test_the_cards_of_the_main_read_a_chunk_one_after_the_other(self):
+        """A chunk is the cards' sum, and the figure's chunk of 1024 tokens the 530 ms of those deep in a prompt."""
+        self.p.collect(self.p.gather())
+        [main] = [x for x in self.p.lines if x["key"]["role"] == "main"]
+        self.assertNotIn("first", main["sums"])
+        self.assertEqual((main["sums"]["chunks"]["y"], main["sums"]["deep"]["y"]), (9824.0, 1060.0))
+        fig, _ = pool.figure(main, "main", True)
+        self.assertAlmostEqual(23 * (fig["pf_layer_chunk_ms"] + 1.024 * fig["pf_layer_ms"]), 530, delta=0.1)
+
+
 class MemoryTest(Nemochonk):
     def test_the_memory_bars_use_the_engines_cache_bytes_a_token(self):
         """Blocks 3, 7, ... of 1280 bytes a token at 131072 tokens, 160 MiB each: 5 of them in layers 0-22, 4 in 23-39;
