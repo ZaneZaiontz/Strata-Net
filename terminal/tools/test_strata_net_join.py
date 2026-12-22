@@ -526,13 +526,13 @@ class NemoChonkTest(ToolCase):
         base = self.setup.PREBUILT_TAG_URL.format(version="0.1.90-net.1")
         self.assertEqual(out, f"Downloading the engine for NemoChonk models, {self.ASSET}, from {base}.\n"
                               f"stratanet: write {self.node}: this PC can serve NemoChonk models too, with "
-                              f"{self.program}\n")
+                              f"{self.program}. To keep that engine off this PC, set \"nemochonk\": null there.\n")
         self.assertEqual(json.loads(self.node.read_text()), {**self.before, "nemochonk": {"exe": str(self.program)}})
         self.assertEqual(self.program.read_text(), "strata-nemochonk 0.1.90-net.1\n")
         self.assertEqual(json.loads((self.exe.parent / "BUILD.json").read_text())["version"], "0.1.90")
         self.assertEqual({p.name for p in self.exe.parent.iterdir() if p.is_file()},
-                         {"BUILD-nemochonk.json", "BUILD.json", "LICENSE", "NOTICE-nemochonk-gguf.txt", self.program.name,
-                          self.exe.name})
+                         {"BUILD-nemochonk.json", "BUILD.json", "LICENSE", "NOTICE-nemochonk-gguf.txt",
+                          self.program.name, self.exe.name})
         self.files.clear()
         self.assertEqual(self.get(), "")
         self.assertIn("\nNemoChonk engine: 0.1.90-net.1\n", self.main("status"))
@@ -565,7 +565,8 @@ class NemoChonkTest(ToolCase):
         self.assertEqual(self.state(), before)
         self.files = good
         with mock.patch.object(sj.stage_node, "program_version", return_value=None):
-            self.assertIn(f"and what was here is kept: {self.ASSET} does not start on this PC\n", self.get())
+            self.assertIn(f"and what was here is kept: {self.ASSET} does not start on this PC, or gave no "
+                          "version within 10 seconds\n", self.get())
         self.assertEqual(self.state(), before)
         replace, record = Path.replace, "BUILD-nemochonk.json"
 
@@ -603,6 +604,12 @@ class NemoChonkTest(ToolCase):
                 self.node.write_text(json.dumps({**self.before, "nemochonk": block}))
                 before = self.state()
                 self.assertEqual((self.get(), self.state()), (said, before))
+        for block in ({"args": []}, "text"):
+            with self.subTest(block):
+                self.node.write_text(json.dumps({**self.before, "nemochonk": block}))
+                before = self.state()
+                self.assertIn('and what was here is kept: nemochonk must be {"exe": PATH, ', self.get())
+                self.assertEqual(self.state(), before)
         block = {"exe": str(self.program), "args": ["--cpu-threads", "8"]}
         self.node.write_text(json.dumps({**self.before, "nemochonk": block}))
         self.assertNotIn("write", self.get())
@@ -642,7 +649,9 @@ class NemoChonkTest(ToolCase):
             base = self.release("0.1.91-net.1", nemochonk=False)
             self.engine("0.1.91-net.1")
             before = self.program.read_text()
-            self.assertEqual((self.get(), self.program.read_text()), ("", before))
+            self.assertEqual((self.get(), self.program.read_text()), (
+                "stratanet: release 0.1.91-net.1 has no NemoChonk engine, so the one here, of release 0.1.90-net.1, "
+                "stays.\n", before))
             self.release("0.1.91-net.1")
             good = self.files[base + self.ASSET]
             self.files[base + self.ASSET] = b"something else"
@@ -852,8 +861,8 @@ class ModelTest(ToolCase):
                         continue
                     with self.assertRaises(SystemExit) as e:
                         snj.model_name(PurePosixPath(file))
-                    self.assertEqual(str(e.exception), f"stratanet: no folder can be named after {file}, so nothing was "
-                                                       "written. Rename the model file, then run this again.")
+                    self.assertEqual(str(e.exception), f"stratanet: no folder can be named after {file}, so nothing "
+                                                       "was written. Rename the model file, then run this again.")
         for name in ("..", ""):
             with self.subTest(name):
                 self.assertIn("no folder can be named after", self.refuses(str(self.shards(self.root / "odd", name))))
@@ -863,7 +872,8 @@ class ModelTest(ToolCase):
         for name in ("a", "a."):
             write_gguf(self.gguf.with_name(f"{name}.gguf"), (), {"general.architecture": "nemochonk"})
         self.main("model", str(self.gguf.with_name("a.gguf")))
-        self.assertIn(f"{self.config('a')} is there already and names", self.refuses(str(self.gguf.with_name("a..gguf"))))
+        self.assertIn(f"{self.config('a')} is there already and names",
+                      self.refuses(str(self.gguf.with_name("a..gguf"))))
 
     def test_a_second_run_keeps_the_owners_settings_and_drops_old_facts(self):
         self.main("model", str(self.gguf))
@@ -912,7 +922,8 @@ class ModelTest(ToolCase):
         self.assertIn("run stratanet update, then this again.", self.refuses(str(self.gguf)))
         (self.exe.parent / "BUILD.json").write_text(json.dumps({"source": "local"}))
         self.assertIn(f"only beside a CUDA 13 engine from a release, and there is none at {self.exe}. Put "
-                      f"{self.program.name} in {self.exe.parent} by hand.", self.refuses(str(self.gguf)))
+                      f"{self.program.name} in {self.exe.parent} by hand. Leave out its zip's BUILD.json, which would "
+                      "replace the other engine's.", self.refuses(str(self.gguf)))
         self.node.parent.mkdir()
         for cfg, said in (({"exe": str(self.root / "own")}, f'"exe" in {self.node} is not this install\'s engine'),
                           ({"nemochonk": None}, f'"nemochonk": null in {self.node} keeps the NemoChonk engine off'),

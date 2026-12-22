@@ -363,6 +363,7 @@ def get_nemochonk(node: Path, dry: bool = False, joins: Path | None = None) -> N
         block = (cfg or {}).get("nemochonk", {"exe": str(program)})
         if block is None:
             return
+        stage_join.stage_node.check_nemochonk(block)
         if Path(block["exe"]).resolve() != program.resolve():
             print(f"stratanet: node.json names a NemoChonk engine of your own, {block['exe']}, so it is left as it is.")
             return
@@ -382,7 +383,8 @@ def get_nemochonk(node: Path, dry: bool = False, joins: Path | None = None) -> N
             print(f"stratanet: the NemoChonk engine is at {program}. To serve a NemoChonk model, run {tool()} "
                   "model FILE.gguf, which writes the run config.")
         elif adds:
-            step(False, f"write {node}: this PC can serve NemoChonk models too, with {program}",
+            step(False, f"write {node}: this PC can serve NemoChonk models too, with {program}. To keep that engine "
+                        'off this PC, set "nemochonk": null there.',
                  lambda: stage_join.write_json(node, {**cfg, "nemochonk": block}))
     except (Exception, SystemExit) as e:
         why = "the lines above say why" if str(e) == "1" else str(e).removeprefix("stratanet: ")
@@ -409,6 +411,9 @@ def install_nemochonk(program: Path, link: str, lib_dirs: list[str]) -> bool:
             raise
         return False
     if asset not in sums:
+        if there:
+            print(f"stratanet: release {link} has no NemoChonk engine, so the one here, of release "
+                  f"{build_facts(eng / NEMOCHONK_BUILD).get('link', 'unknown')}, stays.")
         return False
     print(f"Downloading the engine for NemoChonk models, {asset}, from {base}.", flush=True)
     z, new = eng / asset, eng / "_nemochonk"
@@ -424,7 +429,9 @@ def install_nemochonk(program: Path, link: str, lib_dirs: list[str]) -> bool:
         (new / program.name).chmod(0o755)
         said = stage_join.stage_node.program_version(str(new / program.name), lib_dirs)
         if said != link:
-            sys.exit(f"{asset} does not start on this PC" if said is None else f"{asset} is release {said}, not {link}")
+            sys.exit(f"{asset} does not start on this PC, or gave no version within "
+                     f"{stage_join.stage_node.VERSION_TIMEOUT_S} seconds" if said is None else
+                     f"{asset} is release {said}, not {link}")
         put_beside(new, eng, eng / setup.PREVIOUS_ENGINE)
     finally:
         shutil.rmtree(new, ignore_errors=True)
@@ -464,6 +471,8 @@ def model_engine(node: Path) -> tuple[Path, list[str]]:
                  "which gets the NemoChonk engine. Run this on the pool's main PC: the pool copies the layers from "
                  "there.")
     block = (cfg or {}).get("nemochonk", {})
+    by_hand = (f"Put {program.name} in {own.parent} by hand. Leave out its zip's BUILD.json, which would replace the "
+               "other engine's.")
     if block is None:
         sys.exit(f'stratanet: "nemochonk": null in {node} keeps the NemoChonk engine off this PC. Remove it from that '
                  f"file, then run {tool()} update and this again.")
@@ -478,10 +487,10 @@ def model_engine(node: Path) -> tuple[Path, list[str]]:
                f"PC serves now, press Start a pool on its Pools page, then run {tool()} update and this again.")
     elif exe.resolve() != own.resolve():
         why = (f'"exe" in {node} is not this install\'s engine, {own}, so {tool()} update does not get the NemoChonk '
-               f"engine. Put {program.name} in {own.parent} by hand.")
+               f"engine. {by_hand}")
     elif not from_release(own) or not build_facts(own.parent / "BUILD.json").get("link"):
-        why = (f"{tool()} update gets it only beside a CUDA 13 engine from a release, and there is none at {own}. Put "
-               f"{program.name} in {own.parent} by hand.")
+        why = (f"{tool()} update gets it only beside a CUDA 13 engine from a release, and there is none at {own}. "
+               + by_hand)
     else:
         why = (f"run {tool()} update, then this again. If it is still missing, this release has no NemoChonk engine "
                "for this system.")
@@ -562,8 +571,8 @@ def model_name(first: Path) -> str:
     that is no plain folder name on this system (empty, "..", a separator, one Windows keeps for a device)."""
     name = re.sub(r"-00001-of-\d{5}$", "", first.stem).rstrip(". ")
     if not name or "/" in name or "\\" in name or WINDOWS and NO_WINDOWS_FOLDER.fullmatch(name):
-        sys.exit(f"stratanet: no folder can be named after {first.name}, so nothing was written. Rename the model file, "
-                 "then run this again.")
+        sys.exit(f"stratanet: no folder can be named after {first.name}, so nothing was written. Rename the model "
+                 "file, then run this again.")
     return name
 
 
