@@ -108,8 +108,8 @@ class PlanTest(unittest.TestCase):
     def test_a_split_that_cannot_run_is_refused_before_the_load(self):
         main = ("--serve", "--native", self.model, "--split-device", 0, "--remote-stage", "192.0.2.1:7841", "--layer-split")
         worker = ("--serve", "--native", self.model, "--stage-worker", 7841)
-        for args, why in (((*main, 4), "rising cuts from 1 to 3"), ((*main, 2, "--lookup", 3), "--lookup do not work"),
-                          ((*main, 2, "--elastic", 1), "--elastic, --mtp"), ((*main, 2, "--mtp", 1), "--elastic, --mtp"),
+        for args, why in (((*main, 4), "rising cuts from 1 to 3"), ((*main, 2, "--lookup", 3), "strata generate: remote stage: "),
+                          ((*main, 2, "--elastic", 1), "--elastic and --mtp"), ((*main, 2, "--mtp", 1), "--elastic and --mtp"),
                           ((*main, 2, "--stage-worker", 7841), "exclude each other"), ((*main, 2, "--port", 8080), "do not work with --port"),
                           ((*main, 2, "--gpu-ids", 1), "--gpu-ids does not work with --layer-split"),
                           (("--native", self.model, "--gpus", 2, "--gpu", "0,1"), "--gpus does not work with --gpu"),

@@ -4645,7 +4645,7 @@ bool NcEngine::run_blocks(int chunk, int done, bool do_dump, std::string& err) {
 
 bool NcEngine::run_remote_blocks(const int* token_ids, int chunk, bool head, std::string& err) {
     const size_t row = (size_t)cfg_.num_residuals * (size_t)cfg_.dim;
-    const size_t last = (size_t)(chunk - 1) * row;
+    const bool drafted = impl_->record_gdp_hist;
     float* rows = impl_->h_streams_bridge[impl_->next_bridge];
     auto& gl = impl_->gpus.back();
     NC_CUDA_CHECK(cudaSetDevice(gl.dev_id));
@@ -4656,13 +4656,14 @@ bool NcEngine::run_remote_blocks(const int* token_ids, int chunk, bool head, std
         remote_err_ = err;
         return false;
     }
-    if (chunk > 1 && nc_remote_timing()) {
+    if (chunk > 1 && !drafted && nc_remote_timing()) {
         const double waited = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         std::fprintf(stderr, "strata prefill: layers %d-%d, chunk T=%d at %d: own %.0f ms, waited %.0f ms for the previous "
                              "send (CUDA%d)\n", placement_.block_start.back(), placement_.block_end.back() - 1, chunk,
                      cur_pos_, impl_->last_gpu_ms, waited, gl.dev_id);
     }
-    if (!remote_->forward(token_ids, chunk, cur_pos_, head ? chunk - 1 : chunk, rows, err)) {
+    if (!(drafted ? remote_->window(token_ids, chunk, cur_pos_, rows, err)
+                  : remote_->forward(token_ids, chunk, cur_pos_, head ? chunk - 1 : chunk, rows, err))) {
         remote_err_ = err;
         return false;
     }
@@ -4670,7 +4671,9 @@ bool NcEngine::run_remote_blocks(const int* token_ids, int chunk, bool head, std
         impl_->next_bridge ^= 1;
         return true;
     }
-    NC_CUDA_CHECK(cudaMemcpyAsync(gl.d_streams + last, rows + last, row * sizeof(float), cudaMemcpyHostToDevice, gl.stream));
+    const size_t first = drafted ? 0 : (size_t)(chunk - 1);
+    NC_CUDA_CHECK(cudaMemcpyAsync(gl.d_streams + first * row, rows + first * row, ((size_t)chunk - first) * row * sizeof(float),
+                                  cudaMemcpyHostToDevice, gl.stream));
     NC_CUDA_CHECK(cudaStreamSynchronize(gl.stream));
     return true;
 }
@@ -4786,7 +4789,8 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
             impl_->dump_bf16_as_f32_device(0, g0.d_emb_in, (size_t)chunk * H, opts_.dump_taps_dir + "/embed.bin");
         }
 
-        const bool head = !remote_ || (is_last_chunk && (need_full_logits || out_greedy_id != nullptr || do_dump));
+        const bool head = !remote_ || impl_->record_gdp_hist ||
+                          (is_last_chunk && (need_full_logits || out_greedy_id != nullptr || do_dump));
         if (!run_blocks(chunk, done, do_dump, err) ||
             (remote_ && !run_remote_blocks(token_ids ? token_ids + done : nullptr, chunk, head, err))) {
             active_tokens_.clear();
@@ -5082,6 +5086,10 @@ bool NcEngine::step_mtp_impl(int last_token, int depth, const NcSamplingParams* 
         }
     }
 
+    if (remote_ && !remote_->commit(accepted + 1, err)) {
+        remote_err_ = err;
+        return false;
+    }
     if (used_lookup) {
         impl_->suffix_drafter->observe((int)draft_ids.size(), accepted);
         stats_.lookup_drafted += (uint64_t)draft_ids.size();

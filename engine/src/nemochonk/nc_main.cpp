@@ -879,8 +879,7 @@ std::string prepare_stage(const StageFlags& f, NcEngineOpts& opts, strata::net::
     if (f.is_main() && (opts.block_begin > 0 || opts.block_end >= 0))
         return "--remote-stage takes its blocks from --layer-split, not from --stage-begin and --stage-end";
     if (f.worker_port > 0 && opts.block_end >= 0) return "--stage-worker runs all blocks from --stage-begin on: no --stage-end";
-    if (f.linked() && (opts.elastic || opts.load_mtp || opts.lookup_min_match > 0))
-        return "--elastic, --mtp and --lookup do not work with blocks on another PC yet";
+    if (f.linked() && (opts.elastic || opts.load_mtp)) return "--elastic and --mtp do not work with blocks on another PC yet";
 
     NcGgufDir gguf;
     NcConfig cfg;
