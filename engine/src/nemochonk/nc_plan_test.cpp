@@ -104,15 +104,30 @@ void test_small_model(const std::string& path) {
           "dense weights, K/V and state per block");
     check(has(lines, "row_bytes=3072") && has(lines, "prompt_row_bytes=3072") && has(lines, "drafter_rows=0"), "row sizes");
     check(has(lines, "vram_keep_main_mib=1025") && has(lines, "vram_keep_node_mib=1024"), "the VRAM kept, the head on the main");
+    check(has(lines, "cache_token_bytes=0,160,0"), "the cache of one token per block");
 
     o.kv_type = NcKvType::Q8_0;
     check(nc_plan_lines(o, lines, err) && lines.find("," + std::to_string(256 * 128 * 2 + 1000 * (2 * 34 + 2 * 16)) + ",") != std::string::npos,
           "--kv q8_0 takes less");
+    check(has(lines, "cache_token_bytes=0,100,0"), "one token with --kv q8_0");
     o.load_mtp = true;
     check(!nc_plan_lines(o, lines, err) && err.find("--mtp") == 0, "--mtp is refused");
     o.load_mtp = false;
     o.model_dir += ".none";
     check(!nc_plan_lines(o, lines, err) && err.find("does not exist") != std::string::npos, "a missing file is named");
+}
+
+/// The cache of one token in an attention block of the 95B model (NcConfig's defaults), in each --kv format.
+void test_token_bytes() {
+    NcConfig cfg;
+    cfg.blocks.resize(2);
+    cfg.blocks[1].mixer = MixerKind::DSA_MQA;
+    NcEngineOpts o;
+    check(nc_plan_token_bytes(cfg, o, 0) == 0 && nc_plan_token_bytes(cfg, o, 1) == 1280, "1,280 bytes in bf16");
+    o.kv_type = NcKvType::Q8_0;
+    check(nc_plan_token_bytes(cfg, o, 1) == 800, "800 bytes in q8_0");
+    o.kv_type = NcKvType::Q4_0;
+    check(nc_plan_token_bytes(cfg, o, 1) == 544, "544 bytes in q4_0");
 }
 
 /// The work buffers of the 95B model (NcConfig's defaults, MXFP4 experts) at a context of 65,536.
@@ -133,6 +148,7 @@ int main() {
     const std::string path =
         (std::filesystem::temp_directory_path() / ("nc_plan_test_" + std::to_string(std::random_device{}()) + ".gguf")).string();
     test_small_model(path);
+    test_token_bytes();
     test_work_buffers();
     std::error_code ec;
     std::filesystem::remove(path, ec);

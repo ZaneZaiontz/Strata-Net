@@ -88,6 +88,7 @@ class PlanTest(unittest.TestCase):
             size("BF16", 16, DIM) + GDP_STATE, size("F32", DIM) + GDP_STATE])
         self.assertEqual((got["row_bytes"], got["prompt_row_bytes"], got["drafter_rows"]), (3 * DIM * 4, 3 * DIM * 4, 0))
         self.assertEqual((got["kv_host_layer"], got["vram_keep_main_mib"] - got["vram_keep_node_mib"]), (0, 1))
+        self.assertEqual(got["cache_token_bytes"], [0, 4 * KEY + 2 * INDEX_KEY, 0, 0])
         longer = sizes(self.model, "--ctx", 1000, "--chunk", 128)
         self.assertGreater(longer["session_base_bytes"], got["session_base_bytes"])
 
@@ -141,7 +142,7 @@ class PlanTest(unittest.TestCase):
 
     def model_facts(self) -> str:
         lines = run(EXE, "--model", self.model, "--plan-sizes").stdout.splitlines()
-        return "\n".join(x for x in lines if not x.startswith(("vram_keep_", "kv_host_layer="))) + "\nmiss_ms=0\n"
+        return "\n".join(x for x in lines if not x.startswith(("vram_keep_", "kv_host_layer=", "cache_token_bytes="))) + "\nmiss_ms=0\n"
 
     def test_the_sizes_are_facts_the_planner_takes(self):
         pcs = "node=a vram_room=9000000000 ram_room=1000000 layer_ms=1\nnode=b vram_room=9000000000 ram_room=1200000 layer_ms=1\n"

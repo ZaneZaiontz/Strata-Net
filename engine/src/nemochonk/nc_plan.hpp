@@ -61,11 +61,18 @@ inline bool nc_plan_slot_bytes(const NcGgufDir& gguf, const NcConfig& cfg, int b
     return true;
 }
 
+/// The VRAM one token of context takes in block `b`: its K/V in the format of --kv and its indexer row, 0 for a block
+/// without attention.
+inline uint64_t nc_plan_token_bytes(const NcConfig& cfg, const NcEngineOpts& o, int b) {
+    if (cfg.blocks[(size_t)b].mixer != MixerKind::DSA_MQA) return 0;
+    return 2 * nc_kv_row_bytes(cfg.head_dim, o.kv_type) + (uint64_t)cfg.dsa_head_dim * 2;
+}
+
 /// The VRAM of a block's running state: the K/V and indexer cache of an attention block, else the convolution and
 /// recurrence state, with six older copies when the engine drafts.
 inline uint64_t nc_plan_state_bytes(const NcConfig& cfg, const NcEngineOpts& o, int b) {
     if (cfg.blocks[(size_t)b].mixer == MixerKind::DSA_MQA)
-        return (uint64_t)o.max_ctx * (2 * nc_kv_row_bytes(cfg.head_dim, o.kv_type) + (uint64_t)cfg.dsa_head_dim * 2);
+        return (uint64_t)o.max_ctx * nc_plan_token_bytes(cfg, o, b);
     const uint64_t one = (uint64_t)cfg.gdp_conv_dim() * 3 * 2 +
                          (uint64_t)cfg.gdp_n_v_heads * cfg.gdp_v_head_dim * cfg.gdp_qk_head_dim * 4;
     return one * ((o.load_mtp && cfg.has_mtp) || o.lookup_min_match > 0 ? 7 : 1);
@@ -99,7 +106,8 @@ inline uint64_t nc_plan_scratch_bytes(const NcConfig& cfg, const NcEngineOpts& o
 
 /// What the pool needs to know about the model, from the GGUF header alone, as `key=value` lines with
 /// one value per block where a line has a list.  The lines and their meaning are those of `strata --plan-sizes` and of
-/// the FACTS file of docs/REMOTE_STAGE.md.  The row sizes are fp32; the reader halves those it sends as bf16.
+/// the FACTS file of docs/REMOTE_STAGE.md, but for cache_token_bytes, which the pool page reads.  The row sizes are
+/// fp32; the reader halves those it sends as bf16.
 inline bool nc_plan_lines(const NcEngineOpts& o, std::string& lines, std::string& err) {
     NcGgufDir gguf;
     NcConfig cfg;
@@ -110,12 +118,13 @@ inline bool nc_plan_lines(const NcEngineOpts& o, std::string& lines, std::string
     if (cfg.num_experts <= 0) { err = "nemochonk.expert_count must be more than 0"; return false; }
 
     const int n = cfg.num_blocks();
-    std::vector<uint64_t> slots((size_t)n), arenas((size_t)n), session((size_t)n);
+    std::vector<uint64_t> slots((size_t)n), arenas((size_t)n), session((size_t)n), token((size_t)n);
     for (int b = 0; b < n; ++b) {
         uint64_t& slot = slots[(size_t)b];
         if (!nc_plan_slot_bytes(gguf, cfg, b, slot, err)) return false;
         arenas[(size_t)b] = ((slot + 63) & ~uint64_t(63)) * (uint64_t)cfg.num_experts;
         session[(size_t)b] = nc_plan_state_bytes(cfg, o, b);
+        token[(size_t)b] = nc_plan_token_bytes(cfg, o, b);
     }
     uint64_t head = 0;
     for (const auto& [name, t] : gguf.tensors()) {
@@ -136,7 +145,8 @@ inline bool nc_plan_lines(const NcEngineOpts& o, std::string& lines, std::string
             nc_plan_list(slots) + "\nlayer_arena_bytes=" + nc_plan_list(arenas) + "\nsession_base_bytes=" +
             std::to_string(base) + "\nsession_layer_bytes=" + nc_plan_list(session) + "\nkv_host_layer=0\nvram_keep_main_mib=" +
             std::to_string(keep + (int64_t)((head + (1u << 20) - 1) >> 20)) + "\nvram_keep_node_mib=" + std::to_string(keep) +
-            "\nrow_bytes=" + std::to_string(row) + "\nprompt_row_bytes=" + std::to_string(row) + "\ndrafter_rows=0\n";
+            "\nrow_bytes=" + std::to_string(row) + "\nprompt_row_bytes=" + std::to_string(row) + "\ndrafter_rows=0\ncache_token_bytes=" +
+            nc_plan_list(token) + "\n";
     return true;
 }
 
