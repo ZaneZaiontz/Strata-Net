@@ -1684,6 +1684,7 @@ class Pool:
         agent's /ranges for the shards of self.shards under the folder its cluster entry's "model" names (the main
         PC's own model when it names none or another one, as an apply copies it: pool_copy.model_for).  None when that
         cannot be told."""
+        from serve import pool_copy
         n = self.facts.get("layers") or self.file_layers
         if not n:
             return None
@@ -1692,9 +1693,7 @@ class Pool:
         try:
             if not self.shards:
                 return None
-            model = spec.get("model") or {}
-            if model.get("native") != self.shards[0][0].name:
-                model = members.model_of(dict(zip(("native", "pack", "profile"), stage_tune.model_files(self.written))))
+            model = pool_copy.model_for(self.written, spec.get("model"))
             node = members.node(g["keys"], spec)
             return drive_layers(lambda rel: node.call(f"/ranges?path={urllib.parse.quote(rel)}",
                                                       timeout=stages.AGENT_TIMEOUT_S),

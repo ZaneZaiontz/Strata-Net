@@ -46,12 +46,9 @@ def model_of(cfg: dict) -> dict:
 
 
 def model_for(cfg: dict, named) -> dict:
-    """The "model" a member's worker gets for the run config `cfg`: `named` (its cluster entry's) when that is the same
-    model file, with a pack only when the main's has one, else the main's own names (model_of), as for an entry that
-    names none: one entry holds one model, so after the server was started on another the entry still names the last."""
-    own = model_of(cfg)
-    same = isinstance(named, dict) and named.get("native") == own["native"] and ("pack" in named) == ("pack" in own)
-    return named if same else own
+    """The "model" a member's worker gets for the run config `cfg` and its cluster entry's `named` (stage_tune.model_for),
+    the main's own names (model_of) for an entry that names none."""
+    return stage_tune.model_for(cfg, named) or model_of(cfg)
 
 
 def speeds(p, g: dict) -> dict:

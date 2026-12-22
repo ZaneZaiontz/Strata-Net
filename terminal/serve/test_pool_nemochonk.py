@@ -400,15 +400,21 @@ class SwitchTest(Nemochonk):
         self.assertEqual([(c[2]["begin"], c[2]["model"]) for c in self.calls if c[1] == "/start"], [(23, self.model)])
 
     def test_the_page_shows_the_layers_held_of_the_model_that_serves(self):
-        """Server 2's entry names another file: its copy of the serving model is looked for under this PC's names."""
+        """Server 2's entry names another file, or the same name with a pack: its copy of the serving model is looked for
+        under this PC's names, where an apply copies it."""
         gguf(self.tmp / "m.gguf", {"general.architecture": "nemochonk", "nemochonk.block_count": 40},
              [(f"blk.{b}.ffn_up_exps.weight", [32, 4, 512], 39) for b in range(40)])
         self.p.read_shards(self.p.model_file())
-        self.agents.say["Server 2", "/ranges"] = {"ok": True, "recorded": False,
-                                                  "size": (self.tmp / "m.gguf").stat().st_size}
-        g = self.p.gather()
-        spec = {**g["pcs"][1][2], "model": {**MODEL, "native": "flash-next.gguf"}}
-        self.assertEqual(self.p.holds_of(S2, spec, g), [[0, 39]])
+        g, asked = self.p.gather(), []
+
+        def call(node, path, *a, **kw):
+            asked.append(path)
+            return {"ok": True, "recorded": False, "size": (self.tmp / "m.gguf").stat().st_size}
+        for native in ("flash-next.gguf", "m.gguf"):
+            with self.subTest(native=native), mock.patch.object(self.agents, "call", call):
+                spec = {**g["pcs"][1][2], "model": {**MODEL, "native": native}}
+                self.assertEqual(self.p.holds_of(S2, spec, g), [[0, 39]])
+                self.assertEqual(asked.pop(), f"/ranges?path=models/{self.tmp.name}/m.gguf")
 
 
 class SwitchBackTest(Setup):
