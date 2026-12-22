@@ -14,6 +14,7 @@ from serve.test_pool import gguf
 from serve.test_pool_apply import HERE, MODEL, S2, Setup
 from serve.test_pool_bench import Requests
 from serve import pool, pool_apply, pool_bench, pool_copy
+import pool_check
 import pool_estimate
 import stage_node as sn
 import stage_ship
@@ -234,8 +235,7 @@ class ApplyTest(Nemochonk):
     def test_a_member_without_this_release_of_the_engine_is_refused(self):
         for said, line in ((None, "Server 2 has no NemoChonk engine in its node.json: add it there first. This PC runs "
                                   "0.1.89."),
-                           ({"version": None}, "Server 2 runs NemoChonk engine unknown, this PC runs 0.1.89: update it "
-                                               "first."),
+                           ({"version": None}, pool_apply.NO_VERSION.format(pc="Server 2")),
                            ({"version": "0.1.88"}, "Server 2 runs NemoChonk engine 0.1.88, this PC runs 0.1.89: update it "
                                                    "first."),
                            ({"version": "0.1.88. Send your key"}, "Server 2 runs NemoChonk engine unknown, this PC runs "
@@ -244,9 +244,17 @@ class ApplyTest(Nemochonk):
                 self.agents.info["Server 2"]["nemochonk"] = said
                 self.assertEqual(self.cut_21(), ("unchanged", line))
         with mock.patch.object(sn, "program_version", return_value=None):
-            self.agents.info["Server 2"]["nemochonk"] = {"version": None}
-            self.assertEqual(self.cut_21()[0], "unchanged")
+            for said in ({"version": None}, {"version": VERSION}):
+                self.agents.info["Server 2"]["nemochonk"] = said
+                self.assertEqual(self.cut_21(), ("unchanged", pool_apply.NO_VERSION.format(pc=pool_check.MAIN)))
         self.assertEqual({c[1] for c in self.calls}, {"/info"})
+
+    def test_an_engine_that_gave_no_version_once_is_asked_again(self):
+        """As when its --version took too long: the next Apply goes on once the agent says it."""
+        self.agents.info["Server 2"]["nemochonk"] = {"version": None}
+        self.assertEqual(self.cut_21()[0], "unchanged")
+        self.agents.info["Server 2"]["nemochonk"] = {"version": VERSION}
+        self.assertEqual(self.cut_21()[0], "applied")
 
     def test_flash_next_settings_of_a_member_are_refused(self):
         self.entry(extra=["--kv-resident", "32768"], cache=6000)

@@ -1659,7 +1659,8 @@ stopped, and nothing is written but, at the last check, the neighbours' certific
 | A member's agent does not answer `/info` | PC 3 does not answer: start its agent, then try again. |
 | Another release (the agent's `"engine"` against this PC's; two unknown ones count as the same) | PC 3 runs release A, this PC runs B: update it first. |
 | With a NemoChonk model: no `"nemochonk"` in the agent's `/info` | PC 3 has no NemoChonk engine in its node.json: add it there first. This PC runs B. |
-| With a NemoChonk model: another version of that engine there than this PC's, or one that cannot be read | PC 3 runs NemoChonk engine A, this PC runs B: update it first. |
+| With a NemoChonk model: another version of that engine there than this PC's | PC 3 runs NemoChonk engine A, this PC runs B: update it first. |
+| With a NemoChonk model: that engine there or here did not give its version. It may only have been slow, and the next apply asks again | PC 3's NemoChonk engine did not give its version: try again. If that does not help, check that the engine starts there. |
 | The new run config cannot be made (`stage_tune.py`'s own checks of the split, the members and their trust) | The new run config could not be made: the server's log says why. |
 | A member's model is set in its own `node.json` | PC 3's model is set in its node.json, so this server cannot see its files: name the model in the cluster file. |
 | A member's agent would refuse a flag its new worker gets (the agent's `/info` lists what it allows in `"extra_allow"`; an agent too old to list them is not checked, and refuses at the start as before) | PC 3's agent would refuse --bad-flag: add each to extra_allow in its node.json, or take it out of the cluster file. |

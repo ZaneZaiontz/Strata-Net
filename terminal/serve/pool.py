@@ -1567,7 +1567,8 @@ class Pool:
         "rooms" null when its file does not give those.  A PC's "stale_limit" is true when its worker of the serving
         layout runs with an older limit (stale_limits).  "cards_by" says who picked its cards: "owner", "fastest" or
         None (the default card).  This PC also has "drive_read" (drive_read) and "memory"
-        (memory), and "drive_never" true when the engine never reads from the drive, whatever its switch says.  "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's shown)
+        (memory), and "drive_never" true when the engine never reads from the drive, whatever its switch says.
+        "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's shown)
         and "fastest" is the setup it last found, or None (its saved)."""
         from serve import pool_apply, pool_bench, pool_fastest
         g = self.gather()
