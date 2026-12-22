@@ -14,7 +14,8 @@ run it too.
     stratanet status                          show this PC's pool, agent, limits, data folder and engine
     stratanet update                          get the newest engine, and the newest code in a git checkout
     stratanet model FILE.gguf [--context N]   on the pool's main PC: write the run config that serves a NemoChonk
-                                              GGUF file (N tokens of context, 262144 by default)
+                                              GGUF file (N tokens of context, by default 262144, or 65536
+                                              when this PC's card is too small for that)
     stratanet --version                       show this install's Strata-Net and engine versions
     --dry-run                                 print each step, and what it writes, instead of doing it
 
@@ -80,7 +81,7 @@ MEMBER_INSTALL = ("install what a pool member needs, no model: the engine for th
 NEMOCHONK = "strata-nemochonk"
 NEMOCHONK_BUILD = "BUILD-nemochonk.json"
 NEMOCHONK_TEXTS = ("BUILD.json", "LICENSE", "NOTICE-nemochonk-gguf.txt")
-MODEL_CONTEXT = 262144
+MODEL_CONTEXT, SMALL_CONTEXT = 262144, 65536
 MODEL_CHUNK = 1024
 NO_WINDOWS_FOLDER = re.compile(r"(con|prn|aux|nul|com\d|lpt\d)\s*(\..*)?|.*:.*", re.IGNORECASE)
 SERVER_KEYS = ("host", "port", "api_key", "allowed_hosts", "trusted_origins", "cors_origins")
@@ -541,13 +542,65 @@ def model_sizes(cfg: dict) -> dict:
     start at all (then it gives no version either)."""
     pool_estimate = stage_join.pool_estimate
     try:
-        return pool_estimate.plan_sizes(cfg["exe"], cfg, pool_estimate.NO_PACK_KEYS)
+        return pool_estimate.plan_sizes(cfg["exe"], cfg, pool_estimate.NO_PACK_KEYS, pool_estimate.SIZE_KEYS)
     except SystemExit as e:
         lines = str(e).strip().splitlines()
         refused = next((line for line in lines if re.match(r"(?!stage_tune:).*--plan-sizes: ", line)), None)
         starts = refused or stage_join.stage_node.program_version(cfg["exe"], env=pool_estimate.engine_env(cfg))
         sys.exit(f"stratanet: the engine {'cannot run this file' if starts else 'did not start'}, so nothing was "
                  f"written:\n    {refused or (lines[1:] or lines)[0]}")
+
+
+def model_card() -> tuple[list[int], dict]:
+    """The card this PC serves a model on when it serves it alone, the largest of those the owner left on, as a run
+    config's "gpu" and as gpu_info gives it: ([], {}) when none is found."""
+    gpus = stage_join.stage_node.gpu_info()
+    cards = (build_facts(CLUSTER).get("main") or {}).get("cards") or list(range(len(gpus)))
+    gpu = stage_join.stage_node.served_gpus(gpus, cards)[-1:]
+    return gpu, gpus[gpu[0]] if gpu else {}
+
+
+def card_need(sizes: dict) -> float | None:
+    """The GiB a card needs to hold every layer of the model, not counting experts, from the engine's `sizes`: the
+    layers with their context, and what the engine keeps beside them.  None from an engine that does not give these."""
+    if not {"session_base_bytes", "session_layer_bytes", "vram_keep_main_mib"} <= sizes.keys():
+        return None
+    layers = int(sizes["session_base_bytes"]) + sum(map(int, sizes["session_layer_bytes"].split(",")))
+    return layers / 2 ** 30 + int(sizes["vram_keep_main_mib"]) / 1024
+
+
+def fit_context(cfg: dict, sizes: dict, given: bool) -> tuple[dict, dict, str]:
+    """The run config `cfg` with a context that fits this PC's card (card_need against model_card's size), the
+    engine's sizes for it, and a line for the owner, "" when there is nothing to say.  `sizes` are those of `cfg`.
+    A context the owner gave (`given`) stays, with a warning when it does not fit.  The default one becomes
+    SMALL_CONTEXT when it does not fit or that cannot be told."""
+    from stage_tune import with_arg
+
+    card = model_card()[1]
+    room, need = (card.get("vram_mib") or 0) / 1024, card_need(sizes)
+    known = need is not None and room > 0
+    if (known and need <= room) or (given and not known):
+        return cfg, sizes, ""
+    here = f"this PC's card ({card.get('name')}) has {room:.2f} GiB"
+    if given:
+        context = stage_join.pool_estimate.arg_value(cfg["args"], "--max-context")
+        return cfg, sizes, (f"Warning: with {context} tokens of context the whole model needs {need:.2f} GiB on one "
+                            f"card, not counting experts, and {here}. If the server does not start, run this again "
+                            "with a smaller --context.")
+    cfg = {**cfg, "args": with_arg(cfg["args"], "--max-context", str(SMALL_CONTEXT))}
+    if not known:
+        why = ("the size of this PC's card cannot be read" if need is not None else
+               "this engine does not say how much of the card the model needs")
+        return cfg, model_sizes(cfg), (f"The context is {SMALL_CONTEXT} tokens and not {MODEL_CONTEXT}, because {why}. "
+                                       "--context N sets another one.")
+    sizes = model_sizes(cfg)
+    small = card_need(sizes)
+    if small > room:
+        return cfg, sizes, ("Warning: this PC's card is too small for the whole model. Even with "
+                            f"{SMALL_CONTEXT} tokens of context the model needs {small:.2f} GiB on one card, not "
+                            f"counting experts, and {here}.")
+    return cfg, sizes, (f"The context is {SMALL_CONTEXT} tokens. With {MODEL_CONTEXT} the whole model needs {need:.2f} "
+                        f"GiB on one card, not counting experts, and {here}. --context N sets another one.")
 
 
 def server_settings() -> tuple[dict, str]:
@@ -593,12 +646,10 @@ def model_tokenizer(first: Path, folder: Path) -> None:
 
 def new_model_config(name: str, first: Path, folder: Path) -> dict:
     """The run config of a NemoChonk GGUF whose first shard is `first`, without its engine and tokenizer: this PC
-    serves it alone on its largest card (of those the owner left on), until a layout is applied on the Map."""
+    serves it alone on one card (model_card), until a layout is applied on the Map."""
     from strata_control import nemochonk_family
 
-    gpus = stage_join.stage_node.gpu_info()
-    cards = (build_facts(CLUSTER).get("main") or {}).get("cards") or list(range(len(gpus)))
-    gpu = stage_join.stage_node.served_gpus(gpus, cards)[-1:]
+    gpu = model_card()[0]
     return {"cwd": str(STRATA.parent), "arch": nemochonk_family.ARCH, "family": nemochonk_family.FAMILY,
             "args": ["--native", str(first), "--prefill", str(MODEL_CHUNK), "--max-context", str(MODEL_CONTEXT)],
             **({"gpu": gpu} if gpu else {}), "model_name": name, "drafting": "off",
@@ -627,7 +678,8 @@ def changes(old: dict, cfg: dict) -> str:
 def model(dry: bool, node: Path, file: Path, context: int | None) -> None:
     """Writes the run config that serves the NemoChonk GGUF `file` (any of its shards) from this main PC, in a folder
     of its own beside CLUSTER named after the whole file name, and says how to start it.  The engine checks the file
-    first, and nothing is written when it refuses it.  A config that names another model is left as it is.  In one of
+    first, and nothing is written when it refuses it.  Without a `context` a new config gets the default one that fits
+    this PC's card (fit_context).  A config that names another model is left as it is.  In one of
     this model only the engine, the tokenizer, a missing "pool" and a given `context` change; the pool's facts go when
     they no longer fit, so the next apply reads them again."""
     import setup
@@ -659,7 +711,9 @@ def model(dry: bool, node: Path, file: Path, context: int | None) -> None:
     if context is not None:
         from stage_tune import with_arg
         cfg["args"] = with_arg(cfg["args"], "--max-context", str(context))
-    sizes = model_sizes(cfg)
+    sizes, card = model_sizes(cfg), ""
+    if context is not None or not old:
+        cfg, sizes, card = fit_context(cfg, sizes, context is not None)
     facts = old.get("pool_facts") or {}
     if old and (cfg["args"] != old["args"] or any(str(facts[k]) != sizes[k] for k in (
             "layers", "experts", "slot_bytes", "layer_arena_bytes") if k in facts)):
@@ -676,7 +730,7 @@ def model(dry: bool, node: Path, file: Path, context: int | None) -> None:
         if dry:
             said = (f"change only this in {out}" if old else said) + f":\n{changes(old, cfg)}"
         step(dry, said, lambda: setup.write_config(out, cfg))
-    print("\n".join(["", *model_notes(cfg, first, sizes, listens), "", *model_start(node, out, cfg, sizes)]))
+    print("\n".join(["", *model_notes(cfg, first, sizes, card, listens), "", *model_start(node, out, cfg, sizes)]))
 
 
 def ram_short(sizes: dict) -> tuple[float, float, bool]:
@@ -686,15 +740,15 @@ def ram_short(sizes: dict) -> tuple[float, float, bool]:
     return need, ram, 0 < ram < need
 
 
-def model_notes(cfg: dict, first: Path, sizes: dict, listens: str) -> list[str]:
-    """What the owner should know about the run config `cfg` of the model `first`: its size, its context, where the
-    server listens (`listens`), and any problem with its folder or its name."""
+def model_notes(cfg: dict, first: Path, sizes: dict, card: str, listens: str) -> list[str]:
+    """What the owner should know about the run config `cfg` of the model `first`: its size, its context, whether that
+    fits the card (`card`, fit_context's line), where the server listens (`listens`), and any problem with its folder
+    or its name."""
     need, ram, _ = ram_short(sizes)
     context = stage_join.pool_estimate.arg_value(cfg["args"], "--max-context")
     lines = [f"{sizes['layers']} layers, {context} tokens of context. The experts take {need:.1f} GiB of RAM; this PC "
              f"has {ram:.1f} GiB."]
-    if listens:
-        lines.append(listens)
+    lines += [line for line in (card, listens) if line]
     if not os.access(first.parent, os.W_OK):
         lines.append(f"The engine keeps its expert profile in {first.parent}, where this PC cannot write, so each "
                      "start begins without one and the first answers are slower.")
@@ -1133,7 +1187,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--max-vram", type=gb, metavar="GB", help="the most VRAM this PC lends (node.json max_vram_gb)")
     ap.add_argument("--max-ram", type=gb, metavar="GB", help="the most RAM this PC lends (node.json max_ram_gb)")
     ap.add_argument("--context", type=tokens, metavar="N",
-                    help=f"model: the tokens of context it serves with (default {MODEL_CONTEXT})")
+                    help=f"model: the tokens of context it serves with (default {MODEL_CONTEXT}, or {SMALL_CONTEXT} "
+                         "when this PC's card is too small for that)")
     ap.add_argument("--dry-run", action="store_true", help="print each step instead of doing it")
     a = ap.parse_args(argv or ["--help"])
     if a.what == "join" and not a.line:

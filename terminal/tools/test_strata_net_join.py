@@ -787,11 +787,13 @@ class NemoChonkTest(ToolCase):
 
 class ModelTest(ToolCase):
     """stratanet model on a pool's main PC: a release's engine and the NemoChonk one beside it, with a stand-in for its
-    --plan-sizes, and a small tokenizer in place of the download setup checks."""
+    --plan-sizes, and a small tokenizer in place of the download setup checks.  On a card the stand-in's model takes
+    9 GiB with 262,144 tokens of context and 6 GiB with 65,536, not counting experts."""
 
     NAME = "NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE"
     SIZES = {"layers": "3", "experts": "512", "slot_bytes": "0,8,8", "layer_arena_bytes": f"0,{20 << 30},{25 << 30}",
-             "row_bytes": "4", "prompt_row_bytes": "4", "drafter_rows": "0"}
+             "row_bytes": "4", "prompt_row_bytes": "4", "drafter_rows": "0", "session_base_bytes": "0",
+             "vram_keep_main_mib": "1024"}
 
     def setUp(self):
         super().setUp()
@@ -805,9 +807,7 @@ class ModelTest(ToolCase):
         self.cluster = self.root / "pool" / "cluster.json"
         self.cluster.parent.mkdir()
         self.cluster.write_text("{}")
-        self.runs.side_effect = lambda argv, **kw: mock.Mock(
-            returncode=bool(self.refused), stderr=self.refused,
-            stdout="".join(f"{k}={v}\n" for k, v in self.sizes.items()))
+        self.runs.side_effect = self.answer
         self.files = {"tokenizer.json": json.dumps({
             "pre_tokenizer": {"type": "Sequence", "pretokenizers": [
                 {"type": "Split", "pattern": {"Regex": NEMOCHONK_PATTERN}, "behavior": "Isolated"},
@@ -829,6 +829,14 @@ class ModelTest(ToolCase):
             self.addCleanup(patch.stop)
         (self.root / "install").mkdir()
         self.gguf = self.shards(self.root / "models" / "nano")
+
+    def answer(self, argv: list, **kw) -> mock.Mock:
+        """The engine's --plan-sizes: `sizes`, and session_layer_bytes for the --max-context it was asked with."""
+        context = int(argv[argv.index("--max-context") + 1]) if "--max-context" in argv else 0
+        layer = (2 << 30) + context * 8192
+        lines = {**self.sizes, "session_layer_bytes": f"0,{layer},{layer}"}
+        return mock.Mock(returncode=bool(self.refused), stderr=self.refused,
+                         stdout="".join(f"{k}={v}\n" for k, v in lines.items()))
 
     def shards(self, folder: Path, name: str = NAME) -> Path:
         """A model in two shards; returns the first."""
@@ -889,6 +897,33 @@ class ModelTest(ToolCase):
                                         "192.0.2.11:7841"])
         self.assertEqual((laid["pool"], start["begin"], start["prefill"]), (str(self.cluster), 2, 1024))
         self.assertEqual(start["model"], {"dir": "nano", "native": self.gguf.name})
+
+    def test_the_context_fits_the_card_or_the_owner_is_told(self):
+        small = ("The context is 65536 tokens. With 262144 the whole model needs 9.00 GiB on one card, not counting "
+                 "experts, and this PC's card (Card) has 8.00 GiB. --context N sets another one.")
+        none = ("Warning: this PC's card is too small for the whole model. Even with 65536 tokens of context the model "
+                "needs 6.00 GiB on one card, not counting experts, and this PC's card (Card) has 4.00 GiB.")
+        large = ("Warning: with 262144 tokens of context the whole model needs 9.00 GiB on one card, not counting "
+                 "experts, and this PC's card (Card) has 8.00 GiB. If the server does not start, run this again with "
+                 "a smaller --context.")
+        unknown = "The context is 65536 tokens and not 262144, because {}. --context N sets another one."
+        engine = unknown.format("this engine does not say how much of the card the model needs")
+        card = unknown.format("the size of this PC's card cannot be read")
+        for mib, given, keys, context, said in (
+                (9216, None, True, "262144", None), (8192, None, True, "65536", small),
+                (4096, None, True, "65536", none), (8192, "262144", True, "262144", large),
+                (8192, "131072", True, "131072", None),
+                (12288, None, False, "65536", engine), (12288, "262144", False, "262144", None),
+                (None, None, True, "65536", card)):
+            gpus = [{"name": "Card", "vram_mib": mib}, {"name": "Other", "vram_mib": 2048}] if mib else []
+            self.sizes = {k: v for k, v in self.SIZES.items() if keys or k != "vram_keep_main_mib"}
+            shutil.rmtree(self.config().parent, ignore_errors=True)
+            with self.subTest(mib=mib, given=given, keys=keys), \
+                    mock.patch.object(sj.stage_node, "gpu_info", return_value=gpus):
+                out = self.main("model", str(self.gguf), *(["--context", given] if given else []))
+                self.assertEqual(json.loads(self.config().read_text())["args"][-1], context)
+                self.assertIn(f"3 layers, {context} tokens of context. The experts take 45.0 GiB of RAM; this PC has "
+                              "62.0 GiB.\n" + (f"{said}\n" if said else "") + "The server listens on", out)
 
     def test_a_later_shard_and_a_model_in_one_file_work(self):
         self.main("model", str(self.gguf.with_name(f"{self.NAME}-00002-of-00002.gguf")), "--context", "131072")

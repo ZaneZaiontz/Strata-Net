@@ -173,10 +173,14 @@ example put here by hand, and the model then runs on this PC alone. With a pool,
    the engine's own message. Otherwise the command gets the tokenizer (56 MB, once) and writes the run config into
    `terminal/pool/NAME/`, where NAME is the file's name. `--dry-run` shows what it would write.
 
-   The context is 262,144 tokens unless you add `--context N`. A smaller context saves card memory: each of the model's
-   attention blocks then leaves more of the card for experts. Neither this command nor Apply checks that the context
-   fits this PC's card. If the server does not start because the card is full, run the command again with a smaller
-   `--context`.
+   A new run config gets a context of 262,144 tokens when that fits this PC's largest card, else 65,536, and the
+   command says why. The engine says how much of one card the whole model takes, not counting experts, and the command
+   compares that with the card's size. It also warns when the card is too small even for 65,536 tokens.
+
+   `--context N` sets another context. If it does not fit, the command warns but writes it anyway. The server then most
+   likely stops at its start with `ERROR loading engine: cudaMalloc(N MiB) failed on GPU 0: out of memory`. Run the
+   command again with a smaller `--context`. The same can happen when other programs use much of the card. A smaller
+   context also leaves more of the card for experts.
 3. If a server runs now, apply the main PC alone on its Map, then stop it. Start the new one with the
    `stratanet serve --config ...` line the command prints.
 4. Move layers to the other PCs on the Map and press **Apply**.
