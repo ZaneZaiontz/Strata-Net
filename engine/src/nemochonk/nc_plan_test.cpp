@@ -1,5 +1,6 @@
 // engine/src/nemochonk/nc_plan_test.cpp - --plan-sizes (nc_plan.hpp) without a card: the lines for a small GGUF against
-// sizes worked out here, and the work buffers of the 95B model.
+// sizes worked out here, the work buffers of the 95B model, and --cold-min-tokens (nc_cold_prefill.hpp).
+#include "nc_cold_prefill.hpp"
 #include "nc_plan.hpp"
 
 #include <cstdio>
@@ -170,6 +171,28 @@ void test_work_buffers() {
     check(nc_plan_scratch_bytes(cfg, o, 3342336) >> 20 > 2000, "more than 2,000 MiB at chunk 4096");
 }
 
+/// Where the experts of a prompt chunk that are not in VRAM are computed, with and without --cold-min-tokens.
+void test_cold_experts() {
+    const size_t tokens[] = {1, 6, 7, 300};
+    const auto on_gpu = [&](bool gpu_way, int min_tokens) {
+        std::string s;
+        for (size_t n : tokens) s += nc_cold_to_gpu(gpu_way, n, min_tokens) ? 'G' : 'C';
+        return s;
+    };
+    check(on_gpu(false, 1) == "CCCC" && on_gpu(true, 1) == "GGGG", "switch off: the whole chunk goes one way");
+    check(on_gpu(true, 7) == "CCGG", "7 tokens: only experts with 7 or more go to the GPU");
+    check(on_gpu(false, 7) == "CCCC", "a chunk too short for the GPU stays on the CPU");
+
+    check(nc_cold_break_even(3342336, 26.2) == 7, "break-even on a 26.2 GB/s link");
+    check(nc_cold_break_even(3342336, 6.4) == 17, "break-even on a 6.4 GB/s link");
+
+    int n = 5;
+    check(nc_read_cold_min_tokens("0", n) && n == 0, "0 is off");
+    check(nc_read_cold_min_tokens("auto", n) && n == kNcColdAuto, "auto");
+    check(nc_read_cold_min_tokens("16", n) && n == 16, "a number of tokens");
+    for (const char* bad : {"", "-1", "8x", "on", "99999999999"}) check(!nc_read_cold_min_tokens(bad, n), bad);
+}
+
 }  // namespace
 
 int main() {
@@ -178,6 +201,7 @@ int main() {
     test_small_model(path);
     test_token_bytes();
     test_work_buffers();
+    test_cold_experts();
     std::error_code ec;
     std::filesystem::remove(path, ec);
     if (g_fail == 0) std::printf("nc_plan_test: ok\n");
