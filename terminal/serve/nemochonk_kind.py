@@ -260,6 +260,19 @@ def _flag_value(args: list[str], flag: str) -> str | None:
     return next((str(args[i + 1]) for i, a in enumerate(args[:-1]) if a == flag), None)
 
 
+def widest_window(args: list) -> int:
+    """The most rows a decode window sends to a pool's worker when the engine starts with `args`: 1 without --lookup, else the last token and up to 5 drafts, fewer with a lower
+    --lookup-max-t or a --prefill below 6 (NcEngine::step_mtp_impl).  When a flag is given twice the last one counts, as in the engine."""
+    given = dict(zip(args, args[1:]))
+
+    def number(flag: str, default: int) -> int:
+        value = str(given.get(flag, default))
+        return int(value) if value.isdigit() else 0
+    if not number("--lookup", 0):
+        return 1
+    return 1 + min(5, number("--lookup-max-t", 5), (number("--prefill", 0) or 6) - 1)
+
+
 def _plain_vision_hold(cfg: dict, args: list[str], model: str, amd: bool = False, *, hip_names: list[str] | None = None) -> float:
     """The GPU picture reader's room for a start WITHOUT the drafter (nemochonk_fit.plan vision_hold): when the plan keeps 40 % of the experts in VRAM the engine turns its speculative decoding on
     and allocates its state history after READY, and with the pool filling the card the picture reader then failed to allocate (live 0.2.35 engine, RTX 5090, 12-19).  0 when the card cannot be read."""

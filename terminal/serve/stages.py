@@ -31,6 +31,7 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from serve import nemochonk_kind
 from serve.health import FRESH_S, LOG_NAME, Health
 
 AGENT_PORT = 7840          # tools/stage_node.py's default "agent_port"
@@ -860,12 +861,15 @@ class StageMonitor:
 
     def poll(self, engine) -> dict:
         """The main log's state after its new lines, read from the engine's log as its starts place them.  Only the
-        per-window samples of decode windows are summed: T up to the engine's --spec, its window in rows (1 without
-        it or below 1), so a short prompt's 6-row windows stay out of the worker's line."""
+        per-window samples of decode windows are summed: T up to the engine's --spec, its window in rows (1 when below
+        1), so a short prompt's 6-row windows stay out of the worker's line.  Without --spec T is 1, or with
+        NemoChonk's --lookup up to nemochonk_kind.widest_window: its engine never sends part of a prompt as a window of
+        several rows."""
         spawn = getattr(engine, "spawn", None)
         args = [str(a) for a in (spawn[1] if isinstance(spawn, tuple) and len(spawn) > 1 else None) or []]
         spec = [v for f, v in zip(args, args[1:]) if f == "--spec"]
-        self.main_log.max_t = max(1, int(spec[-1])) if spec and spec[-1].isdigit() else 1
+        self.main_log.max_t = max(1, int(spec[-1])) if spec and spec[-1].isdigit() else \
+            nemochonk_kind.widest_window(args)
         return self.main_log.poll(getattr(engine, "log_path", None), getattr(engine, "first_log_start", None),
                                   getattr(engine, "log_start", None), getattr(engine, "stage_err", None))
 

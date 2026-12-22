@@ -208,6 +208,24 @@ class MeasuredTest(Nemochonk):
             self.assertEqual((got["row_bytes"], got["prompt_row_bytes"], got["drafter_rows"]), (size, size, 0), host)
 
 
+DRAFTED = LOG[0].replace("T=1 at 90, 9.2 = 8.0", "T=6 at 154, 14.2 = 13.0")
+
+
+class DraftedTest(Nemochonk):
+    """The same chain with --lookup 3: windows of one row and of up to six."""
+
+    def test_the_log_reader_takes_drafted_windows_up_to_the_engines_widest(self):
+        for more, want in (((), (2, 1, 6)), (("--lookup-max-t", "4"), (1, 1, 1))):
+            with self.subTest(more=more):
+                self.engine.spawn = (self.engine.spawn[0], [*self.args, "--lookup", "3", *more], *self.engine.spawn[2:])
+                log = self.tmp / f"engine-{len(more)}.log"
+                log.write_text("\n".join([LOG[0], DRAFTED]) + "\n", encoding="utf-8")
+                self.engine.log_path, self.engine.first_log_start, self.engine.log_start = str(log), 0, 0
+                self.svc.stages.poll(self.engine)
+                got = self.svc.stages.main_log.take()["samples"]
+                self.assertEqual((got["n"], got["lo"], got["hi"]), want)
+
+
 class MemoryTest(Nemochonk):
     def test_the_memory_bars_use_the_engines_cache_bytes_a_token(self):
         """Blocks 3, 7, ... of 1280 bytes a token at 131072 tokens, 160 MiB each: 5 of them in layers 0-22, 4 in 23-39;

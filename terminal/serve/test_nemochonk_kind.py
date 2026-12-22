@@ -122,6 +122,11 @@ class KindTest(unittest.TestCase):
         self.assertIsNone(K.config_effort({"reasoning_effort": "low"}))
         self.assertEqual(K.config_effort({}), "high")
 
+    def test_the_widest_window_of_a_pool_follows_the_engines_limits(self):
+        for flags, want in (("", 1), ("--lookup 0", 1), ("--lookup 3", 6), ("--lookup 3 --lookup 0", 1), ("--lookup 3 --lookup-max-t 2", 3), ("--lookup 3 --lookup-max-t 12", 6),
+                            ("--lookup 3 --lookup-max-t 0", 1), ("--lookup 3 --prefill 4", 4), ("--lookup 3 --prefill 2944", 6), ("--lookup 3 --prefill 1", 1), ("--lookup 3 --prefill 0", 6)):
+            self.assertEqual(K.widest_window(flags.split()), want, flags)
+
     def test_stat_and_stats_view(self):
         self.assertEqual(K.parse_stat("STAT decode_tps=61.5 prefill_tps=480 unknown=3 bad=x spec_accept=oops"), {"decode_tps": 61.5, "prefill_tps": 480.0})
         info = {"gpus": 1, "vram_experts": "6468/14336", "mtp": 1}
