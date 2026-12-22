@@ -1,0 +1,10 @@
+strata-nemochonk, Strata's engine for NemoChonk GGUF files
+
+The engine is by Ruben Torney and contributors (upstream pull request #10138, https://github.com/Niko1221/Strata/pull/10138),
+under the MIT licence in the LICENSE file beside this one.  The link between PCs is Strata-Net's, built on lask3802's
+Strata-Link (https://github.com/lask3802/Strata-Link).
+
+The program contains OpenSSL 3.5 (https://www.openssl.org), under the Apache License 2.0.  It loads NVIDIA's cuBLAS and
+CUDA runtime, which are not in this package: setup installs them with pip, under NVIDIA's own licence.
+
+The model is not in this package.  NemoChonk-Nano-95B-A7B-Preview is by Mistral AI, under the licence of its model card.
