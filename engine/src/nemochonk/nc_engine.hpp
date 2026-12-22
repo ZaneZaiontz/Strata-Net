@@ -27,6 +27,8 @@ struct NcEngineOpts {
     int peer_device = -1;               // >=0: asymmetric Peer Experts GPU (all dense/KV on gpu_ids[0], cold MoE tier on peer_device)
     int peer_direct_signal = -1;        // -1 = read STRATA_PEER_DIRECT_SIGNAL env (default 0), 0 = off, 1 = hardware mapped-flag handoff
     int split_block = -1;               // -1 = auto balanced split across gpu_ids
+    int block_begin = 0;                // --stage-begin: first block loaded; above 0 there are no embeddings and no head
+    int block_end = -1;                 // --stage-end: one past the last block loaded (-1 = all)
     int max_ctx = 8192;                 // max KV context length
     int max_chunk = 0;                  // max prefill chunk size (0 = auto: 256..4096 based on VRAM headroom)
     double vram_reserve_gib = 0.375;    // safety VRAM headroom per GPU (384 MiB)
@@ -49,6 +51,8 @@ struct NcEngineOpts {
     NcKvType kv_type = NcKvType::BF16;  // --kv: DSA K/V cache format (bf16 | q8_0 | q4_0)
     std::string mmproj_path;            // --mmproj PATH: optional GGUF Pixtral vision projector
     std::string dump_taps_dir;          // optional directory to dump FP32 layer taps for parity checks
+    std::string dump_rows_dir;          // --dump-rows: optional directory for the rows leaving the last loaded block
+    std::vector<int> dump_rows_at;      // --dump-rows-at: blocks whose entering rows are saved there too
     bool quiet = false;
 };
 
@@ -305,6 +309,11 @@ public:
                             float temp, float top_p, float min_p, int top_k,
                             uint64_t rng_seed, int* out_id, std::string& err);
 
+    // Runs the loaded blocks on `T` rows (at most max_chunk) that come from the block before the first loaded one: T x
+    // num_residuals x dim floats.  `out` receives the rows [skip, T) as they leave the last loaded block.
+    // After an error the blocks may stand at different positions: call reset_state before the next pass.
+    bool forward_rows(const float* rows, int T, int skip, float* out, std::string& err);
+
     // Process a batch of pre-projected BF16 embeddings (T * config().dim uint16_t elements, e.g. from
     // an external vision projector) without touching the token embedding table.
     bool forward_embeddings_bf16(const uint16_t* emb_bf16, int T,
@@ -347,6 +356,11 @@ private:
                             std::vector<float>* out_last_logits,
                             int* out_greedy_id,
                             std::string& err);
+
+    // Runs the loaded blocks, GPU by GPU, on the `chunk` rows in the first GPU's streams.  The result is
+    // in the last GPU's streams.
+    // `done` is how many rows of the same call ran before this chunk, `do_dump` writes the --dump-taps files.
+    bool run_blocks(int chunk, int done, bool do_dump, std::string& err);
 
     struct Impl;
     std::unique_ptr<Impl> impl_;

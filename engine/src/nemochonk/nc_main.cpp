@@ -3,6 +3,7 @@
 #include "nc_engine.hpp"
 #include "nc_tekken.hpp"
 #include "nc_http_server.hpp"
+#include "nc_row_files.hpp"
 #include "nc_sampling.hpp"
 
 #include <algorithm>
@@ -148,6 +149,11 @@ void print_usage() {
         "  --lookup N             N-gram / suffix lookup min match (0 = off, 3 = recommended)\n"
         "  --lookup-max-t N       Max suffix lookup draft tokens 1..5 (default: 5)\n"
         "  --dump-taps DIR        Dump FP32 layer taps & top-32 logits for parity verification\n"
+        "  --stage-begin K        First block to load (default: 0); from 1 on without embeddings and head, only with --replay-rows\n"
+        "  --stage-end K          One past the last block to load (default: all), only with --replay-rows or --dump-rows\n"
+        "  --dump-rows DIR        Save the token ids and the FP32 rows leaving the last loaded block, for --replay-rows\n"
+        "  --dump-rows-at CSV     Also save the rows entering these blocks\n"
+        "  --replay-rows DIR      Run the loaded blocks alone on a saved run, --repeats times, and print their times\n"
         "  --bench                Run official pp/tg benchmark sweep\n"
         "  --pp CSV               Prefill lengths for --bench (default: 512,2048)\n"
         "  --tg N                 Decode tokens for --bench (default: 128)\n"
@@ -203,6 +209,68 @@ int run_info(const std::string& model_dir) {
                 cfg.routed_scale, cfg.clamp_scale);
     std::printf("mtp:                %s (depth=%d, layers=%d, is_moe=%d, shortcut=%d)\n",
                 cfg.has_mtp ? "present" : "none", cfg.mtp_depth, cfg.mtp_n_layers, (int)cfg.mtp_is_moe, (int)cfg.mtp_shortcut_moe);
+    return 0;
+}
+
+/// Runs the loaded blocks on the run saved in `dir`, `repeats` times, and prints how long its prompt (the passes before
+/// the first one of a single row) and its written tokens took.  Reading the file is not timed.
+int run_replay(NcEngine& eng, const std::string& dir, int block_begin, int repeats) {
+    std::string err;
+    std::vector<NcRowStep> steps;
+    if (!nc_read_steps(dir, steps, err)) {
+        std::fprintf(stderr, "ERROR in replay: %s\n", err.c_str());
+        return 1;
+    }
+    const size_t row = (size_t)eng.config().num_residuals * (size_t)eng.config().dim;
+    if (block_begin > 0) err = nc_rows_refusal(dir, block_begin, steps, row);
+    if (!err.empty()) {
+        std::fprintf(stderr, "ERROR in replay: %s\n", err.c_str());
+        return 1;
+    }
+    const auto& pl = eng.placement();
+    std::vector<float> rows, last(row);
+    for (int rep = 0; rep < repeats; ++rep) {
+        std::ifstream f;
+        if (block_begin > 0) f.open(nc_rows_path(dir, block_begin), std::ios::binary);
+        eng.reset_state();
+        eng.reset_stats();
+        bool writing = false;
+        size_t n_rows[2] = {0, 0};
+        double secs[2] = {0.0, 0.0};
+        for (const NcRowStep& s : steps) {
+            const int T = (int)s.ids.size();
+            if (s.pos != eng.cur_pos()) {
+                std::fprintf(stderr, "ERROR in replay: the saved steps are not one unbroken run (save one answer, without --mtp and --lookup)\n");
+                return 1;
+            }
+            if (block_begin > 0) {
+                rows.resize((size_t)T * row);
+                if (!f.read(reinterpret_cast<char*>(rows.data()), (std::streamsize)(rows.size() * sizeof(float)))) {
+                    std::fprintf(stderr, "ERROR in replay: cannot read %s\n", nc_rows_path(dir, block_begin).c_str());
+                    return 1;
+                }
+            }
+            writing = writing || T == 1;
+            int next_id = 0;
+            const auto t0 = std::chrono::steady_clock::now();
+            const bool ok = block_begin > 0 ? eng.forward_rows(rows.data(), T, T - 1, last.data(), err)
+                                            : eng.forward_tokens(s.ids.data(), T, false, nullptr, &next_id, err);
+            secs[writing] += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            n_rows[writing] += (size_t)T;
+            if (!ok) {
+                std::fprintf(stderr, "ERROR in replay: %s\n", err.c_str());
+                return 1;
+            }
+        }
+        const auto& st = eng.stats();
+        std::printf("REPLAY pass=%d blocks=%d..%d prompt_rows=%zu prompt_s=%.3f written_rows=%zu written_s=%.3f "
+                    "vram_hits=%.1f%% promotions=%llu\n",
+                    rep + 1, pl.block_start.front(), pl.block_end.back() - 1, n_rows[0], secs[0], n_rows[1], secs[1],
+                    100.0 * (double)(st.vram_expert_hits + st.peer_expert_hits) /
+                        std::max(1.0, (double)st.total_expert_lookups),
+                    (unsigned long long)st.lru_promotions);
+        std::fflush(stdout);
+    }
     return 0;
 }
 
@@ -732,6 +800,7 @@ int main(int argc, char** argv) {
     std::string chat_msg, system_msg, prompt_txt, ids_csv, image_path;
     std::string reasoning_effort = "low";
     std::string pp_csv = "512,2048";
+    std::string replay_dir;
     int gen_n = 128;
     int bench_tg = 128;
     int bench_repeats = 1;
@@ -812,6 +881,21 @@ int main(int argc, char** argv) {
         else if (a == "--lookup") opts.lookup_min_match = std::atoi(nx().c_str());
         else if (a == "--lookup-max-t") opts.lookup_max_t = std::atoi(nx().c_str());
         else if (a == "--dump-taps") opts.dump_taps_dir = nx();
+        else if (a == "--stage-begin" || a == "--stage-end") {
+            int& block = a == "--stage-begin" ? opts.block_begin : opts.block_end;
+            if (!parse_i32_safe(nx(), block) || block < 0) {
+                std::fprintf(stderr, "%s needs a block number\n", a.c_str());
+                return 2;
+            }
+        }
+        else if (a == "--dump-rows") opts.dump_rows_dir = nx();
+        else if (a == "--dump-rows-at") {
+            if (!parse_csv_ints_strict(nx(), opts.dump_rows_at)) {
+                std::fprintf(stderr, "--dump-rows-at needs a comma-separated list of blocks\n");
+                return 2;
+            }
+        }
+        else if (a == "--replay-rows") replay_dir = nx();
         else if (a == "--pp") pp_csv = nx();
         else if (a == "--tg") bench_tg = std::atoi(nx().c_str());
         else if (a == "--repeats") bench_repeats = std::atoi(nx().c_str());
@@ -824,6 +908,25 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (do_info) return run_info(opts.model_dir);
+    if (replay_dir.empty() && (opts.block_begin > 0 || (opts.block_end >= 0 && opts.dump_rows_dir.empty()))) {
+        std::fprintf(stderr, "ERROR: --stage-begin and --stage-end load a part of the model: they need --replay-rows "
+                             "(or --stage-end alone --dump-rows)\n");
+        return 2;
+    }
+    if (!replay_dir.empty() && (do_serve || do_bench || http_port > 0 || !opts.mmproj_path.empty() ||
+                                !chat_msg.empty() || !prompt_txt.empty() || !ids_csv.empty())) {
+        std::fprintf(stderr, "ERROR: --replay-rows takes its tokens from the saved run: no prompt, --mmproj, --bench, "
+                             "--serve or --port with it\n");
+        return 2;
+    }
+    if (!replay_dir.empty() && !opts.dump_rows_dir.empty() && nc_same_folder(replay_dir, opts.dump_rows_dir)) {
+        std::fprintf(stderr, "ERROR: --dump-rows would overwrite the run that --replay-rows reads: name another folder\n");
+        return 2;
+    }
+    if (!opts.dump_rows_at.empty() && opts.dump_rows_dir.empty()) {
+        std::fprintf(stderr, "ERROR: --dump-rows-at needs --dump-rows DIR\n");
+        return 2;
+    }
 
     if (num_gpus_flag > 0 && !explicit_gpu_ids) {
         opts.gpu_ids.clear();
@@ -870,7 +973,7 @@ int main(int argc, char** argv) {
     // Load tokenizer when needed
     TekkenTokenizer tok;
     std::string err;
-    if (!do_serve && (http_port > 0 || do_bench || !chat_msg.empty() || !prompt_txt.empty() || gen_n > 0)) {
+    if (!do_serve && replay_dir.empty() && (http_port > 0 || do_bench || !chat_msg.empty() || !prompt_txt.empty() || gen_n > 0)) {
         auto tt0 = std::chrono::steady_clock::now();
         if (!tok.load_auto(opts.model_dir, err)) {
             std::fprintf(stderr, "ERROR loading tokenizer: %s\n", err.c_str());
@@ -886,6 +989,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    if (!replay_dir.empty()) return run_replay(eng, replay_dir, opts.block_begin, bench_repeats);
     if (do_serve) return run_serve(eng, opts);
     if (http_port > 0) {
         http_cfg.port = http_port;

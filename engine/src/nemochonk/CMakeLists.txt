@@ -206,6 +206,15 @@ if(_nc_standalone OR STRATA_BUILD_TESTS)
   add_test(NAME nc_unit_test COMMAND nc_unit_test)
 endif()
 
+# which blocks one process loads and which GPU runs each, and the --dump-rows files (header-only, CPU); the engine's
+# own build has them in cmake/backends/cpu.cmake
+if(_nc_standalone)
+  add_executable(nc_block_range_test nc_block_range_test.cpp)
+  add_executable(nc_row_files_test nc_row_files_test.cpp)
+  add_test(NAME nc_block_range_test COMMAND nc_block_range_test)
+  add_test(NAME nc_row_files_test COMMAND nc_row_files_test)
+endif()
+
 # ---- ncx: .strata v3.1 pack runtime (nc-cuda lane): PR kernels + codec-aware routed experts ----
 enable_language(C)
 set(_ncx_zd "${_engine_root}/third_party/zstd-dec")
