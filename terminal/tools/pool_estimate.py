@@ -8,7 +8,9 @@ prompt itself.
 REFERENCE_COUNTS are the tokens and rows per decode window counted on the relay night of 2026-11-24 (setting c, bf16
 rows and chunks of 736, on the LAN), used before a pool has served a request.  REQUESTS are the prompts of the three
 reference requests: a chat turn with its conversation cached, and the bench's "4K" and "30K" prompts at their real
-sizes.  RELAYED_DECODE and RELAYED_PROMPT are how far the measured relay rows ran from the planner (design 5.11).
+sizes.  FAMILY_REQUESTS has them for a model family (its file's general.architecture) whose tokenizer counts the same
+texts differently; the chat turn there is the bench's short questions.  RELAYED_DECODE and
+RELAYED_PROMPT are how far the measured relay rows ran from the planner (design 5.11).
 SHORT_WINDOW is the rows of the windows a main reads a short prompt in instead of a chunk.  PROMPT_FIXED_S is what a
 request costs besides its prompt's chunks, which the planner does not price: the intercept of the short prompts of one
 two-PC pool, taken as the same for every pool.  It goes on the 4K and 30K prompt figures, not on the first token.
@@ -39,6 +41,7 @@ import stage_node
 REFERENCE_COUNTS = {"prose": {"window_tokens": 1.846, "window_rows": 2.319},
                     "code": {"window_tokens": 3.750, "window_rows": 4.779}}
 REQUESTS = {"chat": 50, "4k": 3804, "30k": 30137}
+FAMILY_REQUESTS = {"nemochonk": {"chat": 33, "4k": 2766, "30k": 21512}}
 ANSWER_TOKENS = 300
 RUNS = (("prose", REQUESTS["chat"]), ("prose", REQUESTS["4k"]), ("prose", REQUESTS["30k"]), ("code", REQUESTS["4k"]))
 RELAYED_DECODE = 1.50
@@ -62,6 +65,8 @@ UNTESTED_LAYOUT = "three or more PCs"
 TRUST = 3
 NEAR_CUT = "near cut"
 NODE_KEYS = ("vram_room", "ram_room", "kv_host_layer", "pf_layer_ms", "pf_layer_chunk_ms")
+SIZE_KEYS = {"session_base_bytes", "session_layer_bytes", "kv_host_layer", "vram_keep_main_mib", "vram_keep_node_mib"}
+NO_PACK_KEYS = {"layers", "experts", "slot_bytes", "layer_arena_bytes", "row_bytes", "prompt_row_bytes", "drafter_rows"}
 
 
 def say(msg: str) -> None:
@@ -87,12 +92,15 @@ def qsa_interval(native: str) -> int:
     return next((v for k, v in meta.items() if k.endswith(".full_attention_interval") and isinstance(v, int)), 4)
 
 
-def model_facts(args: list) -> dict:
+def model_facts(args: list, cfg: dict | None = None) -> dict:
     """The model facts the main config's files give: the layers, each layer's cache slot (its expert blob, rounded
     up to 256 bytes as the engine does) and its experts' arena from the pack's native_experts.txt, the expert
     profile, the prompt chunk (a numeric --prefill), and with --kv-resident the layers whose K/V a node keeps a pinned
-    copy of (the full-attention ones)."""
+    copy of (the full-attention ones).  Without a --pack they come from the engine of the run config `cfg`
+    (no_pack_facts); SystemExit when `cfg` is not given either."""
     pack = arg_value(args, "--pack")
+    if not pack and cfg:
+        return no_pack_facts(args, cfg)
     if not pack:
         sys.exit("stage_tune: the main config names no --pack (the planner reads the experts' sizes from it)")
     lines = (Path(pack) / "native_experts.txt").read_text(encoding="utf-8").splitlines()
@@ -110,6 +118,27 @@ def model_facts(args: list) -> dict:
     return f
 
 
+def no_pack_facts(args: list, cfg: dict) -> dict:
+    """model_facts of a model without a pack, from its engine's --plan-sizes (`cfg`'s "exe"): the layers, the experts,
+    each layer's slot and arena (0 for a layer without experts), the bytes of a decode row and of a prompt row in fp32,
+    and the prompt rows that come back for a drafter.  "rows" keeps the two fp32 sizes apart, since row_facts halves
+    row_bytes and prompt_row_bytes for a layout whose rows cross as bf16.  While neither --lookup nor --mtp is on,
+    every decode window is one row that gives one token, so window_tokens and window_rows are 1.  "requests" are the
+    reference prompts' sizes of its family (FAMILY_REQUESTS), when it has its own.  The expert profile is left out: it
+    has a format the planner does not read."""
+    from gguf_reader import GGUFFile
+    f = {k: int(v) if v.isdigit() else v for k, v in plan_sizes(cfg["exe"], cfg, NO_PACK_KEYS).items()}
+    f["rows"] = {k: f[k] for k in ("row_bytes", "prompt_row_bytes")}
+    if all((arg_value(args, flag) or "0") == "0" for flag in ("--lookup", "--mtp")):
+        f.update(window_tokens=1, window_rows=1)
+    if (arg_value(args, "--prefill") or "").isdigit():
+        f["prompt_chunk"] = int(arg_value(args, "--prefill"))
+    arch = GGUFFile(Path(cfg.get("cwd") or ".", arg_value(args, "--native") or "")).metadata.get("general.architecture")
+    if arch in FAMILY_REQUESTS:
+        f["requests"] = FAMILY_REQUESTS[arch]
+    return f
+
+
 def kv_layers(native: str, n: int) -> str:
     """The layer_kv fact of a model of `n` layers: 1 for a layer whose K/V a node keeps a pinned copy of (every
     qsa_interval-th one, the full-attention ones), else 0."""
@@ -120,7 +149,7 @@ def kv_layers(native: str, n: int) -> str:
 def row_facts(env: dict, given: dict | None = None) -> dict:
     """The row sizes of the streams the main's env sends as bf16, read as the engine reads STRATA_REMOTE_ROWS and its
     per-stream overrides (unset: only the prompt rows coming back): half the fp32 size, the one `given` (cluster.json's
-    "facts") has for row_bytes or prompt_row_bytes, else the planner's."""
+    "facts", or those of a model that gives its own) has for row_bytes or prompt_row_bytes, else the planner's."""
     given = given or {}
     f = {}
     for key, stream, base, fp32, default in (("row_bytes", "WINDOW", "row_bytes", 51216, "fp32"),
@@ -193,9 +222,12 @@ def engine_facts(exe: str, cfg: dict, known: set) -> dict:
     config's args, env and cwd: session_base_bytes, session_layer_bytes and kv_host_layer, and a default
     vram_keep_mib for the main and for a node (vram_keep_main_mib, vram_keep_node_mib).  Not asked when cluster.json
     gives them all (`known`)."""
-    keys = {"session_base_bytes", "session_layer_bytes", "kv_host_layer", "vram_keep_main_mib", "vram_keep_node_mib"}
-    if keys <= known:
-        return {}
+    return {} if SIZE_KEYS <= known else plan_sizes(exe, cfg, SIZE_KEYS)
+
+
+def plan_sizes(exe: str, cfg: dict, keys: set) -> dict:
+    """The lines `keys` of `exe --serve ARGS --plan-sizes`, as text, run with the args, env and cwd of the run config
+    `cfg`; SystemExit when it does not run, fails or leaves one of them out."""
     try:
         r = subprocess.run([exe, "--serve", *cfg["args"], "--plan-sizes"], capture_output=True, text=True,
                            env={**os.environ, **cfg.get("env", {})}, cwd=cfg.get("cwd"), timeout=300)
@@ -209,13 +241,14 @@ def engine_facts(exe: str, cfg: dict, known: set) -> dict:
 
 def facts_text(model: dict, pcs: list[dict], links: dict[str, dict], counts: dict, path: str = "chain",
                split_uplink: int = 0, pairs: list[dict] = ()) -> str:
-    """The FACTS text: `model`'s facts as key=value lines in their order (its "calib" as the calib line after them),
-    then the counts of a workload (window_tokens and window_rows; rows that are not whole go in as one row of
-    row_bytes times the rows, as the planner's tests give them), ring=1 for a "ring" `path`, split_uplink=1 when
-    asked, one node line per PC of `pcs` in chain order, each PC's facts followed by its `links` facts, and one link
-    line per hop of `pairs` (link_hop's, with "lan" true for a LAN link), with that pair's own rates and delay.  Names
-    go in through facts_name; raises ValueError when a PC would get none or two PCs the same one."""
-    f = {k: v for k, v in model.items() if k != "calib"}
+    """The FACTS text: `model`'s facts as key=value lines in their order (its "calib" as the calib line after them, its
+    "rows" and "requests" left out: the planner does not take them), then the counts of a workload
+    (window_tokens and window_rows; rows that are not whole go in as one row of row_bytes times the rows, as the
+    planner's tests give them), ring=1 for a "ring" `path`, split_uplink=1 when asked, one node line per PC of `pcs` in
+    chain order, each PC's facts followed by its `links` facts, and one link line per hop of `pairs` (link_hop's, with
+    "lan" true for a LAN link), with that pair's own rates and delay.  Names go in through facts_name; raises ValueError
+    when a PC would get none or two PCs the same one."""
+    f = {k: v for k, v in model.items() if k not in ("calib", "rows", "requests")}
     if counts:
         rows = counts["window_rows"]
         f["window_tokens"] = counts["window_tokens"]
@@ -321,27 +354,29 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     "vram_room", "ram_room", "kv_host_layer"}}} in the planner's units: a PC's GPU time of a decode window over the N
     layers it held is A + B ms a row, measured over windows of LOW to HIGH rows; a kind's layer_ms is that at the kind's
     rows over N.  A PC measured in the other role, or with no row model, has no GPU time.  A kind without counts uses
-    REFERENCE_COUNTS.  `assumed` lists, in this order, what a figure rests on that was not measured for this layout:
-    "prose counts" and "code counts" (that kind's reference counts), "rows" (a kind's rows outside a PC's measured
-    range), "cut" (a PC holds another number of layers than it was measured with, so its fixed part per window, the
-    main's head and drafter included, is scaled with its layers), "first token" (priced as a prompt chunk), "long
-    prompts" (a PC's prompt figures were measured with no chunk deep in a prompt, where a chunk costs more) and, for a
-    pick, NEAR_CUT.  A main measured reading short prompts as windows ("short_reads": true) gets its first token as the
-    next whole number of REQUESTS["chat"] / SHORT_WINDOW windows of SHORT_WINDOW rows, each priced by the planner as a
-    decode window: the planner prices a chunk, which a prompt that short is not.  Being decode windows, it takes
-    decode's range on a relayed link.  Those windows are not held against a PC's measured "rows": the rule is checked
-    against the measured first tokens of 44- to 56-token prompts as a whole, and a shorter prompt carries about
-    PROMPT_FIXED_S that it does not price.  The first token is the engine's time to read the prompt; a client sees a
-    little more.  Without rooms a PC gets its total RAM and the total VRAM of the cards it uses from check.json (those
-    `cards` names for it, {ID: [nvidia-smi numbers]}, by stage_node.served_gpus), so a model that does not fit can look
-    as if it does and `needed` can then be missed; a ram_room of 0 means no limit to the planner.  `ok` is false, with
-    `why`: "needs test" for a PC with no measured GPU time or no RAM figure, or a link with no measured number;
-    BAD_CUTS; TWICE for a PC listed twice in the layout; FAILED when the planner gives no answer (its own message goes
-    to the log, never into the estimate); or the planner's own reason why the layout does not fit.  The band is "lan"
-    when every link is, "relayed" when any link is, else "direct" (a link of unknown kind included, and listed in
-    `untested`), and "solo" for one PC.  `now` and `current` ({ID or "A-B": what pool_check.stale compares with}) decide
-    what is listed in `untested`; nothing here reads a clock.  A layout of three or more PCs adds UNTESTED_LAYOUT to it:
-    no run of that many PCs was measured.  An empty `exe` reads FAILED where the planner would be asked.
+    REFERENCE_COUNTS, or the model's own window_tokens and window_rows when its facts give them (nothing is drafted: not
+    an assumption).  The requests have the sizes of the model's "requests", else REQUESTS'.  `assumed` lists, in this
+    order, what a figure rests on that was not measured for this layout: "prose counts" and "code counts" (that kind's
+    reference counts), "rows" (a kind's rows outside a PC's measured range), "cut" (a PC holds another number of layers
+    than it was measured with, so its fixed part per window, the main's head and drafter included, is scaled with its
+    layers), "first token" (priced as a prompt chunk), "long prompts" (a PC's prompt figures were measured with no chunk
+    deep in a prompt, where a chunk costs more) and, for a pick, NEAR_CUT.  A main measured reading short prompts as
+    windows ("short_reads": true) gets its first token as the next whole number of the chat turn's tokens / SHORT_WINDOW
+    windows of SHORT_WINDOW rows, each priced by the planner as a decode window: the planner prices a chunk, which a
+    prompt that short is not.  Being decode windows, it takes decode's range on a relayed link.  Those windows are not
+    held against a PC's measured "rows": the rule is checked against the measured first tokens of 44- to 56-token
+    prompts as a whole, and a shorter prompt carries about PROMPT_FIXED_S that it does not price.  The first token is
+    the engine's time to read the prompt; a client sees a little more.  Without rooms a PC gets its total RAM and the
+    total VRAM of the cards it uses from check.json (those `cards` names for it, {ID: [nvidia-smi numbers]}, by
+    stage_node.served_gpus), so a model that does not fit can look as if it does and `needed` can then be missed; a
+    ram_room of 0 means no limit to the planner.  `ok` is false, with `why`: "needs test" for a PC with no measured GPU
+    time or no RAM figure, or a link with no measured number; BAD_CUTS; TWICE for a PC listed twice in the layout;
+    FAILED when the planner gives no answer (its own message goes to the log, never into the estimate); or the planner's
+    own reason why the layout does not fit.  The band is "lan" when every link is, "relayed" when any link is, else
+    "direct" (a link of unknown kind included, and listed in `untested`), and "solo" for one PC.  `now` and `current`
+    ({ID or "A-B": what pool_check.stale compares with}) decide what is listed in `untested`; nothing here reads a
+    clock.  A layout of three or more PCs adds UNTESTED_LAYOUT to it: no run of that many PCs was measured.  An empty
+    `exe` reads FAILED where the planner would be asked.
 
     Every pair of the layout's PCs with a measured link gets a link line with its own rates and delay (lan=1 only for
     a link of kind "lan"), neighbours or not, so a slow hop between two LAN pairs is priced at its own speed; the
@@ -405,7 +440,9 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     if search:
         base["first_min"] = max(base.get("first_min", 2), gpu_time[pcs[0]]["layers"] - TRUST)
     wanted = measured.get("counts") or {}
-    use = {work: wanted.get(work) or REFERENCE_COUNTS[work] for work in REFERENCE_COUNTS}
+    own = {k: model[k] for k in ("window_tokens", "window_rows") if k in model}
+    use = {work: wanted.get(work) or own or REFERENCE_COUNTS[work] for work in REFERENCE_COUNTS}
+    sizes = {REQUESTS[k]: n for k, n in (model.get("requests") or {}).items()}
     edges = [0, *cuts, model.get("layers", 0)]
     held = {p: b - a for p, a, b in zip(pcs, edges, edges[1:])}
 
@@ -431,7 +468,7 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     answers = {}
     for split in splits:
         for work, tokens, counts in jobs:
-            facts = {**base, "prompt_tokens": tokens, "answer_tokens": ANSWER_TOKENS}
+            facts = {**base, "prompt_tokens": sizes.get(tokens, tokens), "answer_tokens": ANSWER_TOKENS}
             text = facts_text(facts, nodes(counts["window_rows"]), links, counts, layout.get("path", "chain"), split,
                               measured_pairs)
             try:
@@ -457,7 +494,7 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
 
     def prompt_s(tokens: int, fixed: float = 0.0) -> list[float]:
         s = [answers["prose", tokens, split]["prompt_ms"] / 1000 for split in splits]
-        fixed += (wait[0] + wait[1] * min(tokens, model.get("prompt_chunk") or PROMPT_CHUNK)) / 1000
+        fixed += (wait[0] + wait[1] * min(sizes.get(tokens, tokens), model.get("prompt_chunk") or PROMPT_CHUNK)) / 1000
         return [round(min(s) * low + fixed, 2), round(max(s) * high + fixed, 2)]
 
     def tok_s(work: str) -> list[float]:
@@ -465,7 +502,8 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
         return [round(t, 2), round(t * faster, 2)]
 
     def windows_s() -> list[float]:
-        s = [math.ceil(REQUESTS["chat"] / SHORT_WINDOW) * answers["short", REQUESTS["chat"], split]["window_ms"] / 1000
+        tokens = sizes.get(REQUESTS["chat"], REQUESTS["chat"])
+        s = [math.ceil(tokens / SHORT_WINDOW) * answers["short", REQUESTS["chat"], split]["window_ms"] / 1000
              for split in splits]
         return [round(min(s) / faster, 2), round(max(s), 2)]
 
@@ -476,8 +514,8 @@ def estimate(exe: str, model: dict, layout: dict, results: dict, measured: dict,
     tested = bool(pairs) and not links_untested
     outside = any(not lo <= use[w]["window_rows"] <= hi for w in use for lo, hi in
                   (gpu_time[p].get("rows") or (0, 0) for p in pcs))
-    assumed = [word for word, why in (("prose counts", not wanted.get("prose")),
-                                      ("code counts", not wanted.get("code")), ("rows", outside),
+    assumed = [word for word, why in (("prose counts", not (wanted.get("prose") or own)),
+                                      ("code counts", not (wanted.get("code") or own)), ("rows", outside),
                                       ("cut", any(held[p] != gpu_time[p]["layers"] for p in pcs)),
                                       ("first token", not short),
                                       ("long prompts", not all(gpu_time[p].get("long_prompts") for p in pcs))) if why]

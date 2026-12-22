@@ -84,6 +84,45 @@ class FactsTextTest(unittest.TestCase):
         self.assertNotIn("ring", pp.facts_text({"layers": 48}, self.PCS, {}, {}))
 
 
+class NoPackTest(unittest.TestCase):
+    """A model without a pack (NemoChonk on a GGUF file), its facts from a stand-in engine's --plan-sizes."""
+    OUT = ("layers=4\nexperts=512\nslot_bytes=0,256,0,512\nlayer_arena_bytes=0,131072,0,262144\nrow_bytes=36864\n"
+           "prompt_row_bytes=36864\ndrafter_rows=0\nsession_base_bytes=5\nsession_layer_bytes=1\nkv_host_layer=0\n"
+           "vram_keep_main_mib=1\nvram_keep_node_mib=1\n")
+
+    def facts(self, *args: str, out: str = OUT) -> dict:
+        args = ["--native", "m.gguf", "--prefill", "1024", *args]
+        done = subprocess.CompletedProcess([], 0, out, "")
+        head = mock.Mock(metadata={"general.architecture": "nemochonk"})
+        with mock.patch.object(pp.subprocess, "run", return_value=done) as run, \
+                mock.patch("gguf_reader.GGUFFile", return_value=head) as read:
+            got = pp.model_facts(args, {"exe": "nc", "args": args, "cwd": "/srv"})
+        self.assertEqual(run.call_args.args[0], ["nc", "--serve", *args, "--plan-sizes"])
+        self.assertEqual(read.call_args.args[0], Path("/srv", "m.gguf"))
+        return got
+
+    def test_the_engine_gives_the_facts(self):
+        rows = {"row_bytes": 36864, "prompt_row_bytes": 36864}
+        got = self.facts()
+        self.assertEqual(got, {"layers": 4, "experts": 512, "slot_bytes": "0,256,0,512",
+                               "layer_arena_bytes": "0,131072,0,262144", **rows, "drafter_rows": 0, "rows": rows,
+                               "window_tokens": 1, "window_rows": 1, "prompt_chunk": 1024,
+                               "requests": pp.FAMILY_REQUESTS["nemochonk"]})
+        self.assertEqual(self.facts("--lookup", "0", "--mtp", "0"), got)
+        self.assertEqual(got.keys() - self.facts("--lookup", "3").keys(), {"window_tokens", "window_rows"})
+        self.assertEqual(pp.row_facts({"STRATA_REMOTE_ROWS": "bf16"}, got),
+                         {"row_bytes": 18432, "prompt_row_bytes": 18432, "drafter_row_bytes": 18432})
+        text = pp.facts_text(got, [], {}, {})
+        self.assertIn("window_rows=1\n", text)
+        self.assertNotRegex(text, "(?m)^(rows|requests)=")
+
+    def test_an_engine_that_leaves_a_size_out_is_refused(self):
+        with self.assertRaisesRegex(SystemExit, "--plan-sizes failed"):
+            self.facts(out=self.OUT.replace("drafter_rows=0\n", ""))
+        with self.assertRaisesRegex(SystemExit, "names no --pack"):
+            pp.model_facts(["--native", "m.gguf"])
+
+
 class CountsTest(unittest.TestCase):
     def test_tokens_and_rows_per_window(self):
         self.assertEqual(pp.counts({"predicted_n": 300, "draft_n": 250, "draft_n_accepted": 150}),
@@ -174,6 +213,20 @@ class EstimateTest(unittest.TestCase):
         self.assertIn("window_tokens=2.0\nwindow_rows=3\n", self.facts[0])
         self.assertIn(f"window_tokens={pp.REFERENCE_COUNTS['code']['window_tokens']}\n", self.facts[3])
         self.assertIn(f"node={S1} vram_room=10737418240 ram_room=5 pf_layer_ms=10.0 layer_ms=0.4", self.facts[0])
+
+    def test_a_model_that_drafts_nothing_counts_one_token_a_window(self):
+        """Prose and code read the same, the prompts have the model's own sizes, and measured counts still win."""
+        own = {"window_tokens": 1, "window_rows": 1, "requests": pp.FAMILY_REQUESTS["nemochonk"]}
+        with mock.patch.dict(MODEL, own):
+            e = self.estimate(link(S1, S2))
+            self.estimate(link(S1, S2), measured={**MEASURED, "counts": {"code": {"window_tokens": 2.0,
+                                                                                 "window_rows": 3}}})
+        self.assertEqual((e["prose_tok_s"], e["code_tok_s"]), ([83.33, 83.33], [83.33, 83.33]))
+        self.assertFalse({"prose counts", "code counts"} & set(e["assumed"]))
+        self.assertEqual([re.search(r"prompt_tokens=(\d+)", x)[1] for x in self.facts[:4]],
+                         ["33", "2766", "21512", "2766"])
+        self.assertTrue(all("window_tokens=1\nwindow_rows=1\n" in x for x in self.facts[:4]))
+        self.assertIn("window_tokens=2.0\n", self.facts[7])
 
     def test_a_relayed_pair_is_a_range_from_the_planner_up(self):
         e = self.estimate(link(S1, S2, "relayed", 21.0, (22.0, 22.0)))
