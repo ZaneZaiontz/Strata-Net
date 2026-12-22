@@ -5,6 +5,7 @@ Ling take theirs from).  Nothing else carries a literal:
   - engine/src/nemochonk/CMakeLists.txt reads the same line and passes it to the program as the define NEMOCHONK_VERSION;
   - build.py (this folder) takes the package version from here, so the package folder, the manifest, the archive name and the program agree;
   - verify_pkg.py fails a package whose manifest, folder name or `--version` line says another version.
+The GGUF engine (target strata-nemochonk) prints the fork's release, LINK_VERSION, instead: is_gguf_release_line.
 
     python tools/packaging/nemochonk/engine_version.py          # prints x.y.z
 The release commit bumps the number in engine/CMakeLists.txt, in one place.
@@ -25,6 +26,15 @@ def engine_version(repo: Path | None = None) -> str:
     if not found:
         raise SystemExit(f"engine_version.py: no `project(strata VERSION x.y.z` line in {cmake}")
     return found.group(1)
+
+
+def is_gguf_release_line(line: str, version: str, repo: Path | None = None) -> bool:
+    """Whether `line` is the `--version` line of this source tree's GGUF engine: `strata-nemochonk <LINK_VERSION>` and
+    nothing more, where LINK_VERSION is a release of `version`.  A pack runtime's line never is: it has more after the
+    version ("(ncx runtime ...")."""
+    link = Path(repo or REPO) / "LINK_VERSION"
+    release = link.read_text(encoding="utf-8").strip() if link.is_file() else ""
+    return release.startswith(version + "-") and line == f"strata-nemochonk {release}"
 
 
 if __name__ == "__main__":

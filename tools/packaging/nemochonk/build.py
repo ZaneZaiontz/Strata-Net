@@ -537,7 +537,8 @@ def execute(plan: Plan, args) -> int:
                         sh(["patchelf", "--set-rpath", "$ORIGIN", str(f)])
         first = version_line(stage, plan)
         words = first.split()
-        if len(words) < 2 or words[0] != PROGRAM or words[1] != plan["version"]:
+        gguf_release = plan["target"] == PROGRAM and engine_version.is_gguf_release_line(first, plan["version"])
+        if not gguf_release and (len(words) < 2 or words[0] != PROGRAM or words[1] != plan["version"]):
             print(f"build.py: `{plan['program']} --version` said {first!r}, not '{plan['version_line_prefix']} ...' (the program must name itself and the engine version)", file=sys.stderr)
             return 1
         print("build.py:", first)
