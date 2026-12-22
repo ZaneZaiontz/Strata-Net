@@ -1023,6 +1023,20 @@ def agreed_flags(args: list, allowed: list | None = None) -> list:
     return out + (["--vision"] if "--vision" in args else []) + (window if "--lookup-max-t" in (allowed or []) else [])
 
 
+def nemochonk_settings(spec: dict) -> tuple[list, list[str]]:
+    """The "extra" flags of the cluster entry `spec` that its NemoChonk worker gets, and the names of the settings
+    left out: each flag outside stage_node.NEMOCHONK_ALLOWED, with its values; --kv, as every PC needs the main's
+    (agreed_flags adds it) and Flash Next has other values for it; and a "cache" other than auto, which counts Flash
+    Next's expert slots."""
+    kept, left, keep = [], [], True
+    for a in map(str, spec.get("extra", [])):
+        if a.startswith("-") and not a[1:2].isdigit():
+            keep = a in stage_node.NEMOCHONK_ALLOWED and a != "--kv"
+            left += [] if keep else [a]
+        kept += [a] if keep else []
+    return kept, list(dict.fromkeys(left)) + ['"cache"'] * (str(spec.get("cache", "auto")) != "auto")
+
+
 def off_lan_rows(env: dict, hosts: list[str]) -> bool:
     """Whether the main's rows should cross as bf16: a host, or the address a host name resolves to, is not loopback,
     private or link-local (a name that does not resolve changes nothing), and the run config's `env` has no
@@ -1071,7 +1085,8 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
     `timeout` seconds); returns main.json's config (with "stage_agents" naming each node's own agent address, the
     engine's timing lines on for the Pools page's figures, and bf16 rows when off_lan_rows says so, noted as
     "pool_rows" too, so a later call drops the bf16 it wrote itself before asking off_lan_rows again) and nodes.json's
-    entries, as `tune` writes them, with the main's agreed_flags, the pool owner's VRAM limit on a node (its entry's
+    entries, as `tune` writes them (for a model without a pack only the entry's nemochonk_settings, with a line that
+    names the others), with the main's agreed_flags, the pool owner's VRAM limit on a node (its entry's
     "max_vram_mib") as stage_node.vram_reserve's reserve flags, the cards it runs on as "gpu" (stage_node.served_gpus
     of its entry's "cards" and its lender's) when either names any, the cuts between two cards or more as "split"
     (stage_node.card_cuts; for the last node only, whose agent must take "split": its /info's "start_split") and a
@@ -1124,7 +1139,10 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
         cfg["pool_members"] = [n.id.lower() for n in nodes if n.id]
     reqs = []
     for i, (n, spec, lo) in enumerate(zip(nodes, specs, splits)):
-        extra = n.extra + ["--max-context", str(max_context)] \
+        own, unused = nemochonk_settings(spec) if plain else (n.extra, [])
+        if unused:
+            say(f"{n.name}: saved settings not used for this model: {', '.join(unused)}. They stay saved.")
+        extra = own + ["--max-context", str(max_context)] \
             + agreed_flags(main.base["args"], None if plain else infos[i].get("extra_allow"))
         gpus, lent = infos[i].get("gpus") or [], stage_node.lent_cards(infos[i])
         cards = stage_node.served_gpus(gpus, spec.get("cards"), lent)
@@ -1141,7 +1159,8 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
             inner = stage_node.card_cuts(lo, top, [gpus[c] for c in cards]) if len(cards) > 1 else []
         except ValueError as e:
             sys.exit(f"stage_tune: {n.name}: {e}")
-        req = {"name": n.name, "agent": n.agent, "begin": lo, "port": n.port, "prefill": chunk, "cache": n.cache,
+        req = {"name": n.name, "agent": n.agent, "begin": lo, "port": n.port, "prefill": chunk,
+               "cache": "auto" if plain else n.cache,
                "extra": extra + stage_node.vram_reserve(extra, spec.get("max_vram_mib"), gpus, cards=cards),
                **({"gpu": cards} if "cards" in spec or lent is not None else {}), **({"split": inner} if inner else {})}
         model = model_for(cfg, spec.get("model"))

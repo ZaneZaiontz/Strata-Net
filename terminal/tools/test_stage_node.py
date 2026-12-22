@@ -2955,7 +2955,8 @@ class StartTest(unittest.TestCase):
 
     def test_a_model_without_a_pack_starts_on_the_members_cards(self):
         """The main's NemoChonk run config names --native alone: the member gets that model's names, its two cards with
-        their cut, and of the main's flags only --kv; one that lacks its blocks is not started."""
+        their cut, and of the main's flags only --kv, in place of its entry's; the entry's settings for Flash Next are
+        left out and named; one that lacks its blocks is not started."""
         with tempfile.TemporaryDirectory() as t:
             native = Path(t, "owner--nc", "nc-00001-of-00001.gguf")
             native.parent.mkdir()
@@ -2964,7 +2965,8 @@ class StartTest(unittest.TestCase):
             base.write_text(json.dumps({"exe": "/e/strata-nemochonk", "args": [
                 "--native", str(native), "--kv", "bf16", "--prefill", "1024", "--max-context", "65536"]}))
             cluster = {"tls_dir": t, "nodes": [{"name": "w", "agent": "https://192.0.2.12:7840", "host": "192.0.2.12",
-                                                "cards": [0, 1]}]}
+                                                "cards": [0, 1], "cache": 6000,
+                                                "extra": ["--kv", "int8", "--spec", "4"]}]}
             info = {"ok": True, "host": "w", "gpus": [self.RTX_3070, self.RTX_3080], "start_split": True,
                     "extra_allow": sn.allowed_flags({}), "seconds": 1}
             calls, held = [], {"ok": True, "size": native.stat().st_size, "recorded": False, "ranges": []}
@@ -2974,12 +2976,15 @@ class StartTest(unittest.TestCase):
                 return held if path.startswith("/ranges") else info
 
             with mock.patch.object(st.Node, "call", call), mock.patch.object(st.stage_node, "client_context"), \
-                    mock.patch.object(st.stage_node, "tls_dir", return_value=Path(t)), mock.patch.object(st, "say"):
+                    mock.patch.object(st.stage_node, "tls_dir", return_value=Path(t)), \
+                    mock.patch.object(st, "say") as say:
                 st.start(cluster, Path(t, "out"), "23", str(base))
                 self.assertEqual(calls[-1], ("/start", {
                     "begin": 23, "port": 7841, "prefill": 1024, "cache": "auto",
                     "extra": ["--max-context", "65536", "--kv", "bf16"],
                     "model": {"dir": "owner--nc", "native": native.name}, "gpu": [0, 1], "split": [29]}))
+                self.assertIn("w: saved settings not used for this model: --kv, --spec, \"cache\". They stay saved.",
+                              [c.args[0] for c in say.call_args_list])
                 self.assertEqual(sn.refused_flags(calls[-1][1]["extra"], sn.NEMOCHONK_ALLOWED), [])
                 calls.clear()
                 held["size"] = None
