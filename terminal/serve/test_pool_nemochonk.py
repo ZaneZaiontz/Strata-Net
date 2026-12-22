@@ -268,7 +268,7 @@ class ApplyTest(Nemochonk):
         self.assertEqual(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool M")),
                          (pool_apply.NO_TIER.format(held=23, needed=45), None))
         got = next(x for x in self.p.view()["pcs"] if x["id"] == HERE)
-        self.assertFalse(got["drive_read"])
+        self.assertEqual((got["drive_read"], got["drive_never"]), (False, True))
 
 
 class SwitchTest(Nemochonk):

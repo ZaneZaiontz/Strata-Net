@@ -1567,7 +1567,7 @@ class Pool:
         "rooms" null when its file does not give those.  A PC's "stale_limit" is true when its worker of the serving
         layout runs with an older limit (stale_limits).  "cards_by" says who picked its cards: "owner", "fastest" or
         None (the default card).  This PC also has "drive_read" (drive_read) and "memory"
-        (memory).  "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's shown)
+        (memory), and "drive_never" true when the engine never reads from the drive, whatever its switch says.  "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's shown)
         and "fastest" is the setup it last found, or None (its saved)."""
         from serve import pool_apply, pool_bench, pool_fastest
         g = self.gather()
@@ -1606,6 +1606,7 @@ class Pool:
                          "stale_limit": pid in stale, "now": now_view(self, pid, now, *held[pid]),
                          "cards_by": (facts[pid][1] or {}).get("cards_by"),
                          **({"cards_why": g["cards_why"][pid]} if pid in g.get("cards_why", {}) else {}),
+                         **({"drive_never": True} if pid == here and nemochonk_kind.is_nemochonk(self.config) else {}),
                          **({"drive_read": drive_read(g.get("main"), self.config),
                              "memory": memory(*facts[pid], *self.room_facts())} if pid == here else {})}
                         for pid, name, spec, ok in g["pcs"]],
