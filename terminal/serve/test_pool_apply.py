@@ -1358,10 +1358,14 @@ class DefaultTest(Setup):
         self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30])[0], "applied")
         entry = json.loads((self.tmp / "nodes.json").read_text())[0]
         self.assertEqual((entry["gpu"], entry["split"], self.pc(S2)["stale_limit"]), ([0, 1], [37], False))
+        sent = [body for who, path, body in self.calls if (who, path) == ("Server 2", "/start")][-1]
+        self.assertEqual((sent["gpu"], sent["split"]), ([0, 1], [37]))
         self.pick(main=[1], member=[1])
         self.assertTrue(self.pc(S2)["stale_limit"])
         self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30])[0], "applied")
         self.assertEqual(json.loads((self.tmp / "nodes.json").read_text())[0]["gpu"], [1])
+        sent = [body for who, path, body in self.calls if (who, path) == ("Server 2", "/start")][-1]
+        self.assertEqual((sent["gpu"], "split" in sent), ([1], False))
 
     def test_the_default_falls_back_to_one_card_and_says_why(self):
         """Where two cards cannot run, the default stays on one card, Apply goes through and the page says why: a
