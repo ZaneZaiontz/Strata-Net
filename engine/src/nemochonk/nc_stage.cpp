@@ -1,6 +1,8 @@
 // engine/src/nemochonk/nc_stage.cpp - see nc_stage.hpp.
 #include "nc_stage.hpp"
 
+#include "strata/core/progress.hpp"
+#include "strata/core/watchdog_limits.hpp"
 #include "strata/net/stage_cards.hpp"
 
 #include <algorithm>
@@ -294,6 +296,44 @@ void nc_request_failed(const std::string& err, const std::function<void()>& unlo
 
 // ---- the worker's end
 
+namespace {
+
+/// Marks the time this worker's blocks work on a message.
+struct Busy {
+    Busy() { core::progress().busy.store(true); }
+    ~Busy() {
+        core::progress_beat();
+        core::progress().busy.store(false);
+    }
+};
+
+/// Starts the thread that ends a worker whose blocks work on a message without finishing one of them for STRATA_WATCHDOG_S
+/// seconds (60; 0: never), as the Flash Next worker's watchdog does.  Nothing else ends a card call that never returns.
+void start_watchdog() {
+    bool bad = false;
+    const int limit = core::watchdog_seconds(std::getenv("STRATA_WATCHDOG_S"), 60, &bad);
+    if (bad) std::fprintf(stderr, "strata serve: STRATA_WATCHDOG_S is not a whole number of seconds (0 to 604800): using 60 s\n");
+    if (limit == 0) return;
+    std::thread([limit] {
+        const core::Progress& p = core::progress();
+        uint64_t last = p.beats.load();
+        for (auto since = std::chrono::steady_clock::now();;) {
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+            const uint64_t beats = p.beats.load();
+            if (!p.busy.load() || beats != last) {
+                last = beats;
+                since = std::chrono::steady_clock::now();
+            } else if (ms_since(since) >= limit * 1000.0) {
+                std::fprintf(stderr, "strata serve: stage worker: no progress for %d s (STRATA_WATCHDOG_S): ending\n", limit);
+                std::fflush(stderr);
+                std::_Exit(1);
+            }
+        }
+    }).detach();
+}
+
+}  // namespace
+
 size_t nc_stage_buffer_floats(const StageHello& mine) {
     return 2 * (size_t)(mine.max_t + 2 * mine.chunk) * (size_t)mine.handoff_floats;
 }
@@ -318,6 +358,7 @@ int nc_serve_stage(const std::string& bind_addr, int port, std::shared_ptr<net::
     double own_ms = 0.0;
     int windows = 0;
     const auto pass = [&](const float* rows, int64_t T, int64_t skip, int64_t pos0, float* out, std::string& err) {
+        const Busy busy;
         if (stop->load()) blocks.quit();
         if (needs_reset) err = "this worker needs a reset first: an earlier pass failed or the connection is new";
         else if (uncommitted > 0) err = "the last window has no commit";
@@ -352,6 +393,7 @@ int nc_serve_stage(const std::string& bind_addr, int port, std::shared_ptr<net::
     };
     h.disconnected = [&] { needs_reset = true; };
     h.reset = [&](const std::vector<int64_t>&, std::string&) {
+        const Busy busy;
         blocks.reset();
         uncommitted = 0;
         needs_reset = false;
@@ -382,6 +424,7 @@ int nc_serve_stage(const std::string& bind_addr, int port, std::shared_ptr<net::
         return pass(rows_in, T, skip, pos0, rows_out + (size_t)skip * row, err);
     };
 
+    start_watchdog();
     print_credentials(*cred);
     std::fprintf(stderr, "strata serve: stage worker: layers %d-%d, no head, prompt chunk %lld, port %d\n",
                  mine.layer_begin, mine.n_layers - 1, (long long)mine.chunk, port);

@@ -9,6 +9,7 @@
 #include "nc_stage.hpp"
 #define NC_MMPROJ_STB_IMPL
 #include "nc_mmproj.hpp"
+#include "strata/core/progress.hpp"
 #include "strata/spec/suffix_drafter.hpp"
 
 #include <algorithm>
@@ -4533,6 +4534,7 @@ bool NcEngine::run_blocks(int chunk, int done, bool do_dump, std::string& err) {
         const int b0 = placement_.block_start[(size_t)gi];
         const int b1 = placement_.block_end[(size_t)gi];
         for (int b = b0; b < b1; ++b) {
+            strata::core::progress_beat();
             if (!impl_->save_rows(b, gi, (size_t)chunk * R * H, err)) return false;
             auto& bw = impl_->blocks[(size_t)b];
             const auto& spec = bw.spec;

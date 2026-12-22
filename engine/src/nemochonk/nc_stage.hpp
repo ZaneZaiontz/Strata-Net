@@ -137,7 +137,8 @@ struct NcWorkerBlocks {
 /// The floats of the buffer nc_serve_stage needs for a worker with this hello.
 size_t nc_stage_buffer_floats(const net::StageHello& mine);
 
-/// Serves main processes, one at a time, until `stop` is set.  Returns the process's exit code.
+/// Serves main processes, one at a time, until `stop` is set.  Returns the process's exit code.  When `blocks` hang the
+/// process ends with code 1 after STRATA_WATCHDOG_S seconds (60) without a core::progress_beat.
 int nc_serve_stage(const std::string& bind_addr, int port, std::shared_ptr<net::TlsCredentials> cred,
                    const net::StageHello& mine, const NcWorkerBlocks& blocks, float* buffer,
                    const std::atomic<bool>* stop);

@@ -3,6 +3,7 @@
 // the blocks: the worker adds up the rows it was given, so an answer is only right when every row arrived once, in order
 // and after a reset.
 #include "nc_stage.hpp"
+#include "strata/core/progress.hpp"
 
 #include <algorithm>
 #include <csignal>
@@ -26,7 +27,7 @@ namespace net = strata::net;
 
 namespace {
 
-constexpr int kCut = 2, kContext = 4096, kChunk = 8, kBadToken = 5000;
+constexpr int kCut = 2, kContext = 4096, kChunk = 8, kBadToken = 5000, kHangToken = 5001;
 int g_fail = 0;
 
 void check(bool ok, const std::string& what) {
@@ -70,7 +71,8 @@ std::vector<int> expected(int prompt, int n) {
 
 std::atomic<bool> g_stop{false};
 
-/// `worker PORT`: serves blocks that add up their rows; the row of kBadToken fails.
+/// `worker PORT`: serves blocks that add up their rows; the row of kBadToken fails, that of kHangToken makes progress for
+/// 6 s and then never returns.
 int worker_child(int port) {
     std::signal(SIGTERM, [](int) { g_stop = true; });
     const net::StageHello hello = hello_of(kCut, kChunk, 1);
@@ -84,6 +86,10 @@ int worker_child(int port) {
             if ((int)in[0] == kBadToken) {
                 err = "this worker's own error";
                 return false;
+            }
+            for (int s = 0; (int)in[0] == kHangToken; ++s) {
+                if (s < 6) strata::core::progress_beat();
+                std::this_thread::sleep_for(std::chrono::seconds(1));
             }
             sum = (sum + (int)in[row - 1]) % 1000;
             if (t >= skip) std::fill_n(out + (size_t)(t - skip) * row, row, (float)sum);
@@ -107,7 +113,8 @@ int worker_child(int port) {
 }
 
 /// `main ADDR CUT CHUNK HASH`: answers `GEN n prompt` lines from stdin as the engine's serve loop does.  Its own blocks
-/// make a row of the token; `BAD` sends the token the worker fails on, `BADS` does too and never finishes the unload.
+/// make a row of the token; `BAD` sends the token the worker fails on, `BADS` does too and never finishes the unload,
+/// `HANG` sends the one it hangs on.
 int main_child(const std::string& addr, int cut, int chunk, uint64_t hash) {
     const net::StageHello hello = hello_of(cut, chunk, hash);
     const size_t row = (size_t)hello.handoff_floats;
@@ -159,6 +166,7 @@ int main_child(const std::string& addr, int cut, int chunk, uint64_t hash) {
         std::vector<int> ids((size_t)prompt);
         std::iota(ids.begin(), ids.end(), 1);
         if (line.rfind("BAD", 0) == 0) ids = {kBadToken};
+        if (line == "HANG") ids = {kHangToken};
         std::vector<float> rows((size_t)hello.chunk * row);
         bool ok = stage.reset(err);
         const auto pass = [&](const int* t, int T) {
@@ -496,6 +504,18 @@ void test_processes() {
     check(m->says("READY", 5), "a third main process links");
     m->send("BADS");
     check(m->ended(15) && m->code == 1, "an unload that hangs does not keep it for 15 s");
+
+    worker.reset();
+    ::setenv("STRATA_WATCHDOG_S", "3", 1);
+    worker = start_worker();
+    ::unsetenv("STRATA_WATCHDOG_S");
+    m = start_main();
+    check(worker && m->says("READY", 5), "a fourth main process links");
+    if (!worker) return;
+    m->send("HANG");
+    check(!worker->ended(5), "a worker whose pass is slow but moves stays past STRATA_WATCHDOG_S");
+    check(worker->ended(15) && worker->code == 1, "one whose pass hangs ends");
+    check(m->says("INFO remote_stage_kept=1\nERR remote stage: ", 5), "and the main process stays");
 }
 
 }  // namespace
