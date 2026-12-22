@@ -17,7 +17,7 @@
 # release build without it stops at configure.
 #
 # The NemoChonk GGUF engine (part nemochonk; engine/'s strata-nemochonk) has zips of its own, for CUDA 13 on Linux and
-# Windows: strata-nemochonk-gguf-<platform>-x64.zip.  Setup does not download them.  The
+# Windows: strata-nemochonk-gguf-<platform>-x64.zip.  stratanet join and update download them, setup does not.  The
 # program loads the same pip cuBLAS and CUDA runtime as the engine and the encoder.  Its archs need 120a-real, not 120:
 # without the "a" nc_kernels.cu leaves out its MXFP4 kernels for the RTX 50 cards, without a warning.
 #

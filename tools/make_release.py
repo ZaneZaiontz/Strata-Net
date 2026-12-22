@@ -19,10 +19,10 @@ BUILD.json is what setup.py reads: "version" (CMakeLists.txt's, the one every MI
 name follows from the platform and the CUDA major version (setup.py's PREBUILT_ASSET / CUDA12_ASSET).
 
 --nemochonk is a CUDA 13 build folder of the engine for NemoChonk GGUF files (engine/ with -DSTRATA_BUILD_NEMOCHONK=ON,
-target strata-nemochonk).  It gets a zip of its own, strata-nemochonk-gguf-<platform>-x64.zip, which setup.py does not
-download: strata-nemochonk(.exe), BUILD.json, LICENSE and NOTICE-nemochonk-gguf.txt.  Upstream's strata-nemochonk package
-(tools/packaging/nemochonk) is another program under the same name: ncx, for .strata packs, whose --version line ends in
-"(ncx runtime ...)".  This one prints "strata-nemochonk <LINK_VERSION>".
+target strata-nemochonk).  It gets a zip of its own, strata-nemochonk-gguf-<platform>-x64.zip, which stratanet join
+and update download, not setup.py: strata-nemochonk(.exe), BUILD.json, LICENSE and NOTICE-nemochonk-gguf.txt.
+Upstream's strata-nemochonk package (tools/packaging/nemochonk) is another program under the same name: ncx, for .strata
+packs, whose --version line ends in "(ncx runtime ...)".  This one prints "strata-nemochonk <LINK_VERSION>".
 
 SHA256.txt has a "<sha256> *<asset>" line per zip in the output folder, sorted by name.
 """
