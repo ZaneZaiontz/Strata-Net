@@ -4,6 +4,7 @@
 #include "strata/core/progress.hpp"
 #include "strata/core/watchdog_limits.hpp"
 #include "strata/net/stage_cards.hpp"
+#include "strata/net/stage_ckpt_store.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -13,6 +14,7 @@
 #include <fstream>
 #include <map>
 #include <sstream>
+#include <utility>
 
 namespace strata::nemochonk {
 
@@ -130,6 +132,7 @@ StageHello nc_stage_hello(const NcConfig& cfg, int first_remote, int kv_type, in
     h.chunk = chunk;
     h.handoff_floats = (int64_t)cfg.num_residuals * cfg.dim;
     h.pack_hash = model_hash;
+    h.ckpt_max = kNcMaxCheckpointParts;
     std::snprintf(h.build, sizeof h.build, "strata-nemochonk remote-stage");
     return h;
 }
@@ -231,20 +234,61 @@ bool NcStageMain::connect(std::string& err) {
     return true;
 }
 
-bool NcStageMain::reset(std::string& err) {
+/// Keeps the error that ended the worker's session: every call returns it until a reset links again.  Returns false.
+bool NcStageMain::fail(const std::string& err) {
+    failed_ = err;
+    return false;
+}
+
+bool NcStageMain::ready() {
+    std::string err;
+    return settle(err) && (link_.alive(err) || fail(err));
+}
+
+bool NcStageMain::reset(std::vector<int64_t>& held, std::string& err) {
+    const bool up = ready();
     const Waiting waiting(*this);
     last_window_ = {};
-    if (link_.alive(err) && link_.reset({}, err, stop_)) return true;
+    if (up && link_.reset(held, err, stop_)) return true;
+    held.clear();
+    if (!up) err = failed_;
     if (!net::stage_link_lost(err)) return false;
     const std::string lost = err, prefix = "remote stage: ";
     if (!link(err)) {
         err = lost + "; connecting again: " + (err.rfind(prefix, 0) == 0 ? err.substr(prefix.size()) : err);
         return false;
     }
+    failed_.clear();
     std::fprintf(stderr, "strata serve: remote stage: the link to %s was lost (%s): connected again\n",
                  address_.c_str(), lost.c_str());
     std::fflush(stderr);
     return true;
+}
+
+bool NcStageMain::save(int64_t id, int pos, const std::vector<int64_t>& held, std::string& err) {
+    if (!settle(err)) return false;
+    const Waiting waiting(*this);
+    bool stored = false;
+    if (!link_.ckpt_save(id, pos, held, stored, err)) return fail(err);
+    std::fprintf(stderr, stored ? "strata serve: remote stage: checkpoint %lld at %d tokens saved on the worker\n"
+                                : "strata serve: the remote stage did not store checkpoint %lld at %d tokens\n",
+                 (long long)id, pos);
+    return stored;
+}
+
+bool NcStageMain::restore(int64_t id, int pos, const std::vector<int64_t>& held) {
+    std::string err;
+    bool missing = false;
+    const bool up = settle(err);
+    const Waiting waiting(*this);
+    if (up && link_.ckpt_restore(id, pos, held, missing, err, stop_)) {
+        std::fprintf(stderr, "strata serve: remote stage: checkpoint %lld at %d tokens restored on the worker\n",
+                     (long long)id, pos);
+        return true;
+    }
+    std::fprintf(stderr, "strata serve: remote stage: checkpoint %lld at %d tokens is not restored (%s)\n", (long long)id,
+                 pos, err.c_str());
+    return missing || net::stage_wait_cancelled(err) ? false : fail(err);
 }
 
 /// Adds the time since the last window's reply to the sum and prints it every 64 windows.  A gap of a second or more
@@ -260,22 +304,38 @@ void NcStageMain::note_gap() {
     gap_ms_ = 0.0;
 }
 
-bool NcStageMain::forward(const int* ids, int T, int pos, int skip, const float* rows, float* out, std::string& err) {
+/// Reads the reply to the last prompt chunk, unless that is done (`chunk_T_` is 0).
+bool NcStageMain::settle(std::string& err) {
+    if (!failed_.empty()) {
+        err = failed_;
+        return false;
+    }
+    if (chunk_T_ == 0) return true;
+    const Waiting waiting(*this);
+    const int T = std::exchange(chunk_T_, 0);
+    return (sender_.wait(err) && link_.prefill_recv(chunk_rows_, (size_t)hello_.handoff_floats, T, chunk_skip_, err)) ||
+           fail(err);
+}
+
+bool NcStageMain::forward(const int* ids, int T, int pos, int skip, float* rows, std::string& err) {
     const size_t row = (size_t)hello_.handoff_floats;
-    if (T > 1) {
+    if (!settle(err)) return false;
+    if (T > 1 || skip == T) {
         last_window_ = {};
         tokens_.assign((size_t)T, -1);
         if (ids != nullptr) std::copy(ids, ids + T, tokens_.begin());
-        const Waiting waiting(*this);
-        return link_.prefill_send(tokens_.data(), T, pos, 0, rows, row, skip, err) &&
-               link_.prefill_recv(out, row, T, skip, err);
+        if (!sender_.send(tokens_.data(), T, pos, 0, rows, row, skip, err)) return fail(err);
+        chunk_rows_ = rows;
+        chunk_T_ = T;
+        chunk_skip_ = skip;
+        return skip == T || settle(err);
     }
     note_gap();
     const int32_t token = ids != nullptr ? ids[0] : -1;
     const Waiting waiting(*this);
-    const bool ok = link_.run(1, &token, pos, rows, row, out, row, err) && link_.commit(1, err);
+    const bool ok = link_.run(1, &token, pos, rows, row, rows, row, err) && link_.commit(1, err);
     last_window_ = Clock::now();
-    return ok;
+    return ok || fail(err);
 }
 
 void nc_request_failed(const std::string& err, const std::function<void()>& unload) {
@@ -354,6 +414,7 @@ int nc_serve_stage(const std::string& bind_addr, int port, std::shared_ptr<net::
     buf.pf_out[0] = buf.pf_in[1] + buf.pf_floats;
     buf.pf_out[1] = buf.pf_out[0] + buf.pf_floats;
 
+    net::StageCkptStore parts;
     int uncommitted = 0;
     bool needs_reset = false;
     double own_ms = 0.0;
@@ -392,12 +453,45 @@ int nc_serve_stage(const std::string& bind_addr, int port, std::shared_ptr<net::
         reply.chunk = theirs.chunk;
         return err.empty();
     };
-    h.disconnected = [&] { needs_reset = true; };
-    h.reset = [&](const std::vector<int64_t>&, std::string&) {
+    h.disconnected = [&] {
+        parts.clear();
+        needs_reset = true;
+    };
+    h.reset = [&](const std::vector<int64_t>& held, std::string&) {
         const Busy busy;
         blocks.reset();
+        parts.prune(held);
         uncommitted = 0;
         needs_reset = false;
+        return true;
+    };
+    h.ckpt_save = [&](int64_t id, int64_t L, const std::vector<int64_t>& held, std::string& err) {
+        const Busy busy;
+        if (needs_reset || uncommitted > 0 || L != blocks.pos()) {
+            err = "a checkpoint at " + std::to_string(L) + ": this worker is at " + std::to_string(blocks.pos()) +
+                  (needs_reset ? " and needs a reset first" : uncommitted > 0 ? " with a window that has no commit" : "");
+            return -1;
+        }
+        if (parts.size_after(id, held) > (size_t)mine.ckpt_max) return 0;
+        net::StageCkptStore::Part part;
+        part.L = L;
+        if (!blocks.save(part.state.gdn, err)) return -1;
+        parts.put(id, std::move(part), held);
+        return 1;
+    };
+    h.ckpt_restore = [&](int64_t id, int64_t L, const std::vector<int64_t>& held, std::string& err) {
+        const Busy busy;
+        const auto* part = parts.find(id);
+        if (part == nullptr) err = net::kStageCkptMissing + std::to_string(id);
+        else if (needs_reset) err = "this worker needs a reset first: an earlier pass failed or the connection is new";
+        else if (part->L != L)
+            err = "checkpoint " + std::to_string(id) + " was saved at " + std::to_string(part->L) + ", not at " +
+                  std::to_string(L);
+        if (!err.empty()) return false;
+        needs_reset = !blocks.restore(part->state.gdn, (int)L, err);
+        if (needs_reset) return false;
+        uncommitted = 0;
+        parts.prune(held);
         return true;
     };
     h.run = [&](int T, const int32_t*, int64_t pos0, std::string& err) {

@@ -653,6 +653,10 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts, NcStageMain* stage) {
                     if (prefill_err || stopped_prefill) break;
                 }
                 if (prefill_err) continue;
+                if (max_new == 0 && stage && !stage->settle(err)) {
+                    fail(err);
+                    continue;
+                }
                 pp_ms = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - t0).count();
             } else {
@@ -703,6 +707,10 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts, NcStageMain* stage) {
                     std::fflush(stdout);
                 }
                 if (prefill_err) continue;
+                if (max_new == 0 && stage && !stage->settle(err)) {
+                    fail(err);
+                    continue;
+                }
 
                 pp_ms = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - t0).count();
@@ -913,6 +921,10 @@ int run_worker(NcEngine& eng, const StageFlags& f, const strata::net::StageHello
     };
     blocks.pos = [&eng] { return eng.cur_pos(); };
     blocks.reset = [&eng] { eng.reset_state(); };
+    blocks.save = [&eng](std::vector<uint8_t>& state, std::string& err) { return eng.save_running_state(state, err); };
+    blocks.restore = [&eng](const std::vector<uint8_t>& state, int pos, std::string& err) {
+        return eng.restore_running_state(state, pos, err);
+    };
     blocks.quit = [&eng] {
         eng.unload();
         std::_Exit(0);
@@ -1165,6 +1177,7 @@ int main(int argc, char** argv) {
     }
 
     if (do_serve) nc_print_card_links(opts.gpu_ids);
+    std::unique_ptr<NcStageMain> stage;
     NcEngine eng;
     if (!eng.load(opts, err)) {
         std::fprintf(stderr, "ERROR loading engine: %s\n", err.c_str());
@@ -1173,14 +1186,12 @@ int main(int argc, char** argv) {
 
     hello.chunk = eng.max_chunk();
     if (stage_flags.worker_port > 0) return run_worker(eng, stage_flags, hello, std::move(cred));
-    std::unique_ptr<NcStageMain> stage;
     if (stage_flags.is_main()) {
         stage = std::make_unique<NcStageMain>(stage_flags.remote, hello, std::move(cred));
-        if (!stage->connect(err)) {
+        if (!stage->connect(err) || !eng.set_remote(stage.get(), err)) {
             std::fprintf(stderr, "strata serve: %s\n", err.c_str());
             return 1;
         }
-        eng.set_remote(stage.get());
     }
 
     if (!replay_dir.empty()) return run_replay(eng, replay_dir, opts.block_begin, bench_repeats);

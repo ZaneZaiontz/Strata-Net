@@ -254,20 +254,23 @@ public:
 
     // Hands the blocks after the loaded ones to `remote`, which must outlive the engine's use of it: from now on the head
     // reads the rows that come back from there.  The loaded blocks must be the model's first ones.  Only a chunk's last row
-    // comes back, so the other rows of --dump-taps' final_norm.bin are those of the last loaded block.
-    void set_remote(NcRemoteBlocks* remote) { remote_ = remote; }
+    // comes back, so the other rows of --dump-taps' final_norm.bin are those of the last loaded block.  The remote blocks
+    // keep their part of every prefix checkpoint, under a number that is used once.  Takes one more host buffer of
+    // max_chunk rows.
+    bool set_remote(NcRemoteBlocks* remote, std::string& err);
 
     // Reset sequence state (KV caches, indexer K caches, GDP conv+ssm states, pos=0)
     // With remote blocks they are reset too; if that fails, the next forward or reuse_prefix returns the error.
     void reset_state();
 
-    // Snapshot current KV+GDP state at cur_pos() into the prefix checkpoint ring (up to 4). Saves nothing with remote blocks.
+    // Snapshot current KV+GDP state at cur_pos() into the prefix checkpoint ring (up to 4). With remote blocks they save
+    // their part too; if that fails there is no checkpoint, and an error is returned by the next forward.
     bool save_prefix_checkpoint();
 
     // Reuse the longest matching KV+GDP prefix for `token_ids[0..prompt_len)` (always leaving >= 1
     // token to evaluate for logits). Restores GDP state from a checkpoint if needed, or resets to 0.
-    // Returns the number of reused prefix tokens P in [0, max(0, prompt_len - 1)], or -1 with `err`. With remote blocks
-    // it always resets.
+    // Returns the number of reused prefix tokens P in [0, max(0, prompt_len - 1)], or -1 with `err`. Remote blocks follow;
+    // when they cannot, both start from 0.
     int reuse_prefix(const int* token_ids, int prompt_len, std::string& err);
 
     // Process a batch of tokens (prefill chunk or single decode token).
@@ -285,9 +288,15 @@ public:
                             uint64_t rng_seed, int* out_id, std::string& err);
 
     // Runs the loaded blocks on `T` rows (at most max_chunk) that come from the block before the first loaded one: T x
-    // num_residuals x dim floats.  `out` receives the rows [skip, T) as they leave the last loaded block.
+    // num_residuals x dim floats.  `out` receives the rows [skip, T) as they leave the last loaded block; none with
+    // `skip` = `T`.
     // After an error the blocks may stand at different positions: call reset_state before the next pass.
     bool forward_rows(const float* rows, int T, int skip, float* out, std::string& err);
+
+    // Save and restore the running state of the loaded blocks, for a worker whose main process decides when.  Only the
+    // GDP state is copied: the KV rows below `pos` must not have changed since the save.
+    bool save_running_state(std::vector<uint8_t>& state, std::string& err) { return copy_gdp_state(state, false, err); }
+    bool restore_running_state(std::vector<uint8_t> state, int pos, std::string& err);
 
     // Process a batch of pre-projected BF16 embeddings (T * config().dim uint16_t elements, e.g. from
     // an external vision projector) without touching the token embedding table.
@@ -332,24 +341,30 @@ private:
                             int* out_greedy_id,
                             std::string& err);
 
+    // Copies the GDP state of every loaded block, on all GPUs, into `host`, or back onto the GPUs with `restore`.
+    bool copy_gdp_state(std::vector<uint8_t>& host, bool restore, std::string& err);
+
     // Runs the loaded blocks, GPU by GPU, on the `chunk` rows in the first GPU's streams.  The result is
     // in the last GPU's streams.
     // `done` is how many rows of the same call ran before this chunk, `do_dump` writes the --dump-taps files.
     bool run_blocks(int chunk, int done, bool do_dump, std::string& err);
 
-    // Sends the `chunk` rows in the last GPU's streams through the remote blocks and puts the last one, all that the
-    // head reads, back in its place.
-    bool run_remote_blocks(const int* token_ids, int chunk, std::string& err);
+    // Sends the `chunk` rows in the last GPU's streams through the remote blocks.  With `head` the last one, all that the
+    // head reads, is put back in its place; without, the remote blocks still run on the rows when this returns, and the
+    // next chunk uses the other of the two host buffers.
+    bool run_remote_blocks(const int* token_ids, int chunk, bool head, std::string& err);
 
     struct Impl;
     std::unique_ptr<Impl> impl_;
     NcRemoteBlocks* remote_ = nullptr;
     std::string remote_err_;
+    int64_t last_checkpoint_id_ = 0;
     NcConfig cfg_;
     NcEngineOpts opts_;
     NcPlacementSummary placement_;
     NcStats stats_;
     int cur_pos_ = 0;
+    // The tokens of the running state.  Empty after a failed pass, so nothing resumes from that state or saves it.
     std::vector<int> active_tokens_;
 };
 
