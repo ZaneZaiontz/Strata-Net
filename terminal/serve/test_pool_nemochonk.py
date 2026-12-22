@@ -541,6 +541,7 @@ class TierTest(Nemochonk):
         self.save_pools()
         self.applied(2)
         self.assertEqual(self.runs()[::2], ([1, 0], self.chain(2) + TIER))
+        self.assertNotIn("cards_why", self.main())
 
     def test_flash_next_settings_keep_the_tier(self):
         """What makes a Flash Next main PC stay on one card (pool_apply.main_keeps) does nothing in this engine."""
@@ -679,6 +680,17 @@ class TierTest(Nemochonk):
                 _, answer = self.p.what_if({"rows": [{"pcs": [HERE], "cuts": []}]})
                 self.assertEqual("cannot hold" in answer["estimates"][0]["why"], said == "unchanged")
                 self.assertEqual(pool_apply.apply(self.p, "Alone", [HERE], [])[0], said)
+
+    def test_a_card_tick_renews_a_drafts_estimate(self):
+        """The RTX 3080 cannot hold these layers alone: the draft says so until the RTX 3070 is unticked."""
+        self.p.facts = {**FACTS, "session_layer_bytes": str(300 * 2**20), "vram_keep_main_mib": "4096"}
+        said = []
+        for cards in ((0, 1), (1,)):
+            self.pick(*cards)
+            self.p.make_estimates(self.p.gather())
+            draft = next(x for x in self.p.view()["pools"] if x["name"] == "Cut 21")
+            said.append("cannot hold" in draft["estimate"]["why"])
+        self.assertEqual(said, [True, False])
 
     def test_the_facts_say_what_the_engine_keeps_on_the_main_card(self):
         """Only for a model without a pack, and never in the planner's own text."""
