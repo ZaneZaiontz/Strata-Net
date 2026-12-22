@@ -48,6 +48,14 @@ int main() {
     check(steps.size() == 2 && steps[0].pos == 0 && steps[0].ids == std::vector<int>({5, 6, 7}) && steps[1].pos == 3 &&
               steps[1].ids == std::vector<int>({6}), "positions and token ids");
 
+    check(nc_rows_refusal(dir, 23, steps, 1).empty(), "a row file as long as its steps");
+    check(!nc_rows_refusal(dir, 23, steps, 2).empty(), "a row file that is too short is refused");
+    check(!nc_rows_refusal(dir, 23, {steps[0]}, 1).empty(), "a row file that is too long is refused");
+    check(!nc_rows_refusal(dir, 9, steps, 1).empty(), "a missing row file is refused");
+
+    check(nc_same_folder(dir, dir + "/") && nc_same_folder(dir + "/new", dir + "/a/../new"), "one folder, two names");
+    check(!nc_same_folder(dir, dir + "/new"), "two folders");
+
     check(!dump.open(dir, {8}, 23, 40, err), "a block before the range is refused");
     check(!dump.open(dir, {40}, 23, 40, err), "a block after the range is refused");
     check(dump.open(dir, {}, 23, 40, err) && dump.add_step(0, ids, 3, err), "later blocks save no steps");

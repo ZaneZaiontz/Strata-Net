@@ -150,7 +150,7 @@ void print_usage() {
         "  --lookup-max-t N       Max suffix lookup draft tokens 1..5 (default: 5)\n"
         "  --dump-taps DIR        Dump FP32 layer taps & top-32 logits for parity verification\n"
         "  --stage-begin K        First block to load (default: 0); from 1 on without embeddings and head, only with --replay-rows\n"
-        "  --stage-end K          One past the last block to load (default: all), only with --replay-rows\n"
+        "  --stage-end K          One past the last block to load (default: all), only with --replay-rows or --dump-rows\n"
         "  --dump-rows DIR        Save the token ids and the FP32 rows leaving the last loaded block, for --replay-rows\n"
         "  --dump-rows-at CSV     Also save the rows entering these blocks\n"
         "  --replay-rows DIR      Run the loaded blocks alone on a saved run, --repeats times, and print their times\n"
@@ -221,8 +221,13 @@ int run_replay(NcEngine& eng, const std::string& dir, int block_begin, int repea
         std::fprintf(stderr, "ERROR in replay: %s\n", err.c_str());
         return 1;
     }
-    const auto& pl = eng.placement();
     const size_t row = (size_t)eng.config().num_residuals * (size_t)eng.config().dim;
+    if (block_begin > 0) err = nc_rows_refusal(dir, block_begin, steps, row);
+    if (!err.empty()) {
+        std::fprintf(stderr, "ERROR in replay: %s\n", err.c_str());
+        return 1;
+    }
+    const auto& pl = eng.placement();
     std::vector<float> rows, last(row);
     for (int rep = 0; rep < repeats; ++rep) {
         std::ifstream f;
@@ -235,13 +240,13 @@ int run_replay(NcEngine& eng, const std::string& dir, int block_begin, int repea
         for (const NcRowStep& s : steps) {
             const int T = (int)s.ids.size();
             if (s.pos != eng.cur_pos()) {
-                std::fprintf(stderr, "ERROR in replay: the saved run holds more than one conversation\n");
+                std::fprintf(stderr, "ERROR in replay: the saved steps are not one unbroken run (save one answer, without --mtp and --lookup)\n");
                 return 1;
             }
             if (block_begin > 0) {
                 rows.resize((size_t)T * row);
                 if (!f.read(reinterpret_cast<char*>(rows.data()), (std::streamsize)(rows.size() * sizeof(float)))) {
-                    std::fprintf(stderr, "ERROR in replay: %s ends early\n", nc_rows_path(dir, block_begin).c_str());
+                    std::fprintf(stderr, "ERROR in replay: cannot read %s\n", nc_rows_path(dir, block_begin).c_str());
                     return 1;
                 }
             }
@@ -259,10 +264,11 @@ int run_replay(NcEngine& eng, const std::string& dir, int block_begin, int repea
         }
         const auto& st = eng.stats();
         std::printf("REPLAY pass=%d blocks=%d..%d prompt_rows=%zu prompt_s=%.3f written_rows=%zu written_s=%.3f "
-                    "vram_hits=%.1f%%\n",
+                    "vram_hits=%.1f%% promotions=%llu\n",
                     rep + 1, pl.block_start.front(), pl.block_end.back() - 1, n_rows[0], secs[0], n_rows[1], secs[1],
                     100.0 * (double)(st.vram_expert_hits + st.peer_expert_hits) /
-                        std::max(1.0, (double)st.total_expert_lookups));
+                        std::max(1.0, (double)st.total_expert_lookups),
+                    (unsigned long long)st.lru_promotions);
         std::fflush(stdout);
     }
     return 0;
@@ -875,8 +881,13 @@ int main(int argc, char** argv) {
         else if (a == "--lookup") opts.lookup_min_match = std::atoi(nx().c_str());
         else if (a == "--lookup-max-t") opts.lookup_max_t = std::atoi(nx().c_str());
         else if (a == "--dump-taps") opts.dump_taps_dir = nx();
-        else if (a == "--stage-begin") opts.block_begin = std::atoi(nx().c_str());
-        else if (a == "--stage-end") opts.block_end = std::max(0, std::atoi(nx().c_str()));
+        else if (a == "--stage-begin" || a == "--stage-end") {
+            int& block = a == "--stage-begin" ? opts.block_begin : opts.block_end;
+            if (!parse_i32_safe(nx(), block) || block < 0) {
+                std::fprintf(stderr, "%s needs a block number\n", a.c_str());
+                return 2;
+            }
+        }
         else if (a == "--dump-rows") opts.dump_rows_dir = nx();
         else if (a == "--dump-rows-at") {
             if (!parse_csv_ints_strict(nx(), opts.dump_rows_at)) {
@@ -897,8 +908,19 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (do_info) return run_info(opts.model_dir);
-    if ((opts.block_begin != 0 || opts.block_end >= 0) && replay_dir.empty()) {
-        std::fprintf(stderr, "ERROR: --stage-begin and --stage-end load a part of the model: they need --replay-rows\n");
+    if (replay_dir.empty() && (opts.block_begin > 0 || (opts.block_end >= 0 && opts.dump_rows_dir.empty()))) {
+        std::fprintf(stderr, "ERROR: --stage-begin and --stage-end load a part of the model: they need --replay-rows "
+                             "(or --stage-end alone --dump-rows)\n");
+        return 2;
+    }
+    if (!replay_dir.empty() && (do_serve || do_bench || http_port > 0 || !opts.mmproj_path.empty() ||
+                                !chat_msg.empty() || !prompt_txt.empty() || !ids_csv.empty())) {
+        std::fprintf(stderr, "ERROR: --replay-rows takes its tokens from the saved run: no prompt, --mmproj, --bench, "
+                             "--serve or --port with it\n");
+        return 2;
+    }
+    if (!replay_dir.empty() && !opts.dump_rows_dir.empty() && nc_same_folder(replay_dir, opts.dump_rows_dir)) {
+        std::fprintf(stderr, "ERROR: --dump-rows would overwrite the run that --replay-rows reads: name another folder\n");
         return 2;
     }
     if (!opts.dump_rows_at.empty() && opts.dump_rows_dir.empty()) {

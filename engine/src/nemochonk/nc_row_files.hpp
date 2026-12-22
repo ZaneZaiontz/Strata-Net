@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -110,6 +111,31 @@ inline bool nc_read_steps(const std::string& dir, std::vector<NcRowStep>& steps,
     }
     if (steps.empty()) err = "no steps in " + nc_steps_path(dir);
     return !steps.empty();
+}
+
+/// Why the rows entering `block` in `dir` cannot be those of `steps`, `row_floats` floats a row; empty when they can.
+/// Two runs of the same length are not told apart.
+inline std::string nc_rows_refusal(const std::string& dir, int block, const std::vector<NcRowStep>& steps,
+                                   size_t row_floats) {
+    const std::string path = nc_rows_path(dir, block);
+    std::error_code ec;
+    const uintmax_t have = std::filesystem::file_size(path, ec);
+    if (ec) return "cannot read " + path;
+    uintmax_t rows = 0;
+    for (const NcRowStep& s : steps) rows += s.ids.size();
+    const uintmax_t need = rows * row_floats * sizeof(float);
+    if (have == need) return {};
+    return path + " has " + std::to_string(have) + " bytes, its steps need " + std::to_string(need) +
+           ": it is cut short or from another run";
+}
+
+/// True when both names lead to the same folder, whether or not it exists.
+inline bool nc_same_folder(const std::string& a, const std::string& b) {
+    std::error_code ea, eb;
+    const auto full = [](const std::string& p, std::error_code& ec) {
+        return std::filesystem::weakly_canonical(std::filesystem::absolute(std::filesystem::path(p) / "x"), ec);
+    };
+    return full(a, ea) == full(b, eb) && !ea && !eb;
 }
 
 }  // namespace strata::nemochonk
