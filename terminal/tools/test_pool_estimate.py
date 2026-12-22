@@ -110,6 +110,8 @@ class NoPackTest(unittest.TestCase):
                                "requests": pp.FAMILY_REQUESTS["nemochonk"]})
         self.assertEqual(self.facts("--lookup", "0", "--mtp", "0"), got)
         self.assertEqual(got.keys() - self.facts("--lookup", "3").keys(), {"window_tokens", "window_rows"})
+        for flag in ("--mtp-gguf", "--mtp-dir"):
+            self.assertNotIn("window_rows", self.facts(flag, "mtp"))
         self.assertEqual(pp.row_facts({"STRATA_REMOTE_ROWS": "bf16"}, got),
                          {"row_bytes": 18432, "prompt_row_bytes": 18432, "drafter_row_bytes": 18432})
         text = pp.facts_text(got, [], {}, {})

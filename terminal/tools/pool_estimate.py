@@ -122,14 +122,15 @@ def no_pack_facts(args: list, cfg: dict) -> dict:
     """model_facts of a model without a pack, from its engine's --plan-sizes (`cfg`'s "exe"): the layers, the experts,
     each layer's slot and arena (0 for a layer without experts), the bytes of a decode row and of a prompt row in fp32,
     and the prompt rows that come back for a drafter.  "rows" keeps the two fp32 sizes apart, since row_facts halves
-    row_bytes and prompt_row_bytes for a layout whose rows cross as bf16.  While neither --lookup nor --mtp is on,
-    every decode window is one row that gives one token, so window_tokens and window_rows are 1.  "requests" are the
+    row_bytes and prompt_row_bytes for a layout whose rows cross as bf16.  While neither --lookup nor --mtp is on
+    and no MTP file is named (the engine drafts with one that --mtp-dir or --mtp-gguf names), every decode window is one
+    row that gives one token, so window_tokens and window_rows are 1.  "requests" are the
     reference prompts' sizes of its family (FAMILY_REQUESTS), when it has its own.  The expert profile is left out: it
     has a format the planner does not read."""
     from gguf_reader import GGUFFile
     f = {k: int(v) if v.isdigit() else v for k, v in plan_sizes(cfg["exe"], cfg, NO_PACK_KEYS).items()}
     f["rows"] = {k: f[k] for k in ("row_bytes", "prompt_row_bytes")}
-    if all((arg_value(args, flag) or "0") == "0" for flag in ("--lookup", "--mtp")):
+    if all((arg_value(args, flag) or "0") == "0" for flag in ("--lookup", "--mtp", "--mtp-dir", "--mtp-gguf")):
         f.update(window_tokens=1, window_rows=1)
     if (arg_value(args, "--prefill") or "").isdigit():
         f["prompt_chunk"] = int(arg_value(args, "--prefill"))

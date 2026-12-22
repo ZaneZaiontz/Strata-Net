@@ -497,8 +497,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
 
 
 def other_program(pc: str, info: dict, mine: str | None) -> str | None:
-    """Why the member `pc` (its /info `info`) cannot run a worker beside this PC's NemoChonk engine of the version `mine`:
-    the line that says its node.json names no such engine or one of another version, or that one of the two gave no
+    """Why the member `pc` (its /info `info`) cannot run a worker beside this PC's NemoChonk engine of the version
+    `mine`: the line that says its node.json names no such engine or one of another version, or that one of the two gave no
     version, which may only have taken too long (NO_VERSION; the next apply asks again); None when both are the same."""
     own = info.get("nemochonk")
     if not mine:
