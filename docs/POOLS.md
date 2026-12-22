@@ -146,6 +146,11 @@ and restarts the agent if it was running. On a PC with no model it also updates 
 `START-HERE.bat --update` and `./setup.sh --update` skip. In a folder from an install script it updates only the
 engine, and prints the line that installs the newest release's code. Run that, then `stratanet update` again.
 
+A join and an update also get the engine for NemoChonk GGUF models when this PC runs a CUDA 13 engine from a release
+that has one (`strata-nemochonk-gguf-*.zip`). It goes beside the first engine, so `setup.py --rollback-engine` rolls
+both back, and `node.json` gets a `"nemochonk"` block that names it. A `"nemochonk"` block of your own is kept, and
+`"nemochonk": null` keeps that engine off this PC.
+
 The join takes a few more options. `--data-dir DIR` is where this PC keeps models (`data_dir` in `node.json`); the
 join prints it with its drive's free space and stops when this PC cannot write there. Downloads onto this PC are off:
 the pool copies the layers it needs from its main PC. `--download` turns them on (`allow_fetch`), so an approve
