@@ -347,6 +347,10 @@ private:
     // Copies the GDP state of every loaded block, on all GPUs, into `host`, or back onto the GPUs with `restore`.
     bool copy_gdp_state(std::vector<uint8_t>& host, bool restore, std::string& err);
 
+    // Called after a failed draft step, which may leave drafted rows in the state: the next request then starts from a
+    // checkpoint or from 0.  Always returns false.
+    bool drop_running_state();
+
     // Restores the GDP state of every loaded block to what it was after row `row`, counted from 0, of the last drafted
     // window.
     bool rollback_gdp_state(int row, std::string& err);

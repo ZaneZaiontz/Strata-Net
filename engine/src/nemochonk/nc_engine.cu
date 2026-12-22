@@ -4911,12 +4911,17 @@ bool NcEngine::rollback_gdp_state(int row, std::string& err) {
 }
 
 bool NcEngine::step_mtp_greedy(int last_token, int depth, std::vector<int>& out_tokens, std::string& err) {
-    return step_mtp_impl(last_token, depth, nullptr, nullptr, out_tokens, err);
+    return step_mtp_impl(last_token, depth, nullptr, nullptr, out_tokens, err) || drop_running_state();
 }
 
 bool NcEngine::step_mtp_sample(int last_token, int depth, const NcSamplingParams& sp, std::mt19937_64& rng,
                                std::vector<int>& out_tokens, std::string& err) {
-    return step_mtp_impl(last_token, depth, &sp, &rng, out_tokens, err);
+    return step_mtp_impl(last_token, depth, &sp, &rng, out_tokens, err) || drop_running_state();
+}
+
+bool NcEngine::drop_running_state() {
+    active_tokens_.clear();
+    return false;
 }
 
 // sp == nullptr: greedy verification (accept drafts while they equal the target argmax).
