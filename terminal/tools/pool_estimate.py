@@ -221,9 +221,26 @@ def link_facts(hops: list[dict]) -> dict[str, dict]:
     return f
 
 
+class Program(str):
+    """An engine program's path with the environment its start gets ("env"), so a question to it (plan_split) runs in
+    the same one: its libraries may be found only through that."""
+
+    def __new__(cls, exe: str, env: dict) -> Program:
+        """`exe` with `env`."""
+        program = super().__new__(cls, exe)
+        program.env = env
+        return program
+
+
+def engine_env(cfg: dict) -> dict:
+    """The environment of a question to the engine of the run config `cfg` where no server runs it: this process's with
+    the config's "env" and its "lib_dirs" on the library path, which the engine's own start gets too."""
+    return stage_node.with_libs({**os.environ, **cfg.get("env", {})}, cfg.get("lib_dirs") or [])
+
+
 def engine_facts(exe: str, cfg: dict, known: set) -> dict:
     """What the engine sizes at load besides the experts, from `strata --serve ARGS --plan-sizes` with the main
-    config's args, env and cwd: session_base_bytes, session_layer_bytes and kv_host_layer, and a default
+    config's args, environment and cwd: session_base_bytes, session_layer_bytes and kv_host_layer, and a default
     vram_keep_mib for the main and for a node (vram_keep_main_mib, vram_keep_node_mib).  Not asked when cluster.json
     gives them all (`known`)."""
     return {} if SIZE_KEYS <= known else plan_sizes(exe, cfg, SIZE_KEYS)
@@ -231,10 +248,11 @@ def engine_facts(exe: str, cfg: dict, known: set) -> dict:
 
 def plan_sizes(exe: str, cfg: dict, keys: set, more: set = frozenset()) -> dict:
     """The lines `keys` of `exe --serve ARGS --plan-sizes`, as text, and those of `more` it prints, run with the args,
-    env and cwd of the run config `cfg`; SystemExit when it does not run, fails or leaves one of `keys` out."""
+    environment (engine_env) and cwd of the run config `cfg`; SystemExit when it does not run, fails or leaves one of
+    `keys` out."""
     try:
         r = subprocess.run([exe, "--serve", *cfg["args"], "--plan-sizes"], capture_output=True, text=True,
-                           env={**os.environ, **cfg.get("env", {})}, cwd=cfg.get("cwd"), timeout=300)
+                           env=engine_env(cfg), cwd=cfg.get("cwd"), timeout=300)
     except (OSError, subprocess.TimeoutExpired) as e:
         sys.exit(f"stage_tune: {exe} --plan-sizes: {e}")
     f = dict(x.split("=", 1) for x in r.stdout.splitlines() if x.split("=", 1)[0] in keys | more)
@@ -247,8 +265,8 @@ def facts_text(model: dict, pcs: list[dict], links: dict[str, dict], counts: dic
                split_uplink: int = 0, pairs: list[dict] = ()) -> str:
     """The FACTS text: `model`'s facts as key=value lines in their order (its "calib" as the calib line after them, its
     "rows", "requests" and "cache_token_bytes" left out: the planner does not take them), then the counts of a
-    workload (window_tokens and window_rows; rows that are not whole go in as one row of row_bytes times the rows, as the
-    planner's tests give them), ring=1 for a "ring" `path`, split_uplink=1 when asked, one node line per PC of `pcs` in
+    workload (window_tokens and window_rows; rows that are not whole go in as one row of row_bytes times the rows, as
+    the planner's tests give them), ring=1 for a "ring" `path`, split_uplink=1 when asked, one node line per PC of `pcs` in
     chain order, each PC's facts followed by its `links` facts, and one link line per hop of `pairs` (link_hop's, with
     "lan" true for a LAN link), with that pair's own rates and delay.  Names go in through facts_name; raises ValueError
     when a PC would get none or two PCs the same one."""
@@ -283,8 +301,10 @@ def facts_text(model: dict, pcs: list[dict], links: dict[str, dict], counts: dic
 
 
 def plan_split(exe: str, path, timeout: float | None = None) -> subprocess.CompletedProcess:
-    """`exe --plan-split PATH`: the planner's answer line on stdout, why the facts are bad on stderr."""
-    return subprocess.run([exe, "--plan-split", str(path)], capture_output=True, text=True, timeout=timeout)
+    """`exe --plan-split PATH`: the planner's answer line on stdout, why the facts are bad on stderr; run in the
+    environment `exe` carries when it is a Program, else in this process's."""
+    return subprocess.run([exe, "--plan-split", str(path)], capture_output=True, text=True, timeout=timeout,
+                          env=getattr(exe, "env", None) or None)
 
 
 def run_planner(exe: str, facts: str) -> dict:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import subprocess
 import threading
 import types
@@ -22,6 +23,7 @@ import stage_ship
 ARGS = ["--native", "m.gguf", "--prefill", "2944", "--max-context", "131072", "--layer-split", "23", "--split-device", "0",
         "--remote-stage", "192.0.2.12:7841"]
 VERSION = "0.1.89"
+PROGRAM_VERSION, PLAN_SPLIT = sn.program_version, pool_estimate.plan_split
 
 EXPERT_BLOCKS = [*range(3, 6), *range(7, 11), *range(12, 16), *range(17, 21), *range(22, 26), *range(27, 31),
                  *range(32, 35), 36, 37]
@@ -85,7 +87,7 @@ class Nemochonk(Setup):
         self.svc.pool, self.p.waited = self.p, True
         for patch in (mock.patch.object(pool, "probed", real),
                       mock.patch.object(sn, "program_version", return_value=VERSION),
-                      mock.patch.object(pool_apply, "VERSION_WAIT_S", 0, create=True),
+                      mock.patch.object(pool_apply, "VERSION_WAIT_S", 0),
                       mock.patch.object(pool_estimate, "plan_split", side_effect=self.plan)):
             patch.start()
             self.addCleanup(patch.stop)
@@ -165,14 +167,29 @@ class MeasuredTest(Nemochonk):
         for size in (33, 2766, 21512):
             self.assertTrue(any(f"prompt_tokens={size}\n" in x for x in self.sent), size)
 
-    def test_a_short_prompt_without_a_chunk_of_its_size_was_not_read_as_windows(self):
-        """This engine cuts a prompt at the last turn's end, so 60 tokens can leave no chunk line of 50 to 64."""
-        line = {"layers": 23, "sums": {"main": {"w": 300, "ms": 3000.0, "rows": 300, "lo": 1.0, "hi": 1.0},
-                                       "chunks": {"n": 2, "x": 3000, "y": 1200.0, "xx": 5000000, "xy": 2000000.0,
-                                                  "lo": 1000, "hi": 2000}, "short_prompts": 1, "short_chunks": 0}}
-        got, why = pool.figure(line, "main", True)
-        self.assertEqual((why, got.get("short_reads")), ("", None))
-        self.assertIs(pool.figure(line, "main")[0]["short_reads"], True)
+    def test_accepted_drafts_make_code_whatever_was_offered(self):
+        """At 2.8 tokens a window with no draft counted as offered; a slower one is code only by the benchmark's mark."""
+        def kinds(kept: int, code: set = frozenset()) -> list:
+            row = {"id": "r", "finish": "stop", "output_tokens": 280, "drafts_accepted": kept, "drafts_offered": 0,
+                   "decode_ms": 1000.0}
+            return list(pool.sums([row], code=code)["counts"])
+        self.assertEqual((kinds(180), kinds(0), kinds(0, {"r"})), (["code"], ["prose"], ["code"]))
+
+    def test_a_short_prompt_is_never_counted_as_read_in_windows(self):
+        """This engine cuts a prompt at the last turn's end, with drafts on (no "window_rows" in the facts) as without,
+        so 60 tokens can leave no chunk line of 50 to 64."""
+        drafting = {k: v for k, v in FACTS.items() if k not in ("window_tokens", "window_rows")}
+        for facts in (FACTS, drafting):
+            with self.subTest(drafts=facts is drafting):
+                self.p.facts, self.p.counted = facts, set()
+                self.svc.history.clear()
+                self.svc.history.append({"id": "60", "finish": "stop", "gen": 1, "output_tokens": 9,
+                                         "drafts_accepted": 0, "drafts_offered": 0, "decode_ms": 180.0,
+                                         "prompt_read": 60, "prompt_ms": 500.0, "pictures": 0})
+                self.served()
+                main = [x["sums"] for x in self.p.lines if x["key"]["role"] == "main"][-1]
+                self.assertIn("counts", main)
+                self.assertNotIn("short_prompts", main)
 
     def test_a_cut_is_moved_or_does_not_fit(self):
         self.served()
@@ -277,6 +294,29 @@ class ApplyTest(Nemochonk):
                 self.assertEqual(self.cut_21(), ("unchanged", pool_apply.NO_VERSION.format(pc=pool_check.MAIN)))
         self.assertEqual({c[1] for c in self.calls}, {"/info"})
 
+    def test_the_main_engine_is_asked_in_the_environment_of_its_start(self):
+        """A program that finds its libraries only through the run config's "env" answers --version and the planner's
+        question, so Apply goes on; without the variable the version is what stops it."""
+        exe = self.tmp / "strata-nemochonk.exe"
+        exe.write_bytes(b"")
+        exe.chmod(0o755)
+        asked = []
+
+        def run(argv, env=None, **kw):
+            asked.append(argv[1])
+            if "NC_LIBS" not in (os.environ if env is None else env):
+                return subprocess.CompletedProcess(argv, 127, "", "no such library")
+            return self.plan(argv[0], argv[2]) if argv[1] == "--plan-split" else \
+                subprocess.CompletedProcess(argv, 0, f"strata-nemochonk {VERSION}\n", "")
+        spawn = self.engine.spawn
+        with mock.patch.object(sn, "program_version", PROGRAM_VERSION), \
+                mock.patch.object(pool_estimate, "plan_split", PLAN_SPLIT), mock.patch.object(subprocess, "run", run):
+            for more, want in (({}, ("unchanged", pool_apply.NO_VERSION.format(pc=pool_check.MAIN))),
+                               ({"NC_LIBS": "1"}, ("applied", "Cut 21 serves now."))):
+                self.engine.spawn = (str(exe), *spawn[1:4], {**spawn[4], **more}, *spawn[5:])
+                self.assertEqual(self.cut_21(), want)
+        self.assertEqual(list(dict.fromkeys(asked)), ["--version", "--plan-split"])
+
     def test_an_engine_that_gave_no_version_once_is_asked_again(self):
         """As when its --version took too long: the next Apply goes on once the agent says it."""
         self.agents.info["Server 2"]["nemochonk"] = {"version": None}
@@ -367,15 +407,21 @@ class SwitchTest(Nemochonk):
         self.assertEqual([(c[2]["begin"], c[2]["model"]) for c in self.calls if c[1] == "/start"], [(23, self.model)])
 
     def test_the_page_shows_the_layers_held_of_the_model_that_serves(self):
-        """Server 2's entry names another file: its copy of the serving model is looked for under this PC's names."""
+        """Server 2's entry names another file, or the same name with a pack: its copy of the serving model is looked for
+        under this PC's names, where an apply copies it."""
         gguf(self.tmp / "m.gguf", {"general.architecture": "nemochonk", "nemochonk.block_count": 40},
              [(f"blk.{b}.ffn_up_exps.weight", [32, 4, 512], 39) for b in range(40)])
         self.p.read_shards(self.p.model_file())
-        self.agents.say["Server 2", "/ranges"] = {"ok": True, "recorded": False,
-                                                  "size": (self.tmp / "m.gguf").stat().st_size}
-        g = self.p.gather()
-        spec = {**g["pcs"][1][2], "model": {**MODEL, "native": "flash-next.gguf"}}
-        self.assertEqual(self.p.holds_of(S2, spec, g), [[0, 39]])
+        g, asked = self.p.gather(), []
+
+        def call(node, path, *a, **kw):
+            asked.append(path)
+            return {"ok": True, "recorded": False, "size": (self.tmp / "m.gguf").stat().st_size}
+        for native in ("flash-next.gguf", "m.gguf"):
+            with self.subTest(native=native), mock.patch.object(self.agents, "call", call):
+                spec = {**g["pcs"][1][2], "model": {**MODEL, "native": native}}
+                self.assertEqual(self.p.holds_of(S2, spec, g), [[0, 39]])
+                self.assertEqual(asked.pop(), f"/ranges?path=models/{self.tmp.name}/m.gguf")
 
 
 class SwitchBackTest(Setup):

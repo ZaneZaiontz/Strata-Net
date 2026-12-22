@@ -546,7 +546,8 @@ class NemoChonkTest(unittest.TestCase):
         d = Path(self.tmp.name, "models", "nc")
         d.mkdir(parents=True, exist_ok=True)
         names = [f"blk.{b}.ffn_{p}_exps.weight" for b in range(40) if b not in (8, 23) for p in ("up", "down")]
-        write_gguf(d / self.MODEL["native"], names[:30], {"nemochonk.block_count": 40})
+        write_gguf(d / self.MODEL["native"], names[:30],
+                   {"general.architecture": "nemochonk", "nemochonk.block_count": 40})
         write_gguf(d / "nc-00002-of-00002.gguf", names[30:])
         return self.workers(data_dir=self.tmp.name, **{"nemochonk": self.PROGRAM, **extra})
 
@@ -631,6 +632,8 @@ class NemoChonkTest(unittest.TestCase):
                 ("first shard is text", lambda: first.write_text("not a model " * 9), "not a GGUF file"),
                 ("another model", lambda: write_gguf(first, ("blk.36.a",), other), "qwen4exp"),
                 ("no model facts", lambda: write_gguf(first, ("blk.36.a",)), "nemochonk.block_count"),
+                ("no architecture", lambda: write_gguf(first, ("blk.36.a",), {"nemochonk.block_count": 40}),
+                 "general.architecture"),
                 ("a folder", folder, first.name)):
             with self.subTest(name):
                 answer, old = start(spoil)
@@ -662,6 +665,7 @@ class NemoChonkTest(unittest.TestCase):
             h.reply = lambda code, obj: got.append(obj)
             with mock.patch.object(sn, "pc_info", return_value={"gpus": [], "ram": {}, "drive": None}), \
                     mock.patch.object(sn, "trust_ids", return_value=None), \
+                    mock.patch.object(sn, "VERSION_WAIT_S", 30), \
                     mock.patch.object(sn.subprocess, "run", side_effect=lambda args, **kw:
                                       subprocess.CompletedProcess(args, 0, says[0])):
                 h.do_GET()
@@ -677,8 +681,10 @@ class NemoChonkTest(unittest.TestCase):
         self.assertRegex(sn.program_version(sys.executable), r"^3\.\d+")
 
     def test_info_does_not_wait_for_a_slow_program(self):
-        """/info answers without the version while the program takes 5 s; what it then prints is kept, and a run that
-        ended without an answer is made again."""
+        """/info answers without the version while the program still runs; what it then prints is kept, and a run that
+        ended without an answer is made again.  Nothing depends on timing: the first /info waits 0 s for a program that
+        started and cannot end, the later ones up to 30 s."""
+        submit = sn.VERSION_RUNS.submit
         exe = Path(self.tmp.name, "strata-nemochonk.exe")
         exe.write_bytes(b"")
         exe.chmod(0o755)
@@ -701,7 +707,7 @@ class NemoChonkTest(unittest.TestCase):
         for stamp, (end, count) in enumerate(((printed, 1), (timeout, 2),
                                               (lambda args: subprocess.CompletedProcess(args, 127, ""), 2)), 1):
             os.utime(exe, (stamp, stamp))
-            go, runs = threading.Event(), []
+            began, go, runs = threading.Event(), threading.Event(), []
 
             def run(args, **kw):
                 if args[1:] != ["--version"]:
@@ -709,16 +715,23 @@ class NemoChonkTest(unittest.TestCase):
                 runs.append(args)
                 if len(runs) > 1:
                     return printed(args)
-                go.wait(5)
+                began.set()
+                go.wait(30)
                 return end(args)
+
+            def started(*args):
+                future = submit(*args)
+                began.wait(30)
+                return future
             with self.subTest(count=count), mock.patch.object(sn.subprocess, "run", side_effect=run), \
                     mock.patch.object(sn, "pc_info", return_value={"gpus": [], "ram": {}, "drive": None}), \
-                    mock.patch.object(sn, "trust_ids", return_value=None):
-                t0 = time.monotonic()
-                self.assertIsNone(version())
-                self.assertLess(time.monotonic() - t0, 4)
+                    mock.patch.object(sn, "trust_ids", return_value=None), \
+                    mock.patch.object(sn.VERSION_RUNS, "submit", started):
+                with mock.patch.object(sn, "VERSION_WAIT_S", 0):
+                    self.assertIsNone(version())
                 go.set()
-                self.assertEqual((version(), version(), len(runs)), ("0.1.89", "0.1.89", count))
+                with mock.patch.object(sn, "VERSION_WAIT_S", 30):
+                    self.assertEqual((version(), version(), len(runs)), ("0.1.89", "0.1.89", count))
 
 
 class CardCutsTest(unittest.TestCase):

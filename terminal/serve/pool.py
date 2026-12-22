@@ -302,14 +302,14 @@ def prompt_kind(r: dict, sizes: dict | None = None) -> str | None:
 
 def sums(rows: list[dict], sizes: dict | None = None, code: set = frozenset()) -> dict:
     """What a main's line sums from the server's history rows `rows`: "counts" per kind of the requests that count (see
-    windows; a request is "code" at CODE tokens a window or more, and one that was offered no draft when its id is in
-    `code`, the benchmark's own: n, w, o the drafts offered, ms) and "prompts" (each prompt figure's times in ms, see
+    windows; a request is "code" at CODE tokens a window or more, or when its id is in `code`, the benchmark's own
+    where nothing is drafted: n, w, o the drafts offered, ms) and "prompts" (each prompt figure's times in ms, see
     prompt_kind, which takes `sizes`)."""
     own: dict = {"counts": {}, "prompts": {}}
     for r in rows:
         w = windows(r)
         if w:
-            coded = r["output_tokens"] / w >= CODE if r["drafts_offered"] else r.get("id") in code
+            coded = r["output_tokens"] / w >= CODE or r.get("id") in code
             c = own["counts"].setdefault("code" if coded else "prose",
                                          {"n": 0, "w": 0, "o": 0, "ms": 0.0})
             c.update(n=c["n"] + r["output_tokens"], w=c["w"] + w, o=c["o"] + r["drafts_offered"],
@@ -435,8 +435,8 @@ def figure(line: dict, role: str, one_row: bool = False) -> tuple[dict | None, s
     which takes `one_row`), each from MODEL_WINDOWS windows or more, and the prompt chunk fit (two chunk sizes, the
     larger at least twice the smaller, B > 0 and A >= 0); a main on several cards also its wait for a prompt's first
     chunk of T tokens, "prompt_first_ms": [A, B] for A + B·T ms (stages.MainLog.main_chunk; [mean, 0] from one size,
-    or when the fit falls with T or goes below 0), and, but with `one_row`, whether it reads short prompts as windows
-    ("short_reads")."""
+    or when the fit falls with T or goes below 0), and whether it reads short prompts as windows ("short_reads"), when
+    such prompts were counted."""
     s, layers = line["sums"], line["layers"]
     try:
         fig = {"role": role, "layers": layers}
@@ -461,7 +461,7 @@ def figure(line: dict, role: str, one_row: bool = False) -> tuple[dict | None, s
         if f:
             fig["prompt_first_ms"] = [round(fa, 4), round(fb, 4)] if fb >= 0 and fa + fb * f["lo"] >= 0 else \
                 [round(f["y"] / f["n"], 1), 0.0]
-        if role == "main" and s.get("short_prompts") and not one_row:
+        if role == "main" and s.get("short_prompts"):
             fig["short_reads"] = s.get("short_chunks", 0) < s["short_prompts"]
         return fig, ""
     except (KeyError, TypeError, ArithmeticError):
@@ -840,9 +840,9 @@ def memory_use(info: dict, now: dict, facts: dict, node_facts: dict, args: list,
     "used_mib", "available_mib" and "expert_cache_mib" are `now`'s and the totals are `info`'s cards (Pool.uses gives
     those the pool uses) and RAM, each None when not known.  The result is None without the session sizes, the
     experts' sizes, kv_host_layer, the context, or layer_kv and a known --kv format (or the engine's own), and when a
-    figure would be below zero (facts read with other args than the engine has now).  Not counted: the drafter's own K/V on the main PC (a
-    separate allocation) and the extra sessions of a batch server.  The per-token sizes are this model family's and
-    the least window is the CUDA engine's."""
+    figure would be below zero (facts read with other args than the engine has now).  Not counted: the drafter's
+    own K/V on the main PC (a separate allocation) and the extra sessions of a batch server.  The per-token sizes are
+    this model family's and the least window is the CUDA engine's."""
     n = facts.get("layers")
     session, arena, flags = (per_layer(facts.get(k), n) for k in ("session_layer_bytes", "layer_arena_bytes",
                                                                    "layer_kv"))
@@ -1139,14 +1139,15 @@ def layout_body(req, g: dict, model: str, layers) -> tuple[int, dict | None]:
 
 
 def spawn_of(svc) -> tuple[str, list, dict, str]:
-    """The program (a path with a folder in it is read from the engine's working folder, as the engine is started),
-    arguments, environment and working folder ("" for the server's own) of the engine `svc` runs; "" as the program
-    when it runs none."""
+    """The program (a path with a folder in it is read from the engine's working folder, as the engine is started; a
+    pool_estimate.Program, so the planner runs in the engine's environment), arguments, environment and working
+    folder ("" for the server's own) of the engine `svc` runs; "" as the program when it runs none."""
     s = getattr(svc.engine, "spawn", None)
     s = s if isinstance(s, tuple) and len(s) > 4 else ("", [], None, None, None)
     cwd = s[2] or ""
     exe = os.path.join(cwd, s[0]) if os.path.dirname(s[0]) else s[0]
-    return exe, list(s[1] or []), s[4] if isinstance(s[4], dict) else dict(os.environ), cwd
+    env = s[4] if isinstance(s[4], dict) else dict(os.environ)
+    return pool_estimate.Program(exe, env), list(s[1] or []), env, cwd
 
 
 class Pool:
@@ -1683,6 +1684,7 @@ class Pool:
         agent's /ranges for the shards of self.shards under the folder its cluster entry's "model" names (the main
         PC's own model when it names none or another one, as an apply copies it: pool_copy.model_for).  None when that
         cannot be told."""
+        from serve import pool_copy
         n = self.facts.get("layers") or self.file_layers
         if not n:
             return None
@@ -1691,9 +1693,7 @@ class Pool:
         try:
             if not self.shards:
                 return None
-            model = spec.get("model") or {}
-            if model.get("native") != self.shards[0][0].name:
-                model = members.model_of(dict(zip(("native", "pack", "profile"), stage_tune.model_files(self.written))))
+            model = pool_copy.model_for(self.written, spec.get("model"))
             node = members.node(g["keys"], spec)
             return drive_layers(lambda rel: node.call(f"/ranges?path={urllib.parse.quote(rel)}",
                                                       timeout=stages.AGENT_TIMEOUT_S),
@@ -2046,10 +2046,11 @@ class Pool:
         "counts" and "prompts" (see sums), "short_prompts" (the prompts without pictures
         that read MainLog.SHORT_CHUNK tokens) and "short_chunks" (the main's chunk lines of that size: figure says
         such prompts were read as windows when there were fewer of them than prompts; neither is counted from a look
-        that scanned lines past); for the worker "samples"; for both "chunks" and "deepest".  The main's part needs
-        the worker's line (its newest lines of the layers it holds now, and these samples) and the planner's network:
-        without them the requests count for everything else.  No address, path, name, prompt or answer goes into a
-        line."""
+        that scanned lines past, nor for a model without a pack, whose engine cuts a prompt at the last turn's end, so
+        that such a prompt can leave no chunk line of its size); for the worker "samples"; for both "chunks" and
+        "deepest".  The main's part needs the worker's line (its newest lines of the layers it holds now, and these
+        samples) and the planner's network: without them the requests count for everything else.  No address, path,
+        name, prompt or answer goes into a line."""
         exe, _, env, _ = self.spawn()
         engine = self.svc.engine
         path, now = self.file.parent / RESULTS, int(time.time())
@@ -2089,7 +2090,7 @@ class Pool:
         part = {"windows": sum(w for _, w in use)}
         own = sums(new, self.request_sizes(), self.code_ids)
         lo, hi = stages.MainLog.SHORT_CHUNK
-        if not t["skipped"]:
+        if not t["skipped"] and "rows" not in self.facts:
             own["short_prompts"] = sum(r.get("pictures") == 0 and type(r.get("prompt_read")) is int
                                        and lo <= r["prompt_read"] <= hi for r in new)
             own["short_chunks"] = t["short_chunks"]

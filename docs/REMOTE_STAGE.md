@@ -1705,6 +1705,18 @@ server on the other model's run config (with the same `"pool"`) and apply a layo
 names one model. When that is not the one served, its worker gets Main PC's names, and the layers it lacks are copied to
 it. The entry stays as it is.
 
+- **A folder for each run config.** `nodes.json` and `apply.json` lie beside the run config the server runs, and
+  `stage_tune.py start` writes `main.json` there too, so two models in one folder would overwrite each other's files.
+- **One set of settings for each member.** An entry's `"extra"` and `"cache"` count for whichever model is served, and a
+  NemoChonk layout is refused while they hold a setting its engine does not take. Before the switch, note those settings
+  and remove them from the entry. Put them back by hand before you apply Flash Next again: without them its workers
+  start on their defaults, and nothing warns you.
+- **When Main PC cannot hold the whole model.** To serve a NemoChonk model alone, its RAM must hold every expert. With
+  less, you cannot go through Main PC alone, to that model or away from it. Switch from the command line instead: stop
+  the server, stop the workers with `stage_tune.py stop CLUSTER OLD_FOLDER`, run `stage_tune.py start CLUSTER NEW_FOLDER
+  --layer-split K --config RUN_CONFIG` for the other model, then start the server on the `main.json` it wrote. This way
+  copies nothing, so send each member its layers of that model first (`stage_ship.py`).
+
 **Main PC alone.** A saved pool of Main PC alone (`"pcs": [MAIN], "cuts": []`) is applied as any other: the
 workers stop, `nodes.json` is removed, and the engine starts on the run config without `"pool_cuts"`,
 `"pool_members"` and the layout flags. If it does not start, the pool from before is put back. After an apply that

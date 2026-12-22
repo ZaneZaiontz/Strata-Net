@@ -118,6 +118,18 @@ class NoPackTest(unittest.TestCase):
         self.assertIn("window_rows=1\n", text)
         self.assertNotRegex(text, "(?m)^(rows|requests)=")
 
+    def test_a_question_without_a_server_gets_the_run_configs_libraries(self):
+        cfg = {"args": [], "env": {"NC": "1"}, "lib_dirs": ["/nc/lib"]}
+        with mock.patch.object(pp.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "a=1\n", "")) as run:
+            pp.plan_sizes("nc", cfg, {"a"})
+            pp.plan_split(pp.Program("nc", pp.engine_env(cfg)), "facts.txt")
+            pp.plan_split("nc", "facts.txt")
+        *given, plain = [c.kwargs["env"] for c in run.call_args_list]
+        for env in given:
+            path = env["PATH" if os.name == "nt" else "LD_LIBRARY_PATH"]
+            self.assertEqual((env["NC"], path.split(os.pathsep)[0]), ("1", "/nc/lib"))
+        self.assertIsNone(plain)
+
     def test_the_cache_bytes_a_token_are_read_when_the_engine_prints_them(self):
         """They are for the page's memory bars, so the planner does not get them."""
         got = self.facts(out=self.OUT + "cache_token_bytes=0,1280,0,1280\n")
