@@ -21,6 +21,8 @@
 
 namespace strata::nemochonk {
 
+class NcRemoteBlocks;
+
 struct NcEngineOpts {
     std::string model_dir;
     std::vector<int> gpu_ids = {0};     // e.g. {0} for 1x3090, {0, 1} for 2x3090
@@ -32,6 +34,7 @@ struct NcEngineOpts {
     int max_ctx = 8192;                 // max KV context length
     int max_chunk = 0;                  // max prefill chunk size (0 = auto: 256..4096 based on VRAM headroom)
     double vram_reserve_gib = 0.375;    // safety VRAM headroom per GPU (384 MiB)
+    double vram_reserve_later_gib = -1.0; // --vram-reserve-later-mib: the same for the GPUs after the first (<0 = as the first)
     double vram_experts_cap_gib = -1.0; // <0 = use all remaining VRAM after dense+KV+scratch
     int cpu_threads = 0;                // 0 = auto
     int promote_thresh = 3;             // dynamic LRU promote threshold during decode (0 = off/static)
@@ -284,15 +287,21 @@ public:
     bool load(const NcEngineOpts& opts, std::string& err);
     void unload();
 
+    // Hands the blocks after the loaded ones to `remote`, which must outlive the engine's use of it: from now on the head
+    // reads the rows that come back from there.  The loaded blocks must be the model's first ones.
+    void set_remote(NcRemoteBlocks* remote) { remote_ = remote; }
+
     // Reset sequence state (KV caches, indexer K caches, GDP conv+ssm states, pos=0)
+    // With remote blocks they are reset too; if that fails, the next forward or reuse_prefix returns the error.
     void reset_state();
 
-    // Snapshot current KV+GDP state at cur_pos() into the prefix checkpoint ring (up to 4).
+    // Snapshot current KV+GDP state at cur_pos() into the prefix checkpoint ring (up to 4). Saves nothing with remote blocks.
     bool save_prefix_checkpoint();
 
     // Reuse the longest matching KV+GDP prefix for `token_ids[0..prompt_len)` (always leaving >= 1
     // token to evaluate for logits). Restores GDP state from a checkpoint if needed, or resets to 0.
-    // Returns the number of reused prefix tokens P in [0, max(0, prompt_len - 1)].
+    // Returns the number of reused prefix tokens P in [0, max(0, prompt_len - 1)], or -1 with `err`. With remote blocks
+    // it always resets.
     int reuse_prefix(const int* token_ids, int prompt_len, std::string& err);
 
     // Process a batch of tokens (prefill chunk or single decode token).
@@ -362,8 +371,14 @@ private:
     // `done` is how many rows of the same call ran before this chunk, `do_dump` writes the --dump-taps files.
     bool run_blocks(int chunk, int done, bool do_dump, std::string& err);
 
+    // Sends the `chunk` rows in the last GPU's streams through the remote blocks and puts the last one, all that the
+    // head reads, back in its place.
+    bool run_remote_blocks(const int* token_ids, int chunk, std::string& err);
+
     struct Impl;
     std::unique_ptr<Impl> impl_;
+    NcRemoteBlocks* remote_ = nullptr;
+    std::string remote_err_;
     NcConfig cfg_;
     NcEngineOpts opts_;
     NcPlacementSummary placement_;
