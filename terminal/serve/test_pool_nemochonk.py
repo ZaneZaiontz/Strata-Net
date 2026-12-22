@@ -164,6 +164,15 @@ class MeasuredTest(Nemochonk):
         for size in (33, 2766, 21512):
             self.assertTrue(any(f"prompt_tokens={size}\n" in x for x in self.sent), size)
 
+    def test_a_short_prompt_without_a_chunk_of_its_size_was_not_read_as_windows(self):
+        """This engine cuts a prompt at the last turn's end, so 60 tokens can leave no chunk line of 50 to 64."""
+        line = {"layers": 23, "sums": {"main": {"w": 300, "ms": 3000.0, "rows": 300, "lo": 1.0, "hi": 1.0},
+                                       "chunks": {"n": 2, "x": 3000, "y": 1200.0, "xx": 5000000, "xy": 2000000.0,
+                                                  "lo": 1000, "hi": 2000}, "short_prompts": 1, "short_chunks": 0}}
+        got, why = pool.figure(line, "main", True)
+        self.assertEqual((why, got.get("short_reads")), ("", None))
+        self.assertIs(pool.figure(line, "main")[0]["short_reads"], True)
+
     def test_a_cut_is_moved_or_does_not_fit(self):
         self.served()
         fits, tight = self.row(21, 12)

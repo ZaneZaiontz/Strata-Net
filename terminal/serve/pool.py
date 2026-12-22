@@ -435,7 +435,8 @@ def figure(line: dict, role: str, one_row: bool = False) -> tuple[dict | None, s
     which takes `one_row`), each from MODEL_WINDOWS windows or more, and the prompt chunk fit (two chunk sizes, the
     larger at least twice the smaller, B > 0 and A >= 0); a main on several cards also its wait for a prompt's first
     chunk of T tokens, "prompt_first_ms": [A, B] for A + B·T ms (stages.MainLog.main_chunk; [mean, 0] from one size,
-    or when the fit falls with T or goes below 0)."""
+    or when the fit falls with T or goes below 0), and, but with `one_row`, whether it reads short prompts as windows
+    ("short_reads")."""
     s, layers = line["sums"], line["layers"]
     try:
         fig = {"role": role, "layers": layers}
@@ -460,7 +461,7 @@ def figure(line: dict, role: str, one_row: bool = False) -> tuple[dict | None, s
         if f:
             fig["prompt_first_ms"] = [round(fa, 4), round(fb, 4)] if fb >= 0 and fa + fb * f["lo"] >= 0 else \
                 [round(f["y"] / f["n"], 1), 0.0]
-        if role == "main" and s.get("short_prompts"):
+        if role == "main" and s.get("short_prompts") and not one_row:
             fig["short_reads"] = s.get("short_chunks", 0) < s["short_prompts"]
         return fig, ""
     except (KeyError, TypeError, ArithmeticError):
