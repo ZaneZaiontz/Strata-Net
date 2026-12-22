@@ -435,7 +435,8 @@ def figure(line: dict, role: str, one_row: bool = False) -> tuple[dict | None, s
     which takes `one_row`), each from MODEL_WINDOWS windows or more, and the prompt chunk fit (two chunk sizes, the
     larger at least twice the smaller, B > 0 and A >= 0); a main on several cards also its wait for a prompt's first
     chunk of T tokens, "prompt_first_ms": [A, B] for A + B·T ms (stages.MainLog.main_chunk; [mean, 0] from one size,
-    or when the fit falls with T or goes below 0)."""
+    or when the fit falls with T or goes below 0), and, but with `one_row`, whether it reads short prompts as windows
+    ("short_reads")."""
     s, layers = line["sums"], line["layers"]
     try:
         fig = {"role": role, "layers": layers}
@@ -460,7 +461,7 @@ def figure(line: dict, role: str, one_row: bool = False) -> tuple[dict | None, s
         if f:
             fig["prompt_first_ms"] = [round(fa, 4), round(fb, 4)] if fb >= 0 and fa + fb * f["lo"] >= 0 else \
                 [round(f["y"] / f["n"], 1), 0.0]
-        if role == "main" and s.get("short_prompts"):
+        if role == "main" and s.get("short_prompts") and not one_row:
             fig["short_reads"] = s.get("short_chunks", 0) < s["short_prompts"]
         return fig, ""
     except (KeyError, TypeError, ArithmeticError):
@@ -833,10 +834,13 @@ def memory_use(info: dict, now: dict, facts: dict, node_facts: dict, args: list,
     In RAM ("ram"), "layers" is the experts' arenas of the range and "cache" is the main's pinned copies when it
     streams: kv_copies whole copies of each state.
 
+    A model whose facts give the engine's own "cache_token_bytes" (pool_estimate.CACHE_KEY) needs none of that: its
+    "cache" is those bytes of the range for every token, all on the card, and "layers" the charge less them.
+
     "used_mib", "available_mib" and "expert_cache_mib" are `now`'s and the totals are `info`'s cards (Pool.uses gives
     those the pool uses) and RAM, each None when not known.  The result is None without the session sizes, the
-    experts' sizes, layer_kv, kv_host_layer, the context or a known --kv format, and when a figure would be below
-    zero (facts read with other args than the engine has now).  Not counted: the drafter's own K/V on the main PC (a
+    experts' sizes, kv_host_layer, the context, or layer_kv and a known --kv format (or the engine's own), and when a
+    figure would be below zero (facts read with other args than the engine has now).  Not counted: the drafter's own K/V on the main PC (a
     separate allocation) and the extra sessions of a batch server.  The per-token sizes are this model family's and
     the least window is the CUDA engine's."""
     n = facts.get("layers")
@@ -845,19 +849,26 @@ def memory_use(info: dict, now: dict, facts: dict, node_facts: dict, args: list,
     base, host = str(facts.get("session_base_bytes")), str(node_facts.get("kv_host_layer"))
     kv = pool_estimate.arg_value(args, "--kv") or "fp16"
     cell = vram_fit.KV_BYTES.get("q4_0" if kv == "q4" else kv)
-    if None in (session, arena, flags, cell, ctx) or not any(flags) or not (base.isdigit() and host.isdigit()):
+    own = per_layer(facts.get(pool_estimate.CACHE_KEY), n)
+    if None in (session, arena, ctx) or not (base.isdigit() and host.isdigit()) \
+            or own is None and (None in (flags, cell) or not any(flags)):
         return None
     lo, hi = span
-    resident = pool_estimate.arg_value(args, "--kv-resident") or ""
-    window = min(ctx, max(int(resident) if resident.isdigit() else 0, vram_fit.KV_RESIDENT_MIN)) if int(host) else ctx
-    attn = sum(map(bool, flags[lo:hi]))
-    first = next(i for i, f in enumerate(flags) if f)
-    states, measured = max(attn, 1), 1 + attn - (lo <= first < hi)
-    keys, rope = ctx * INDEX_BYTES, ctx * ROPE_BYTES
     charge = int(base) + sum(session[lo:hi])
-    cache = states * ((window if main else ctx) * cell + keys) + rope
-    layers = charge - measured * (window * cell + keys) - rope
-    copies = states * max(int(facts.get("kv_copies") or 1), 1) * int(host) if main else 0
+    if own is not None:
+        cache, copies = ctx * sum(own[lo:hi]), 0
+        layers = charge - cache
+    else:
+        resident = pool_estimate.arg_value(args, "--kv-resident") or ""
+        window = min(ctx, max(int(resident) if resident.isdigit() else 0, vram_fit.KV_RESIDENT_MIN)) if int(host) \
+            else ctx
+        attn = sum(map(bool, flags[lo:hi]))
+        first = next(i for i, f in enumerate(flags) if f)
+        states, measured = max(attn, 1), 1 + attn - (lo <= first < hi)
+        keys, rope = ctx * INDEX_BYTES, ctx * ROPE_BYTES
+        cache = states * ((window if main else ctx) * cell + keys) + rope
+        layers = charge - measured * (window * cell + keys) - rope
+        copies = states * max(int(facts.get("kv_copies") or 1), 1) * int(host) if main else 0
     if layers < 0:
         return None
     sizes = [g.get("vram_mib") for g in info.get("gpus") or [] if isinstance(g, dict)]
@@ -1567,7 +1578,8 @@ class Pool:
         "rooms" null when its file does not give those.  A PC's "stale_limit" is true when its worker of the serving
         layout runs with an older limit (stale_limits).  "cards_by" says who picked its cards: "owner", "fastest" or
         None (the default card).  This PC also has "drive_read" (drive_read) and "memory"
-        (memory).  "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's shown)
+        (memory), and "drive_never" true when the engine never reads from the drive, whatever its switch says.
+        "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's shown)
         and "fastest" is the setup it last found, or None (its saved)."""
         from serve import pool_apply, pool_bench, pool_fastest
         g = self.gather()
@@ -1606,6 +1618,7 @@ class Pool:
                          "stale_limit": pid in stale, "now": now_view(self, pid, now, *held[pid]),
                          "cards_by": (facts[pid][1] or {}).get("cards_by"),
                          **({"cards_why": g["cards_why"][pid]} if pid in g.get("cards_why", {}) else {}),
+                         **({"drive_never": True} if pid == here and nemochonk_kind.is_nemochonk(self.config) else {}),
                          **({"drive_read": drive_read(g.get("main"), self.config),
                              "memory": memory(*facts[pid], *self.room_facts())} if pid == here else {})}
                         for pid, name, spec, ok in g["pcs"]],
@@ -1668,18 +1681,19 @@ class Pool:
     def holds_of(self, pid: str, spec: dict | None, g: dict) -> list | None:
         """The layers PC `pid` holds on its drive: every layer for this PC (`spec` None), else drive_layers over its
         agent's /ranges for the shards of self.shards under the folder its cluster entry's "model" names (the main
-        PC's own model when it names none, as an apply copies it).  None when that cannot be told, or for a member
-        whose entry names another model."""
+        PC's own model when it names none or another one, as an apply copies it: pool_copy.model_for).  None when that
+        cannot be told."""
         n = self.facts.get("layers") or self.file_layers
         if not n:
             return None
         if spec is None:
             return [[0, n - 1]]
         try:
-            model = spec.get("model") or members.model_of(dict(zip(("native", "pack", "profile"),
-                                                                   stage_tune.model_files(self.written))))
-            if not self.shards or model.get("native") != self.shards[0][0].name:
+            if not self.shards:
                 return None
+            model = spec.get("model") or {}
+            if model.get("native") != self.shards[0][0].name:
+                model = members.model_of(dict(zip(("native", "pack", "profile"), stage_tune.model_files(self.written))))
             node = members.node(g["keys"], spec)
             return drive_layers(lambda rel: node.call(f"/ranges?path={urllib.parse.quote(rel)}",
                                                       timeout=stages.AGENT_TIMEOUT_S),

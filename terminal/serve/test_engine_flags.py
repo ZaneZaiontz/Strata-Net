@@ -34,7 +34,7 @@ SOURCES = [
 ]
 
 OTHER_ENGINES = {"--context", "--cpu", "--ctx", "--device", "--draft-max", "--dspark", "--engram", "--expert-vram", "--hybrid-rows", "--lookup",
-                 "--max-ctx", "--model", "--parallel", "--reasoning-effort", "--threads", "--vision-device", "--vision-max-pixels",
+                 "--max-ctx", "--model", "--mtp-dir", "--mtp-gguf", "--parallel", "--reasoning-effort", "--threads", "--vision-device", "--vision-max-pixels",
                  "--vision-shard", "--vram-reserve"}
 PICTURE_READER = {"--max-tokens", "--min-tokens", "--mmproj"}
 BEFORE_THE_PARSER = {"--export-tokenizer", "--info", "--list-devices", "--plan-split", "--version"}

@@ -67,6 +67,7 @@ NEAR_CUT = "near cut"
 NODE_KEYS = ("vram_room", "ram_room", "kv_host_layer", "pf_layer_ms", "pf_layer_chunk_ms")
 SIZE_KEYS = {"session_base_bytes", "session_layer_bytes", "kv_host_layer", "vram_keep_main_mib", "vram_keep_node_mib"}
 NO_PACK_KEYS = {"layers", "experts", "slot_bytes", "layer_arena_bytes", "row_bytes", "prompt_row_bytes", "drafter_rows"}
+CACHE_KEY = "cache_token_bytes"
 
 
 def say(msg: str) -> None:
@@ -122,14 +123,17 @@ def no_pack_facts(args: list, cfg: dict) -> dict:
     """model_facts of a model without a pack, from its engine's --plan-sizes (`cfg`'s "exe"): the layers, the experts,
     each layer's slot and arena (0 for a layer without experts), the bytes of a decode row and of a prompt row in fp32,
     and the prompt rows that come back for a drafter.  "rows" keeps the two fp32 sizes apart, since row_facts halves
-    row_bytes and prompt_row_bytes for a layout whose rows cross as bf16.  While neither --lookup nor --mtp is on,
-    every decode window is one row that gives one token, so window_tokens and window_rows are 1.  "requests" are the
+    row_bytes and prompt_row_bytes for a layout whose rows cross as bf16.  While neither --lookup nor --mtp is on
+    and no MTP file is named (the engine drafts with one that --mtp-dir or --mtp-gguf names), every decode window is one
+    row that gives one token, so window_tokens and window_rows are 1.  "requests" are the
     reference prompts' sizes of its family (FAMILY_REQUESTS), when it has its own.  The expert profile is left out: it
-    has a format the planner does not read."""
+    has a format the planner does not read.  "cache_token_bytes" (CACHE_KEY) is there only from an engine that prints
+    it: the bytes a token of context takes in each layer's K/V and index, 0 for a layer without attention, for the
+    page's memory bars (pool.memory_use)."""
     from gguf_reader import GGUFFile
-    f = {k: int(v) if v.isdigit() else v for k, v in plan_sizes(cfg["exe"], cfg, NO_PACK_KEYS).items()}
+    f = {k: int(v) if v.isdigit() else v for k, v in plan_sizes(cfg["exe"], cfg, NO_PACK_KEYS, {CACHE_KEY}).items()}
     f["rows"] = {k: f[k] for k in ("row_bytes", "prompt_row_bytes")}
-    if all((arg_value(args, flag) or "0") == "0" for flag in ("--lookup", "--mtp")):
+    if all((arg_value(args, flag) or "0") == "0" for flag in ("--lookup", "--mtp", "--mtp-dir", "--mtp-gguf")):
         f.update(window_tokens=1, window_rows=1)
     if (arg_value(args, "--prefill") or "").isdigit():
         f["prompt_chunk"] = int(arg_value(args, "--prefill"))
@@ -225,16 +229,16 @@ def engine_facts(exe: str, cfg: dict, known: set) -> dict:
     return {} if SIZE_KEYS <= known else plan_sizes(exe, cfg, SIZE_KEYS)
 
 
-def plan_sizes(exe: str, cfg: dict, keys: set) -> dict:
-    """The lines `keys` of `exe --serve ARGS --plan-sizes`, as text, run with the args, env and cwd of the run config
-    `cfg`; SystemExit when it does not run, fails or leaves one of them out."""
+def plan_sizes(exe: str, cfg: dict, keys: set, more: set = frozenset()) -> dict:
+    """The lines `keys` of `exe --serve ARGS --plan-sizes`, as text, and those of `more` it prints, run with the args,
+    env and cwd of the run config `cfg`; SystemExit when it does not run, fails or leaves one of `keys` out."""
     try:
         r = subprocess.run([exe, "--serve", *cfg["args"], "--plan-sizes"], capture_output=True, text=True,
                            env={**os.environ, **cfg.get("env", {})}, cwd=cfg.get("cwd"), timeout=300)
     except (OSError, subprocess.TimeoutExpired) as e:
         sys.exit(f"stage_tune: {exe} --plan-sizes: {e}")
-    f = dict(x.split("=", 1) for x in r.stdout.splitlines() if x.split("=", 1)[0] in keys)
-    if r.returncode or f.keys() != keys:
+    f = dict(x.split("=", 1) for x in r.stdout.splitlines() if x.split("=", 1)[0] in keys | more)
+    if r.returncode or not keys <= f.keys():
         sys.exit(f"stage_tune: {exe} --plan-sizes failed (an engine older than this tool?)\n{r.stderr[-2000:]}")
     return f
 
@@ -242,13 +246,13 @@ def plan_sizes(exe: str, cfg: dict, keys: set) -> dict:
 def facts_text(model: dict, pcs: list[dict], links: dict[str, dict], counts: dict, path: str = "chain",
                split_uplink: int = 0, pairs: list[dict] = ()) -> str:
     """The FACTS text: `model`'s facts as key=value lines in their order (its "calib" as the calib line after them, its
-    "rows" and "requests" left out: the planner does not take them), then the counts of a workload
-    (window_tokens and window_rows; rows that are not whole go in as one row of row_bytes times the rows, as the
+    "rows", "requests" and "cache_token_bytes" left out: the planner does not take them), then the counts of a
+    workload (window_tokens and window_rows; rows that are not whole go in as one row of row_bytes times the rows, as the
     planner's tests give them), ring=1 for a "ring" `path`, split_uplink=1 when asked, one node line per PC of `pcs` in
     chain order, each PC's facts followed by its `links` facts, and one link line per hop of `pairs` (link_hop's, with
     "lan" true for a LAN link), with that pair's own rates and delay.  Names go in through facts_name; raises ValueError
     when a PC would get none or two PCs the same one."""
-    f = {k: v for k, v in model.items() if k not in ("calib", "rows", "requests")}
+    f = {k: v for k, v in model.items() if k not in ("calib", "rows", "requests", CACHE_KEY)}
     if counts:
         rows = counts["window_rows"]
         f["window_tokens"] = counts["window_tokens"]

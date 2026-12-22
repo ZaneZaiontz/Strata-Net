@@ -45,6 +45,7 @@ MAIN_READY_S = 300.0
 END_S = 60.0
 CALL_S = 660
 ASK_S = 10
+VERSION_WAIT_S = 2.0
 HELD_WAIT_S = 5.0
 BAD_APPLY = 'send {"name": NAME, "pcs": [IDS], "cuts": [CUTS]} of a saved pool'
 NO_POOL = "no saved pool of that name"
@@ -102,6 +103,10 @@ NOT_APPROVED = "{pc} is not approved yet: approve it or move it to standby."
 OFF = "{pc} is out of use: switch it on in its panel, or move it to standby."
 SILENT = "{pc} does not answer: start its agent, then try again."
 RELEASE = "{pc} runs release {theirs}, this PC runs {mine}: update it first."
+NO_PROGRAM = "{pc} has no NemoChonk engine in its node.json: add it there first. This PC runs {mine}."
+PROGRAM = "{pc} runs NemoChonk engine {theirs}, this PC runs {mine}: update it first."
+NO_VERSION = ("{pc}'s NemoChonk engine did not give its version: try again. If that does not help, check that the "
+              "engine starts there.")
 NEIGHBOURS = ("{a} and {b} are neighbours in this layout, but their workers cannot link without each other's cert.pem: "
               "copy {a}'s from its key folder into {b}'s peers/ folder and {b}'s into {a}'s, where it is missing, then "
               "try again. Nothing was changed.")
@@ -142,6 +147,7 @@ KEEPS_ENV = ("STRATA_SPLIT_OVERLAP", "STRATA_ADAPT_OVERLAP", "STRATA_PCIE_BALANC
 SESSIONS = "session files (slot_save_path)"
 FLAGS = ("{pc}'s agent would refuse {flags}: add each to extra_allow in its node.json, or take it out of the "
          "cluster file.")
+PROGRAM_FLAGS = "{pc}'s NemoChonk engine does not take {flags}: remove that from its entry in the cluster file."
 NOT_HELD = "{pc} does not hold layers {layers} on its drive, and they cannot be copied there: the server's log says why."
 FOREIGN = "{pc} already runs a worker on its port that this pool did not start."
 OUTSIDE = ("The pool was changed from outside since it was started: start it again by hand (stage_tune.py start), "
@@ -232,13 +238,16 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     Pool.stale_limits, so applying it again starts it with the new one; never with `serves_ok`, for a
     caller that checks the layout it will put back later); this PC's picked cards when it cannot run on them (several)
     or when they changed on an AMD or Intel engine, which Apply does not move (MAIN_BACKEND);
-    a member that is not approved, is out of use (pool.off), does not answer /info, runs another release, has no card
-    or cannot run on the several it has (several); the new run config and nodes.json entries
+    a member that is not approved, is out of use (pool.off), does not answer /info, runs another release (for a
+    NemoChonk model also of that engine: other_program, a version not answered yet asked once more), has no card or cannot run on the several it has (several); the
+    new run config and nodes.json entries
     (stage_tune.prepare from the run config as its file holds it) cannot be made; a member whose agent does not take
     --lookup-max-t (an older agent: its worker would run its own verify window, which may be smaller than the one the
     others are told, stage_tune.agreed_flags, and the link is then refused) or would refuse a flag of its new worker
-    (its /info's "extra_allow"; an agent too old to list them is not checked), or that does not hold every byte of its
-    new layers (stage_tune.check_held, a member that names no model given this PC's) and they cannot be copied there
+    (its /info's "extra_allow"; an agent too old to list them is not checked), or for a NemoChonk model a flag that
+    engine does not take (stage_node.NEMOCHONK_ALLOWED) or a set "cache" (PROGRAM_FLAGS), or that does not hold every
+    byte of its new layers (stage_tune.check_held, a member that names no model, or another one, given this PC's:
+    pool_copy.model_for) and they cannot be copied there
     (NOT_HELD, pool_copy.planned), its drive is too full for them (pool_copy.short) or its RAM limit too small
     (pool_copy.over); a member's
     new port running, supervised or waiting to restart a worker that the old nodes.json does not name; an old worker
@@ -321,7 +330,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     def node(spec: dict, name: str) -> pool_check.Node:
         return pinned_node(g["keys"], {"host": "-", **spec, "name": name})
 
-    infos, mine = {}, stage_node.release()
+    infos, mine, plain = {}, stage_node.release(), nemochonk_kind.is_nemochonk(p.config)
+    program = stage_node.program_version(p.spawn()[0], p.config.get("lib_dirs") or []) if plain else None
     for pid in members:
         info = node(specs[pid], names[pid]).call("/info", timeout=ASK_S)
         if not info.get("ok"):
@@ -330,6 +340,15 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
         if info.get("engine") != mine:
             theirs = info["engine"] if pool_check.RELEASE.fullmatch(str(info.get("engine") or "")) else "unknown"
             return RELEASE.format(pc=names[pid], theirs=theirs, mine=mine or "unknown"), None
+        if plain and info.get("nemochonk") and not info["nemochonk"].get("version"):
+            time.sleep(VERSION_WAIT_S)
+            info = node(specs[pid], names[pid]).call("/info", timeout=ASK_S)
+            if not info.get("ok"):
+                log(f"{names[pid]} does not answer: {info.get('error')!r}")
+                return SILENT.format(pc=names[pid]), None
+        line = other_program(names[pid], info, program) if plain else None
+        if line:
+            return line, None
         if not isinstance(specs[pid].get("cards"), list) or specs[pid].get("picked") is False:
             one = stage_node.served_gpus(info.get("gpus") or [], None, stage_node.lent_cards(info))
             cards = default_cards(info, one, names[pid], True, args, relay=pid != members[-1], span=spans.get(pid))[0]
@@ -371,6 +390,11 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     facts = p.facts if fresh or not alone else {}
     copies = []
     for pid, spec in zip(members, reqs):
+        if plain:
+            refused = stage_node.refused_flags(spec["extra"], stage_node.NEMOCHONK_ALLOWED) + \
+                ['"cache"'] * (str(spec["cache"]) != "auto")
+            if refused:
+                return PROGRAM_FLAGS.format(pc=names[pid], flags=", ".join(refused)), None
         allowed = infos[pid].get("extra_allow")
         if isinstance(allowed, list) and "--lookup-max-t" not in allowed:
             return OLD_AGENT.format(pc=names[pid]), None
@@ -378,7 +402,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
         if refused:
             return FLAGS.format(pc=names[pid], flags=" ".join(refused)), None
         try:
-            spec["model"] = spec.get("model") or pool_copy.model_of(cfg)
+            spec["model"] = pool_copy.model_for(cfg, spec.get("model"))
             stage_tune.check_held(ctx, cfg, [spec], ASK_S, lambda s: member_node(g, s))
         except SystemExit as e:
             log(str(e))
@@ -481,6 +505,22 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     return None, {"pool": pool, "cfg": cfg, "reqs": reqs, "old": old, "strays": strays, "ctx": ctx, "outdir": outdir,
                   "node": lambda s: member_node(g, s), "spawn": spawn, "probe": not facts, "copies": copies,
                   "gone": gone, "defaults": added}
+
+
+def other_program(pc: str, info: dict, mine: str | None) -> str | None:
+    """Why the member `pc` (its /info `info`) cannot run a worker beside this PC's NemoChonk engine of the version
+    `mine`: the line that says its node.json names no such engine or one of another version, or that one of the two gave no
+    version, which may only have taken too long (NO_VERSION; the next apply asks again); None when both are the same."""
+    own = info.get("nemochonk")
+    if not mine:
+        return NO_VERSION.format(pc=pool_check.MAIN)
+    if not own:
+        return NO_PROGRAM.format(pc=pc, mine=mine)
+    if not own.get("version"):
+        return NO_VERSION.format(pc=pc)
+    theirs = str(own["version"])
+    return None if theirs == mine else PROGRAM.format(
+        pc=pc, theirs=theirs if pool_check.RELEASE.fullmatch(theirs) else "unknown", mine=mine)
 
 
 def usable(info: dict) -> list[int]:

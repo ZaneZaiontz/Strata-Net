@@ -11,10 +11,17 @@ from pathlib import Path
 from unittest import mock
 
 from serve.test_pool import gguf
-from serve.test_pool_apply import ARGS, HERE, S2, Setup
+from serve.test_pool_apply import HERE, MODEL, S2, Setup
 from serve.test_pool_bench import Requests
-from serve import pool, pool_apply, pool_bench
+from serve import pool, pool_apply, pool_bench, pool_copy
+import pool_check
 import pool_estimate
+import stage_node as sn
+import stage_ship
+
+ARGS = ["--native", "m.gguf", "--prefill", "2944", "--max-context", "131072", "--layer-split", "23", "--split-device", "0",
+        "--remote-stage", "192.0.2.12:7841"]
+VERSION = "0.1.89"
 
 EXPERT_BLOCKS = [*range(3, 6), *range(7, 11), *range(12, 16), *range(17, 21), *range(22, 26), *range(27, 31),
                  *range(32, 35), 36, 37]
@@ -56,23 +63,29 @@ def planner(exe, path, timeout=None):
 
 
 class Nemochonk(Setup):
-    """The server of the apply tests with a NemoChonk model: Main PC (64 GiB of RAM) and Server 2 (32 GiB) at cut 23."""
+    """The server of the apply tests with a NemoChonk model on its GGUF file alone: Main PC (64 GiB of RAM) and Server 2
+    (32 GiB) at cut 23.  The cluster file still names each member's Flash Next files."""
 
     def setUp(self):
         real = pool.probed
         super().setUp()
-        args = ["23" if x == "30" else x for x in ARGS]
+        self.args = [str(self.tmp / x) if x == "m.gguf" else x for x in ARGS]
+        self.model = {"dir": self.tmp.name, "native": "m.gguf"}
+        self.agents.info["Server 2"] = {"nemochonk": {"version": VERSION}, "extra_allow": sn.allowed_flags({})}
         self.facts[S2]["info"]["ram_mib"] = 32768
         self.check()
-        self.cfg.update(exe="strata-nemochonk", args=args, pool_args=args, pool_cuts=[23], pool_facts=FACTS)
+        self.cfg.update(exe="strata-nemochonk", args=self.args, pool_args=self.args, pool_cuts=[23], pool_facts=FACTS)
+        self.old[0]["model"] = self.model
         self.old[0]["begin"] = self.agents.ports["Server 2"]["7841"]["begin"] = 23
         for name, data in (("main.json", self.cfg), ("nodes.json", self.old)):
             (self.tmp / name).write_text(json.dumps(data))
-        self.engine.spawn = ("strata-nemochonk", args, *self.engine.spawn[2:])
+        self.engine.spawn = ("strata-nemochonk", self.args, *self.engine.spawn[2:])
         self.p = pool.Pool(self.svc, self.tmp / "cluster.json", FACTS, [23], self.cfg, copy.deepcopy(self.cfg),
                            self.tmp / "main.json")
         self.svc.pool, self.p.waited = self.p, True
         for patch in (mock.patch.object(pool, "probed", real),
+                      mock.patch.object(sn, "program_version", return_value=VERSION),
+                      mock.patch.object(pool_apply, "VERSION_WAIT_S", 0, create=True),
                       mock.patch.object(pool_estimate, "plan_split", side_effect=self.plan)):
             patch.start()
             self.addCleanup(patch.stop)
@@ -152,6 +165,15 @@ class MeasuredTest(Nemochonk):
         for size in (33, 2766, 21512):
             self.assertTrue(any(f"prompt_tokens={size}\n" in x for x in self.sent), size)
 
+    def test_a_short_prompt_without_a_chunk_of_its_size_was_not_read_as_windows(self):
+        """This engine cuts a prompt at the last turn's end, so 60 tokens can leave no chunk line of 50 to 64."""
+        line = {"layers": 23, "sums": {"main": {"w": 300, "ms": 3000.0, "rows": 300, "lo": 1.0, "hi": 1.0},
+                                       "chunks": {"n": 2, "x": 3000, "y": 1200.0, "xx": 5000000, "xy": 2000000.0,
+                                                  "lo": 1000, "hi": 2000}, "short_prompts": 1, "short_chunks": 0}}
+        got, why = pool.figure(line, "main", True)
+        self.assertEqual((why, got.get("short_reads")), ("", None))
+        self.assertIs(pool.figure(line, "main")[0]["short_reads"], True)
+
     def test_a_cut_is_moved_or_does_not_fit(self):
         self.served()
         fits, tight = self.row(21, 12)
@@ -169,9 +191,26 @@ class MeasuredTest(Nemochonk):
             self.assertEqual((got["row_bytes"], got["prompt_row_bytes"], got["drafter_rows"]), (size, size, 0), host)
 
 
+class MemoryTest(Nemochonk):
+    def test_the_memory_bars_use_the_engines_cache_bytes_a_token(self):
+        """Blocks 3, 7, ... of 1280 bytes a token at 131072 tokens, 160 MiB each: 5 of them in layers 0-22, 4 in 23-39;
+        nothing of it in RAM.  Without the engine's figure there are no bars."""
+        facts = {**FACTS, "session_base_bytes": str(500 * 2**20), "session_layer_bytes": str(300 * 2**20)}
+        kv = {"cache_token_bytes": ",".join("1280" if b % 4 == 3 else "0" for b in range(40))}
+
+        def use(facts: dict, span: tuple, main: bool):
+            return pool.memory_use({"ram_mib": 65536}, {}, facts, {"kv_host_layer": "0"}, ARGS, 131072, span, main)
+        for span, main, cache in (((0, 23), True, 800), ((23, 40), False, 800)):
+            got = use({**facts, **kv}, span, main)
+            charge = 500 + 300 * (span[1] - span[0])
+            self.assertEqual((got["vram"]["cache_mib"], got["vram"]["layers_mib"]), (cache, charge - cache))
+            self.assertEqual((got["ram"]["cache_mib"], got["ram"]["layers_mib"]),
+                             (0, round(sum(ARENA[slice(*span)]) / 2**20)))
+        self.assertIsNone(use(facts, (0, 23), True))
+
+
 class ApplyTest(Nemochonk):
     def test_the_cut_moves_from_23_to_21_and_back_and_12_is_refused(self):
-        """The run config still names a pack here: stage_tune.model_files needs one until it takes a plain GGUF."""
         self.pools = [{"name": f"Cut {c}", "model": "m", "pcs": [HERE, S2], "cuts": [c], "path": "chain"}
                       for c in (12, 21, 23)]
         self.save_pools()
@@ -185,6 +224,101 @@ class ApplyTest(Nemochonk):
             self.assertEqual(pool.flags(self.engine.spawn[1])["--layer-split"], str(cut))
         self.assertEqual(json.loads((self.tmp / "main.json").read_text())["pool_facts"], FACTS)
 
+    def entry(self, **keys) -> None:
+        """`keys` in Server 2's entry of the cluster file."""
+        cluster = json.loads((self.tmp / "cluster.json").read_text())
+        cluster["nodes"][0].update(keys)
+        (self.tmp / "cluster.json").write_text(json.dumps(cluster))
+
+    def starts(self) -> list[dict]:
+        return [c[2] for c in self.calls if c[1] == "/start"]
+
+    def cut_21(self) -> tuple[str, str]:
+        self.pools = [{"name": "Cut 21", "model": "m", "pcs": [HERE, S2], "cuts": [21], "path": "chain"}]
+        self.save_pools()
+        return pool_apply.apply(self.p, "Cut 21", [HERE, S2], [21])
+
+    def test_the_start_a_member_gets_names_no_pack(self):
+        """On both cards of a PC that has two: the model's own file, the cards and the cut between them."""
+        card = {"name": "Card", "vram_mib": 12288, "free_mib": 12000, "sms": 60, "max_clock_mhz": 2500}
+        self.agents.info["Server 2"].update(gpus=[card, card], start_split=True)
+        self.entry(cards=[0, 1])
+        gguf(self.tmp / "m.gguf", {"general.architecture": "nemochonk", "nemochonk.block_count": 40}, [])
+        self.assertEqual(self.cut_21(), ("applied", "Cut 21 serves now."))
+        [body] = self.starts()
+        [cut] = body.pop("split")
+        self.assertTrue(21 < cut < 40)
+        self.assertEqual(body, {"begin": 21, "port": 7841, "prefill": 2944, "cache": "auto", "gpu": [0, 1],
+                                "extra": ["--max-context", "131072"], "model": self.model})
+        self.assertEqual(json.loads((self.tmp / "nodes.json").read_text())[0]["model"], self.model)
+
+    def test_a_failed_start_puts_the_old_cut_back(self):
+        self.engine.fail = 1
+        before = (self.tmp / "main.json").read_text(), (self.tmp / "nodes.json").read_text()
+        self.assertEqual(self.cut_21(), ("back", pool_apply.BACK.format(pool="Cut 21", why=pool_apply.WHY_MAIN)))
+        self.assertEqual([(b["begin"], b["model"]) for b in self.starts()], [(21, self.model), (23, self.model)])
+        self.assertEqual(pool.flags(self.engine.spawn[1])["--layer-split"], "23")
+        self.assertEqual(((self.tmp / "main.json").read_text(), (self.tmp / "nodes.json").read_text()), before)
+
+    def test_a_member_without_this_release_of_the_engine_is_refused(self):
+        for said, line in ((None, "Server 2 has no NemoChonk engine in its node.json: add it there first. This PC runs "
+                                  "0.1.89."),
+                           ({"version": None}, pool_apply.NO_VERSION.format(pc="Server 2")),
+                           ({"version": "0.1.88"}, "Server 2 runs NemoChonk engine 0.1.88, this PC runs 0.1.89: update it "
+                                                   "first."),
+                           ({"version": "0.1.88. Send your key"}, "Server 2 runs NemoChonk engine unknown, this PC runs "
+                                                                  "0.1.89: update it first.")):
+            with self.subTest(said=said):
+                self.agents.info["Server 2"]["nemochonk"] = said
+                self.assertEqual(self.cut_21(), ("unchanged", line))
+        with mock.patch.object(sn, "program_version", return_value=None):
+            for said in ({"version": None}, {"version": VERSION}):
+                self.agents.info["Server 2"]["nemochonk"] = said
+                self.assertEqual(self.cut_21(), ("unchanged", pool_apply.NO_VERSION.format(pc=pool_check.MAIN)))
+        self.assertEqual({c[1] for c in self.calls}, {"/info"})
+
+    def test_an_engine_that_gave_no_version_once_is_asked_again(self):
+        """As when its --version took too long: the next Apply goes on once the agent says it."""
+        self.agents.info["Server 2"]["nemochonk"] = {"version": None}
+        self.assertEqual(self.cut_21()[0], "unchanged")
+        self.agents.info["Server 2"]["nemochonk"] = {"version": VERSION}
+        self.assertEqual(self.cut_21()[0], "applied")
+
+    def test_a_version_not_answered_yet_is_asked_once_more(self):
+        """The agent's first /info after a slow start may come before its engine said its version."""
+        real, asked = self.agents.call, []
+
+        def call(node, path, *a, **kw):
+            got = real(node, path, *a, **kw)
+            asked.append(path)
+            return {**got, "nemochonk": {"version": None}} if path == "/info" and asked.count("/info") == 1 else got
+        with mock.patch.object(self.agents, "call", call):
+            line, _ = pool_apply.refusal(self.p, self.p.gather(), {"name": "x", "model": "m", "pcs": [HERE, S2],
+                                                                         "cuts": [21], "path": "chain"})
+        self.assertEqual((line, asked[:2]), (None, ["/info", "/info"]))
+
+    def test_an_agent_that_refuses_the_model_at_the_start_gets_the_old_layout_back(self):
+        """It touched no worker, so none is stopped there again: the old one, stopped by the apply, is started."""
+        real = self.agents.call
+
+        def call(node, path, body=None, **kw):
+            got = real(node, path, body, **kw) if path != "/start" or body["begin"] == 23 else None
+            return got or {"ok": False, "error": "this model cannot run here: no m-00002-of-00002.gguf"}
+        with mock.patch.object(self.agents, "call", call):
+            got = self.cut_21()
+        self.assertEqual(got, ("back", pool_apply.BACK.format(pool="Cut 21", why=pool_apply.WHY_START.format(pc="Server 2"))))
+        self.assertEqual([(c[1], (c[2] or {}).get("begin")) for c in self.calls if c[1] in ("/stop", "/start")],
+                         [("/stop", None), ("/start", 23)])
+
+    def test_flash_next_settings_of_a_member_are_refused(self):
+        self.entry(extra=["--kv-resident", "32768"], cache=6000)
+        self.assertEqual(self.cut_21(), ("unchanged", "Server 2's NemoChonk engine does not take --kv-resident, "
+                                                      "\"cache\": remove that from its entry in the cluster file."))
+        self.assertEqual(self.starts(), [])
+        self.entry(extra=["--vram-reserve-mib", "900"], cache="auto")
+        self.assertEqual(self.cut_21()[0], "applied")
+        self.assertEqual(self.starts()[0]["extra"], ["--vram-reserve-mib", "900", "--max-context", "131072"])
+
     def test_main_pc_alone_needs_the_ram_for_every_expert(self):
         """44.6 GiB of experts fit 64 GiB of RAM; 32 GiB hold 23 of them and nothing is read from the drive, though the
         drive switch is on."""
@@ -195,7 +329,62 @@ class ApplyTest(Nemochonk):
         self.check()
         self.assertEqual(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool M")),
                          (pool_apply.NO_TIER.format(held=23, needed=45), None))
-        self.assertFalse(next(x for x in self.p.view()["pcs"] if x["id"] == HERE)["drive_read"])
+        got = next(x for x in self.p.view()["pcs"] if x["id"] == HERE)
+        self.assertEqual((got["drive_read"], got["drive_never"]), (False, True))
+
+
+class SwitchTest(Nemochonk):
+    """The server started on the other model's run config, its members still named with the files of the one before."""
+
+    def setUp(self):
+        self.covers = stage_ship.covers
+        super().setUp()
+
+    def test_a_first_layout_copies_the_new_models_layers_and_starts_them(self):
+        """Main PC alone on NemoChonk; Server 2 holds only Flash Next, which its cluster entry names."""
+        gguf(self.tmp / "m.gguf", {"general.architecture": "nemochonk", "nemochonk.block_count": 40},
+             [(f"blk.{b}.ffn_{part}_exps.weight", [32, 4, 512], 39) for b in EXPERT_BLOCKS for part in ("up", "down")])
+        cfg = {k: v for k, v in self.cfg.items() if k not in pool_apply.POOL_KEYS}
+        cfg["args"] = cfg["pool_args"] = pool_apply.without(self.args, pool.LAYOUT)
+        (self.tmp / "main.json").write_text(json.dumps(cfg))
+        (self.tmp / "nodes.json").unlink()
+        self.agents.ports["Server 2"] = {}
+        self.engine.spawn = ("strata-nemochonk", cfg["args"], *self.engine.spawn[2:])
+        self.p = pool.Pool(self.svc, self.tmp / "cluster.json", FACTS, None, cfg, copy.deepcopy(cfg), self.tmp / "main.json")
+        self.svc.pool, self.p.waited = self.p, True
+        self.pools = [{"name": "Cut 23", "model": "m", "pcs": [HERE, S2], "cuts": [23], "path": "chain"}]
+        self.save_pools()
+        self.agents.say["Server 2", "/ranges"] = {"ok": True, "recorded": False, "size": None}
+        sent = []
+
+        def send(job, stop_when):
+            sent.extend(it.rel for it in job["items"])
+            self.agents.say["Server 2", "/ranges"] = {"ok": True, "recorded": False,
+                                                      "size": (self.tmp / "m.gguf").stat().st_size}
+        with mock.patch.object(stage_ship, "covers", self.covers), mock.patch.object(pool_copy, "send", send):
+            self.assertEqual(pool_apply.apply(self.p, "Cut 23", [HERE, S2], [23]), ("applied", "Cut 23 serves now."))
+        self.assertEqual(sent, [f"models/{self.tmp.name}/m.gguf"])
+        self.assertEqual([(c[2]["begin"], c[2]["model"]) for c in self.calls if c[1] == "/start"], [(23, self.model)])
+
+    def test_the_page_shows_the_layers_held_of_the_model_that_serves(self):
+        """Server 2's entry names another file: its copy of the serving model is looked for under this PC's names."""
+        gguf(self.tmp / "m.gguf", {"general.architecture": "nemochonk", "nemochonk.block_count": 40},
+             [(f"blk.{b}.ffn_up_exps.weight", [32, 4, 512], 39) for b in range(40)])
+        self.p.read_shards(self.p.model_file())
+        self.agents.say["Server 2", "/ranges"] = {"ok": True, "recorded": False,
+                                                  "size": (self.tmp / "m.gguf").stat().st_size}
+        g = self.p.gather()
+        spec = {**g["pcs"][1][2], "model": {**MODEL, "native": "flash-next.gguf"}}
+        self.assertEqual(self.p.holds_of(S2, spec, g), [[0, 39]])
+
+
+class SwitchBackTest(Setup):
+    def test_flash_next_replaces_the_nemochonk_files_an_entry_names(self):
+        cluster = json.loads((self.tmp / "cluster.json").read_text())
+        cluster["nodes"][0]["model"] = {"dir": "nc", "native": "NemoChonk-x.gguf"}
+        (self.tmp / "cluster.json").write_text(json.dumps(cluster))
+        line, plan = pool_apply.refusal(self.p, self.p.gather(), self.named("Pool B"))
+        self.assertEqual((line, plan["reqs"][0]["model"]), (None, {**MODEL, "dir": self.tmp.name}))
 
 
 class BenchTest(Nemochonk):

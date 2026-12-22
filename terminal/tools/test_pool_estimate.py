@@ -110,11 +110,20 @@ class NoPackTest(unittest.TestCase):
                                "requests": pp.FAMILY_REQUESTS["nemochonk"]})
         self.assertEqual(self.facts("--lookup", "0", "--mtp", "0"), got)
         self.assertEqual(got.keys() - self.facts("--lookup", "3").keys(), {"window_tokens", "window_rows"})
+        for flag in ("--mtp-gguf", "--mtp-dir"):
+            self.assertNotIn("window_rows", self.facts(flag, "mtp"))
         self.assertEqual(pp.row_facts({"STRATA_REMOTE_ROWS": "bf16"}, got),
                          {"row_bytes": 18432, "prompt_row_bytes": 18432, "drafter_row_bytes": 18432})
         text = pp.facts_text(got, [], {}, {})
         self.assertIn("window_rows=1\n", text)
         self.assertNotRegex(text, "(?m)^(rows|requests)=")
+
+    def test_the_cache_bytes_a_token_are_read_when_the_engine_prints_them(self):
+        """They are for the page's memory bars, so the planner does not get them."""
+        got = self.facts(out=self.OUT + "cache_token_bytes=0,1280,0,1280\n")
+        self.assertEqual(got["cache_token_bytes"], "0,1280,0,1280")
+        self.assertNotIn("cache_token_bytes", pp.facts_text(got, [], {}, {}))
+        self.assertNotIn("cache_token_bytes", self.facts())
 
     def test_an_engine_that_leaves_a_size_out_is_refused(self):
         with self.assertRaisesRegex(SystemExit, "--plan-sizes failed"):

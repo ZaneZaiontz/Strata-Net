@@ -1658,9 +1658,13 @@ stopped, and nothing is written but, at the last check, the neighbours' certific
 | A member not approved | PC 3 is not approved yet: approve it or move it to standby. |
 | A member's agent does not answer `/info` | PC 3 does not answer: start its agent, then try again. |
 | Another release (the agent's `"engine"` against this PC's; two unknown ones count as the same) | PC 3 runs release A, this PC runs B: update it first. |
+| With a NemoChonk model: no `"nemochonk"` in the agent's `/info` | PC 3 has no NemoChonk engine in its node.json: add it there first. This PC runs B. |
+| With a NemoChonk model: another version of that engine there than this PC's | PC 3 runs NemoChonk engine A, this PC runs B: update it first. |
+| With a NemoChonk model: that engine there or here did not give its version. It may only have been slow: a member is asked twice, and the next apply asks again | PC 3's NemoChonk engine did not give its version: try again. If that does not help, check that the engine starts there. |
 | The new run config cannot be made (`stage_tune.py`'s own checks of the split, the members and their trust) | The new run config could not be made: the server's log says why. |
 | A member's model is set in its own `node.json` | PC 3's model is set in its node.json, so this server cannot see its files: name the model in the cluster file. |
 | A member's agent would refuse a flag its new worker gets (the agent's `/info` lists what it allows in `"extra_allow"`; an agent too old to list them is not checked, and refuses at the start as before) | PC 3's agent would refuse --bad-flag: add each to extra_allow in its node.json, or take it out of the cluster file. |
+| With a NemoChonk model: a member's entry in the cluster file has an `"extra"` flag that engine does not take, or a `"cache"` other than `auto` | PC 3's NemoChonk engine does not take --kv-resident, "cache": remove that from its entry in the cluster file. |
 | A member lacks a byte of its new layers (the same check as `start`'s, above) | PC 3 does not hold layers 30 to 47 on its drive: download the model there (stage_fetch.py), then apply. |
 | A member's new port runs, supervises or is about to restart a worker the old `nodes.json` does not name | PC 3 already runs a worker on its port that this pool did not start. |
 | An old worker no longer runs the layers of the old `nodes.json`, or the engine does not link to its first worker | The pool was changed from outside since it was started: start it again by hand (stage_tune.py start), then apply. |
@@ -1695,6 +1699,11 @@ that Main PC did not come back serving alone either. A first layout that did not
 way back ended `down`) leaves `apply.json`: the next start says "A first layout did not finish, so Main PC serves
 alone, as its run config says. A worker of that layout may still run on PC 3: the next apply stops it.", and the next
 apply counts those workers as the pool's own and stops each one that still runs where no new worker takes its port.
+
+**Another model.** To switch the pool to another model, apply Main PC alone, which stops the workers. Then start the
+server on the other model's run config (with the same `"pool"`) and apply a layout. A member's entry in the cluster file
+names one model. When that is not the one served, its worker gets Main PC's names, and the layers it lacks are copied to
+it. The entry stays as it is.
 
 **Main PC alone.** A saved pool of Main PC alone (`"pcs": [MAIN], "cuts": []`) is applied as any other: the
 workers stop, `nodes.json` is removed, and the engine starts on the run config without `"pool_cuts"`,
@@ -1835,8 +1844,9 @@ the engine holds, so the next turn of a chat reads its prompt again.
 
 **The figures**, with the page's own arithmetic, from the benchmark's own history rows (each found by its request's
 id): decode tok/s per kind pooled over the requests with 32 decode windows or more (an answer counts as code at 2.8
-tokens a window or more, so the short questions count as prose; the benchmark's code requests also count as code when
-no draft was offered), and the median engine prompt time of the prompts within 10% of 50, 3,804 and 30,137 tokens read
+tokens a window or more, so the short questions count as prose; for a model with one-row windows the
+benchmark's own code requests count as code), and the median engine prompt time of the prompts within 10% of 50, 3,804
+and 30,137 tokens read
 (the model's own sizes, as above). One request may take at most 300 s and the whole benchmark at most
 900 s. The benchmark stops at the first request that fails, hits a cap or is cancelled, and keeps the figures of the
 requests that finished.
