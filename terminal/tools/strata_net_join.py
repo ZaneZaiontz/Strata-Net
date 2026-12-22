@@ -369,10 +369,10 @@ def get_nemochonk(node: Path, dry: bool = False, joins: Path | None = None) -> N
     (install_nemochonk) and names it in a node.json without a "nemochonk" block.  Only for a PC whose node.json runs
     that engine, a CUDA 13 one from a release, and for a pool's main PC without a node.json (CLUSTER): there a line
     says where the program is and names the command that writes a run config (model).  A block of the owner's stays:
-    with another program nothing is downloaded, and null keeps this engine off the PC.  A failure is one line, and what
-    was here stays.  A dry run (`dry`) prints what would be fetched and written, without asking the release.  `joins` is
-    the engine a dry run names when the real run would first install it: a join, which writes node.json too, or an
-    update of a member without one."""
+    with another program nothing is downloaded, and null keeps this engine off the PC.  A failure is one line that
+    says whether an engine is here, and what was here stays.  A dry run (`dry`) prints what would be fetched and
+    written, without asking the release.  `joins` is the engine a dry run names when the real run would first install
+    it: a join, which writes node.json too, or an update of a member without one."""
     try:
         cfg, _, exe = stage_join.node_paths(node, joins)
         own, program = stage_join.default_exe(), nemochonk_program()
@@ -412,7 +412,9 @@ def get_nemochonk(node: Path, dry: bool = False, joins: Path | None = None) -> N
                  lambda: stage_join.write_json(node, {**cfg, "nemochonk": block}))
     except (Exception, SystemExit) as e:
         why = "the lines above say why" if str(e) == "1" else str(e).removeprefix("stratanet: ")
-        print(f"stratanet: the NemoChonk engine was not updated, and what was here is kept: {why}")
+        said = ("was not updated, and what was here is kept" if nemochonk_program().exists() else
+                "was not installed, so this PC has none")
+        print(f"stratanet: the NemoChonk engine {said}: {why}")
 
 
 def install_nemochonk(program: Path, link: str, lib_dirs: list[str]) -> bool:
@@ -484,6 +486,18 @@ def put_beside(new: Path, eng: Path, prev: Path) -> None:
         raise
 
 
+def nemochonk_block(node: Path, cfg: dict | None) -> dict | None:
+    """The "nemochonk" block of `node`'s contents `cfg`, {} when it has none.  ValueError, with the file's name, when
+    the agent would not take it (stage_node.check_nemochonk)."""
+    if "nemochonk" not in (cfg or {}):
+        return {}
+    try:
+        stage_join.stage_node.check_nemochonk(cfg["nemochonk"])
+    except ValueError as e:
+        raise ValueError(f"{node}: {e}") from None
+    return cfg["nemochonk"]
+
+
 def model_engine(node: Path) -> tuple[Path, list[str]]:
     """The NemoChonk engine this main PC serves with and its library folders: the one node.json's "nemochonk" block
     names, else this install's (nemochonk_program).  SystemExit with the reason, and what to do, when there is none:
@@ -494,7 +508,7 @@ def model_engine(node: Path) -> tuple[Path, list[str]]:
         sys.exit(f"stratanet: this PC is a pool member, so nothing was written. A member only needs {tool()} update, "
                  "which gets the NemoChonk engine. Run this on the pool's main PC: the pool copies the layers from "
                  "there.")
-    block = (cfg or {}).get("nemochonk", {})
+    block = nemochonk_block(node, cfg)
     by_hand = (f"Put {program.name} in {own.parent} by hand. Leave out its zip's BUILD.json, which would replace the "
                "other engine's.")
     if block is None:
@@ -523,14 +537,17 @@ def model_engine(node: Path) -> tuple[Path, list[str]]:
 
 def model_sizes(cfg: dict) -> dict:
     """What the engine of the run config `cfg` says about its model (pool_estimate.plan_sizes), which reads only the
-    file's header and uses no card.  SystemExit with the engine's own line when it cannot run the file."""
+    file's header and uses no card.  SystemExit with the engine's own line when it cannot run the file, or does not
+    start at all (then it gives no version either)."""
     pool_estimate = stage_join.pool_estimate
     try:
         return pool_estimate.plan_sizes(cfg["exe"], cfg, pool_estimate.NO_PACK_KEYS)
     except SystemExit as e:
         lines = str(e).strip().splitlines()
-        said = next((line for line in lines if "--plan-sizes: " in line), (lines[1:] or lines)[0])
-        sys.exit(f"stratanet: the engine cannot run this file, so nothing was written:\n    {said}")
+        refused = next((line for line in lines if re.match(r"(?!stage_tune:).*--plan-sizes: ", line)), None)
+        starts = refused or stage_join.stage_node.program_version(cfg["exe"], env=pool_estimate.engine_env(cfg))
+        sys.exit(f"stratanet: the engine {'cannot run this file' if starts else 'did not start'}, so nothing was "
+                 f"written:\n    {refused or (lines[1:] or lines)[0]}")
 
 
 def server_settings() -> tuple[dict, str]:
@@ -932,7 +949,8 @@ def status(node: Path) -> None:
             print(f"Files for the pool go in {folder}, where this PC cannot write: choose another folder with "
                   f"{tool()} join LINE --data-dir DIR.")
     print(engine_line(node))
-    runs = {**cfg, **cfg["nemochonk"]} if (cfg or {}).get("nemochonk") else None
+    block = nemochonk_block(node, cfg)
+    runs = {**cfg, **block} if block else None
     if cfg is None and CLUSTER.exists() and nemochonk_program().exists():
         runs = {"exe": str(nemochonk_program()), "lib_dirs": stage_join.engine_libs(stage_join.default_exe())}
     if runs:

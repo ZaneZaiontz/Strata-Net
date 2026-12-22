@@ -165,7 +165,8 @@ The main PC needs the same release of that engine as its members. Run `stratanet
 stopped: on a main PC (it has `terminal/pool/cluster.json` and no `node.json`) it gets the engine the same way.
 
 **Serve a NemoChonk GGUF file.** The pool must exist already ([On a LAN](#on-a-lan)), since only the normal engine can
-make this PC's key. Then, on the main PC:
+make this PC's key. Without a pool, `stratanet model` works only when the NemoChonk engine is here already, for
+example put here by hand, and the model then runs on this PC alone. With a pool, on the main PC:
 
 1. Run `stratanet update` here and on each member.
 2. Run `stratanet model FILE.gguf`. The engine checks the file first. If it refuses the file, the command stops with

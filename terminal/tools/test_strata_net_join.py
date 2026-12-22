@@ -642,7 +642,9 @@ class NemoChonkTest(ToolCase):
                     for name in (record, self.program.name, "LICENSE", "NOTICE-nemochonk-gguf.txt"):
                         (self.exe.parent / name).unlink()
                 before = self.state()
-                self.assertIn("and what was here is kept: in use\n", self.get())
+                self.assertTrue(self.get().endswith("\nstratanet: the NemoChonk engine was not " + (
+                    "installed, so this PC has none" if first else "updated, and what was here is kept")
+                    + ": in use\n"))
                 self.assertEqual(self.state(), before)
 
     def test_a_zip_with_any_other_file_is_refused_and_both_engines_stay(self):
@@ -670,8 +672,11 @@ class NemoChonkTest(ToolCase):
             with self.subTest(block):
                 self.node.write_text(json.dumps({**self.before, "nemochonk": block}))
                 before = self.state()
-                self.assertIn('and what was here is kept: nemochonk must be {"exe": PATH, ', self.get())
+                self.assertIn('was not installed, so this PC has none: nemochonk must be {"exe": PATH, ', self.get())
                 self.assertEqual(self.state(), before)
+                with self.assertRaises(SystemExit) as e:
+                    self.main("status")
+                self.assertIn(f'stratanet: {self.node}: nemochonk must be {{"exe": PATH, ', str(e.exception))
         block = {"exe": str(self.program), "args": ["--cpu-threads", "8"]}
         self.node.write_text(json.dumps({**self.before, "nemochonk": block}))
         self.assertNotIn("write", self.get())
@@ -966,7 +971,13 @@ class ModelTest(ToolCase):
         self.assertEqual(self.refuses(str(self.gguf)),
                          f"stratanet: the engine cannot run this file, so nothing was written:\n    {said}")
         self.refused = "error while loading shared libraries: libcublas.so.13\n"
-        self.assertTrue(self.refuses(str(self.gguf)).endswith(f"\n    {self.refused.strip()}"))
+        self.assertEqual(self.refuses(str(self.gguf)), "stratanet: the engine did not start, so nothing was written:\n"
+                                                       f"    {self.refused.strip()}")
+        with mock.patch.object(snj.subprocess, "run", side_effect=subprocess.TimeoutExpired("strata-nemochonk", 300)):
+            self.assertRegex(self.refuses(str(self.gguf)), r"the engine did not start, so nothing was written:\n    "
+                                                           r"stage_tune: .+ timed out after 300 seconds$")
+        with mock.patch.object(sj.stage_node, "program_version", return_value="0.1.90"):
+            self.assertIn("the engine cannot run this file, so nothing was written:\n", self.refuses(str(self.gguf)))
         self.download.assert_not_called()
         self.assertEqual(self.refuses(str(self.gguf.parent)),
                          f"stratanet: {self.gguf.parent} is not a .gguf file on this PC.")
@@ -989,6 +1000,7 @@ class ModelTest(ToolCase):
         self.node.parent.mkdir()
         for cfg, said in (({"exe": str(self.root / "own")}, f'"exe" in {self.node} is not this install\'s engine'),
                           ({"nemochonk": None}, f'"nemochonk": null in {self.node} keeps the NemoChonk engine off'),
+                          ({"nemochonk": "text"}, f"stratanet: {self.node}: nemochonk must be {{"),
                           ({"nemochonk": {"exe": "/gone"}}, f"in {self.node} names {Path('/gone')}, which is not")):
             with self.subTest(said):
                 self.node.write_text(json.dumps(cfg))
