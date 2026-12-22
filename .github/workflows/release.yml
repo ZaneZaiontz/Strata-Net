@@ -16,6 +16,11 @@
 # hash, in both: through vcpkg (pinned to a release, an overlay port) on Windows, built from source on Rocky Linux 8; a
 # release build without it stops at configure.
 #
+# The NemoChonk GGUF engine (part nemochonk; engine/'s strata-nemochonk) has zips of its own, for CUDA 13 on Linux and
+# Windows: strata-nemochonk-gguf-<platform>-x64.zip.  Setup does not download them.  The
+# program loads the same pip cuBLAS and CUDA runtime as the engine and the encoder.  Its archs need 120a-real, not 120:
+# without the "a" nc_kernels.cu leaves out its MXFP4 kernels for the RTX 50 cards, without a warning.
+#
 # LINK_VERSION (<CMakeLists.txt's version>-net.<n>): bump n only when the engine binary changes (its sources, its
 # build, the toolkit); an upstream merge that changes CMakeLists.txt's version starts again at <new version>-net.1.
 # Releases before Strata-Net are <version>-link.<n>: the first -net one starts at -net.1, and setup puts every -net
@@ -81,6 +86,7 @@ jobs:
           # the encoder as upstream's: the static CUDA runtime and no driver-API memory pool (it imports cuBLAS alone)
           - {zip: cuda13, part: vision, cuda: "13.0.1", archs: "75-real;86-real;89-real;120",
              defs: "-D GGML_STATIC=ON -D GGML_CUDA_NO_VMM=ON"}
+          - {zip: cuda13, part: nemochonk, cuda: "13.0.1", archs: "75-real;86-real;89-real;120a-real", defs: ""}
           # the experimental Pascal / Volta engine (setup.py engine_defs: STRATA_EXPERIMENTAL_SM60 for every CUDA 12 one)
           - {zip: cuda12, part: engine, cuda: "12.9.1", archs: "60-real;61-real;70-real;75-real;80-real;86-real;89",
              defs: "-D STRATA_EXPERIMENTAL_SM60=ON"}
@@ -119,7 +125,7 @@ jobs:
       # the 3.5.9 release tarball the Linux job pins, so both zips carry the same OpenSSL. `vcpkg list` prints it, and
       # the step stops on any other version (the overlay missed: vcpkg's own 3.6)
       - name: OpenSSL 3.5.9 LTS, static, for the engine (vcpkg 2026.10.16 + the overlay port, x64-windows-static)
-        if: matrix.part == 'engine'
+        if: matrix.part != 'vision'
         run: |
           git clone -q --filter=tree:0 https://github.com/microsoft/vcpkg.git "$RUNNER_TEMP/vcpkg"
           git -C "$RUNNER_TEMP/vcpkg" checkout -q 9eec002df1cd109f8f104cd966a763daf9751489
@@ -134,12 +140,12 @@ jobs:
         run: >-
           python .github/scripts/build_release.py ${{ matrix.part }} --build build --cuda "$CUDA_ROOT"
           --archs "${{ matrix.archs }}" ${{ matrix.defs }}
-          ${{ matrix.part == 'engine' && '-D "OPENSSL_ROOT_DIR=$OPENSSL_ROOT"' || '' }}
+          ${{ matrix.part != 'vision' && '-D "OPENSSL_ROOT_DIR=$OPENSSL_ROOT"' || '' }}
       - name: what it imports (the pip wheels' CUDA libraries, the driver, Windows)
         run: |
           python -m pip install --disable-pip-version-check -q pefile==2024.8.26
-          ls -l build/*.exe build/*.dll build/bin/*.exe 2>/dev/null || true
-          python .github/scripts/check_imports.py build/strata.exe build/bin/strata-vision.exe
+          ls -l build/*.exe build/*.dll build/bin/*.exe build/nemochonk/*.exe 2>/dev/null || true
+          python .github/scripts/check_imports.py build/strata.exe build/bin/strata-vision.exe build/nemochonk/strata-nemochonk.exe
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: build-windows-${{ matrix.zip }}-${{ matrix.part }}
@@ -148,6 +154,7 @@ jobs:
           path: |
             build/strata.exe
             build/bin/strata-vision.exe
+            build/nemochonk/strata-nemochonk.exe
             build/CMakeCache.txt
             build/CMakeFiles/*/CMakeCUDACompiler.cmake
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -178,7 +185,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [engine, vision]
+        part: [engine, vision, nemochonk]
     defaults:
       run:
         shell: bash
@@ -197,7 +204,7 @@ jobs:
       # the engine's remote stage is TLS 1.3, and a release build (STRATA_PORTABLE) links OpenSSL statically
       # (CMakeLists.txt strata_stage_tls); Rocky Linux 8's openssl-devel has the shared library only
       - name: OpenSSL 3.5.9 LTS, static, for the engine (Rocky Linux 8 has no static libssl)
-        if: matrix.part == 'engine'
+        if: matrix.part != 'vision'
         run: |
           dnf install -y -q --setopt=install_weak_deps=False perl-core make curl
           v=3.5.9
@@ -220,12 +227,12 @@ jobs:
       - name: build ${{ matrix.part }}
         run: >-
           python3 .github/scripts/build_release.py ${{ matrix.part }} --build build --cuda /usr/local/cuda-13.0
-          --archs "75-real;86-real;89-real;120"
-          ${{ matrix.part == 'engine' && '-D OPENSSL_ROOT_DIR=/opt/openssl' || '' }}
+          --archs "75-real;86-real;89-real;${{ matrix.part == 'nemochonk' && '120a-real' || '120' }}"
+          ${{ matrix.part != 'vision' && '-D OPENSSL_ROOT_DIR=/opt/openssl' || '' }}
       - name: what it needs (libraries, glibc 2.28 at most, no libstdc++ / libgcc_s)
         run: |
           bad=0
-          for f in build/strata build/bin/strata-vision; do
+          for f in build/strata build/bin/strata-vision build/nemochonk/strata-nemochonk; do
             [ -f "$f" ] || continue
             needed=$(readelf -d "$f" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | tr '\n' ' ')
             glibc=$(readelf -V --wide "$f" | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -1)
@@ -240,7 +247,7 @@ jobs:
               echo "::error::$f needs $glibc, newer than Rocky Linux 8's 2.28"; bad=1
             fi
           done
-          ls -l build/strata build/bin/strata-vision 2>/dev/null || true
+          ls -l build/strata build/bin/strata-vision build/nemochonk/strata-nemochonk 2>/dev/null || true
           exit $bad
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -250,6 +257,7 @@ jobs:
           path: |
             build/strata
             build/bin/strata-vision
+            build/nemochonk/strata-nemochonk
             build/CMakeCache.txt
             build/CMakeFiles/*/CMakeCUDACompiler.cmake
 
@@ -274,6 +282,10 @@ jobs:
           for z in windows-cuda13 windows-cuda12 linux-cuda13; do
             python3 tools/make_release.py --platform "${z%%-*}" --link "$LINK" \
               --engine "parts/build-$z-engine" --vision "parts/build-$z-vision" --out dist
+          done
+          for p in windows linux; do
+            python3 tools/make_release.py --platform "$p" --link "$LINK" \
+              --nemochonk "parts/build-$p-cuda13-nemochonk" --out dist
           done
           ls -l dist
           (cd dist && sha256sum -c SHA256.txt)
@@ -320,6 +332,14 @@ jobs:
             rockylinux/rockylinux:8.10@sha256:e8a49c5403b687db05d4d67333fa45808fbe74f36e683cec7abb1f7d0f2338c6 \
             rockylinux/rockylinux:9.6@sha256:91bbb8eb52ca462611c1f9ce5c4cede4172a31bfe64f336e82f29648694a3cfe \
             debian:11@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9 \
+            ubuntu:20.04@sha256:8feb4d8ca5354def3d8fce243717141ce31e2c428701f6682bd2fafe15388214
+      - name: strata-nemochonk --version and a missing model on Rocky Linux 8 and Ubuntu 20.04, with the same wheels
+        env:
+          LINK: ${{ needs.version.outputs.link }}
+        run: |
+          unzip -q dist/strata-nemochonk-gguf-linux-x64.zip -d "$RUNNER_TEMP/nemochonk"
+          bash .github/scripts/nemochonk_floor.sh "$RUNNER_TEMP/nemochonk" "$RUNNER_TEMP/wheels/nvidia/cu13/lib" "$LINK" \
+            rockylinux/rockylinux:8.10@sha256:e8a49c5403b687db05d4d67333fa45808fbe74f36e683cec7abb1f7d0f2338c6 \
             ubuntu:20.04@sha256:8feb4d8ca5354def3d8fce243717141ce31e2c428701f6682bd2fafe15388214
 
   tests:
