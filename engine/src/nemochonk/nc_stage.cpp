@@ -330,12 +330,23 @@ bool NcStageMain::forward(const int* ids, int T, int pos, int skip, float* rows,
         chunk_skip_ = skip;
         return skip == T || settle(err);
     }
+    return window(ids, T, pos, rows, err) && commit(T, err);
+}
+
+bool NcStageMain::window(const int* ids, int T, int pos, float* rows, std::string& err) {
+    if (!settle(err)) return false;
     note_gap();
-    const int32_t token = ids != nullptr ? ids[0] : -1;
+    std::vector<int32_t> tokens((size_t)T, -1);
+    if (ids != nullptr) std::copy(ids, ids + T, tokens.begin());
+    const size_t floats = (size_t)T * (size_t)hello_.handoff_floats;
     const Waiting waiting(*this);
-    const bool ok = link_.run(1, &token, pos, rows, row, rows, row, err) && link_.commit(1, err);
+    const bool ok = link_.run(T, tokens.data(), pos, rows, floats, rows, floats, err);
     last_window_ = Clock::now();
     return ok || fail(err);
+}
+
+bool NcStageMain::commit(int n_keep, std::string& err) {
+    return settle(err) && (link_.commit(n_keep, err) || fail(err));
 }
 
 void nc_request_failed(const std::string& err, const std::function<void()>& unload) {
@@ -419,7 +430,8 @@ int nc_serve_stage(const std::string& bind_addr, int port, std::shared_ptr<net::
     bool needs_reset = false;
     double own_ms = 0.0;
     int windows = 0;
-    const auto pass = [&](const float* rows, int64_t T, int64_t skip, int64_t pos0, float* out, std::string& err) {
+    const auto pass = [&](const float* rows, int64_t T, int64_t skip, int64_t pos0, bool drafted, float* out,
+                          std::string& err) {
         const Busy busy;
         if (stop->load()) blocks.quit();
         if (needs_reset) err = "this worker needs a reset first: an earlier pass failed or the connection is new";
@@ -431,7 +443,7 @@ int nc_serve_stage(const std::string& bind_addr, int port, std::shared_ptr<net::
             err = std::to_string(T) + " rows at position " + std::to_string(pos0) + " do not fit this worker's context (" +
                   std::to_string(mine.max_context) + ")";
         if (!err.empty()) return false;
-        needs_reset = !blocks.forward(rows, (int)T, (int)skip, out, err);
+        needs_reset = !blocks.forward(rows, (int)T, (int)skip, drafted, out, err);
         return !needs_reset;
     };
 
@@ -496,7 +508,7 @@ int nc_serve_stage(const std::string& bind_addr, int port, std::shared_ptr<net::
     };
     h.run = [&](int T, const int32_t*, int64_t pos0, std::string& err) {
         const auto t0 = std::chrono::steady_clock::now();
-        if (!pass(buf.run_in, T, 0, pos0, buf.run_out, err)) return false;
+        if (!pass(buf.run_in, T, 0, pos0, T > 1, buf.run_out, err)) return false;
         uncommitted = T;
         own_ms += ms_since(t0);
         if (++windows % 64 == 0) {
@@ -507,16 +519,19 @@ int nc_serve_stage(const std::string& bind_addr, int port, std::shared_ptr<net::
         return true;
     };
     h.commit = [&](int n_keep, std::string& err) {
-        needs_reset = needs_reset || uncommitted == 0 || n_keep != uncommitted;
-        if (needs_reset)
-            err = "a commit of " + std::to_string(n_keep) + " rows after a window of " + std::to_string(uncommitted) +
-                  ": this worker keeps whole windows only";
-        uncommitted = 0;
+        const Busy busy;
+        const int T = std::exchange(uncommitted, 0);
+        if (needs_reset || n_keep < 1 || n_keep > T) {
+            err = "a commit of " + std::to_string(n_keep) + " rows after a window of " + std::to_string(T);
+            needs_reset = true;
+        } else if (n_keep < T) {
+            needs_reset = !blocks.rollback(T, n_keep, err);
+        }
         return !needs_reset;
     };
     h.prefill = [&](const int64_t*, int64_t T, int64_t pos0, int64_t, int64_t skip, const float* rows_in,
                     float* rows_out, std::string& err) {
-        return pass(rows_in, T, skip, pos0, rows_out + (size_t)skip * row, err);
+        return pass(rows_in, T, skip, pos0, false, rows_out + (size_t)skip * row, err);
     };
 
     start_watchdog();

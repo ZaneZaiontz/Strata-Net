@@ -916,9 +916,10 @@ int run_worker(NcEngine& eng, const StageFlags& f, const strata::net::StageHello
     std::signal(SIGTERM, [](int) { g_stop_worker = true; });
     std::signal(SIGINT, [](int) { g_stop_worker = true; });
     NcWorkerBlocks blocks;
-    blocks.forward = [&eng](const float* rows, int T, int skip, float* out, std::string& err) {
-        return eng.forward_rows(rows, T, skip, false, out, err);
+    blocks.forward = [&eng](const float* rows, int T, int skip, bool drafted, float* out, std::string& err) {
+        return eng.forward_rows(rows, T, skip, drafted, out, err);
     };
+    blocks.rollback = [&eng](int T, int n_keep, std::string& err) { return eng.keep_rows(T, n_keep, err); };
     blocks.pos = [&eng] { return eng.cur_pos(); };
     blocks.reset = [&eng] { eng.reset_state(); };
     blocks.save = [&eng](std::vector<uint8_t>& state, std::string& err) { return eng.save_running_state(state, err); };

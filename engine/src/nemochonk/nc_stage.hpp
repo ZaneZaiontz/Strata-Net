@@ -79,6 +79,12 @@ public:
     /// come back in place.  With `skip` = `T` none do and the call returns while the blocks still run: `rows` must not
     /// change until `settle`, which every other call does first.
     virtual bool forward(const int* ids, int T, int pos, int skip, float* rows, std::string& err) = 0;
+    /// Runs the blocks on the `T` rows of a decode window, at most kNcMaxWindow: the last token and the drafted ones
+    /// after it.  All of the rows come back in place.  The next call must be `commit`, `reset` or `restore`.
+    virtual bool window(const int* ids, int T, int pos, float* rows, std::string& err) = 0;
+    /// Keeps the first `n_keep` rows of the last window, 1 or more, and rolls the blocks back to the state after them.
+    /// An error in the blocks is reported by the next call.
+    virtual bool commit(int n_keep, std::string& err) = 0;
     /// Waits for the rows that are still running.  False with `err` when they failed.
     virtual bool settle(std::string& err) = 0;
 };
@@ -104,6 +110,8 @@ public:
     bool restore(int64_t id, int pos, const std::vector<int64_t>& held) override;
 
     bool forward(const int* ids, int T, int pos, int skip, float* rows, std::string& err) override;
+    bool window(const int* ids, int T, int pos, float* rows, std::string& err) override;
+    bool commit(int n_keep, std::string& err) override;
     bool settle(std::string& err) override;
 
 private:
@@ -152,8 +160,10 @@ void nc_request_failed(const std::string& err, const std::function<void()>& unlo
 
 /// What a worker's link needs from its engine.
 struct NcWorkerBlocks {
-    /// Runs the blocks on `T` rows; `out` receives the rows [skip, T).
-    std::function<bool(const float* rows, int T, int skip, float* out, std::string& err)> forward;
+    /// Runs the blocks on `T` rows; `out` receives the rows [skip, T).  With `drafted` a `rollback` may follow.
+    std::function<bool(const float* rows, int T, int skip, bool drafted, float* out, std::string& err)> forward;
+    /// Rolls the blocks back to the state after the first `n_keep` of the `T` drafted rows they ran last.
+    std::function<bool(int T, int n_keep, std::string& err)> rollback;
     std::function<int()> pos;
     std::function<void()> reset;
     /// Copies the running state into `state`, and puts such a copy back at position `pos`.
