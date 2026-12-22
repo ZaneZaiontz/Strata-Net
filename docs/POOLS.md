@@ -402,11 +402,11 @@ memory shows ("8 of 12 GB").
   keeps session files (`slot_save_path`), or uses `--pipeline-windows`, `--loop-adapter`, `STRATA_SPLIT_OVERLAP`,
   `STRATA_ADAPT_OVERLAP`, `STRATA_PCIE_BALANCE` or `STRATA_HC_REQ8`, and a PC that holds too few layers to cut. A main PC
   with a NemoChonk model still uses both: its engine has none of those features, and its cards share no layers. Two
-  cards you picked are refused at Apply on a member in one of those cases, on any PC that holds too few layers to cut,
-  and when they are not NVIDIA cards. Two cards you picked on a main PC that uses one of those features are applied,
-  those features are off there, and its panel says so. When a start fails with a card that was on by default, the line
-  names that card. The main PC serving alone runs on one card, the larger of two you picked (with a NemoChonk
-  model on both, as in a pool); with nothing picked it
+  cards you picked are refused at Apply on a member in one of those cases, on any PC that holds too few layers to cut
+  (a NemoChonk main PC cuts none), and when they are not NVIDIA cards. Two cards you picked on a main PC that uses one
+  of those features are applied, those features are off there, and its panel says so. When a start fails with
+  a card that was on by default, the line names that card. The main PC serving alone runs on one card, the larger
+  of two you picked (with a NemoChonk model on both, as in a pool); with nothing picked it
   shows its usable cards on but no pending change, and moves to them at its first Apply with a member (a pending
   change does show when a NemoChonk run config names two cards in `"gpu"` and leaves one idle). Both cards with
   no pool is a Settings start. **Test and find the fastest setup** also tries each PC that may use two cards on its

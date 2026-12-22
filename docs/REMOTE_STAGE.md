@@ -204,8 +204,9 @@ strata serve: layer split: layers 0-7 (CUDA0), 8-29 (CUDA1), 30-47 (192.0.2.11:7
   card first, and the flags are `--layer-split K --split-device 0 --peer-device 1 --peer-direct 1`: that card runs
   layers 0 to K-1 and the head, and the second card only holds experts for it. There `--vram-reserve-mib`
   counts for both cards, and `--vram-reserve-later-mib` is not used. Main PC alone keeps both cards that way
-  when you picked both. The pool sets these four flags itself, so the next Apply replaces any
-  values of your own. A member with two cards still shares its layers between them.
+  when you picked both, or with nothing picked when its run config already names both. The pool sets these four flags
+  itself, so the next Apply replaces any values of your own. A member with two cards still shares its layers between
+  them.
 - With `STRATA_REMOTE_TIMING=1` every card prints its own time per prompt chunk (`strata prefill: CUDA0 layers 0-7,
   ...`); the last card's line is the sending line, with its card at the end.
 
