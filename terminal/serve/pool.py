@@ -834,10 +834,13 @@ def memory_use(info: dict, now: dict, facts: dict, node_facts: dict, args: list,
     In RAM ("ram"), "layers" is the experts' arenas of the range and "cache" is the main's pinned copies when it
     streams: kv_copies whole copies of each state.
 
+    A model whose facts give the engine's own "cache_token_bytes" (pool_estimate.CACHE_KEY) needs none of that: its
+    "cache" is those bytes of the range for every token, all on the card, and "layers" the charge less them.
+
     "used_mib", "available_mib" and "expert_cache_mib" are `now`'s and the totals are `info`'s cards (Pool.uses gives
     those the pool uses) and RAM, each None when not known.  The result is None without the session sizes, the
-    experts' sizes, layer_kv, kv_host_layer, the context or a known --kv format, and when a figure would be below
-    zero (facts read with other args than the engine has now).  Not counted: the drafter's own K/V on the main PC (a
+    experts' sizes, kv_host_layer, the context, or layer_kv and a known --kv format (or the engine's own), and when a
+    figure would be below zero (facts read with other args than the engine has now).  Not counted: the drafter's own K/V on the main PC (a
     separate allocation) and the extra sessions of a batch server.  The per-token sizes are this model family's and
     the least window is the CUDA engine's."""
     n = facts.get("layers")
@@ -846,19 +849,26 @@ def memory_use(info: dict, now: dict, facts: dict, node_facts: dict, args: list,
     base, host = str(facts.get("session_base_bytes")), str(node_facts.get("kv_host_layer"))
     kv = pool_estimate.arg_value(args, "--kv") or "fp16"
     cell = vram_fit.KV_BYTES.get("q4_0" if kv == "q4" else kv)
-    if None in (session, arena, flags, cell, ctx) or not any(flags) or not (base.isdigit() and host.isdigit()):
+    own = per_layer(facts.get(pool_estimate.CACHE_KEY), n)
+    if None in (session, arena, ctx) or not (base.isdigit() and host.isdigit()) \
+            or own is None and (None in (flags, cell) or not any(flags)):
         return None
     lo, hi = span
-    resident = pool_estimate.arg_value(args, "--kv-resident") or ""
-    window = min(ctx, max(int(resident) if resident.isdigit() else 0, vram_fit.KV_RESIDENT_MIN)) if int(host) else ctx
-    attn = sum(map(bool, flags[lo:hi]))
-    first = next(i for i, f in enumerate(flags) if f)
-    states, measured = max(attn, 1), 1 + attn - (lo <= first < hi)
-    keys, rope = ctx * INDEX_BYTES, ctx * ROPE_BYTES
     charge = int(base) + sum(session[lo:hi])
-    cache = states * ((window if main else ctx) * cell + keys) + rope
-    layers = charge - measured * (window * cell + keys) - rope
-    copies = states * max(int(facts.get("kv_copies") or 1), 1) * int(host) if main else 0
+    if own is not None:
+        cache, copies = ctx * sum(own[lo:hi]), 0
+        layers = charge - cache
+    else:
+        resident = pool_estimate.arg_value(args, "--kv-resident") or ""
+        window = min(ctx, max(int(resident) if resident.isdigit() else 0, vram_fit.KV_RESIDENT_MIN)) if int(host) \
+            else ctx
+        attn = sum(map(bool, flags[lo:hi]))
+        first = next(i for i, f in enumerate(flags) if f)
+        states, measured = max(attn, 1), 1 + attn - (lo <= first < hi)
+        keys, rope = ctx * INDEX_BYTES, ctx * ROPE_BYTES
+        cache = states * ((window if main else ctx) * cell + keys) + rope
+        layers = charge - measured * (window * cell + keys) - rope
+        copies = states * max(int(facts.get("kv_copies") or 1), 1) * int(host) if main else 0
     if layers < 0:
         return None
     sizes = [g.get("vram_mib") for g in info.get("gpus") or [] if isinstance(g, dict)]

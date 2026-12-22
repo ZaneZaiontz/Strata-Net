@@ -190,6 +190,24 @@ class MeasuredTest(Nemochonk):
             self.assertEqual((got["row_bytes"], got["prompt_row_bytes"], got["drafter_rows"]), (size, size, 0), host)
 
 
+class MemoryTest(Nemochonk):
+    def test_the_memory_bars_use_the_engines_cache_bytes_a_token(self):
+        """Blocks 3, 7, ... of 1280 bytes a token at 131072 tokens, 160 MiB each: 5 of them in layers 0-22, 4 in 23-39;
+        nothing of it in RAM.  Without the engine's figure there are no bars."""
+        facts = {**FACTS, "session_base_bytes": str(500 * 2**20), "session_layer_bytes": str(300 * 2**20)}
+        kv = {"cache_token_bytes": ",".join("1280" if b % 4 == 3 else "0" for b in range(40))}
+
+        def use(facts: dict, span: tuple, main: bool):
+            return pool.memory_use({"ram_mib": 65536}, {}, facts, {"kv_host_layer": "0"}, ARGS, 131072, span, main)
+        for span, main, cache in (((0, 23), True, 800), ((23, 40), False, 800)):
+            got = use({**facts, **kv}, span, main)
+            charge = 500 + 300 * (span[1] - span[0])
+            self.assertEqual((got["vram"]["cache_mib"], got["vram"]["layers_mib"]), (cache, charge - cache))
+            self.assertEqual((got["ram"]["cache_mib"], got["ram"]["layers_mib"]),
+                             (0, round(sum(ARENA[slice(*span)]) / 2**20)))
+        self.assertIsNone(use(facts, (0, 23), True))
+
+
 class ApplyTest(Nemochonk):
     def test_the_cut_moves_from_23_to_21_and_back_and_12_is_refused(self):
         self.pools = [{"name": f"Cut {c}", "model": "m", "pcs": [HERE, S2], "cuts": [c], "path": "chain"}
