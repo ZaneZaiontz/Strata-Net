@@ -52,7 +52,7 @@ import pool_members
 import stage_node
 import stage_ship
 import stage_tune
-from serve import health, members, oomd_pacer, stages
+from serve import health, members, nemochonk_kind, oomd_pacer, stages
 from serve.server_parts.engines import gpu_list
 from strata_control import speed_switches, vram_fit
 
@@ -285,34 +285,37 @@ def windows(r: dict) -> int:
     return n - kept if n - kept >= REQUEST_WINDOWS else 0
 
 
-def prompt_kind(r: dict) -> str | None:
+def prompt_kind(r: dict, sizes: dict | None = None) -> str | None:
     """Which of pools[].measured's prompt figures a finished request's prompt time counts in, if any: a prompt that
-    read within NEAR of a reference request's tokens, the 50-token one without pictures only."""
+    read within NEAR of a reference request's tokens (`sizes`, pool_estimate.REQUESTS when not given), the chat turn's
+    without pictures only."""
+    sizes = sizes or pool_estimate.REQUESTS
     read = r.get("prompt_read")
     if r.get("finish") not in ("stop", "length") or type(read) is not int \
             or type(r.get("prompt_ms")) not in (int, float):
         return None
-    if abs(read - pool_estimate.REQUESTS["chat"]) <= NEAR * pool_estimate.REQUESTS["chat"] and r.get("pictures") == 0:
+    if abs(read - sizes["chat"]) <= NEAR * sizes["chat"] and r.get("pictures") == 0:
         return "first_token_s"
-    return next((f for f, size in (("prompt_4k_s", pool_estimate.REQUESTS["4k"]),
-                                   ("prompt_30k_s", pool_estimate.REQUESTS["30k"]))
+    return next((f for f, size in (("prompt_4k_s", sizes["4k"]), ("prompt_30k_s", sizes["30k"]))
                  if abs(read - size) <= NEAR * size), None)
 
 
-def sums(rows: list[dict]) -> dict:
+def sums(rows: list[dict], sizes: dict | None = None, code: set = frozenset()) -> dict:
     """What a main's line sums from the server's history rows `rows`: "counts" per kind of the requests that count (see
-    windows; a request is "code" at CODE tokens a window or more: n, w, o the drafts offered, ms) and "prompts" (each
-    prompt figure's times in ms, see prompt_kind)."""
+    windows; a request is "code" at CODE tokens a window or more, and one that was offered no draft when its id is in
+    `code`, the benchmark's own: n, w, o the drafts offered, ms) and "prompts" (each prompt figure's times in ms, see
+    prompt_kind, which takes `sizes`)."""
     own: dict = {"counts": {}, "prompts": {}}
     for r in rows:
         w = windows(r)
         if w:
-            c = own["counts"].setdefault("code" if r["output_tokens"] / w >= CODE else "prose",
+            coded = r["output_tokens"] / w >= CODE if r["drafts_offered"] else r.get("id") in code
+            c = own["counts"].setdefault("code" if coded else "prose",
                                          {"n": 0, "w": 0, "o": 0, "ms": 0.0})
             c.update(n=c["n"] + r["output_tokens"], w=c["w"] + w, o=c["o"] + r["drafts_offered"],
                      ms=c["ms"] + r["decode_ms"])
-        if prompt_kind(r):
-            own["prompts"].setdefault(prompt_kind(r), []).append(r["prompt_ms"])
+        if prompt_kind(r, sizes):
+            own["prompts"].setdefault(prompt_kind(r, sizes), []).append(r["prompt_ms"])
     return own
 
 
@@ -417,13 +420,22 @@ def gathered(lines: list[dict], key: dict, now: int, current: dict | None,
     return got, "" if got else why
 
 
-def figure(line: dict, role: str) -> tuple[dict | None, str]:
+def window_line(s: dict | None, one_row: bool = False) -> tuple[float, float] | None:
+    """A worker's ms a window as A + B ms a row through its per-window samples `s` (MainLog.add_point's): the fit
+    through windows of two sizes at least, or with `one_row` (nothing is drafted, so every window has one row) the mean
+    and 0.  None without samples, and for one size without `one_row`."""
+    if s and s["lo"] < s["hi"]:
+        return stages.MainLog.fit(s)
+    return (s["y"] / s["n"], 0.0) if s and one_row else None
+
+
+def figure(line: dict, role: str, one_row: bool = False) -> tuple[dict | None, str]:
     """A PC's figure for pool_estimate.estimate from its gathered line in `role`, or (None, why): the main's c ms a
-    row from its requests (Pool.collect), the worker's a + b ms a row through its per-window samples (two sizes at
-    least), each from MODEL_WINDOWS windows or more, and the prompt chunk fit (two chunk sizes, the larger at least
-    twice the smaller, B > 0 and A >= 0); a main on several cards also its wait for a prompt's first chunk of T
-    tokens, "prompt_first_ms": [A, B] for A + B·T ms (stages.MainLog.main_chunk; [mean, 0] from one size, or when
-    the fit falls with T or goes below 0)."""
+    row from its requests (Pool.collect), the worker's a + b ms a row through its per-window samples (window_line,
+    which takes `one_row`), each from MODEL_WINDOWS windows or more, and the prompt chunk fit (two chunk sizes, the
+    larger at least twice the smaller, B > 0 and A >= 0); a main on several cards also its wait for a prompt's first
+    chunk of T tokens, "prompt_first_ms": [A, B] for A + B·T ms (stages.MainLog.main_chunk; [mean, 0] from one size,
+    or when the fit falls with T or goes below 0)."""
     s, layers = line["sums"], line["layers"]
     try:
         fig = {"role": role, "layers": layers}
@@ -434,9 +446,9 @@ def figure(line: dict, role: str) -> tuple[dict | None, str]:
             fig.update(rows_ms=[0.0, round(m["ms"] / m["rows"], 4)], rows=[round(m["lo"], 3), round(m["hi"], 3)])
         else:
             w = s.get("samples")
-            if s.get("windows", 0) < MODEL_WINDOWS or not w or w["lo"] == w["hi"]:
+            if s.get("windows", 0) < MODEL_WINDOWS or not window_line(w, one_row):
                 return None, f"{s.get('windows', 0)} of {MODEL_WINDOWS} windows measured, or samples of one size"
-            fig.update(rows_ms=[round(v, 4) for v in stages.MainLog.fit(w)], rows=[w["lo"], w["hi"]])
+            fig.update(rows_ms=[round(v, 4) for v in window_line(w, one_row)], rows=[w["lo"], w["hi"]])
         c = s.get("chunks")
         a, b = stages.MainLog.fit(c) if c and 0 < 2 * c["lo"] <= c["hi"] else (-1, 0)
         if b <= 0 or a < 0:
@@ -675,11 +687,11 @@ def off(spec) -> bool:
     return isinstance(spec, dict) and spec.get("off") is True
 
 
-def drive_read(spec) -> bool:
+def drive_read(spec, config: dict | None = None) -> bool:
     """Whether a pool of the main PC alone may be applied when its memory looks too small for the model (the engine
     then reads the rest from its drive by its own rule): the cluster file's "main" block (`spec`) says so unless its
-    "drive_read" is false."""
-    return not (isinstance(spec, dict) and spec.get("drive_read") is False)
+    "drive_read" is false.  Never when the engine of the run config `config` keeps every expert in RAM (NemoChonk's)."""
+    return not (isinstance(spec, dict) and spec.get("drive_read") is False or nemochonk_kind.is_nemochonk(config))
 
 
 def limits(info: dict, spec) -> dict:
@@ -900,11 +912,12 @@ def network(spec) -> str | None:
 
 
 def held_model(first: Path) -> dict | None:
-    """A model file's name (without the shard part), size, layers and each layer's experts' arena as room counts it
-    (gate, up and down of every expert, as tools/iq_pack.py packs them), from its shards' headers alone
-    (gguf_reader.GGUFFile): the layers are the trunk's blocks that route experts.  "arena" is None when the headers do
-    not give every such layer's three expert tensors in whole blocks; then the layers are the trunk's blocks.  None for
-    a file that is not a model's first shard, a model with a shard missing, or one with no block count."""
+    """A model file's name (without the shard part), size, architecture, layers (the trunk's blocks) and each layer's
+    experts' arena as room counts it (up, down and, where the model has one, gate of every expert, as tools/iq_pack.py
+    packs them; 0 for a block that routes no experts), from its shards' headers alone (gguf_reader.GGUFFile).  "arena"
+    is None when no block routes experts, or when one that does lacks an expert tensor the others have or has one not
+    in whole blocks.  None for a file that is not a model's first shard, a model with a shard missing, or one with no
+    block count."""
     from gguf_reader import GGUFFile
     split = SHARD.fullmatch(first.name)
     shards = oomd_pacer._gguf_split_siblings(first)
@@ -922,12 +935,11 @@ def held_model(first: Path) -> dict | None:
         hit = EXPERTS.fullmatch(t.name)
         if hit and int(hit[1]) < trunk:
             parts.setdefault(int(hit[1]), {})[hit[2]] = t.expected_bytes()
-    layers = sorted(parts)
-    whole = bool(layers) and layers == list(range(layers[0], trunk)) \
-        and all(len(v) == 3 and None not in v.values() for v in parts.values())
-    return {"name": split[1] if split else first.stem, "bytes": sum(size(s) for s in shards),
-            "layers": len(layers) if whole else trunk,
-            "arena": ",".join(str(sum(parts[b].values())) for b in layers) if whole else None}
+    kinds = set().union(*parts.values())
+    whole = {"up", "down"} <= kinds and all(set(v) == kinds and None not in v.values() for v in parts.values())
+    return {"name": split[1] if split else first.stem, "bytes": sum(size(s) for s in shards), "arch": arch,
+            "layers": trunk,
+            "arena": ",".join(str(sum(parts.get(b, {}).values())) for b in range(trunk)) if whole else None}
 
 
 def kv_bound(first: Path, args: list, n: int) -> dict | None:
@@ -1145,6 +1157,7 @@ class Pool:
         self.run_config = run_config
         self.lines: list[dict] = []
         self.counted: set = set()
+        self.code_ids: set = set()
         self.blocked: str | None = None
         self.seen: dict[str, dict | None] = {}
         self.lock = threading.Lock()
@@ -1376,9 +1389,10 @@ class Pool:
         return gpu_list(self.config) or None
 
     def facts_for(self, layout: dict, g: dict, off: dict) -> dict:
-        """self.facts with the row sizes `layout` would run with once applied.  The run config's env decides, less a
-        bf16 that start wrote itself (noted as "pool_rows"), plus bf16 rows where apply would add them for the layout's
-        PCs (stage_tune.off_lan_rows).  So a format the person set stays theirs, and the row sizes the facts were read
+        """self.facts with the row sizes `layout` would run with once applied, from the model's own fp32 sizes when its
+        facts give them ("rows", pool_estimate.no_pack_facts).  The run config's env decides, less a bf16 that start
+        wrote itself (noted as "pool_rows"), plus bf16 rows where apply would add them for the layout's PCs
+        (stage_tune.off_lan_rows).  So a format the person set stays theirs, and the row sizes the facts were read
         with do not carry over to another layout.  `off` keeps each host's answer, since off_lan_rows may look a name
         up, so one estimate call or refresh asks about each host once.  Not for the serving layout, which is priced
         with self.facts, the facts its engine was started with."""
@@ -1392,8 +1406,19 @@ class Pool:
                 off[host] = stage_tune.off_lan_rows(env, [host])
         if any(off[host] for host in hosts):
             env = {**env, "STRATA_REMOTE_ROWS": "bf16"}
-        return {**{k: v for k, v in self.facts.items() if k not in ROW_KEYS},
-                **pool_estimate.row_facts({**os.environ, **env})}
+        rows = self.facts.get("rows") or {}
+        return {**{k: v for k, v in self.facts.items() if k not in ROW_KEYS}, **rows,
+                **pool_estimate.row_facts({**os.environ, **env}, rows)}
+
+    def request_sizes(self) -> dict:
+        """The reference requests' token counts for the model: from its facts ("requests"), before those are read from
+        its file's family (pool_estimate.FAMILY_REQUESTS), else pool_estimate.REQUESTS."""
+        return self.facts.get("requests") or self.file_facts.get("requests") or pool_estimate.REQUESTS
+
+    def one_row(self) -> bool:
+        """Whether every decode window of the model has one row, as its facts say while nothing is drafted
+        (pool_estimate.no_pack_facts)."""
+        return self.facts.get("window_rows") == 1
 
     def applied(self, pool: dict, g: dict) -> bool:
         """Whether `pool` is the layout that serves."""
@@ -1581,7 +1606,7 @@ class Pool:
                          "stale_limit": pid in stale, "now": now_view(self, pid, now, *held[pid]),
                          "cards_by": (facts[pid][1] or {}).get("cards_by"),
                          **({"cards_why": g["cards_why"][pid]} if pid in g.get("cards_why", {}) else {}),
-                         **({"drive_read": drive_read(g.get("main")),
+                         **({"drive_read": drive_read(g.get("main"), self.config),
                              "memory": memory(*facts[pid], *self.room_facts())} if pid == here else {})}
                         for pid, name, spec, ok in g["pcs"]],
                 "links": [link_view(e, self.kind_now(e, here), now) for e in self.links(g)],
@@ -1849,15 +1874,17 @@ class Pool:
 
     def read_shards(self, model: Path | None) -> None:
         """self.shards (shard_blocks of each of `model`'s shards) and self.file_facts (its layers and experts' sizes,
-        held_model's) read once, and again when a shard changes size or time."""
+        held_model's, and its family's "requests", request_sizes) read once, and again when a shard changes size or
+        time."""
         shards = oomd_pacer._gguf_split_siblings(model) if model and model.exists() else []
         stamp = [(s, s.stat().st_size, s.stat().st_mtime_ns) for s in shards]
         if stamp != getattr(self, "shard_stamp", None):
             self.shards = [(s, *shard_blocks(s)) for s in shards]
             got = held_model(model) if shards else None
             kv = kv_bound(model, self.spawn()[1], got["layers"]) if got and got["arena"] else None
-            self.file_facts = {"layers": got["layers"], "layer_arena_bytes": got["arena"], **kv} \
-                if kv is not None else {}
+            own = pool_estimate.FAMILY_REQUESTS.get(got["arch"]) if got else None
+            self.file_facts = {"layers": got["layers"], "layer_arena_bytes": got["arena"], **kv,
+                               **({"requests": own} if own else {})} if kv is not None else {}
             self.shard_stamp = stamp
 
     def held(self, model: Path) -> list[dict]:
@@ -2046,7 +2073,7 @@ class Pool:
         (main, worker), cut, current = serving["pcs"], serving["cuts"][0], self.current(g)
         use = [(r, windows(r)) for r in new if windows(r)]
         part = {"windows": sum(w for _, w in use)}
-        own = sums(new)
+        own = sums(new, self.request_sizes(), self.code_ids)
         lo, hi = stages.MainLog.SHORT_CHUNK
         if not t["skipped"]:
             own["short_prompts"] = sum(r.get("pictures") == 0 and type(r.get("prompt_read")) is int
@@ -2057,10 +2084,10 @@ class Pool:
                            current.get(worker))
         older = (line or {"sums": {}})["sums"].get("samples")
         samples = merged(t["samples"], older) if t["samples"] and older else t["samples"] or older
-        net = self.network(exe, main, worker, cut, g["results"]) if use and samples and samples["lo"] < samples["hi"] \
-            else None
+        fit = window_line(samples, self.one_row())
+        net = self.network(exe, main, worker, cut, g["results"]) if use and fit else None
         if net:
-            (alpha, beta), (a, b) = net, stages.MainLog.fit(samples)
+            (alpha, beta), (a, b) = net, fit
             rows = [(w + r["drafts_offered"]) / w for r, w in use]
             own["main"] = {"ms": sum(r["decode_ms"] - (alpha + a) * w - (beta + b) * (w + r["drafts_offered"])
                                      for r, w in use),
@@ -2097,7 +2124,7 @@ class Pool:
         tried = []
         for shape in shapes:
             line, why = gathered(self.lines, key, now, current.get(pc), shape)
-            fig, why = figure(line, role) if line else (None, why)
+            fig, why = figure(line, role, self.one_row()) if line else (None, why)
             if fig:
                 return fig, line, ""
             tried.append((line, why))

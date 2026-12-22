@@ -35,7 +35,7 @@ import pool_members
 import stage_node
 import stage_tune
 from serve.members import held_certs, node as pinned_node, report
-from serve import pool as pools, pool_copy
+from serve import nemochonk_kind, pool as pools, pool_copy
 from serve.server_parts.engines import gpu_list, monitored_gpu
 from strata_control import drafting, gpu_fit
 
@@ -150,6 +150,8 @@ NO_RAM = "{pc}'s RAM is not known yet, so the fit cannot be checked: run a link 
 NO_FIT = "This layout does not fit: {why}."
 NO_DRIVE = (f"{pool_check.MAIN}'s RAM holds about {{held}} of the {{needed}} GiB the model needs there. Turn on "
             "\"Read from the drive when memory is short\" in its panel to apply this layout.")
+NO_TIER = (f"{pool_check.MAIN}'s RAM holds about {{held}} of the {{needed}} GiB the model needs there, and this "
+           "model's engine cannot read the rest from the drive: add a PC to this layout.")
 FREE_NOW = " Other programs on {pc} leave {gb:.1f} GiB of its RAM free."
 FIT_UNKNOWN = "The fit could not be checked: the server's log says why."
 DRAINING = "The server is shutting down."
@@ -549,10 +551,11 @@ def several(info: dict, cards: list, member: bool = False, relay: bool = False, 
 def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None]:
     """refusal for a pool of this PC alone: OLD_CONFIG while a pool of more PCs serves without its run config's
     "pool_members" or its nodes.json; with the cluster file's "main" block turning reading from the drive off
-    (pool.drive_read), NO_RAM when this PC's memory for the model is not known (pool.memory) and NO_DRIVE when it is
-    short; HOOKS and CHANGED as for any pool.  Else run's plan: the old workers (none while this PC serves alone, as
-    after an apply that ended "down"), those whose agent does not answer as "gone", the workers an unfinished first
-    layout may have left that still run as "strays", no new worker, the run config less POOL_KEYS and the layout flags
+    (pool.drive_read) or an engine that never reads from it, NO_RAM when this PC's memory for the model is not known
+    (pool.memory) and NO_DRIVE, or NO_TIER for such an engine, when it is short; HOOKS and CHANGED as for any pool.
+    Else run's plan: the old workers (none while this PC serves alone, as after an apply that ended "down"), those
+    whose agent does not answer as "gone", the workers an unfinished first layout may have left that still run as
+    "strays", no new worker, the run config less POOL_KEYS and the layout flags
     (pool.LAYOUT), and the engine's spawn without them.  With a pick (the "main" block's "cards") it runs on the
     largest card of it alone, as its "gpu" when that differs; without one the run config stays as it is.  Both cards
     with no pool is a Settings start (a plain local split of every layer), not a pool's."""
@@ -561,9 +564,10 @@ def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None
         return OLD_CONFIG, None
     info = p.live.get(g["here"]) or (g["results"]["pcs"].get(g["here"]) or {}).get("info") or {}
     held = pools.memory(info, g.get("main"), *p.room_facts())
-    if not pools.drive_read(g.get("main")) and (held is None or held[0] < held[1]):
+    if not pools.drive_read(g.get("main"), p.config) and (held is None or held[0] < held[1]):
+        short = NO_TIER if nemochonk_kind.is_nemochonk(p.config) else NO_DRIVE
         return (NO_RAM.format(pc=pool_check.MAIN) if held is None else
-                NO_DRIVE.format(held=held[0] // 2**30, needed=round(held[1] / 2**30))), None
+                short.format(held=held[0] // 2**30, needed=round(held[1] / 2**30))), None
     if getattr(p.svc, "before_load", None) or getattr(p.svc, "model_control", None):
         return HOOKS, None
     if changed(p):
