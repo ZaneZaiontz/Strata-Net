@@ -18,6 +18,7 @@ import tarfile
 import tempfile
 import unittest
 import venv
+import zipfile
 from pathlib import Path, PurePosixPath
 from unittest import mock
 
@@ -441,6 +442,212 @@ class MemberInstallTest(ToolCase):
         self.assertEqual(str(e.exception), "stratanet: this PC needs the CUDA 12 engine (for its RTX 3080 with driver "
                                            f"560.94), and Strata-Net's release has no {asset}. docs/OLDER_GPUS.md says "
                                            "how to build it.")
+
+
+class NemoChonkTest(ToolCase):
+    """The NemoChonk engine of a release: the release is a dictionary of files, node.json and the engine folder are real
+    ones in the temporary folder, and a program's --version is what its file holds.  Names are this system's."""
+
+    ASSET = f"strata-nemochonk-gguf-{'windows' if os.name == 'nt' else 'linux'}-x64.zip"
+
+    def setUp(self):
+        super().setUp()
+        import setup
+        self.setup = setup
+        suffix = ".exe" if os.name == "nt" else ""
+        self.exe.unlink()
+        self.exe = sj.default_exe.return_value = self.exe.with_name("strata" + suffix)
+        self.program = self.exe.with_name("strata-nemochonk" + suffix)
+        self.runs.side_effect = lambda argv, **kw: mock.Mock(returncode=0, stderr="", stdout=(
+            Path(argv[0]).read_text() if "nemochonk" in Path(argv[0]).name else "strata 0.1.90"))
+        self.files = {}
+        for patch in (mock.patch.object(snj, "release_file", side_effect=self.answer),
+                      mock.patch.object(setup, "download", side_effect=lambda url, z, what: z.write_bytes(
+                          self.files[url])),
+                      mock.patch.object(setup, "engine_dir", return_value=self.exe.parent)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.node.parent.mkdir()
+        self.before = {"exe": str(self.exe), "lib_dirs": [str(self.exe.parent)], "bind": "192.0.2.11"}
+        self.node.write_text(json.dumps(self.before))
+        self.release("0.1.90-net.1")
+        self.engine("0.1.90-net.1")
+
+    def answer(self, setup, base, name, method="GET"):
+        """The release's file, or the 404 of a release that is not there."""
+        if base + name not in self.files:
+            raise OSError("HTTP Error 404: Not Found")
+        return contextlib.nullcontext(mock.Mock(read=lambda: self.files[base + name]))
+
+    def release(self, link: str, nemochonk: bool = True) -> str:
+        """Publishes release `link`, with the NemoChonk zip or without; returns its address."""
+        base = self.setup.PREBUILT_TAG_URL.format(version=link)
+        with zipfile.ZipFile(self.root / "a.zip", "w") as z:
+            z.writestr(self.program.name, f"strata-nemochonk {link}\n")
+            z.writestr("BUILD.json", json.dumps({"link": link, "source": "release"}))
+            z.writestr("LICENSE", "x")
+        data = (self.root / "a.zip").read_bytes()
+        sums = f"{'0' * 64} *strata-linux-x64.zip\n"
+        if nemochonk:
+            self.files[base + self.ASSET] = data
+            sums += f"{hashlib.sha256(data).hexdigest()} *{self.ASSET}\n"
+        self.files[base + "SHA256.txt"] = sums.encode()
+        return base
+
+    def engine(self, link: str) -> None:
+        """setup's part: the engine of release `link` is installed, and the one it replaces kept as setup keeps it."""
+        new = self.root / "new"
+        new.mkdir()
+        (new / self.exe.name).write_text(link)
+        (new / "BUILD.json").write_text(json.dumps({"version": "0.1.90", "link": link, "source": "release"}))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.setup.install_unpacked(new, self.exe.parent)
+        new.rmdir()
+
+    def get(self) -> str:
+        """What get_nemochonk prints, in a process that has asked no program for its version yet."""
+        sj.stage_node.printed_version.cache_clear()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            snj.get_nemochonk(self.node)
+        return out.getvalue()
+
+    def state(self) -> dict:
+        """Every file under the engine folder and node.json, with its content."""
+        return {str(p.relative_to(self.root)): p.read_bytes()
+                for p in (*self.exe.parent.rglob("*"), self.node) if p.is_file()}
+
+    def test_a_release_with_the_engine_gets_it_and_node_json_names_it(self):
+        out = self.get()
+        base = self.setup.PREBUILT_TAG_URL.format(version="0.1.90-net.1")
+        self.assertEqual(out, f"Downloading the engine for NemoChonk models, {self.ASSET}, from {base}.\n"
+                              f"stratanet: write {self.node}: this PC can serve NemoChonk models too, with "
+                              f"{self.program}\n")
+        self.assertEqual(json.loads(self.node.read_text()), {**self.before, "nemochonk": {"exe": str(self.program)}})
+        self.assertEqual(self.program.read_text(), "strata-nemochonk 0.1.90-net.1\n")
+        self.assertEqual(json.loads((self.exe.parent / "BUILD.json").read_text())["version"], "0.1.90")
+        self.assertEqual({p.name for p in self.exe.parent.iterdir() if p.is_file()},
+                         {"BUILD-nemochonk.json", "BUILD.json", "LICENSE", self.program.name, self.exe.name})
+        self.files.clear()
+        self.assertEqual(self.get(), "")
+        self.assertIn("\nNemoChonk engine: 0.1.90-net.1\n", self.main("status"))
+
+    def test_nothing_changes_without_the_zip_a_release_or_a_release_engine(self):
+        self.release("0.1.91-net.1", nemochonk=False)
+        build = self.exe.parent / "BUILD.json"
+        for facts in ({"link": "0.1.91-net.1", "source": "release"}, {"link": "0.1.92-net.1", "source": "release"},
+                      {"link": "0.1.90-net.1", "source": "local"}):
+            with self.subTest(facts):
+                build.write_text(json.dumps(facts))
+                before = self.state()
+                self.assertEqual((self.get(), self.state()), ("", before))
+        self.engine("0.1.90-net.1")
+        self.node.write_text(json.dumps({**self.before, "exe": str(self.root / "own" / "strata")}))
+        before = self.state()
+        self.assertEqual((self.get(), self.state()), ("", before))
+        self.assertNotIn("NemoChonk", self.main("status"))
+
+    def test_a_wrong_zip_is_refused_and_the_old_engine_stays(self):
+        self.get()
+        self.engine("0.1.91-net.1")
+        before = self.state()
+        base = self.release("0.1.91-net.1")
+        good = dict(self.files)
+        self.files[base + self.ASSET] = b"something else"
+        self.assertRegex(self.get(), rf"\nstratanet: the NemoChonk engine was not updated, and what was here is kept: "
+                                     rf"{self.ASSET} does not match the release's SHA256.txt \([0-9a-f]{{64}}, not "
+                                     r"[0-9a-f]{64}\). It was deleted and nothing was installed.\n$")
+        self.assertEqual(self.state(), before)
+        self.files = good
+        with mock.patch.object(sj.stage_node, "program_version", return_value=None):
+            self.assertIn(f"and what was here is kept: {self.ASSET} does not start on this PC\n", self.get())
+        self.assertEqual(self.state(), before)
+        replace, record = Path.replace, "BUILD-nemochonk.json"
+
+        def locked(p, target):
+            if p.parent.name == "_nemochonk" and p.name == record:
+                raise PermissionError("in use")
+            return replace(p, target)
+        with mock.patch.object(Path, "replace", locked):
+            self.assertIn("and what was here is kept: in use\n", self.get())
+        self.assertEqual(self.state(), before)
+
+    def test_a_block_of_the_owners_stays(self):
+        own = {"exe": str(self.root / "own" / self.program.name), "args": ["--cpu-threads", "8"]}
+        for block, said in ((own, f"stratanet: node.json names a NemoChonk engine of your own, {own['exe']}, so it is "
+                                  "left as it is.\n"), (None, "")):
+            with self.subTest(block):
+                self.node.write_text(json.dumps({**self.before, "nemochonk": block}))
+                before = self.state()
+                self.assertEqual((self.get(), self.state()), (said, before))
+        block = {"exe": str(self.program), "args": ["--cpu-threads", "8"]}
+        self.node.write_text(json.dumps({**self.before, "nemochonk": block}))
+        self.assertNotIn("write", self.get())
+        self.assertTrue(self.program.exists())
+        self.assertEqual(json.loads(self.node.read_text())["nemochonk"], block)
+
+    def test_setups_rollback_brings_both_engines_back(self):
+        self.get()
+        self.release("0.1.91-net.1")
+        self.engine("0.1.91-net.1")
+        self.get()
+        links = [(self.exe.read_text(), self.program.read_text())]
+        with contextlib.redirect_stdout(io.StringIO()):
+            for _ in range(2):
+                self.assertEqual(self.setup.rollback_engine(), 0)
+                links.append((self.exe.read_text(), self.program.read_text()))
+        old, new = (("0.1.90-net.1", "strata-nemochonk 0.1.90-net.1\n"),
+                    ("0.1.91-net.1", "strata-nemochonk 0.1.91-net.1\n"))
+        self.assertEqual(links, [new, old, new])
+
+    def test_a_main_pc_without_node_json_gets_it_and_is_told_where_it_is(self):
+        self.node.unlink()
+        cluster = self.root / "cluster.json"
+        said = (f'stratanet: the NemoChonk engine is at {self.program}. Put that path as "exe" in the run config of '
+                "a NemoChonk model.\n")
+        with mock.patch.object(snj, "CLUSTER", cluster), \
+                mock.patch.object(sj, "engine_libs", return_value=[str(self.exe.parent)]):
+            self.assertEqual(self.get(), "")
+            self.assertFalse(self.program.exists())
+            cluster.write_text("{}")
+            out = self.get()
+            self.assertTrue(out.startswith(f"Downloading the engine for NemoChonk models, {self.ASSET}, from "), out)
+            self.assertTrue(out.endswith(said), out)
+            self.assertEqual(self.program.read_text(), "strata-nemochonk 0.1.90-net.1\n")
+            self.assertEqual(self.get(), said)
+            self.assertIn("\nNemoChonk engine: 0.1.90-net.1\n", self.main("status"))
+            base = self.release("0.1.91-net.1", nemochonk=False)
+            self.engine("0.1.91-net.1")
+            before = self.program.read_text()
+            self.assertEqual((self.get(), self.program.read_text()), ("", before))
+            self.release("0.1.91-net.1")
+            good = self.files[base + self.ASSET]
+            self.files[base + self.ASSET] = b"something else"
+            self.assertIn("does not match the release's SHA256.txt", self.get())
+            self.assertEqual(self.program.read_text(), before)
+            self.files[base + self.ASSET] = good
+            self.get()
+            self.assertEqual(self.program.read_text(), "strata-nemochonk 0.1.91-net.1\n")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.setup.rollback_engine()
+            self.assertEqual((self.exe.read_text(), self.program.read_text()), ("0.1.90-net.1", before))
+        self.assertFalse(self.node.exists())
+
+    def test_a_join_gets_it_before_the_agent_starts_and_an_update_after_the_engine(self):
+        named = []
+        with mock.patch.object(sj, "join_command"), mock.patch.object(
+                snj, "start", side_effect=lambda dry, node: named.append(json.loads(node.read_text()).get("nemochonk"))):
+            self.main("--dry-run", INVITE)
+            self.main(INVITE)
+        self.assertEqual(named, [None, {"exe": str(self.program)}])
+        self.release("0.1.91-net.1")
+        fake = mock.Mock(wraps=self.setup, PREBUILT_URL="https://example.invalid/",
+                         PREBUILT_TAG_URL=self.setup.PREBUILT_TAG_URL, PREVIOUS_ENGINE=self.setup.PREVIOUS_ENGINE)
+        fake.installed_configs.side_effect = lambda: []
+        fake.update_installed_engine.side_effect = lambda url: self.engine("0.1.91-net.1")
+        sj.stage_node.printed_version.cache_clear()
+        with mock.patch.dict(sys.modules, {"setup": fake}), contextlib.redirect_stdout(io.StringIO()):
+            exec(snj.MEMBER_ENGINE, {})
+        self.assertEqual(self.program.read_text(), "strata-nemochonk 0.1.91-net.1\n")
 
 
 @unittest.skipIf(OPENSSL is None, "no openssl command to make the keys")

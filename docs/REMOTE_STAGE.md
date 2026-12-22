@@ -1062,8 +1062,10 @@ python3 terminal/tools/stage_node.py node.json
                 "lib_dirs": ["/opt/strata/bin"]}
   ```
 
-  `"exe"` is needed, the other two are optional. The program gets its own `"args"`, never the ones above it, and
-  node.json's `"lib_dirs"` when it names none. Only this file can name the program, not a `/start`. Keep the program
+  `stratanet join` and `stratanet update` write the block when a release has the program. The main PC has no
+  node.json: its run config's `"exe"` names the program ([POOLS.md](POOLS.md)). `null` means none. `"exe"` is needed,
+  the other two are optional. The program gets its own `"args"`, never the ones above it, and node.json's `"lib_dirs"`
+  when it names none. Only this file can name the program, not a `/start`. Keep the program
   and its libraries outside `data_dir`, where a `/put` could replace them. The agent reads node.json when it starts, so
   restart it after a change. With an unknown key or a wrong type in the block it does not start. `GET /info` then has
   `"nemochonk": {"version": ...}`, what the program prints for `--version`: null when it does not run, or has not

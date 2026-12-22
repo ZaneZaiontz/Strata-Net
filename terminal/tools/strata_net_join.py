@@ -19,9 +19,10 @@ run it too.
 Any other command goes to this install's strata command: stratanet serve runs strata serve.
 
 It checks that setup ran here (the engine and its libraries), and on a PC where setup never ran it first installs
-what a member needs (install_member).  Then it joins as tools/stage_join.py join does, and starts the agent
-(tools/stage_node.py ~/strata-node/node.json) without an administrator: from a .cmd file in the user's Startup folder
-(%APPDATA%/Microsoft/Windows/Start Menu/Programs/Startup) on Windows, from a systemd user unit
+what a member needs (install_member).  Where the engine is a release's, a join and an update also get that release's
+engine for NemoChonk models, when it has one (get_nemochonk).  Then it joins as tools/stage_join.py join does, and
+starts the agent (tools/stage_node.py ~/strata-node/node.json) without an administrator: from a .cmd file in the
+user's Startup folder (%APPDATA%/Microsoft/Windows/Start Menu/Programs/Startup) on Windows, from a systemd user unit
 ($XDG_CONFIG_HOME/systemd/user, else ~/.config/systemd/user) on Linux.  The Windows firewall rule and Linux's
 lingering (without it the user unit stops at logout) need an administrator, so they are only printed, for the user
 to run.
@@ -43,6 +44,7 @@ import shutil
 import signal
 import subprocess
 import urllib.request
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -63,7 +65,13 @@ CLUSTER = STRATA.parent / "pool" / "cluster.json"
 MEMBER_ENGINE = ("import os, setup\n"
                  "if not setup.installed_configs():\n"
                  "    print('  Updating the engine anyway: a pool member needs no model of its own.')\n"
-                 "    setup.update_installed_engine(os.environ.get('STRATA_PREBUILT_URL', setup.PREBUILT_URL))\n")
+                 "    setup.update_installed_engine(os.environ.get('STRATA_PREBUILT_URL', setup.PREBUILT_URL))\n"
+                 "import sys\n"
+                 "sys.path.insert(0, 'tools')\n"
+                 "import strata_net_join\n"
+                 "strata_net_join.get_nemochonk(strata_net_join.node_json())\n")
+NEMOCHONK = "strata-nemochonk"
+NEMOCHONK_BUILD = "BUILD-nemochonk.json"
 WORDS = ("join", "limit", "pause", "resume", "leave", "status", "update")
 
 
@@ -198,13 +206,18 @@ def engine_for(node: Path) -> Path | None:
     return next((e for e in (*own, BUILT / own[0].name) if missing(node, e) is None), own[0])
 
 
+def build_facts(record: Path) -> dict:
+    """What an engine's BUILD.json says; {} when it is not there or cannot be read."""
+    try:
+        return json.loads(record.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
 def from_release(exe: Path) -> bool:
     """Whether setup installed `exe` from a release (source "release" in the BUILD.json beside it), so a member install
     may finish what a first join started."""
-    try:
-        return json.loads((exe.parent / "BUILD.json").read_text(encoding="utf-8")).get("source") == "release"
-    except (OSError, ValueError):
-        return False
+    return build_facts(exe.parent / "BUILD.json").get("source") == "release"
 
 
 def release_file(setup, base: str, name: str, method: str = "GET"):
@@ -218,13 +231,28 @@ def release_sums(setup) -> tuple[str, dict]:
     SHA256.txt as {file: sha256}.  SystemExit when no release answers."""
     for base in setup.prebuilt_bases(setup.PREBUILT_URL):
         try:
-            with release_file(setup, base, "SHA256.txt") as r:
-                text = r.read().decode("utf-8")
+            return base, sums_at(setup, base)
         except OSError:
             continue
-        return base, {m[2]: m[1].lower() for m in re.finditer(r"(?m)^([0-9a-fA-F]{64}) [ *](\S+?)\s*$", text)}
     sys.exit("stratanet: Strata-Net's release cannot be reached (no internet, or GitHub refused): run this again "
              "later.")
+
+
+def sums_at(setup, base: str) -> dict:
+    """The SHA256.txt of the release at `base` as {file: sha256}."""
+    with release_file(setup, base, "SHA256.txt") as r:
+        text = r.read().decode("utf-8")
+    return {m[2]: m[1].lower() for m in re.finditer(r"(?m)^([0-9a-fA-F]{64}) [ *](\S+?)\s*$", text)}
+
+
+def download_checked(setup, url: str, z: Path, sha: str, what: str) -> None:
+    """Downloads `url` to `z`.  SystemExit, with the file deleted, when its SHA-256 is not `sha`."""
+    setup.download(url, z, what)
+    got = setup._hash_file(z, z.stat().st_size)
+    if got != sha:
+        setup.drop_download(z)
+        sys.exit(f"stratanet: {z.name} does not match the release's SHA256.txt ({got}, not {sha}). It was "
+                 "deleted and nothing was installed.")
 
 
 def install_member() -> None:
@@ -279,12 +307,7 @@ def get_engine(setup, gpu: dict, toolkit: int, libs: str) -> None:
     print(f"Downloading the engine, {asset}{f' ({size / 1e6:.0f} MB)' if size else ''}, from {base}, then {libs}. "
           "No model.", flush=True)
     z = setup.engine_dir(toolkit) / asset
-    setup.download(base + asset, z, "Strata engine")
-    got = setup._hash_file(z, z.stat().st_size)
-    if got != sums[asset]:
-        setup.drop_download(z)
-        sys.exit(f"stratanet: {asset} does not match the release's SHA256.txt ({got}, not {sums[asset]}). It was "
-                 "deleted and nothing was installed.")
+    download_checked(setup, base + asset, z, sums[asset], "Strata engine")
     checked, setup.verify_engine_archive = setup.verify_engine_archive, lambda *args: None
     try:
         got = setup.get_prebuilt(base, gpu, "none", toolkit=toolkit)
@@ -292,6 +315,102 @@ def get_engine(setup, gpu: dict, toolkit: int, libs: str) -> None:
         setup.verify_engine_archive = checked
     if got is None:
         sys.exit("stratanet: setup did not install the engine (the lines above say why).")
+
+
+def nemochonk_program() -> Path:
+    """Where this install's NemoChonk engine goes: beside its first engine."""
+    own = stage_join.default_exe()
+    return own.with_name(NEMOCHONK + own.suffix)
+
+
+def get_nemochonk(node: Path) -> None:
+    """Gets the second engine, for NemoChonk GGUF models, from the release this install's engine is from
+    (install_nemochonk) and names it in a node.json without a "nemochonk" block.  Only for a PC whose node.json runs
+    that engine, a CUDA 13 one from a release, and for a pool's main PC without a node.json (CLUSTER): there a line
+    says where the program is, since a run config is the owner's to write.  A block of the owner's stays: with another
+    program nothing is downloaded, and null keeps this engine off the PC.  A failure is one line, and what was here
+    stays."""
+    try:
+        cfg, _, exe = stage_join.node_paths(node)
+        own = stage_join.default_exe()
+        link = build_facts(own.parent / "BUILD.json").get("link")
+        if exe.resolve() != own.resolve() or not from_release(own) or not link:
+            return
+        program = nemochonk_program()
+        if cfg is None:
+            if CLUSTER.exists() and install_nemochonk(program, link, stage_join.engine_libs(own)):
+                print(f"stratanet: the NemoChonk engine is at {program}. Put that path as \"exe\" in the run config "
+                      "of a NemoChonk model.")
+            return
+        block = cfg.get("nemochonk", {"exe": str(program)})
+        if block is None:
+            return
+        if Path(block["exe"]).resolve() != program.resolve():
+            print(f"stratanet: node.json names a NemoChonk engine of your own, {block['exe']}, so it is left as it is.")
+            return
+        if not install_nemochonk(program, link, cfg.get("lib_dirs", [])):
+            return
+        if "nemochonk" not in cfg:
+            step(False, f"write {node}: this PC can serve NemoChonk models too, with {program}",
+                 lambda: stage_join.write_json(node, {**cfg, "nemochonk": block}))
+    except (Exception, SystemExit) as e:
+        why = "the lines above say why" if str(e) == "1" else str(e).removeprefix("stratanet: ")
+        print(f"stratanet: the NemoChonk engine was not updated, and what was here is kept: {why}")
+
+
+def install_nemochonk(program: Path, link: str, lib_dirs: list[str]) -> bool:
+    """Puts release `link`'s NemoChonk engine at `program`, beside this install's engine, when it is not there yet:
+    checked against the release's SHA256.txt, and started once with `lib_dirs`, as the agent starts it.  Its BUILD.json
+    becomes NEMOCHONK_BUILD.  False when that release has none, or cannot be reached and none was ever here."""
+    import setup
+
+    eng, there = program.parent, program.exists()
+    if there and build_facts(eng / NEMOCHONK_BUILD).get("link") == link:
+        return True
+    base = setup.PREBUILT_TAG_URL.format(version=link)
+    asset = f"{NEMOCHONK}-gguf-{'windows' if WINDOWS else 'linux'}-x64.zip"
+    try:
+        sums = sums_at(setup, base)
+    except OSError:
+        if there:
+            raise
+        return False
+    if asset not in sums:
+        return False
+    print(f"Downloading the engine for NemoChonk models, {asset}, from {base}.", flush=True)
+    z, new = eng / asset, eng / "_nemochonk"
+    download_checked(setup, base + asset, z, sums[asset], "NemoChonk engine")
+    shutil.rmtree(new, ignore_errors=True)
+    try:
+        with zipfile.ZipFile(z) as f:
+            f.extractall(new)
+        (new / "BUILD.json").rename(new / NEMOCHONK_BUILD)
+        (new / program.name).chmod(0o755)
+        said = stage_join.stage_node.program_version(str(new / program.name), lib_dirs)
+        if said != link:
+            sys.exit(f"{asset} does not start on this PC" if said is None else f"{asset} is release {said}, not {link}")
+        put_beside(new, eng, eng / setup.PREVIOUS_ENGINE)
+    finally:
+        shutil.rmtree(new, ignore_errors=True)
+        setup.drop_download(z)
+    return True
+
+
+def put_beside(new: Path, eng: Path, prev: Path) -> None:
+    """Moves the files in `new` into the engine folder, NEMOCHONK_BUILD last.  Those they replace go to `prev`, beside
+    the engine setup keeps there, so setup.py --rollback-engine brings both back; on an error they return at once."""
+    prev.mkdir(exist_ok=True)
+    moved = []
+    try:
+        for p in sorted(new.iterdir(), key=lambda p: p.name == NEMOCHONK_BUILD):
+            if (eng / p.name).exists():
+                (eng / p.name).replace(prev / p.name)
+                moved.append(p.name)
+            p.replace(eng / p.name)
+    except OSError:
+        for name in moved:
+            (prev / name).replace(eng / name)
+        raise
 
 
 def firewall_line(node: Path) -> str:
@@ -494,7 +613,8 @@ def limits_text(cfg: dict) -> str:
 def status(node: Path) -> None:
     """Says this PC's part in a pool, read from this PC alone and without writing anything: whether it is a pool's
     main PC (CLUSTER), node.json and the main PC's certificate, the agent and its start at login (and lingering on
-    Linux), the limits, downloads, the data folder and the engine.  No key."""
+    Linux), the limits, downloads, the data folder, the engine and the NemoChonk engine: the one node.json
+    names, or a main PC's own.  No key."""
     cfg, d, _ = stage_join.node_paths(node)
     if CLUSTER.exists():
         print(f"Pool: this PC is the main PC of the pool in {CLUSTER}.")
@@ -519,6 +639,12 @@ def status(node: Path) -> None:
             print(f"Files for the pool go in {folder}, where this PC cannot write: choose another folder with "
                   f"{tool()} join LINE --data-dir DIR.")
     print(engine_line(node))
+    runs = {**cfg, **cfg["nemochonk"]} if (cfg or {}).get("nemochonk") else None
+    if cfg is None and CLUSTER.exists() and nemochonk_program().exists():
+        runs = {"exe": str(nemochonk_program()), "lib_dirs": stage_join.engine_libs(stage_join.default_exe())}
+    if runs:
+        version = stage_join.stage_node.program_version(runs["exe"], runs.get("lib_dirs", []))
+        print(f"NemoChonk engine: {version or runs['exe'] + ' does not start'}")
 
 
 def engine_line(node: Path) -> str:
@@ -575,6 +701,8 @@ def join(line: str, address: str | None, dry: bool, node: Path, settings: dict) 
          lambda: stage_join.join_command(line, node, exe, address, hint=False, settings=settings))
     for said in plan[1:]:
         step(dry, said)
+    if not dry:
+        get_nemochonk(node)
     if WINDOWS:
         print(f"\nWindows firewall: once, in PowerShell as administrator, let the pool reach this PC:\n"
               f"    {firewall_line(node)}\n")
@@ -607,9 +735,10 @@ def update(dry: bool, node: Path) -> None:
     """Updates this install: stops the agent when it runs (Windows keeps a running engine locked), runs setup.py
     --update in a git checkout (the newest code, the Python packages and the engine), then MEMBER_ENGINE in a new
     Python, so it runs the new code: setup.py --update skips the engine when no model is installed, and a pool member
-    has none.  An install from the releases page is not a git checkout: its code is not updated (one line says how) and
-    only MEMBER_ENGINE runs.  An engine with no BUILD.json beside it was not installed by setup and is left as it is,
-    with one line saying so.  Starts the agent again when it ran, and exits with setup's code when it fails."""
+    has none.  MEMBER_ENGINE then gets the NemoChonk engine (get_nemochonk).  An install from the releases page is not
+    a git checkout: its code is not updated (one line says how) and only MEMBER_ENGINE runs.  An engine with no
+    BUILD.json beside it was not installed by setup and is left as it is, with one line saying so.  Starts the agent
+    again when it ran, and exits with setup's code when it fails."""
     running = agent_running(node)
     if running:
         stop(dry, node)
