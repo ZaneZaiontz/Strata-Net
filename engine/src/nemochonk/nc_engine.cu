@@ -4860,6 +4860,47 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
     return true;
 }
 
+bool NcEngine::rollback_gdp_state(int row, std::string& err) {
+    const size_t q_sz = (size_t)cfg_.gdp_q_dim() * 3;
+    const size_t k_sz = (size_t)cfg_.gdp_k_dim() * 3;
+    const size_t v_sz = (size_t)cfg_.gdp_v_dim() * 3;
+    const size_t s_sz = (size_t)cfg_.gdp_n_v_heads * cfg_.gdp_v_head_dim * cfg_.gdp_qk_head_dim;
+    // One rollback launch per GPU over all of its GDP blocks (was 4 cudaMemcpyAsync + cudaSetDevice per block).
+    for (int gi = 0; gi < (int)impl_->gpus.size(); ++gi) {
+        auto& g = impl_->gpus[(size_t)gi];
+        NC_CUDA_CHECK(cudaSetDevice(g.dev_id));
+        if (g.d_rb_desc == nullptr) {
+            std::vector<NcRollbackDesc> descs;
+            for (int b = 0; b < (int)impl_->blocks.size(); ++b) {
+                const auto& bw = impl_->blocks[(size_t)b];
+                if (bw.spec.mixer != MixerKind::GDP || bw.gpu_slot != gi) continue;
+                auto& gs = impl_->gdp_states[(size_t)bw.spec.gdp_idx];
+                descs.push_back({gs.q_conv, gs.q_conv_hist, (unsigned long long)(q_sz * 2)});
+                descs.push_back({gs.k_conv, gs.k_conv_hist, (unsigned long long)(k_sz * 2)});
+                descs.push_back({gs.v_conv, gs.v_conv_hist, (unsigned long long)(v_sz * 2)});
+                descs.push_back({gs.ssm,    gs.ssm_hist,    (unsigned long long)(s_sz * 4)});
+            }
+            if (descs.empty()) continue;
+            NcRollbackDesc* d_tmp = nullptr;
+            cudaError_t de = cudaMalloc(&d_tmp, descs.size() * sizeof(NcRollbackDesc));
+            if (de == cudaSuccess)
+                de = cudaMemcpy(d_tmp, descs.data(), descs.size() * sizeof(NcRollbackDesc), cudaMemcpyHostToDevice);
+            if (de != cudaSuccess) {
+                if (d_tmp) cudaFree(d_tmp);
+                err = std::string("MTP rollback descriptors: ") + cudaGetErrorString(de);
+                return false;
+            }
+            g.d_rb_desc = d_tmp;                    // published only once complete
+            g.n_rb_desc = (int)descs.size();
+            g.rb_max_bytes = std::max({q_sz * 2, k_sz * 2, v_sz * 2, s_sz * 4});
+        }
+        nc_rollback_copy(g.d_rb_desc, g.n_rb_desc, row, g.rb_max_bytes, g.stream);
+        const cudaError_t ke = cudaGetLastError();
+        if (ke != cudaErrorNotReady) NC_CUDA_CHECK(ke);
+    }
+    return true;
+}
+
 bool NcEngine::step_mtp_greedy(int last_token, int depth, std::vector<int>& out_tokens, std::string& err) {
     return step_mtp_impl(last_token, depth, nullptr, nullptr, out_tokens, err);
 }
@@ -5053,43 +5094,7 @@ bool NcEngine::step_mtp_impl(int last_token, int depth, const NcSamplingParams* 
 
     // 4. ZERO-REPLAY on-device GDP state rollback to exact index `accepted` (one copy kernel per GPU)
     if (accepted < (int)draft_ids.size()) {
-        const size_t q_sz = (size_t)cfg_.gdp_q_dim() * 3;
-        const size_t k_sz = (size_t)cfg_.gdp_k_dim() * 3;
-        const size_t v_sz = (size_t)cfg_.gdp_v_dim() * 3;
-        const size_t s_sz = (size_t)cfg_.gdp_n_v_heads * cfg_.gdp_v_head_dim * cfg_.gdp_qk_head_dim;
-        // One rollback launch per GPU over all of its GDP blocks (was 4 cudaMemcpyAsync + cudaSetDevice per block).
-        for (int gi = 0; gi < (int)impl_->gpus.size(); ++gi) {
-            auto& g = impl_->gpus[(size_t)gi];
-            NC_CUDA_CHECK(cudaSetDevice(g.dev_id));
-            if (g.d_rb_desc == nullptr) {
-                std::vector<NcRollbackDesc> descs;
-                for (int b = 0; b < (int)impl_->blocks.size(); ++b) {
-                    const auto& bw = impl_->blocks[(size_t)b];
-                    if (bw.spec.mixer != MixerKind::GDP || bw.gpu_slot != gi) continue;
-                    auto& gs = impl_->gdp_states[(size_t)bw.spec.gdp_idx];
-                    descs.push_back({gs.q_conv, gs.q_conv_hist, (unsigned long long)(q_sz * 2)});
-                    descs.push_back({gs.k_conv, gs.k_conv_hist, (unsigned long long)(k_sz * 2)});
-                    descs.push_back({gs.v_conv, gs.v_conv_hist, (unsigned long long)(v_sz * 2)});
-                    descs.push_back({gs.ssm,    gs.ssm_hist,    (unsigned long long)(s_sz * 4)});
-                }
-                if (descs.empty()) continue;
-                NcRollbackDesc* d_tmp = nullptr;
-                cudaError_t de = cudaMalloc(&d_tmp, descs.size() * sizeof(NcRollbackDesc));
-                if (de == cudaSuccess)
-                    de = cudaMemcpy(d_tmp, descs.data(), descs.size() * sizeof(NcRollbackDesc), cudaMemcpyHostToDevice);
-                if (de != cudaSuccess) {
-                    if (d_tmp) cudaFree(d_tmp);
-                    err = std::string("MTP rollback descriptors: ") + cudaGetErrorString(de);
-                    return false;
-                }
-                g.d_rb_desc = d_tmp;                    // published only once complete
-                g.n_rb_desc = (int)descs.size();
-                g.rb_max_bytes = std::max({q_sz * 2, k_sz * 2, v_sz * 2, s_sz * 4});
-            }
-            nc_rollback_copy(g.d_rb_desc, g.n_rb_desc, accepted, g.rb_max_bytes, g.stream);
-            const cudaError_t ke = cudaGetLastError();
-            if (ke != cudaErrorNotReady) NC_CUDA_CHECK(ke);
-        }
+        if (!rollback_gdp_state(accepted, err)) return false;
         cur_pos_ = saved_pos + accepted + 1;
         active_tokens_.resize((size_t)cur_pos_);
         NC_CUDA_CHECK(cudaSetDevice(gl.dev_id));

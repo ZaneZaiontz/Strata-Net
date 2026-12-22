@@ -344,6 +344,10 @@ private:
     // Copies the GDP state of every loaded block, on all GPUs, into `host`, or back onto the GPUs with `restore`.
     bool copy_gdp_state(std::vector<uint8_t>& host, bool restore, std::string& err);
 
+    // Restores the GDP state of every loaded block to what it was after row `row`, counted from 0, of the last drafted
+    // window.
+    bool rollback_gdp_state(int row, std::string& err);
+
     // Runs the loaded blocks, GPU by GPU, on the `chunk` rows in the first GPU's streams.  The result is
     // in the last GPU's streams.
     // `done` is how many rows of the same call ran before this chunk, `do_dump` writes the --dump-taps files.
