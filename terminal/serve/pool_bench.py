@@ -619,7 +619,7 @@ def left_from(p, path: Path, one: str = "") -> str | None:
         was = json.loads(path.read_text(encoding="utf-8"))["from"]
         now = pools.serving_layout([*was["pcs"][:1], *(m.lower() for m in p.config.get("pool_members") or [])],
                                    p.spawn()[1], p.cuts)
-        mine = pools.engine_cards(gpu_list(p.config), p.config.get("args") or [])
+        mine = pools.engine_cards(gpu_list(p.config), p.config.get("args") or [], p.config)
         cards = (was.get("cards") or {}).get(was["pcs"][0])
         same = not mine or not cards or set(mine) == set(cards)
         if [now["pcs"], now["cuts"]] == [was["pcs"], was["cuts"]] and same:

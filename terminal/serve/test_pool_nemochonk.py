@@ -585,6 +585,55 @@ class TierTest(Nemochonk):
         self.applied(None)
         self.assertEqual(self.runs(), ([1, 0], "1,0", TIER))
 
+    def started_with_no_pick(self) -> None:
+        """The pool at cut 22 on both cards, then stage_tune.py start's own run config for it, and a server started on
+        that: the tier flags are gone and "gpu" still names both cards."""
+        self.applied(22)
+        cluster = json.loads((self.tmp / "cluster.json").read_text())
+        cfg, _ = stage_tune.prepare(cluster, self.tmp, "22", str(self.tmp / "main.json"), self.tmp / "cluster.json",
+                                    "Server 2")
+        cfg.update(pool_facts=self.p.facts, pool_args=list(cfg["args"]))
+        (self.tmp / "main.json").write_text(json.dumps(cfg))
+        self.engine.spawn = (self.engine.spawn[0], cfg["args"], *self.engine.spawn[2:])
+        self.p = self.svc.pool = pool.Pool(self.svc, self.tmp / "cluster.json", self.p.facts, [22], cfg,
+                                           copy.deepcopy(cfg), self.tmp / "main.json")
+        self.have(*self.cards)
+        self.p.waited = True
+        self.assertEqual(self.runs(), ([1, 0], "1,0", self.chain(22)))
+
+    def test_a_start_with_no_pick_then_main_pc_alone_gets_the_tier(self):
+        """stage_tune.py start with no pick, then Main PC alone, with both cards ticked before or after or not at all."""
+        for before, after in (((), ()), ((0, 1), ()), ((), (0, 1))):
+            with self.subTest(before=before, after=after):
+                self.doCleanups()
+                self.setUp()
+                self.started_with_no_pick()
+                self.assertTrue(self.main()["stale_limit"])
+                if before:
+                    self.pick(*before)
+                self.applied(None)
+                if after:
+                    self.pick(*after)
+                self.assertEqual(self.runs(), ([1, 0], "1,0", TIER))
+                self.assertFalse(self.main()["stale_limit"])
+                self.assertEqual(pool_apply.apply(self.p, "Alone", [HERE], []), ("unchanged", pool_apply.SERVES))
+
+    def test_main_pc_alone_with_an_idle_card_is_a_pending_change(self):
+        """Main PC already serves alone, and its "gpu" names two cards without the tier flags, picked or not."""
+        for picked in (False, True):
+            with self.subTest(picked=picked):
+                self.doCleanups()
+                self.setUp()
+                self.applied(None)
+                self.p.written = self.p.config = {**self.p.written, "gpu": [1, 0]}
+                (self.tmp / "main.json").write_text(json.dumps(self.p.written))
+                if picked:
+                    self.pick(0, 1)
+                self.assertEqual(([c["layers"] for c in self.main()["cards"]], self.main()["stale_limit"]),
+                                 ([None, [0, 40]], True))
+                self.applied(None)
+                self.assertEqual(self.runs(), ([1, 0], "1,0", TIER))
+
     def test_a_card_tick_keeps_the_members_figures(self):
         """The tier flags are in no key; Main PC's own key holds its cards in the order they run.  In a Flash Next run
         config they are settings like any other."""

@@ -609,7 +609,8 @@ def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None
     "strays", no new worker, the run config less POOL_KEYS and the layout flags
     (pool.LAYOUT), and the engine's spawn without them.  With a pick (the "main" block's "cards") it runs on the
     largest card of it alone, as its "gpu" when that differs, or for an engine that takes_tier on both, the larger
-    first and the other for experts, as in a pool; without one the run config stays as it is.  Both cards sharing the
+    first and the other for experts, as in a pool; without one the run config stays as it is, unless such an engine
+    would leave a card it names idle (pool.idle_card): then it runs on the default cards.  Both cards sharing the
     layers with no pool is a Settings start (a plain local split of every layer), not a pool's."""
     outdir = p.run_config.parent if p.run_config else None
     if outdir is None or not alone and ("pool_members" not in p.written or not (outdir / "nodes.json").exists()):
@@ -620,7 +621,9 @@ def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None
         short = NO_TIER if nemochonk_kind.is_nemochonk(p.config) else NO_DRIVE
         return (NO_RAM.format(pc=pool_check.MAIN) if held is None else
                 short.format(held=held[0] // 2**30, needed=round(held[1] / 2**30))), None
-    facts, picked = p.room_facts()[0], (g.get("main") or {}).get("picked")
+    cfg = {k: v for k, v in p.written.items() if k not in POOL_KEYS}
+    facts, picked = p.room_facts()[0], (g.get("main") or {}).get("picked") or \
+        pools.idle_card(cfg, without(cfg["args"], pools.LAYOUT))
     short = picked and pools.tier_short(p.config, info, g.get("main"), facts, facts.get("layers"))
     if short:
         return NO_FIT.format(why=short), None
@@ -636,7 +639,6 @@ def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None
         return NOT_MADE, None
     gone = [s for s in old if not member_node(g, s).call("/info", timeout=ASK_S).get("ok")]
     strays = [s for s in pools.first_left(outdir) if runs(member_node(g, s).call("/info", timeout=ASK_S), s["port"])]
-    cfg = {k: v for k, v in p.written.items() if k not in POOL_KEYS}
     cards = pools.cards_in_use(info, g.get("main")) if picked else []
     layout, tier = pools.layout_flags(cfg), len(cards) > 1 and stage_tune.takes_tier(cfg)
     cfg["args"] = without(cfg["args"], layout if cards else pools.LAYOUT) + (stage_tune.TIER_ARGS if tier else [])

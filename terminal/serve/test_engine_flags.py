@@ -33,7 +33,7 @@ SOURCES = [
     *(ROOT / "app" / "host" / "server" / f"native-{n}.mjs" for n in ("control", "resources", "user-args")),
 ]
 
-OTHER_ENGINES = {"--context", "--cpu", "--ctx", "--device", "--draft-max", "--dspark", "--engram", "--expert-vram", "--hybrid-rows", "--lookup",
+OTHER_ENGINES = {"--context", "--cpu", "--ctx", "--device", "--draft-max", "--dspark", "--engram", "--expert-vram", "--gpu-ids", "--gpus", "--hybrid-rows", "--lookup",
                  "--max-ctx", "--model", "--mtp-dir", "--mtp-gguf", "--parallel", "--peer-direct", "--reasoning-effort", "--threads", "--vision-device", "--vision-max-pixels",
                  "--vision-shard", "--vram-reserve"}
 PICTURE_READER = {"--max-tokens", "--min-tokens", "--mmproj"}

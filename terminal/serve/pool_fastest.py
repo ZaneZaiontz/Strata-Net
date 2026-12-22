@@ -714,7 +714,7 @@ def cut_off(p) -> dict:
         was = json.loads(path.read_text(encoding="utf-8"))["from"]
         layout = {"pcs": was["pcs"], "cuts": was["cuts"]}
         mine = (was.get("cards") or {}).get(was["pcs"][0])
-        now = pools.engine_cards(gpu_list(p.config), p.config.get("args") or [])
+        now = pools.engine_cards(gpu_list(p.config), p.config.get("args") or [], p.config)
         words += cards_back(p, was, was.get("cards") if mine and now and set(mine) != set(now) else None)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         layout = None

@@ -76,6 +76,7 @@ NEAR = 0.10
 DEEP = 15000
 SERVER_ADDED = ("--draft-costs", "--draft-costs-key", "--conversation-cache-min-tokens")
 LAYOUT = ("--layer-split", "--split-device", "--remote-stage")
+TWO_CARDS = ("--peer-device", "--gpus", "--gpu-ids")
 NEW_ID = re.compile(r"[A-Za-z0-9._-]{1,32}")
 KINDS = ("lan", "direct", "relayed")
 RAM_KEEP_MIB = 6144
@@ -244,13 +245,22 @@ def split_values(args) -> list[int]:
     return [int(k) for k in split.split(",") if k.strip().isdigit()]
 
 
-def engine_cards(cards: list, args) -> list:
-    """The cards of `cards` (a run config's, in the order they run) its engine runs on with `args`: beside a remote
-    stage one per --layer-split cut, the first ones, so a "gpu" that lists more cards than the split runs only on its
-    first; else, and with a --peer-device, whose card holds experts and no layers, all of them."""
-    if "--remote-stage" not in args or "--peer-device" in args:
+def engine_cards(cards: list, args, config: dict) -> list:
+    """The cards of `cards` (the run config `config`'s, in the order they run) its engine runs on with `args`: beside a
+    remote stage one per --layer-split cut, the first ones, so a "gpu" that lists more cards than the split runs only on
+    its first; else all of them.  An engine that takes_tier runs on a second card only with one of TWO_CARDS or a cut
+    between its cards, with or without a remote stage."""
+    remote, tier = "--remote-stage" in args, stage_tune.takes_tier(config)
+    if any(f in args for f in TWO_CARDS) if tier else not remote:
         return cards
-    return cards[:max(1, len(split_values(args)))]
+    return cards[:max(1, len(split_values(args)) + (not remote))]
+
+
+def idle_card(config: dict, args) -> bool:
+    """Whether the engine of the run config `config` takes_tier and leaves a card its "gpu" names idle with `args`
+    (engine_cards), as after stage_tune.py start with no pick, which drops the tier flags and keeps "gpu"."""
+    cards = gpu_list(config)
+    return stage_tune.takes_tier(config) and len(engine_cards(cards, args, config)) < len(cards)
 
 
 def layout_flags(config: dict) -> tuple:
@@ -1373,7 +1383,7 @@ class Pool:
         the run config ("gpu", else the card its agent picks by its facts in `infos`, and "split").  A member that file
         does not name is left out."""
         mine = infos.get(here, {}).get("gpus")
-        out = {here: (engine_cards(self.main_ran(mine if isinstance(mine, list) else []), args),
+        out = {here: (engine_cards(self.main_ran(mine if isinstance(mine, list) else []), args, self.config),
                       split_values(args)[:-1] if "--remote-stage" in args else [])}
         try:
             nodes = json.loads((self.run_config.parent / "nodes.json").read_text(encoding="utf-8"))
@@ -1423,7 +1433,7 @@ class Pool:
     def main_runs(self, args) -> list[int] | None:
         """The cards this PC's engine runs on with `args`: its run config's (main_cards) cut to those its split runs
         (engine_cards); None when it names none."""
-        return engine_cards(self.main_cards() or [], args) or None
+        return engine_cards(self.main_cards() or [], args, self.config) or None
 
     def main_cards(self) -> list[int] | None:
         """The cards this PC's engine runs on, as nvidia-smi numbers them: its run config's "gpu" (engines.gpu_list);
@@ -1534,12 +1544,12 @@ class Pool:
         load.  This PC too when the cards it runs on (Pool.runs) are not its pick or default (the "main" block's), in
         any order, or while it serves alone the largest card of its pick (pool_apply.one_pc); an engine that takes_tier
         runs both when alone too, the larger first, and there another order is stale as well.  With no pick it serves
-        alone as its run config says, never stale for its cards.  Only this PC without that file."""
+        alone as its run config says, stale for its cards only with an idle_card.  Only this PC without that file."""
         here, ran = g["here"], (g.get("runs") or {}).get(g["here"])
         info = self.live.get(here) or (g["results"]["pcs"].get(here) or {}).get("info") or {}
         want = cards_in_use(info, g.get("main"))
-        alone = g["serving"]["pcs"] == [here]
-        picked, tier = (g.get("main") or {}).get("picked"), stage_tune.takes_tier(self.config)
+        alone, tier = g["serving"]["pcs"] == [here], stage_tune.takes_tier(self.config)
+        picked = (g.get("main") or {}).get("picked") or idle_card(self.config, self.spawn()[1])
         want = want[::-1] if tier else want[-1:] if picked and alone else want
         main = {here} if ran and info.get("gpus") and (ran[0] != want if tier else set(ran[0]) != set(want)) and \
             (picked or not alone) else set()
