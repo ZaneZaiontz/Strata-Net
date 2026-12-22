@@ -428,7 +428,8 @@ def flips(p, g: dict, pick: dict, held: dict | None = None) -> tuple[list[dict],
             skipped[pid] = {"code": CARD_CODES[line], "line": line.format(pc=names.get(pid, pid), what=keeps)}
             continue
         now[pid] = (held or {}).get(pid) or pools.cards_in_use(info, spec)
-        out.append({**pick, "cards": {pid: now[pid][-1:] if len(now[pid]) > 1 else two}})
+        larger = stage_node.served_gpus(info["gpus"], now[pid])[-1:]
+        out.append({**pick, "cards": {pid: larger if len(now[pid]) > 1 else two}})
     return out, now, skipped
 
 

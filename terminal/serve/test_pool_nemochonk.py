@@ -14,7 +14,7 @@ from unittest import mock
 from serve.test_pool import gguf
 from serve.test_pool_apply import HERE, MODEL, S2, Setup
 from serve.test_pool_bench import Requests
-from serve import pool, pool_apply, pool_bench, pool_copy
+from serve import pool, pool_apply, pool_bench, pool_copy, pool_fastest
 import pool_check
 import pool_estimate
 import stage_node as sn
@@ -614,6 +614,13 @@ class TierTest(Nemochonk):
                 got = stage_tune.pool_facts({"args": [], "exe": "nc"})[0]
             self.assertEqual(got.get("vram_keep_main_mib"), kept)
             self.assertNotIn("vram_keep", pool_estimate.facts_text(got, [], {}, {}))
+
+    def test_the_fastest_test_tries_the_larger_card_alone(self):
+        """Also when the cards come in the order they run, the larger first (`held`)."""
+        pick = {"pcs": [HERE, S2], "cuts": [22]}
+        for held in (None, {HERE: [1, 0]}):
+            self.assertEqual(pool_fastest.flips(self.p, self.p.gather(), pick, held)[0],
+                             [{**pick, "cards": {HERE: [1]}}])
 
 
 class SwitchTest(Nemochonk):
