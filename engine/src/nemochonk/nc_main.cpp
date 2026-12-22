@@ -653,6 +653,10 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts, NcStageMain* stage) {
                     if (prefill_err || stopped_prefill) break;
                 }
                 if (prefill_err) continue;
+                if (max_new == 0 && stage && !stage->settle(err)) {
+                    fail(err);
+                    continue;
+                }
                 pp_ms = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - t0).count();
             } else {
@@ -703,6 +707,10 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts, NcStageMain* stage) {
                     std::fflush(stdout);
                 }
                 if (prefill_err) continue;
+                if (max_new == 0 && stage && !stage->settle(err)) {
+                    fail(err);
+                    continue;
+                }
 
                 pp_ms = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - t0).count();
