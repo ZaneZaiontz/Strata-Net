@@ -7,11 +7,12 @@ import json
 import os
 import subprocess
 import threading
+import time
 import types
 from pathlib import Path
 from unittest import mock
 
-from serve.test_pool import gguf
+from serve.test_pool import gguf, wait_idle
 from serve.test_pool_apply import HERE, MODEL, S2, Setup
 from serve.test_pool_apply import ARGS as FLASH_ARGS, FACTS as FLASH_FACTS
 from serve.test_pool_bench import Requests
@@ -297,6 +298,7 @@ RUN = [card_lines(*x) for x in (
     (23, 0, 26, 53, 0, 55, 47), (2, 23, 4, 8, 0, 8, 7), (32, 0, 50, 135, 0, 99, 90), (1024, 0, 520, 2828, 0, 2423, 453),
     (1024, 1024, 369, 2049, 0, 1333, 454), (716, 2048, 216, 1114, 0, 625, 399), (1024, 0, 220, 1172, 0, 1209, 426),
     (1024, 15360, 219, 309, 188, 703, 382), (1024, 20480, 221, 311, 182, 729, 407))]
+ASK, READ_ALL = pool.Pool.ask, pool.Pool.read_all
 
 
 class RealPromptTest(Nemochonk):
@@ -355,6 +357,32 @@ class RealPromptTest(Nemochonk):
         self.svc.history.pop()
         est = self.estimate()
         self.assertEqual((est["prompt_4k_s"], est["assumed"]), ([2.88, 2.88], ["cold experts"]))
+
+    def looking(self) -> None:
+        """GET /pool starts its look at the PCs again, one that takes a moment."""
+        def slow(p, g):
+            time.sleep(0.3)
+            READ_ALL(p, g)
+        for patch in (mock.patch.object(pool.Pool, "ask", ASK), mock.patch.object(pool.Pool, "read_all", slow),
+                      mock.patch.object(sn, "pc_info", return_value={**self.facts[HERE]["info"], "gpus": []})):
+            patch.start()
+            self.addCleanup(patch.stop)
+            self.addCleanup(wait_idle, self.p)
+
+    def test_the_page_and_a_what_if_row_agree_after_a_request(self):
+        """The GET that starts the look at the new requests waits for it, so its figures match POST /pool/estimate."""
+        self.looking()
+        got = self.p.view()["serving"]["estimate"]
+        wait_idle(self.p)
+        self.assertEqual([got], self.row(23))
+
+    def test_a_worker_reads_runs_right_after_an_apply(self):
+        self.pools = [{"name": "Cut 21", "model": "m", "pcs": [HERE, S2], "cuts": [21], "path": "chain"}]
+        self.save_pools()
+        self.agents.info["Server 2"]["workers"] = ["7841"]
+        self.assertEqual(pool_apply.apply(self.p, "Cut 21", [HERE, S2], [21])[0], "applied")
+        self.looking()
+        self.assertEqual(self.p.view()["serving"]["workers"], {S2: "runs"})
 
 
 class MemoryTest(Nemochonk):

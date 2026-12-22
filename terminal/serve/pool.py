@@ -5,8 +5,9 @@ The run config's "pool" names the cluster file (tools/stage_tune.py's).  Its PCs
 it, or one pool that mirrors what is serving, with the PCs that serve nothing on standby, while there is none.  Each
 PC's facts come from its node agent's /info (this PC's are read here), asked on threads of their own at most every
 stages.AGENT_EVERY_S, while the page asks or a layout with other PCs serves (Pool.watched), so a slow or dead agent is
-never on a request's path.  The first request after a start waits up to FIRST_WAIT_S for the first answers.  The
-estimates (tools/pool_estimate.py) are made on that thread as well, and only again when what they rest on changed.  Nothing in the answer names an address, a
+never on a request's path.  The first request after a start, and one while a look with news runs (Pool.news), waits up
+to FIRST_WAIT_S for the answers.  The estimates (tools/pool_estimate.py) are made on that thread as well, and only
+again when what they rest on changed.  Nothing in the answer names an address, a
 host, a path or an error's text: a PC is its id and its name.
 
 What the serving two-PC chain measured is gathered on that thread too: the requests the server noted and the main
@@ -1173,6 +1174,7 @@ class Pool:
         self.run_config = run_config
         self.lines: list[dict] = []
         self.counted: set = set()
+        self.last_row = None
         self.code_ids: set = set()
         self.blocked: str | None = None
         self.seen: dict[str, dict | None] = {}
@@ -1562,8 +1564,10 @@ class Pool:
         return lost or (ready is None and not self.svc.loaded())
 
     def view(self, live: bool = False) -> dict | None:
-        """The answer of GET /pool, None when there is no pool data.  "cards_per_pc" is how many graphics cards a PC
-        may use in a pool (stage_node.CARDS_PER_PC), "checkpoints" whether the engine keeps conversation checkpoints
+        """The answer of GET /pool, None when there is no pool data.  It waits up to FIRST_WAIT_S for a look under way
+        that has news, so its estimate is the one POST /pool/estimate gives and a worker reads "runs" after an apply.
+        "cards_per_pc" is how many graphics cards a PC may use in a pool (stage_node.CARDS_PER_PC), "checkpoints"
+        whether the engine keeps conversation checkpoints
         (checkpoints), which a member on several cards cannot serve.  "serving" is the layout that serves now, in a
         pool's shape without a name, also when no saved pool equals it, with what the members' agents say of its
         workers (workers).  Each PC's "room" is room's, from its facts now (its agent's last answer, else its
@@ -1594,7 +1598,7 @@ class Pool:
         self.ask(g)
         if live:
             self.ask_lives(g)
-        if not self.waited:
+        if not self.waited or self.busy and self.news():
             self.waited = True
             self.first.wait(FIRST_WAIT_S)
         now, live, here, invite = int(time.time()), dict(self.live), g["here"], self.invite
@@ -1780,7 +1784,19 @@ class Pool:
             if self.busy or now - self.asked_at < stages.AGENT_EVERY_S:
                 return
             self.busy, self.asked_at = True, now
+            self.first.clear()
         threading.Thread(target=self.refresh, args=(g,), daemon=True, name="pool-agents").start()
+
+    def newest(self):
+        """The id of the server's last finished request, None without one."""
+        rows = getattr(self.svc, "history", None)
+        return rows[-1].get("id") if rows and isinstance(rows[-1], dict) else None
+
+    def news(self) -> bool:
+        """Whether the look under way has more to show than the last one: an apply ended since that one began, or a
+        request has finished."""
+        s = self.apply_state
+        return not s["running"] and self.read_at < (s["at"] or 0) or self.newest() != self.last_row
 
     def read_lives(self, g: dict) -> None:
         """GET /live of every PC of `g` in use (in_use: serving and on standby), all at once, each through its agent's
@@ -1872,7 +1888,7 @@ class Pool:
             except Exception as e:
                 self.say(f"the model's file cannot be read for the layers each PC holds: {e!r}")
             members.recover_once(self, g)
-            before, started = members.removed_fps(self), time.time()
+            before, started, row = members.removed_fps(self), time.time(), self.newest()
             self.read_all(g)
             self.read_at = started
             self.workers(g)
@@ -1885,6 +1901,7 @@ class Pool:
             except Exception as e:
                 self.say(f"what the pool measured could not be gathered: {e!r}")
             self.make_estimates(g)
+            self.last_row = row
             self.test_new(g)
         finally:
             with self.lock:

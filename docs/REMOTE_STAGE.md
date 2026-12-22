@@ -1442,7 +1442,10 @@ no request on it.
 
 Each PC's facts come from its agent's `/info` (this PC's are read here), asked at most every 15 s and only while the
 page asks, on threads of their own, so a slow agent never holds the answer. The first request after the server starts
-waits up to 2 s for the first answers; a PC that has not answered shows its saved facts as offline. A PC is approved
+waits up to 2 s for the first answers. A later one also waits up to 2 s if the PCs are being asked right then and a
+request to the model has finished or an apply has ended since the last time. Its estimate is then the one
+`POST /pool/estimate` gives, and a new worker reads "runs". A PC that has not answered shows its saved facts as
+offline. A PC is approved
 when its certificate is in this PC's `peers/`; one whose certificate is removed from there while it serves shows as not
 approved, and its pool's estimate then reads "cuts do not match the PCs" (with `"pool_facts"` in the run config; without
 them no pool has an estimate). Every PC and link says whether it needs a new test: never tested, older than 7 days, its
