@@ -755,18 +755,12 @@ struct NcEngine::Impl {
         if (ec) std::filesystem::remove(tmp, ec);
     }
 
-    struct GdpLayerSnap {
-        std::vector<uint8_t> q_conv;
-        std::vector<uint8_t> k_conv;
-        std::vector<uint8_t> v_conv;
-        std::vector<uint8_t> ssm;
-    };
     struct PrefixCheckpoint {
         int pos = 0;
         int mtp_pos = 0;
         std::vector<int> tokens;
         std::vector<int> mtp_tokens;
-        std::vector<GdpLayerSnap> gdp;
+        std::vector<uint8_t> gdp;
         std::vector<uint16_t> saved_last_h;
     };
     // ---- Elastic VRAM helpers (per-GPU VMM KV <-> MoE expert borrowing) ----
@@ -4238,6 +4232,37 @@ void NcEngine::reset_state() {
     if (remote_) remote_->reset(remote_err_);
 }
 
+bool NcEngine::copy_gdp_state(std::vector<uint8_t>& host, bool restore, std::string& err) {
+    const size_t bytes[4] = {(size_t)cfg_.gdp_q_dim() * 3 * 2, (size_t)cfg_.gdp_k_dim() * 3 * 2, (size_t)cfg_.gdp_v_dim() * 3 * 2,
+                             (size_t)cfg_.gdp_n_v_heads * cfg_.gdp_v_head_dim * cfg_.gdp_qk_head_dim * sizeof(float)};
+    const auto held = [](const BlockWeights& bw) { return bw.spec.mixer == MixerKind::GDP && bw.gpu_slot >= 0; };
+    const size_t need = (size_t)std::count_if(impl_->blocks.begin(), impl_->blocks.end(), held) *
+                        (bytes[0] + bytes[1] + bytes[2] + bytes[3]);
+    if (!restore) host.resize(need);
+    if (host.size() != need) {
+        err = "a saved GDP state of " + std::to_string(host.size()) + " bytes, the loaded blocks have " + std::to_string(need);
+        return false;
+    }
+    uint8_t* at = host.data();
+    for (const auto& bw : impl_->blocks) {
+        if (!held(bw)) continue;
+        auto& g = impl_->gpus[(size_t)bw.gpu_slot];
+        NC_CUDA_CHECK(cudaSetDevice(g.dev_id));
+        auto& gs = impl_->gdp_states[(size_t)bw.spec.gdp_idx];
+        void* const on_card[4] = {gs.q_conv, gs.k_conv, gs.v_conv, gs.ssm};
+        for (int i = 0; i < 4; ++i) {
+            NC_CUDA_CHECK(restore ? cudaMemcpyAsync(on_card[i], at, bytes[i], cudaMemcpyHostToDevice, g.stream)
+                                  : cudaMemcpyAsync(at, on_card[i], bytes[i], cudaMemcpyDeviceToHost, g.stream));
+            at += bytes[i];
+        }
+    }
+    for (auto& g : impl_->gpus) {
+        NC_CUDA_CHECK(cudaSetDevice(g.dev_id));
+        NC_CUDA_CHECK(cudaStreamSynchronize(g.stream));
+    }
+    return true;
+}
+
 bool NcEngine::save_prefix_checkpoint() {
     std::string err;
     if (remote_ || cur_pos_ <= 0 || (int)active_tokens_.size() != cur_pos_) return false;
@@ -4259,39 +4284,12 @@ bool NcEngine::save_prefix_checkpoint() {
                              impl_->prefix_kv.mtp_kv_tokens.begin() + cp.mtp_pos);
     }
 
-    const size_t q_bytes = (size_t)cfg_.gdp_q_dim() * 3 * 2;
-    const size_t k_bytes = (size_t)cfg_.gdp_k_dim() * 3 * 2;
-    const size_t v_bytes = (size_t)cfg_.gdp_v_dim() * 3 * 2;
-    const size_t s_bytes = (size_t)cfg_.gdp_n_v_heads * cfg_.gdp_v_head_dim * cfg_.gdp_qk_head_dim * sizeof(float);
-    cp.gdp.resize((size_t)cfg_.num_gdp_layers);
-
-    for (int b = 0; b < (int)impl_->blocks.size(); ++b) {
-        const auto& bw = impl_->blocks[(size_t)b];
-        if (bw.spec.mixer != MixerKind::GDP || bw.gpu_slot < 0) continue;
-        auto& g = impl_->gpus[(size_t)bw.gpu_slot];
-        NC_CUDA_CHECK(cudaSetDevice(g.dev_id));
-        const auto& gs = impl_->gdp_states[(size_t)bw.spec.gdp_idx];
-        auto& snap = cp.gdp[(size_t)bw.spec.gdp_idx];
-        snap.q_conv.resize(q_bytes);
-        snap.k_conv.resize(k_bytes);
-        snap.v_conv.resize(v_bytes);
-        snap.ssm.resize(s_bytes);
-        NC_CUDA_CHECK(cudaMemcpyAsync(snap.q_conv.data(), gs.q_conv, q_bytes, cudaMemcpyDeviceToHost, g.stream));
-        NC_CUDA_CHECK(cudaMemcpyAsync(snap.k_conv.data(), gs.k_conv, k_bytes, cudaMemcpyDeviceToHost, g.stream));
-        NC_CUDA_CHECK(cudaMemcpyAsync(snap.v_conv.data(), gs.v_conv, v_bytes, cudaMemcpyDeviceToHost, g.stream));
-        NC_CUDA_CHECK(cudaMemcpyAsync(snap.ssm.data(),    gs.ssm,    s_bytes, cudaMemcpyDeviceToHost, g.stream));
-    }
-
     auto& gl = impl_->gpus.back();
     NC_CUDA_CHECK(cudaSetDevice(gl.dev_id));
     cp.saved_last_h.resize((size_t)cfg_.dim);
     NC_CUDA_CHECK(cudaMemcpyAsync(cp.saved_last_h.data(), gl.d_saved_last_h,
                                   (size_t)cfg_.dim * 2, cudaMemcpyDeviceToHost, gl.stream));
-
-    for (auto& g : impl_->gpus) {
-        NC_CUDA_CHECK(cudaSetDevice(g.dev_id));
-        NC_CUDA_CHECK(cudaStreamSynchronize(g.stream));
-    }
+    if (!copy_gdp_state(cp.gdp, false, err)) return false;
 
     for (auto& existing : impl_->checkpoints) {
         if (existing.pos == cp.pos && existing.tokens == cp.tokens) {
@@ -4334,17 +4332,12 @@ int NcEngine::reuse_prefix(const int* token_ids, int prompt_len, std::string& er
     // Search saved checkpoints for longest matching prefix <= max_match whose physical DSA & MTP KV is intact
     const int best_idx = impl_->prefix_kv.find_best_checkpoint_idx(
         token_ids, max_match, impl_->mtp.loaded, impl_->checkpoints);
-    const Impl::PrefixCheckpoint* best = (best_idx >= 0) ? &impl_->checkpoints[(size_t)best_idx] : nullptr;
+    Impl::PrefixCheckpoint* best = (best_idx >= 0) ? &impl_->checkpoints[(size_t)best_idx] : nullptr;
 
     if (!best) {
         reset_state();
         return 0;
     }
-
-    const size_t q_bytes = (size_t)cfg_.gdp_q_dim() * 3 * 2;
-    const size_t k_bytes = (size_t)cfg_.gdp_k_dim() * 3 * 2;
-    const size_t v_bytes = (size_t)cfg_.gdp_v_dim() * 3 * 2;
-    const size_t s_bytes = (size_t)cfg_.gdp_n_v_heads * cfg_.gdp_v_head_dim * cfg_.gdp_qk_head_dim * sizeof(float);
 
     auto cuda_chk = [&](cudaError_t ce) -> bool {
         if (ce == cudaSuccess) return true;
@@ -4353,27 +4346,13 @@ int NcEngine::reuse_prefix(const int* token_ids, int prompt_len, std::string& er
         return false;
     };
 
-    for (int b = 0; b < (int)impl_->blocks.size(); ++b) {
-        const auto& bw = impl_->blocks[(size_t)b];
-        if (bw.spec.mixer != MixerKind::GDP || bw.gpu_slot < 0) continue;
-        auto& g = impl_->gpus[(size_t)bw.gpu_slot];
-        if (!cuda_chk(cudaSetDevice(g.dev_id))) return -1;
-        auto& gs = impl_->gdp_states[(size_t)bw.spec.gdp_idx];
-        const auto& snap = best->gdp[(size_t)bw.spec.gdp_idx];
-        if (!cuda_chk(cudaMemcpyAsync(gs.q_conv, snap.q_conv.data(), q_bytes, cudaMemcpyHostToDevice, g.stream))) return -1;
-        if (!cuda_chk(cudaMemcpyAsync(gs.k_conv, snap.k_conv.data(), k_bytes, cudaMemcpyHostToDevice, g.stream))) return -1;
-        if (!cuda_chk(cudaMemcpyAsync(gs.v_conv, snap.v_conv.data(), v_bytes, cudaMemcpyHostToDevice, g.stream))) return -1;
-        if (!cuda_chk(cudaMemcpyAsync(gs.ssm,    snap.ssm.data(),    s_bytes, cudaMemcpyHostToDevice, g.stream))) return -1;
-    }
-
     auto& gl = impl_->gpus.back();
     if (!cuda_chk(cudaSetDevice(gl.dev_id))) return -1;
     if (!cuda_chk(cudaMemcpyAsync(gl.d_saved_last_h, best->saved_last_h.data(),
                                   (size_t)cfg_.dim * 2, cudaMemcpyHostToDevice, gl.stream))) return -1;
-
-    for (auto& g : impl_->gpus) {
-        if (!cuda_chk(cudaSetDevice(g.dev_id))) return -1;
-        if (!cuda_chk(cudaStreamSynchronize(g.stream))) return -1;
+    if (!copy_gdp_state(best->gdp, true, err)) {
+        reset_state();
+        return -1;
     }
 
     cur_pos_ = best->pos;

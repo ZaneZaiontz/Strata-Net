@@ -332,6 +332,9 @@ private:
                             int* out_greedy_id,
                             std::string& err);
 
+    // Copies the GDP state of every loaded block, on all GPUs, into `host`, or back onto the GPUs with `restore`.
+    bool copy_gdp_state(std::vector<uint8_t>& host, bool restore, std::string& err);
+
     // Runs the loaded blocks, GPU by GPU, on the `chunk` rows in the first GPU's streams.  The result is
     // in the last GPU's streams.
     // `done` is how many rows of the same call ran before this chunk, `do_dump` writes the --dump-taps files.
