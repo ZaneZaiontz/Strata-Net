@@ -31,6 +31,23 @@ class NextNameTest(unittest.TestCase):
         self.assertEqual(pm.next_name([{"name": "a"}], [{"name": "PC 4"}]), "PC 5")
 
 
+class HeldFileTest(unittest.TestCase):
+    """The cluster file written while the server reads it."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.cluster = Path(folder.name) / "cluster.json"
+        self.cluster.write_text('{"nodes": []}')
+
+    def test_a_write_waits_for_a_reader(self):
+        """Windows refuses the replace while the file is open."""
+        reader = open(self.cluster)
+        threading.Timer(0.2, reader.close).start()
+        self.assertTrue(pm.set_cards(self.cluster, None, [0, 1], "fastest"))
+        self.assertEqual(json.loads(self.cluster.read_text())["main"], {"cards": [0, 1], "cards_by": "fastest"})
+
+
 COUNTER = """
 import sys, time
 from pathlib import Path

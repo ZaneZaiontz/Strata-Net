@@ -121,6 +121,17 @@ def save(cluster: Path, m: dict) -> None:
     stage_join.write_json(cluster.with_name(MEMBERS), m)
 
 
+def read_text(path: Path) -> str:
+    """The text of `path`. Windows refuses a read while stage_join.write_json replaces the file, so there it is tried
+    again for up to a second."""
+    for _ in range(20 if os.name == "nt" else 0):
+        try:
+            return path.read_text(encoding="utf-8")
+        except PermissionError:
+            time.sleep(0.05)
+    return path.read_text(encoding="utf-8")
+
+
 def read_nodes(cluster: Path) -> list:
     """The cluster file's "nodes" ([] without the file)."""
     return stage_join.cluster_nodes(json.loads(cluster.read_text(encoding="utf-8"))) if cluster.exists() else []
