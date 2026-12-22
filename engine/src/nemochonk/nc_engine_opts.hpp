@@ -63,7 +63,7 @@ struct NcEngineOpts {
     int max_ctx = 8192;                 // max KV context length
     int max_chunk = 0;                  // max prefill chunk size (0 = auto: 256..4096 based on VRAM headroom)
     double vram_reserve_gib = 0.375;    // safety VRAM headroom per GPU (384 MiB)
-    double vram_reserve_later_gib = -1.0; // --vram-reserve-later-mib: the same for the GPUs after the first (<0 = as the first)
+    double vram_reserve_later_gib = -1.0;
     double vram_experts_cap_gib = -1.0; // <0 = use all remaining VRAM after dense+KV+scratch
     int cpu_threads = 0;                // 0 = auto
     int promote_thresh = 3;             // dynamic LRU promote threshold during decode (0 = off/static)

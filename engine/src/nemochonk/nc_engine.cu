@@ -446,8 +446,8 @@ struct GpuCtx {
     std::vector<int> elastic_moe_max_slots;
     std::vector<DsaCache*> elastic_dsas;
     int kv_mapped_tokens = 0;
-    size_t allocated = 0;       // bytes of dev_alloc so far
-    size_t scratch_bytes = 0;   // those of the buffers that every card gets, whatever blocks it holds
+    size_t allocated = 0;
+    size_t scratch_bytes = 0;
 
     template <typename T>
     T* dev_alloc(size_t count, std::string& err) {

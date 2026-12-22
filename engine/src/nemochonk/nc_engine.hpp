@@ -253,7 +253,8 @@ public:
     void unload();
 
     // Hands the blocks after the loaded ones to `remote`, which must outlive the engine's use of it: from now on the head
-    // reads the rows that come back from there.  The loaded blocks must be the model's first ones.
+    // reads the rows that come back from there.  The loaded blocks must be the model's first ones.  Only a chunk's last row
+    // comes back, so the other rows of --dump-taps' final_norm.bin are those of the last loaded block.
     void set_remote(NcRemoteBlocks* remote) { remote_ = remote; }
 
     // Reset sequence state (KV caches, indexer K caches, GDP conv+ssm states, pos=0)

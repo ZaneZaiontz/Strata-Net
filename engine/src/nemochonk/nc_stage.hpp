@@ -45,7 +45,8 @@ std::string nc_read_layer_split(const std::string& cuts, const std::string& devi
 std::string nc_card_flags_refusal(const std::string& own, const std::string& pool);
 
 /// The model's fingerprint for a split at `block`: every shard's header and the first 4 KiB of each tensor of that block.
-/// A worker that holds only its own blocks has all of these bytes.
+/// A worker that holds only its own blocks has all of these bytes.  The fingerprint does not cover other
+/// blocks or what follows those 4 KiB.
 bool nc_model_hash(const NcGgufDir& gguf, int block, uint64_t& hash, std::string& err);
 
 /// What both sides must agree on, for a worker that runs blocks [first_remote, cfg.num_blocks()).

@@ -98,6 +98,12 @@ class PlanTest(unittest.TestCase):
         own = ("--model", self.model, "--ctx", 1000, "--chunk", 64, "--vram-reserve-gb", 1)
         self.assertEqual(run(EXE, *pool, "--plan-sizes").stdout, run(EXE, *own, "--plan-sizes").stdout)
 
+    def test_gpu_says_that_it_overrides_the_environment(self):
+        with mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "7", "HIP_VISIBLE_DEVICES": "7"}):
+            for cards, times in ((1, 1), (7, 0)):
+                r = run(EXE, "--model", self.model, "--gpu", cards, "--plan-sizes")
+                self.assertEqual(r.stderr.count(f"warning: --gpu {cards} overrides "), times)
+
     def test_a_split_that_cannot_run_is_refused_before_the_load(self):
         main = ("--serve", "--native", self.model, "--split-device", 0, "--remote-stage", "192.0.2.1:7841", "--layer-split")
         worker = ("--serve", "--native", self.model, "--stage-worker", 7841)

@@ -832,12 +832,16 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts, NcStageMain* stage) {
 }
 
 /// Makes the cards of `list` the only visible ones, numbered as nvidia-smi numbers them.  Call it before any CUDA call.
+/// Warns when it overrides the environment.
 void show_cards(const std::string& list) {
 #if defined(STRATA_USE_HIP)
     const char* name = "HIP_VISIBLE_DEVICES";
 #else
     const char* name = "CUDA_VISIBLE_DEVICES";
 #endif
+    const char* before = std::getenv(name);
+    if (before != nullptr && *before != '\0' && list != before)
+        std::fprintf(stderr, "warning: --gpu %s overrides %s=%s from the environment\n", list.c_str(), name, before);
 #if defined(_WIN32)
     _putenv_s("CUDA_DEVICE_ORDER", "PCI_BUS_ID");
     _putenv_s(name, list.c_str());
