@@ -28,7 +28,7 @@ namespace net = strata::net;
 namespace {
 
 constexpr int kCut = 2, kContext = 4096, kChunk = 8, kBadToken = 5000, kHangToken = 5001, kSlowToken = 6000;
-constexpr int kHangSave = 701, kHangRestore = 702;
+constexpr int kHangSave = 701, kHangRestore = 702, kHangRollback = 703;
 int g_fail = 0;
 
 void check(bool ok, const std::string& what) {
@@ -74,15 +74,17 @@ std::atomic<bool> g_stop{false};
 
 /// `worker PORT`: serves blocks that add up their rows; the row of kBadToken fails, that of kSlowToken takes 50 ms, that of
 /// kHangToken makes progress for 6 s and then never returns.  Saving the sum kHangSave and restoring the sum kHangRestore
-/// never return either.
+/// never return either, nor does a rollback to the sum kHangRollback.
 int worker_child(int port) {
     std::signal(SIGTERM, [](int) { g_stop = true; });
     const net::StageHello hello = hello_of(kCut, kChunk, 1);
     std::vector<float> buffer(nc_stage_buffer_floats(hello));
     const size_t row = (size_t)hello.handoff_floats;
     int pos = 0, sum = 0;
+    std::vector<int> history;
     NcWorkerBlocks blocks;
-    blocks.forward = [&](const float* rows, int T, int skip, float* out, std::string& err) {
+    blocks.forward = [&](const float* rows, int T, int skip, bool drafted, float* out, std::string& err) {
+        history.clear();
         for (int t = 0; t < T; ++t) {
             const float* in = rows + (size_t)t * row;
             if ((int)in[0] == kSlowToken) std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -95,9 +97,20 @@ int worker_child(int port) {
                 std::this_thread::sleep_for(std::chrono::seconds(1));
             }
             sum = (sum + (int)in[row - 1]) % 1000;
+            if (drafted) history.push_back(sum);
             if (t >= skip) std::fill_n(out + (size_t)(t - skip) * row, row, (float)sum);
         }
         pos += T;
+        return true;
+    };
+    blocks.rollback = [&](int T, int n_keep, std::string& err) {
+        if ((int)history.size() != T) {
+            err = "no history";
+            return false;
+        }
+        sum = history[(size_t)n_keep - 1];
+        while (sum == kHangRollback) std::this_thread::sleep_for(std::chrono::seconds(1));
+        pos -= T - n_keep;
         return true;
     };
     blocks.pos = [&] { return pos; };
@@ -128,8 +141,9 @@ int worker_child(int port) {
 }
 
 /// `main ADDR CUT CHUNK HASH`: answers `GEN n prompt` lines from stdin as the engine's serve loop does.  Its own blocks
-/// make a row of the token; `BAD` sends the token the worker fails on in the first of two prompt chunks, `BADS` does too
-/// and never finishes the unload, `HANG` the one it hangs on.
+/// make a row of the token; `LOOK n prompt` also drafts 3 tokens per window, of which 0 to 3 are right in turn; `BAD`
+/// sends the token the worker fails on in the first of two prompt chunks, `BADS` does too and never finishes the unload,
+/// `HANG` the one it hangs on.
 int main_child(const std::string& addr, int cut, int chunk, uint64_t hash) {
     const net::StageHello hello = hello_of(cut, chunk, hash);
     const size_t row = (size_t)hello.handoff_floats;
@@ -201,11 +215,32 @@ int main_child(const std::string& addr, int cut, int chunk, uint64_t hash) {
             last = at + (size_t)hello.chunk >= ids.size();
             next = pass(ids.data() + at, (int)std::min(ids.size() - at, (size_t)hello.chunk));
         }
-        for (int i = 0; ok && i < n; ++i) {
+        const auto write = [&](int i) {
+            if (i >= n) return;
             std::printf("T %d\n", next);
             std::fflush(stdout);
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
-            next = pass(&next, 1);
+        };
+        int windows = 0;
+        const auto draft = [&](int& i) {
+            int ids4[4] = {next};
+            for (int t = 1; t < 4; ++t) ids4[t] = (2 * ids4[t - 1] + (t > windows % 4 ? 1 : 0)) % 1000;
+            std::vector<float>& rows = buffers[0];
+            for (int t = 0; t < 4; ++t) std::fill_n(rows.begin() + (std::ptrdiff_t)((size_t)t * row), row, (float)ids4[t]);
+            if (!stage.window(ids4, 4, pos, rows.data(), err)) return false;
+            ++windows;
+            int kept = 0;
+            do {
+                next = (int)rows[(size_t)kept++ * row];
+                if (kept < 4 && ids4[kept] == next) write(++i);
+            } while (kept < 4 && ids4[kept] == next);
+            pos += kept;
+            return stage.commit(kept, err);
+        };
+        for (int i = 0; ok && i < n; ++i) {
+            write(i);
+            if (line.rfind("LOOK", 0) == 0) ok = draft(i);
+            else next = pass(&next, 1);
         }
         if (!ok) nc_request_failed(err, unload);
         else std::printf("DONE\n");
@@ -376,6 +411,13 @@ void test_card_flags() {
     check(nc_card_flags_refusal("--split", "").empty() && nc_card_flags_refusal("", "--gpu").empty(), "either way alone is not");
 }
 
+/// The limits on the rows of one engine pass.
+void test_rows_fit() {
+    check(nc_rows_fit(6, 0, true, 0, 64, 1024) && !nc_rows_fit(7, 0, true, 0, 64, 1024), "a drafted window has 6 rows at most");
+    check(nc_rows_fit(64, 64, false, 960, 64, 1024) && !nc_rows_fit(65, 0, false, 0, 64, 1024) &&
+              !nc_rows_fit(64, 0, false, 961, 64, 1024), "a prompt chunk fits the chunk and the context");
+}
+
 /// A GGUF with one F32 tensor of 2,048 values in each of blocks 0 and 1, filled with `a` and `b`.
 std::string write_gguf(const std::string& name, float a, float b) {
     const std::string path = g_dir + "/" + name + ".gguf";
@@ -438,8 +480,12 @@ void test_worker_checks() {
     check(!run(5) && contains(err, "at position 5, this worker is at 0"), "a window at another position: refused");
     check(!chunk(3) && contains(err, "at position 3, this worker is at 0"), "a prompt chunk at another position: refused");
     check(run(0) && !run(1) && contains(err, "has no commit"), "a window before the last one's commit: refused");
-    check(c.reset({}, err) && run(0) && c.commit(0, err) && !run(1) && contains(err, "whole windows only"),
-          "a commit of fewer rows than the window: refused at the next message");
+    check(c.reset({}, err) && run(0) && c.commit(0, err) && !run(1) && contains(err, "a commit of 0 rows after a window of 1"),
+          "a commit of no row: refused at the next message");
+    check(c.reset({}, err) && run(0) && c.commit(2, err) && !run(1) && contains(err, "a commit of 2 rows after a window of 1"),
+          "a commit of more rows than the window: refused");
+    check(c.reset({}, err) && run(0) && c.commit(1, err) && c.commit(1, err) && !run(1) && contains(err, "after a window of 0"),
+          "a second commit of the same window: refused");
     check(!run(0) && contains(err, "needs a reset"), "after an error only a reset helps");
     bool ok = c.reset({}, err);
     for (int pos = 0; ok && pos < kContext; pos += kChunk) ok = chunk(pos);
@@ -477,6 +523,23 @@ struct Reader {
         if (!stage.forward(ids.data(), T, pos, T, sent.data(), err)) return false;
         pos += T;
         return true;
+    }
+    /// Runs the tokens `ids` as one decode window.  Returns the sum of each row, or an empty list on an error.
+    std::vector<int> window(const std::vector<int>& ids) {
+        const size_t row = (size_t)hello.handoff_floats;
+        rows.clear();
+        for (const int id : ids) rows.insert(rows.end(), row, (float)id);
+        err.clear();
+        if (!stage.window(ids.data(), (int)ids.size(), pos, rows.data(), err)) return {};
+        std::vector<int> sums;
+        for (size_t t = 0; t < ids.size(); ++t) sums.push_back((int)rows[t * row]);
+        return sums;
+    }
+    /// Keeps the first `n_keep` rows of the last window.
+    bool commit(int n_keep) {
+        pos += n_keep;
+        err.clear();
+        return stage.commit(n_keep, err);
     }
     bool save(int64_t id, const std::vector<int64_t>& held) {
         err.clear();
@@ -569,6 +632,59 @@ void test_checkpoints(std::unique_ptr<Child>& worker) {
     check(!m.stage.ready() && !m.reset(held) && contains(m.err, "this worker's own error"), "and a reset says why");
 }
 
+/// Drafted windows: every row comes back, and the worker goes on from the last row that is kept.
+void test_windows() {
+    using Sums = std::vector<int>;
+    Reader m("127.0.0.1:" + g_port);
+    std::vector<int64_t> held;
+    check(m.stage.connect(m.err) && m.read(1, 8) == 8 && m.window({2, 3, 4}) == Sums{10, 13, 17}, "a window of 3 rows: 3 rows come back");
+    check(m.commit(1) && m.window({5, 6}) == Sums{15, 21}, "1 of them kept: the next window goes on after it");
+    check(m.commit(2) && m.read(1, 1) == 22, "both kept: so does the next token");
+    check(m.window({1, 2, 3, 4, 5, 6}) == Sums{23, 25, 28, 32, 37, 43} && m.commit(4) && m.read(1, 8) == 40,
+          "4 of 6 kept: so does a prompt chunk");
+    check(m.window({1, 1, 1}).size() == 3 && m.commit(2) && m.save(1, {1}) && m.read(3, 1) == 45, "a checkpoint after a rollback: saved");
+    check(m.window({7, 7}).size() == 2 && m.commit(1) && m.restore(1, m.pos - 2, {1}) && m.read(4, 1) == 46, "and restored after another one");
+    check(m.window({7, 7}).size() == 2 && m.restore(1, m.pos - 1, {1}) && m.read(5, 1) == 47, "a window without a commit, then a restore");
+    held = {1};
+    check(m.window({7, 7}).size() == 2 && m.reset(held) && m.read(5, 2) == 10, "a window without a commit, then a reset");
+    check(m.window({7, 7}).size() == 2 && m.read(1, 1) == -1 && contains(m.err, "the last window has no commit"),
+          "a window without a commit, then a token: refused");
+}
+
+/// A link lost between a window and its commit: its rows are dropped, and both ends start from 0 after a reset.
+void test_lost_window(std::unique_ptr<Child>& worker) {
+    using Sums = std::vector<int>;
+    const std::string addr = "127.0.0.1:" + g_port;
+    std::vector<int64_t> held;
+    const auto restart = [&worker] {
+        worker->signal(SIGKILL);
+        worker->ended(5);
+        worker = start_worker();
+        return worker != nullptr;
+    };
+    {
+        Reader m(addr);
+        check(m.stage.connect(m.err) && m.read(1, 1) == 1 && m.window({2, 3}) == Sums{3, 6} && restart() && !m.stage.ready(),
+              "the worker is lost between a window and its commit");
+        check(!m.commit(1) && net::stage_link_lost(m.err), "the commit is refused: the link is lost");
+        check(m.reset(held) && m.window({4, 5}) == Sums{4, 9} && m.commit(1) && m.read(1, 1) == 5, "after a reset both start from 0");
+        check(m.window({4, 5}).size() == 2 && restart() && !(m.commit(1) && m.read(1, 1) >= 0) && net::stage_link_lost(m.err),
+              "lost without anyone looking: the commit or the next token says so");
+        check(m.reset(held) && m.read(1, 1) == 1 && m.window({2, 3}).size() == 2, "a reset links again");
+    }
+    net::StageClient c;
+    net::StageHello peer;
+    c.set_credentials(key());
+    std::string err;
+    std::vector<float> row(6, 1.0f);
+    const int32_t id = 1;
+    check(c.connect(addr, hello_of(kCut, kChunk, 1), peer, err, 10) && c.commit(1, err) &&
+              !c.run(1, &id, 2, row.data(), row.size(), row.data(), row.size(), err) && contains(err, "a commit of 1 rows"),
+          "another main process cannot commit the last one's window");
+    check(c.reset({}, err) && c.run(1, &id, 0, row.data(), row.size(), row.data(), row.size(), err) && row[0] == 1.0f,
+          "and starts from 0 after its reset");
+}
+
 /// Both ends as processes: refusals, answers, a lost worker, a stopped one and a worker's own error.
 void test_processes() {
     std::unique_ptr<Child> worker;
@@ -596,6 +712,9 @@ void test_processes() {
     test_overlap();
     test_checkpoints(worker);
     if (!worker) return;
+    test_windows();
+    test_lost_window(worker);
+    if (!worker) return;
 
     auto m = start_main();
     check(m->says("READY", 5), "the right main process links with the same worker");
@@ -603,6 +722,8 @@ void test_processes() {
     check(m->says("DONE", 5) && m->last_answer() == expected(21, 20), "21 prompt rows in chunks of 8, 20 tokens: the right answer");
     m->send("GEN 3 8");
     check(m->says("DONE", 5, 2) && m->last_answer() == expected(8, 3), "the next request starts from 0");
+    m->send("LOOK 30 21");
+    check(m->says("DONE", 5, 3) && m->last_answer() == expected(21, 30), "the same with drafted windows, none to all of a window kept");
     m->end_input();
     check(m->ended(5) && m->code == 0, "the main process ends when its input does");
     m = start_main();
@@ -658,15 +779,17 @@ void test_processes() {
     check(!worker->ended(5), "a worker whose pass is slow but moves stays past STRATA_WATCHDOG_S");
     check(worker->ended(15) && worker->code == 1, "one whose pass hangs ends");
     check(m->says("INFO remote_stage_kept=1\nERR remote stage: ", 5), "and the main process stays");
-    for (const int sum : {kHangSave, kHangRestore}) {
+    for (const int sum : {kHangSave, kHangRestore, kHangRollback}) {
         ::setenv("STRATA_WATCHDOG_S", "1", 1);
         worker = start_worker();
         ::unsetenv("STRATA_WATCHDOG_S");
         Reader r("127.0.0.1:" + g_port);
         const bool ready = worker && r.stage.connect(r.err) && r.read(sum, 1) == sum;
-        const bool passes = r.save(1, {1}) && r.restore(1, 1, {1});
+        const bool passes = sum == kHangRollback ? r.window({0, 1}).size() == 2 && r.commit(1) && r.read(1, 1) >= 0
+                                                 : r.save(1, {1}) && r.restore(1, 1, {1});
         check(ready && !passes && worker->ended(5) && worker->code == 1,
-              std::string("a ") + (sum == kHangSave ? "save" : "restore") + " that hangs ends the worker too");
+              std::string("a ") + (sum == kHangSave ? "save" : sum == kHangRestore ? "restore" : "rollback") +
+                  " that hangs ends the worker too");
     }
 }
 
@@ -684,6 +807,7 @@ int main(int argc, char** argv) {
     std::filesystem::create_directories(g_dir);
     test_layer_split();
     test_card_flags();
+    test_rows_fit();
     test_model_hash();
     if (net::stage_tls_available()) {
         std::string fingerprint, err;

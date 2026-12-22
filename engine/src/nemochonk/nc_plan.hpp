@@ -69,13 +69,13 @@ inline uint64_t nc_plan_token_bytes(const NcConfig& cfg, const NcEngineOpts& o, 
 }
 
 /// The VRAM of a block's running state: the K/V and indexer cache of an attention block, else the convolution and
-/// recurrence state, with six older copies when the engine drafts.
+/// recurrence state with the six older copies a draft rollback needs.  The copies are always counted: a stage worker has
+/// them even when nothing drafts, and --plan-sizes does not know which PC a block goes to.
 inline uint64_t nc_plan_state_bytes(const NcConfig& cfg, const NcEngineOpts& o, int b) {
     if (cfg.blocks[(size_t)b].mixer == MixerKind::DSA_MQA)
         return (uint64_t)o.max_ctx * nc_plan_token_bytes(cfg, o, b);
-    const uint64_t one = (uint64_t)cfg.gdp_conv_dim() * 3 * 2 +
-                         (uint64_t)cfg.gdp_n_v_heads * cfg.gdp_v_head_dim * cfg.gdp_qk_head_dim * 4;
-    return one * ((o.load_mtp && cfg.has_mtp) || o.lookup_min_match > 0 ? 7 : 1);
+    return 7 * ((uint64_t)cfg.gdp_conv_dim() * 3 * 2 +
+                (uint64_t)cfg.gdp_n_v_heads * cfg.gdp_v_head_dim * cfg.gdp_qk_head_dim * 4);
 }
 
 /// An upper limit for the VRAM of the buffers NcEngine::load allocates on each card, whatever blocks it holds: the work

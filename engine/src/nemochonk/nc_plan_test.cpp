@@ -115,7 +115,7 @@ void test_small_model(const std::string& path) {
     std::string lines, err;
     const bool ok = nc_plan_lines(o, lines, err);
     if (!ok) std::printf("%s\n", err.c_str());
-    constexpr uint64_t STATE = (32 + 96 + 48) * 3 * 2 + 2 * 8 * 16 * 4;
+    constexpr uint64_t STATE = 7 * ((32 + 96 + 48) * 3 * 2 + 2 * 8 * 16 * 4);
     check(ok && has(lines, "layers=3") && has(lines, "experts=4"), "blocks and experts");
     check(has(lines, "slot_bytes=" + nc_plan_list({0, MXFP4_EXPERT, Q4_EXPERT})), "the size of one expert per block");
     check(has(lines, "layer_arena_bytes=" + nc_plan_list({0, 4 * MXFP4_EXPERT, 4 * Q4_EXPERT})), "the experts of a block in RAM");

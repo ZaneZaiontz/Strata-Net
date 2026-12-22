@@ -253,10 +253,10 @@ public:
     void unload();
 
     // Hands the blocks after the loaded ones to `remote`, which must outlive the engine's use of it: from now on the head
-    // reads the rows that come back from there.  The loaded blocks must be the model's first ones.  Only a chunk's last row
-    // comes back, so the other rows of --dump-taps' final_norm.bin are those of the last loaded block.  The remote blocks
-    // keep their part of every prefix checkpoint, under a number that is used once.  Takes one more host buffer of
-    // max_chunk rows.
+    // reads the rows that come back from there.  The loaded blocks must be the model's first ones.  Only the last row
+    // of a prompt chunk comes back, so the other rows of --dump-taps' final_norm.bin are those of the last loaded block.
+    // The remote blocks keep their part of every prefix checkpoint, under a number that is used once.  Takes one more host
+    // buffer of max_chunk rows.
     bool set_remote(NcRemoteBlocks* remote, std::string& err);
 
     // Reset sequence state (KV caches, indexer K caches, GDP conv+ssm states, pos=0)
@@ -289,9 +289,12 @@ public:
 
     // Runs the loaded blocks on `T` rows (at most max_chunk) that come from the block before the first loaded one: T x
     // num_residuals x dim floats.  `out` receives the rows [skip, T) as they leave the last loaded block; none with
-    // `skip` = `T`.
+    // `skip` = `T`.  With `drafted`, `T` is at most 6 and `keep_rows` may follow.
     // After an error the blocks may stand at different positions: call reset_state before the next pass.
-    bool forward_rows(const float* rows, int T, int skip, float* out, std::string& err);
+    bool forward_rows(const float* rows, int T, int skip, bool drafted, float* out, std::string& err);
+
+    // Rolls the loaded blocks back to the state after the first `n_keep` of the `T` drafted rows they ran last.
+    bool keep_rows(int T, int n_keep, std::string& err);
 
     // Save and restore the running state of the loaded blocks, for a worker whose main process decides when.  Only the
     // GDP state is copied: the KV rows below `pos` must not have changed since the save.
@@ -344,14 +347,23 @@ private:
     // Copies the GDP state of every loaded block, on all GPUs, into `host`, or back onto the GPUs with `restore`.
     bool copy_gdp_state(std::vector<uint8_t>& host, bool restore, std::string& err);
 
+    // Called after a failed draft step, which may leave drafted rows in the state: the next request then starts from a
+    // checkpoint or from 0.  Always returns false.
+    bool drop_running_state();
+
+    // Restores the GDP state of every loaded block to what it was after row `row`, counted from 0, of the last drafted
+    // window.
+    bool rollback_gdp_state(int row, std::string& err);
+
     // Runs the loaded blocks, GPU by GPU, on the `chunk` rows in the first GPU's streams.  The result is
     // in the last GPU's streams.
     // `done` is how many rows of the same call ran before this chunk, `do_dump` writes the --dump-taps files.
     bool run_blocks(int chunk, int done, bool do_dump, std::string& err);
 
-    // Sends the `chunk` rows in the last GPU's streams through the remote blocks.  With `head` the last one, all that the
-    // head reads, is put back in its place; without, the remote blocks still run on the rows when this returns, and the
-    // next chunk uses the other of the two host buffers.
+    // Sends the `chunk` rows in the last GPU's streams through the remote blocks.  All rows of a drafted window are put
+    // back in their place, and `commit` must follow.  Otherwise `head` decides: with it the last row,
+    // the only one the head reads, is put back.  Without it the remote blocks still run on the rows when this returns, and
+    // the next chunk uses the other of the two host buffers.
     bool run_remote_blocks(const int* token_ids, int chunk, bool head, std::string& err);
 
     struct Impl;

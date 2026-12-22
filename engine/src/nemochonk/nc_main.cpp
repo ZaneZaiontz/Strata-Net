@@ -275,7 +275,7 @@ int run_replay(NcEngine& eng, const std::string& dir, int block_begin, int repea
             writing = writing || T == 1;
             int next_id = 0;
             const auto t0 = std::chrono::steady_clock::now();
-            const bool ok = block_begin > 0 ? eng.forward_rows(rows.data(), T, T - 1, last.data(), err)
+            const bool ok = block_begin > 0 ? eng.forward_rows(rows.data(), T, T - 1, false, last.data(), err)
                                             : eng.forward_tokens(s.ids.data(), T, false, nullptr, &next_id, err);
             secs[writing] += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             n_rows[writing] += (size_t)T;
@@ -826,8 +826,8 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts, NcStageMain* stage) {
             const auto& st = eng.stats();
             std::printf("DONE %d %zu %.2f %.2f %s %llu %llu %d %llu %llu\n",
                         gen_cnt, effective_prompt_tokens, pp_ms, tg_ms, finish,
-                        (unsigned long long)st.mtp_accepted,
-                        (unsigned long long)st.mtp_drafted,
+                        (unsigned long long)(st.mtp_accepted + st.lookup_accepted),
+                        (unsigned long long)(st.mtp_drafted + st.lookup_drafted),
                         reused,
                         (unsigned long long)(st.vram_expert_hits + st.peer_expert_hits),
                         (unsigned long long)st.total_expert_lookups);
@@ -879,8 +879,7 @@ std::string prepare_stage(const StageFlags& f, NcEngineOpts& opts, strata::net::
     if (f.is_main() && (opts.block_begin > 0 || opts.block_end >= 0))
         return "--remote-stage takes its blocks from --layer-split, not from --stage-begin and --stage-end";
     if (f.worker_port > 0 && opts.block_end >= 0) return "--stage-worker runs all blocks from --stage-begin on: no --stage-end";
-    if (f.linked() && (opts.elastic || opts.load_mtp || opts.lookup_min_match > 0))
-        return "--elastic, --mtp and --lookup do not work with blocks on another PC yet";
+    if (f.linked() && (opts.elastic || opts.load_mtp)) return "--elastic and --mtp do not work with blocks on another PC yet";
 
     NcGgufDir gguf;
     NcConfig cfg;
@@ -916,9 +915,10 @@ int run_worker(NcEngine& eng, const StageFlags& f, const strata::net::StageHello
     std::signal(SIGTERM, [](int) { g_stop_worker = true; });
     std::signal(SIGINT, [](int) { g_stop_worker = true; });
     NcWorkerBlocks blocks;
-    blocks.forward = [&eng](const float* rows, int T, int skip, float* out, std::string& err) {
-        return eng.forward_rows(rows, T, skip, out, err);
+    blocks.forward = [&eng](const float* rows, int T, int skip, bool drafted, float* out, std::string& err) {
+        return eng.forward_rows(rows, T, skip, drafted, out, err);
     };
+    blocks.rollback = [&eng](int T, int n_keep, std::string& err) { return eng.keep_rows(T, n_keep, err); };
     blocks.pos = [&eng] { return eng.cur_pos(); };
     blocks.reset = [&eng] { eng.reset_state(); };
     blocks.save = [&eng](std::vector<uint8_t>& state, std::string& err) { return eng.save_running_state(state, err); };

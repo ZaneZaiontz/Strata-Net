@@ -21,7 +21,7 @@ EXE = os.environ.get("STRATA_NEMOCHONK_EXE", "")
 PLAN_EXE = os.environ.get("STRATA_PLAN_EXE", "")
 TYPES = {"F32": (0, 1, 4), "Q4_K": (12, 256, 144), "BF16": (30, 1, 2), "MXFP4": (39, 32, 17), "IQ2_XXS": (16, 256, 66)}
 DIM, EXPERTS, LATENT, INNER, KEY, INDEX_KEY, VOCAB = 256, 4, 256, 512, 32, 16, 100
-GDP_STATE = (32 + 96 + 48) * 3 * 2 + 2 * 8 * 16 * 4
+GDP_STATE = 7 * ((32 + 96 + 48) * 3 * 2 + 2 * 8 * 16 * 4)
 
 
 def size(kind: str, *dims: int) -> int:
@@ -108,8 +108,8 @@ class PlanTest(unittest.TestCase):
     def test_a_split_that_cannot_run_is_refused_before_the_load(self):
         main = ("--serve", "--native", self.model, "--split-device", 0, "--remote-stage", "192.0.2.1:7841", "--layer-split")
         worker = ("--serve", "--native", self.model, "--stage-worker", 7841)
-        for args, why in (((*main, 4), "rising cuts from 1 to 3"), ((*main, 2, "--lookup", 3), "--lookup do not work"),
-                          ((*main, 2, "--elastic", 1), "--elastic, --mtp"), ((*main, 2, "--mtp", 1), "--elastic, --mtp"),
+        for args, why in (((*main, 4), "rising cuts from 1 to 3"), ((*main, 2, "--lookup", 3), "strata generate: remote stage: "),
+                          ((*main, 2, "--elastic", 1), "--elastic and --mtp"), ((*main, 2, "--mtp", 1), "--elastic and --mtp"),
                           ((*main, 2, "--stage-worker", 7841), "exclude each other"), ((*main, 2, "--port", 8080), "do not work with --port"),
                           ((*main, 2, "--gpu-ids", 1), "--gpu-ids does not work with --layer-split"),
                           (("--native", self.model, "--gpus", 2, "--gpu", "0,1"), "--gpus does not work with --gpu"),
