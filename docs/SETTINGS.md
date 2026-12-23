@@ -820,7 +820,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_XTX_Q4` | on / off | NVIDIA and AMD | [AMD_HIP.md](AMD_HIP.md) |
 | `STRATA_ZERO_COPY_COMBINE` | number | NVIDIA and AMD | - |
 
-## Switches that go back to earlier behaviour (310)
+## Switches that go back to earlier behaviour (317)
 
 These behaviours are on by default. Setting the switch returns the earlier behaviour; the notes in the register say which
 version made it the default.
@@ -852,6 +852,13 @@ version made it the default.
 | `STRATA_DF2_CTX_BATCH` | on / off | NVIDIA and AMD | v0.2.19 | - |
 | `STRATA_DF2_KV_BF16` | on / off | Intel Arc | v0.2.37 | - |
 | `STRATA_DOT_X4` | text | CPU | v0.2.21 | - |
+| `STRATA_DS4_A_MB` | number | NVIDIA and AMD | v0.2.39 | - |
+| `STRATA_DS4_HIPK` | number | AMD | v0.2.39 | - |
+| `STRATA_DS4_LANE_FREE` | number | NVIDIA and AMD | v0.2.39 | - |
+| `STRATA_DS4_NO_LIGHT` | on / off | NVIDIA and AMD | v0.2.39 | - |
+| `STRATA_DS4_NO_TC` | on / off | NVIDIA and AMD | v0.2.39 | - |
+| `STRATA_DS4_PREFIX_STOP` | on / off | NVIDIA and AMD | v0.2.39 | - |
+| `STRATA_DS4_X16` | on / off | AMD | v0.2.39 | - |
 | `STRATA_EP_PREFILL` | number | Intel Arc | v0.2.30 | [INTEL.md](INTEL.md) |
 | `STRATA_ES_FAST` | on / off | Intel Arc | v0.2.37 | - |
 | `STRATA_EXPERT_I8` | text | NVIDIA and AMD | v0.2.16 | - |
