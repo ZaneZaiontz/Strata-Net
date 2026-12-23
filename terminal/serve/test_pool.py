@@ -3138,6 +3138,41 @@ class MembersTest(unittest.TestCase):
                     {**body, "off": True, "cards": [0]}):
             self.assertEqual(self.act(p, bad), (409, members.refused(members.MAIN_CARDS)), bad)
 
+    def test_the_expert_card_is_saved_with_the_cards(self):
+        """"expert_card" goes beside the main PC's "cards": a card, "none", or null to take it away.  A card that is not
+        one of two ticked, or that this PC does not have, and a member's are refused; a save without the field keeps the
+        choice while it still names one of two cards, and says when it took it away; the hand-back takes it away.
+        Another shape, or the field without a list of cards, is no body."""
+        p, body = self.pool(["a"]), {"limit": self.here, "vram_mib": None, "ram_mib": None, "off": False}
+
+        def main() -> dict:
+            return json.loads(self.cluster.read_text())["main"]
+        saved = "The main PC's graphics cards are saved."
+        dropped = saved + pool_members.EXPERT_DROPPED
+        for asked, kept, said in (({"cards": [0, 1], "expert_card": 1}, 1, saved), ({"cards": [1, 0]}, 1, saved),
+                                  ({"cards": [0, 2]}, None, dropped), ({"cards": [0, 1], "expert_card": 0}, 0, saved),
+                                  ({"cards": [0]}, None, dropped), ({"cards": [0, 1], "expert_card": "none"}, "none", saved),
+                                  ({"cards": [0]}, "none", saved), ({"cards": [0, 1], "expert_card": None}, None, saved)):
+            self.assertEqual(self.act(p, {**body, **asked}), (200, {"ok": True, "message": said}), asked)
+            self.assertEqual(main(), {"cards": asked["cards"], "cards_by": "owner",
+                                      **({} if kept is None else {"expert_card": kept})})
+        before = self.cluster.read_text()
+        for asked in ({"cards": [1], "expert_card": 1}, {"cards": [0, 1], "expert_card": 2}):
+            self.assertEqual(self.act(p, {**body, **asked}), (409, members.refused(members.EXPERT_CARD)), asked)
+        p.live[self.here] = {"gpus": [{"name": "RTX 3080", "vram_mib": 10240}]}
+        self.assertEqual(self.act(p, {**body, "cards": [0, 1], "expert_card": 0}),
+                         (409, members.refused(members.EXPERT_CARD)))
+        p.live.pop(self.here)
+        self.assertEqual(self.act(p, {**body, "limit": self.id["a"], "cards": [0, 1], "expert_card": 0}),
+                         (409, members.refused(members.EXPERT_MAIN)))
+        for bad in ({"cards": [0, 1], "expert_card": True}, {"cards": [0, 1], "expert_card": "0"}, {"expert_card": 0},
+                    {"cards": [0, 1], "expert_card": [0]}, {"cards": None, "expert_card": None}):
+            self.assertEqual(self.act(p, {**body, **bad})[0], 400, bad)
+        self.assertEqual(self.cluster.read_text(), before)
+        self.act(p, {**body, "cards": [0, 1], "expert_card": 1})
+        self.assertEqual(self.act(p, {**body, "cards": None})[0], 200)
+        self.assertEqual(main(), {"cards": [0, 1], "cards_by": "fastest"})
+
 
 class ReadyLineTest(unittest.TestCase):
     def test_a_pool_server_prints_the_pools_page(self):

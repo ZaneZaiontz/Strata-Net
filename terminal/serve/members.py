@@ -47,7 +47,7 @@ BAD_BODY = ('send one of {"invite": {"address": "HOST[:PORT]", "minutes": 1 to 1
             '{"show": true}, {"cancel": true}, {"approve": ID}, {"refuse": ID}, {"refuse_all": true}, {"remove": ID}, '
             '{"rename": ID, "name": NAME}, {"network": [IDS], "name": NAME}, '
             '{"limit": ID, "vram_mib": N or null, "ram_mib": N or null, "off": true or false, '
-            '"cards"?: [CARD, ...] or null}, '
+            '"cards"?: [CARD, ...] or null, "expert_card"?: CARD, "none" or null (only beside a list of cards)}, '
             '{"drive": true or false}')
 OPEN = "An invite is already open. Cancel it first."
 NO_INVITE = "No invite is open."
@@ -63,6 +63,8 @@ NOT_SAVED = "The members could not be changed: the server's log says why."
 ONE_CARD = f"A pool uses at most {stage_node.CARDS_PER_PC} graphics cards per PC: pick fewer."
 MAIN_CARDS = "The main PC takes no limits here, only its graphics cards, at least one."
 MAIN_SAME = pool_members.MAIN_SAME
+EXPERT_CARD = "The expert card must be one of two cards in use: tick both cards, or let the pool pick."
+EXPERT_MAIN = "Only the main PC can have an expert card."
 REMOVED = ("{} removed. Engines started before now still accept it until they restart. It can rejoin only with a new "
            "key.")
 AGAIN = "then run the download command its approval gave."
@@ -360,7 +362,8 @@ def members_body(req) -> tuple[str, object] | None:
     the pool may use there (nvidia-smi numbers, each once, below MAX_CARDS; [] none; null hands the owner's pick to the
     fastest test, pool_members.HAND_BACK; act refuses more than stage_node.CARDS_PER_PC) (pool_members.set_limit); for
     the main PC's id it takes only "cards", one at least or null (pool_members.set_main_cards), and changes nothing
-    without it;
+    without it; there "expert_card" beside a list of cards is the owner's choice for the experts, a card, "none" (no
+    card is kept for them) or null (the pool picks), and comes as one more part of the argument when it is sent;
     {"drive": true or false} lets the main PC alone read from its drive or not (pool_members.set_drive)."""
     if not isinstance(req, dict):
         return None
@@ -369,14 +372,17 @@ def members_body(req) -> tuple[str, object] | None:
     if set(req) == {"network", "name"}:
         ok = texts(req["network"]) and req["network"] and type(req["name"]) is str
         return ("network", (req["network"], req["name"])) if ok else None
-    if set(req) - {"cards"} == {"limit", "vram_mib", "ram_mib", "off"}:
+    if set(req) - {"cards", "expert_card"} == {"limit", "vram_mib", "ram_mib", "off"}:
         cards = req.get("cards")
         ok = type(req["limit"]) is str and type(req["off"]) is bool \
             and all(req[k] is None or type(req[k]) is int and 1 <= req[k] < 1 << 30 for k in ("vram_mib", "ram_mib")) \
             and (cards is None or isinstance(cards, list)
                  and all(type(c) is int and 0 <= c < MAX_CARDS for c in cards) and len(set(cards)) == len(cards))
+        expert = (req["expert_card"],) if "expert_card" in req else ()
+        ok = ok and (not expert or isinstance(cards, list) and (
+            expert[0] in (None, "none") or type(expert[0]) is int and 0 <= expert[0] < MAX_CARDS))
         cards = pool_members.HAND_BACK if "cards" in req and cards is None else cards
-        return ("limit", (req["limit"], req["vram_mib"], req["ram_mib"], req["off"], cards)) if ok else None
+        return ("limit", (req["limit"], req["vram_mib"], req["ram_mib"], req["off"], cards, *expert)) if ok else None
     if set(req) == {"approve", "code"}:
         ok = type(req["approve"]) is str and (req["code"] is None or type(req["code"]) is str)
         return ("approve", (req["approve"], req["code"] or "")) if ok else None
@@ -396,6 +402,14 @@ def members_body(req) -> tuple[str, object] | None:
     if kind == "drive":
         return (kind, arg) if type(arg) is bool else None
     return (kind, arg) if kind in ("refuse", "remove") and type(arg) is str else None
+
+
+def expert_fits(info: dict | None, cards: list, expert: int | str | None = None) -> bool:
+    """Whether the main PC can keep the card `expert` for experts: it is one of two of the `cards` picked that this PC
+    has by its facts `info` (any of them while it gave none).  True for a choice that names no card."""
+    gpus = (info or {}).get("gpus")
+    cards = stage_node.served_gpus(gpus, cards) if gpus and isinstance(cards, list) else cards
+    return type(expert) is not int or len(cards) > 1 and expert in cards
 
 
 def whole_minutes(x) -> bool:
@@ -455,7 +469,11 @@ def act(p, req) -> tuple[int, dict]:
             ok, said = pool_members.name_network(p.file, keys, *arg)
         elif kind == "limit" and arg[0].lower() == g["here"]:
             ok, said = (False, MAIN_CARDS) if arg[1:4] != (None, None, False) or arg[4] == [] else \
-                (True, MAIN_SAME) if arg[4] is None else pool_members.set_main_cards(p.file, arg[4])
+                (True, MAIN_SAME) if arg[4] is None else \
+                (False, EXPERT_CARD) if not expert_fits(p.live.get(g["here"]), *arg[4:]) else \
+                pool_members.set_main_cards(p.file, *arg[4:])
+        elif kind == "limit" and arg[5:]:
+            ok, said = False, EXPERT_MAIN
         elif kind == "limit":
             ok, said = pool_members.set_limit(p.file, *arg)
         elif kind == "drive":
