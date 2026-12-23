@@ -1930,7 +1930,7 @@ class PoolTab(unittest.TestCase):
         """A PC whose other card setup was not tried, or that Apply refused, gets one line from the code, not from
         Apply's own line."""
         p = fastest_state()
-        says = {"not_nvidia": "only NVIDIA cards can share layers", "relay_cards": "it passes layers on to another PC",
+        says = {"not_nvidia": "one card is not NVIDIA's or gives no speed", "relay_cards": "it passes layers on to another PC",
                 "agent_cards": "it runs an older pool agent", "checkpoint_cards": "the main PC keeps conversation checkpoints",
                 "apply_refused": "Apply refused it"}
         for code, text in says.items():
