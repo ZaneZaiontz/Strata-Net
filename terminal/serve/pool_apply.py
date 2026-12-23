@@ -612,8 +612,8 @@ def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None
     """refusal for a pool of this PC alone: OLD_CONFIG while a pool of more PCs serves without its run config's
     "pool_members" or its nodes.json; with the cluster file's "main" block turning reading from the drive off
     (pool.drive_read) or an engine that never reads from it, NO_RAM when this PC's memory for the model is not known
-    (pool.memory) and NO_DRIVE, or NO_TIER for such an engine, when it is short; NO_FIT when the card its
-    owner's choice leaves for the layers cannot hold every one (pool.tier_short); HOOKS and CHANGED as
+    (pool.memory) and NO_DRIVE, or NO_TIER for such an engine, when it is short; NO_FIT when the card
+    that would run the layers cannot hold every one (pool.tier_short); HOOKS and CHANGED as
     for any pool.
     Else run's plan: the old workers (none while this PC serves alone, as after an apply that ended "down"), those
     whose agent does not answer as "gone", the workers an unfinished first layout may have left that still run as

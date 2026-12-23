@@ -858,7 +858,7 @@ class TierTest(Nemochonk):
     def test_the_pools_own_pick_shares_layers_too_big_for_the_larger_card(self):
         """300 MiB a layer and 4096 MiB beside them: 20 layers fit the RTX 3080's 10240 MiB, 21 do not.  With no choice
         for the experts, cards picked or not, the pool then shares the layers and refuses nothing; the page and the
-        engine say so, and nothing is pending.  Alone, where it cannot share them, it is not refused either."""
+        engine say so, and nothing is pending."""
         for picked in (False, True):
             with self.subTest(picked=picked):
                 self.doCleanups()
@@ -876,7 +876,24 @@ class TierTest(Nemochonk):
                 self.assertEqual((self.runs()[0], self.runs()[2][1]), ([0, 1], f"{at},22"))
                 self.assertEqual((self.roles(), self.main()["expert_card"]),
                                  ([([0, at], False, False), ([at, 22], True, False)], None))
-                self.applied(None)
+
+    def test_main_pc_alone_refuses_the_pools_pick_when_it_is_too_big(self):
+        """Alone there is no second PC to share the layers beside, so with no choice for the experts Apply and the estimate
+        refuse them, nothing is written or stopped, and the same sizes with Server 2 are shared.  With no card picked and
+        a run config on one card, which Apply keeps, nothing is refused."""
+        self.sized(300, 4096)
+        why = "Main PC's RTX 3080 cannot hold layers 0 to 39 and the head (15.7 GiB needed, 10.0 GiB of VRAM), and the " \
+              "other card only holds experts"
+        alone = {"rows": [{"pcs": [HERE], "cuts": []}]}
+        self.assertEqual(self.p.what_if(alone)[1]["estimates"][0]["why"], "needs test")
+        self.pick(0, 1)
+        config = (self.tmp / "main.json").read_text()
+        self.assertEqual(self.p.what_if(alone)[1]["estimates"][0]["why"], why)
+        self.assertEqual(pool_apply.apply(self.p, "Alone", [HERE], []), ("unchanged", pool_apply.NO_FIT.format(why=why)))
+        self.assertEqual({c[1] for c in self.calls} - {"/info", "/ranges", "/fetch"}, set())
+        self.assertEqual((self.tmp / "main.json").read_text(), config)
+        self.applied(22)
+        self.assertNotIn("--peer-device", self.runs()[2])
 
     def test_a_start_shares_layers_too_big_by_the_facts_it_reads(self):
         """stage_tune.py start on a run config whose facts are for a shorter context: the facts it reads anew decide."""

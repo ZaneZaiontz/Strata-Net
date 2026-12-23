@@ -438,7 +438,9 @@ memory shows ("8 of 12 GB").
   /pool/members`):
   - **Let the pool pick** (`null`): the experts go on the smaller card, the one with less VRAM. That wrote faster than
     shared layers in the one test so far, with two unequal cards. When the larger card cannot hold the layers, as can
-    happen with a long context, both cards share them. This choice is never refused for the size of a card.
+    happen with a long context, both cards share them. This choice is never refused for the size of a card while a second
+    PC is in the pool. The main PC alone cannot share them, so there Apply refuses layers that do not fit the larger
+    card.
   - **One of the two cards** (its number): the experts go there, and the other card runs the layers. Apply refuses it
     when they do not fit.
   - **No expert card, both share the layers** (`"none"`): the layers are cut between the cards as with any other model.
