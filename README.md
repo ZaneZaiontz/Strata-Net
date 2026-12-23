@@ -351,6 +351,9 @@ Run **`strata connect`** to see setup instructions for your tool. [Connection gu
   MSVC, and the compiler probe without debug records for the engine and the image generator). A row format for each
   stream on the link is StrataPool's idea too; Strata-Net built its own on Link's protocol. More of StrataPool is
   being added one part at a time, and each part is credited here when it lands.
+- **The NemoChonk GGUF engine** is by [Ruben Torney](https://github.com/RubenTorney) and contributors, from upstream
+  [PR #10138](https://github.com/Niko1221/Strata/pull/10138) (MIT). Its split across PCs is Strata-Net's, built on
+  lask3802's remote stage.
 - **A pool PC on several graphics cards** builds on upstream Strata's layer split (Niko1221 and the Strata contributors,
   MIT) and lask3802's remote stage (Strata-Link). The ideas of local cards plus a network stage in one program, and of
   cutting only a PC's own layers, come from [Project Maya](https://github.com/mw00/project-maya) (MIT, Peasant Smith
