@@ -72,9 +72,10 @@ std::vector<int> expected(int prompt, int n) {
 
 std::atomic<bool> g_stop{false};
 
-/// `worker PORT`: serves blocks that add up their rows; the row of kBadToken fails, that of kFaultToken as on a dead GPU, that of kSlowToken takes 50 ms, that of
-/// kHangToken makes progress for 6 s and then never returns.  Saving the sum kHangSave and restoring the sum kHangRestore
-/// never return either, nor does a rollback to the sum kHangRollback.
+/// `worker PORT`: serves blocks that add up their rows; the row of kBadToken fails, that of kFaultToken fails with a fatal
+/// GPU error's text, that of kSlowToken takes 50 ms, that of kHangToken makes progress for 6 s and then never returns.
+/// Saving the sum kHangSave and restoring the sum kHangRestore never return either, nor does a rollback to the sum
+/// kHangRollback.
 int worker_child(int port) {
     std::signal(SIGTERM, [](int) { g_stop = true; });
     const net::StageHello hello = hello_of(kCut, kChunk, 1);

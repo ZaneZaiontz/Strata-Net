@@ -417,8 +417,9 @@ struct StageHandlers {
     /// read, no reply going out), on the serving thread.  False ends that connection with `err`, as a closed one ends:
     /// its main process finds the link lost at its next request and connects again.
     std::function<bool(std::string& err)> idle;
-    /// optional: a step failed with `err`, on the serving thread.  Called after its error reply went out, or at once
-    /// for a one-way message (Commit, Positions).  It may end the process: the main process then finds the link lost.
+    /// optional: a step failed with `err`, on the serving thread.  Called after its error reply was sent (or could not
+    /// be), or at once for a one-way message (Commit, Positions).  It may end the process: the main process then finds
+    /// the link lost.
     std::function<void(const std::string& err)> failed;
 };
 
