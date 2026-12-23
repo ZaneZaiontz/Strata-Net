@@ -23272,8 +23272,10 @@ int main(int argc, char** argv) {
                     return v ? (int64_t) std::atoll(v) : 0;
                 }();
                 int64_t wk_runs = 0;
+                hs.failed = exit_if_gpu_fatal;
                 hs.run = [&](int T, const int32_t* tokens, int64_t pos0, std::string& e) -> bool {
                     const WkBusy busy("stage worker window");
+                    exit_if_gpu_fatal("");
                     if (wk_stall_at > 0 && ++wk_runs == wk_stall_at) {
                         std::fprintf(stderr, "strata stage worker: STRATA_REMOTE_STALL_AT=%lld: this window blocks\n",
                                      (long long) wk_stall_at);

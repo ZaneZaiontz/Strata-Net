@@ -13,6 +13,8 @@ int main() {
         {"", false},
         {std::string("remote stage (worker): ") + fault, false},
         {std::string("remote stage (worker): relay: the next worker: remote stage (worker): ") + fault, false},
+        {std::string("relay: the next worker: remote stage (worker): ") + fault, false},
+        {std::string("stage worker: before a checkpoint: ") + fault, true},
         {"remote stage: receive failed: timed out", false},
     };
     int failed = 0;

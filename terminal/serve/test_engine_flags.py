@@ -3,6 +3,7 @@
 - every flag the server, the pool, the node agent, setup and the app put on the engine's command line is one its parser takes;
 - every part of the parser's flag chain sets parsed the way the next part needs it;
 - every Verifier gets its CUDA providers before it starts;
+- a fatal GPU error is told by gpu_fatal_text alone, on the main PC and on a worker;
 - every window graph the Verifier launches is first selected in bp_state_, which says how its logits are read.
 
 SOURCES is the code that builds or edits this engine's arguments. setup.py and `strata launch` are covered only by the command lines saved
@@ -156,6 +157,14 @@ class EngineSource(unittest.TestCase):
         self.assertTrue(starts, "no Verifier::init call found (update this test)")
         self.assertEqual([call for call, bound in starts.items() if not bound], [],
                          "a CUDA engine does not start if Verifier::init runs without bind_providers")
+
+    def test_a_fatal_gpu_error_is_told_by_gpu_fatal_text(self):
+        """Other phrases in exit_if_gpu_fatal would end the main engine for the worker's GPU; without hs.failed a worker lives on with a dead one."""
+        src = engine_source()
+        body = src[src.index("static void exit_if_gpu_fatal("):]
+        body = body[:body.index("\n}\n")]
+        self.assertEqual((body.count("gpu_fatal_text("), body.count("exit_gpu_fatal("), "launch failure" in body), (2, 3, False))
+        self.assertIn("hs.failed = exit_if_gpu_fatal;", src)
 
     def test_every_window_graph_is_selected(self):
         """A function with two selections passes the first check with one of them gone, so the selections are counted too."""
