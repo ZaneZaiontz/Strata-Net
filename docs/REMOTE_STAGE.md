@@ -200,13 +200,17 @@ strata serve: layer split: layers 0-7 (CUDA0), 8-29 (CUDA1), 30-47 (192.0.2.11:7
   `--vram-reserve-mib` is on one card.
 - In a pool the main PC's second usable card is on unless you switch it off on the Map: the next Apply writes these
   flags, with the cut between the cards by SMs and top clock, each card within its share of the VRAM.
-- **With a NemoChonk model** the pool does not cut the main PC's layers between its two cards. `"gpu"` names the larger
-  card first, and the flags are `--layer-split K --split-device 0 --peer-device 1 --peer-direct 1`: that card runs
+- **With a NemoChonk model** one of the main PC's two cards can hold only experts. `"gpu"` then names the card with the
+  layers first, and the flags are `--layer-split K --split-device 0 --peer-device 1 --peer-direct 1`: that card runs
   layers 0 to K-1 and the head, and the second card only holds experts for it. There `--vram-reserve-mib`
   counts for both cards, and `--vram-reserve-later-mib` is not used. Main PC alone keeps both cards that way
   when you picked both, or with nothing picked when its run config already names both. The pool sets these four flags
   itself, so the next Apply replaces any values of your own. A member with two cards still shares its layers between
   them.
+  `"expert_card"` in the cluster file's `"main"` block, beside `"cards"`, says which card holds the experts: a card's
+  number, `"none"` (both share the layers, with the flags above and no `--peer-*`; alone the larger card runs them all),
+  or left out for the pool's own pick. That is the smaller card, or shared layers when the model's facts say that the
+  larger card cannot hold them. A number that is not one of two cards in use counts as left out.
 - With `STRATA_REMOTE_TIMING=1` every card prints its own time per prompt chunk (`strata prefill: CUDA0 layers 0-7,
   ...`); the last card's line is the sending line, with its card at the end.
 
@@ -1516,7 +1520,7 @@ every flag with its value and every `STRATA_*` variable the run config's `"env"`
 default for, with the value the engine gets, a path by its last part only. The layout flags (`--layer-split`,
 `--split-device`, `--remote-stage`, and for a NemoChonk model `--peer-device` and `--peer-direct`), the three flags
 the server adds itself and `STRATA_REMOTE_TIMING` are left out. The key lists a PC's two cards in the order they run,
-which shows what each does. So a changed setting starts a new key, whose figures count again after 200 windows. A
+and names the main PC's card that only holds experts (`"expert_card"`; a benchmark row does too). So a changed setting starts a new key, whose figures count again after 200 windows. A
 setting given only through the shell that starts the server is not seen, so put engine settings in the run config.
 
 A PC's figure for a layout adds the newest lines of its key until they hold 5,000 windows, and needs 200 of them. It
@@ -1702,7 +1706,9 @@ stopped, and nothing is written but, at the last check, the neighbours' certific
 | The same, and the run config has no `"pool_members"` either (the engine links to a worker of a pool set up by hand) | This pool has no layout yet: run stage_tune.py start, then restart the server on the run config it writes (pool/main.json). |
 | A PC of the layout has no RAM figure in `check.json` (a link test fills it in) | PC 3's RAM is not known yet, so the fit cannot be checked: run a link test first. |
 | It does not fit (each PC's RAM less 6144 MiB, or its `ram_keep_mib`, and its free RAM less 4608 MiB by its agent's newest reading; a PC without a measured speed does fit) | This layout does not fit: REASON. For each PC whose free RAM set its room it adds: Other programs on PC 3 leave 12.0 GiB of its RAM free. |
-| With a NemoChonk model and two cards on Main PC: the larger card cannot hold all of Main PC's layers, the head, the engine's work buffers and the VRAM reserve (its whole VRAM counts, not what is free now) | This layout does not fit: Main PC's RTX 3080 cannot hold layers 0 to 20 and the head (10.2 GiB needed, 10.0 GiB of VRAM), and the other card only holds experts. |
+| With a NemoChonk model and a card named for the experts on Main PC: the other card cannot hold all of Main PC's layers, the head, the engine's work buffers and the VRAM reserve (its whole VRAM counts, not what is free now) | This layout does not fit: Main PC's RTX 3080 cannot hold layers 0 to 20 and the head (10.2 GiB needed, 10.0 GiB of VRAM), and the other card only holds experts. |
+| With a NemoChonk model and `"expert_card": "none"`: one of Main PC's two cards cannot hold its part of the layers (the work buffers, the reserve and the head's room count on both); alone, the larger card cannot hold them all | This layout does not fit: Main PC's RTX 3070 cannot hold layers 0 to 7 (9.1 GiB needed, 8.0 GiB of VRAM). |
+| The same choice, and Main PC holds too few layers to cut between two cards | Main PC holds too few layers in this layout to share them between two graphics cards. |
 | The planner failed or took too long, so the fit is not known | The fit could not be checked: the server's log says why. |
 | A link between neighbours of the chain was never tested | The link between Main PC and PC 3 was never tested: run a link test first. |
 | A `before_load` command or `model_control` in the run config (another program could take the GPU meanwhile) | This server runs a before_load command or model_control, so another program could take the GPU while the engines restart: apply by hand (stage_tune.py start). |
