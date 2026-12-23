@@ -74,6 +74,15 @@ CACHE_KEY = "cache_token_bytes"
 KEEP_KEY = "vram_keep_main_mib"
 
 
+def per_layer(value, n) -> list[int] | None:
+    """A per-layer model fact as the planner reads it: one whole number for every one of the `n` layers, or `n` of
+    them comma-separated.  None in any other shape."""
+    parts = str(value).split(",")
+    if type(n) is not int or n < 1 or len(parts) not in (1, n) or not all(p.strip().isdigit() for p in parts):
+        return None
+    return [int(p) for p in parts] * (n // len(parts))
+
+
 def say(msg: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 

@@ -53,6 +53,7 @@ import pool_members
 import stage_node
 import stage_ship
 import stage_tune
+from pool_estimate import per_layer
 from serve import health, members, nemochonk_kind, oomd_pacer, stages
 from serve.server_parts.engines import gpu_list
 from strata_control import speed_switches, vram_fit
@@ -94,8 +95,8 @@ BAD_ESTIMATE = ('send {"rows": [{"pcs": [IDS], "cuts": [CUTS]}], "new": [{"id", 
 ESTIMATING = "An estimate is already being worked out."
 NO_FACTS = 'the run config has no "pool_facts" until stage_tune.py start writes it'
 SAME_GPU, TYPED_LINK = "same GPU", "typed link"
-TIER_SHORT = ("{pc}'s {card} cannot hold layers 0 to {last} and the head ({need:.1f} GiB needed, {size:.1f} GiB of "
-              "VRAM), and the other card only holds experts")
+CARD_SHORT = "{pc}'s {card} cannot hold layers {first} to {last}{head} ({need:.1f} GiB needed, {size:.1f} GiB of VRAM)"
+OTHER_EXPERTS = ", and the other card only holds experts"
 MAX_POOLS, NAME_MAX = 8, pool_members.NAME_MAX
 BAD_LAYOUT = ('send {"v": 1, "pools": [{"name", "model", "pcs": [IDS], "cuts": [CUTS], "path"}], "standby": [IDS]}: '
               '1 to 8 pools, each named once in 1 to 32 characters, with 1 to 8 PCs, rising cuts inside the model '
@@ -264,13 +265,6 @@ def idle_card(config: dict, args) -> bool:
     return stage_tune.takes_tier(config) and len(engine_cards(cards, args, config)) < len(cards)
 
 
-def alone_on_two(config: dict, spec) -> bool:
-    """Whether the main PC (its entry `spec`) may serve alone on two cards after an apply (pool_apply.one_pc), so that
-    tier_short has to be asked: with a pick, or when the run config `config`, which an apply without a pick keeps, names
-    two."""
-    return bool((spec or {}).get("picked")) or len(gpu_list(config)) > 1
-
-
 def layout_flags(config: dict) -> tuple:
     """The engine flags of the run config `config` that belong to its layout, which an apply sets: LAYOUT, and
     stage_tune.TIER for an engine that takes_tier."""
@@ -294,8 +288,8 @@ def settings(args, env: dict, layout: tuple = LAYOUT) -> str:
     """The engine settings a measured figure holds for, part of its key: a short hash over every engine flag with its
     value and every STRATA_* variable of `env` (Pool.key says which), a path by its last part, so any setting that may
     change the counts or the GPU time a row starts a new key.  Left out: the `layout` flags (layout_flags: the cut and
-    the worker's address are the layout's, which a line keeps apart, and the key lists the cards in the order they run,
-    which shows what each does), the flags the server adds that change no size (SERVER_ADDED) and
+    the worker's address are the layout's, which a line keeps apart, and the key lists the cards in the order they run
+    and names the one that only holds experts), the flags the server adds that change no size (SERVER_ADDED) and
     STRATA_REMOTE_TIMING (it only prints the timing lines)."""
     keep = {f: v for f, v in flags(args).items() if f not in layout + SERVER_ADDED}
     keep.update((k, v) for k, v in env.items() if k.startswith("STRATA_") and k != "STRATA_REMOTE_TIMING")
@@ -582,8 +576,8 @@ def cards_view(info: dict, spec, span: list | None, main: bool, ran: list | None
     """GET /pool's "cards" of a PC: every card of its facts `info`, in nvidia-smi order, with its facts, its free VRAM
     as its agent last read it idle (None when not read), whether the pool uses it (stage_node.served_gpus), the
     layers [FIRST, END) of `span` each card it runs on holds (`ran`, in the order they run, cut at `cuts`, Pool.runs;
-    else the cards in use, each the whole span; with `tier` the first holds them all and the others none, only experts),
-    the output head on the main PC's last one with layers, where the engine keeps it, and the transfer speed from RAM
+    else the cards in use, each the whole span; with `tier` the first holds them all and the others none, only experts,
+    which "experts" says on them), the output head on the main PC's last one with layers, where the engine keeps it, and the transfer speed from RAM
     its engine last measured on it, with when ("link_gbps", "link_at").
     "owner_on" is the owner's own choice (the entry's "cards", else the default card), kept apart from "use"
     (owner_on and not lender_off).  "lender_off" is a card the lending PC keeps out (its "limit"'s
@@ -592,13 +586,13 @@ def cards_view(info: dict, spec, span: list | None, main: bool, ran: list | None
     use, owner = cards_in_use(info, spec), stage_node.served_gpus(gpus, cards_of(spec))
     free = (info.get("idle") or {}).get("free_mib") or []
     lent, run = stage_node.lent_cards(info), use if ran is None else ran
-    run = run[:1] if tier else run
+    run, experts = (run[:1], run[1:]) if tier else (run, [])
     layers = card_spans(span, run, cuts or []) if span else {}
     return [{"index": i, **{k: g.get(k) for k in ("name", "vram_mib", "pcie_gen", "pcie_width", "pcie_width_max",
                                                   "link_gbps", "link_at")},
              "free_mib": free[i] if i < len(free) else None, "owner_on": i in owner,
              "use": i in use, "lender_off": lent is not None and i not in lent,
-             "layers": layers.get(i), "head": main and run[-1:] == [i]}
+             "layers": layers.get(i), "head": main and run[-1:] == [i], **({"experts": True} if i in experts else {})}
             for i, g in enumerate(gpus) if isinstance(g, dict)]
 
 
@@ -784,15 +778,6 @@ def reserve(info: dict, spec, node_facts: dict, main: bool = False) -> dict:
                if number(ram, 1) else {})}
 
 
-def per_layer(value, n) -> list[int] | None:
-    """A per-layer model fact as the planner reads it: one whole number for every one of the `n` layers, or `n` of
-    them comma-separated.  None in any other shape."""
-    parts = str(value).split(",")
-    if type(n) is not int or n < 1 or len(parts) not in (1, n) or not all(p.strip().isdigit() for p in parts):
-        return None
-    return [int(p) for p in parts] * (n // len(parts))
-
-
 def room(info: dict, spec, facts: dict, node_facts: dict, member: bool) -> int | None:
     """How many of the model's layers a PC's RAM holds, by the planner's RAM rule (stage_split.cpp evaluate_split):
     the most layers L such that any run of L layers fits, each layer its experts' arena (`facts`' layer_arena_bytes)
@@ -835,21 +820,34 @@ def memory(info: dict, spec, facts: dict, node_facts: dict) -> list[int] | None:
     return None if "ram_room" not in r or sizes is None else [min(r["ram_room"], sum(sizes)), sum(sizes)]
 
 
-def tier_short(config: dict, info: dict, spec, facts: dict, end: int) -> str | None:
-    """Why the main PC (its facts `info`, its entry `spec`) cannot run layers [0, `end`) on two cards when the engine of
-    the run config `config` takes_tier: its larger card then holds them all, and the layers (`facts`' session_base_bytes
-    and session_layer_bytes) and what the engine keeps beside them (KEEP_KEY, 0 in facts saved without it) need more
-    than its VRAM.  The planner misses this, as it adds up a PC's cards and sizes only the expert cache from them.  None
-    when they fit, with one card, for any other engine, and without those facts or the card's size."""
-    cards = used_gpus(info, spec)
-    sizes = per_layer(facts.get("session_layer_bytes"), facts.get("layers"))
-    if len(cards) < 2 or not stage_tune.takes_tier(config) or sizes is None or not number(cards[-1].get("vram_mib"), 1):
+def tier_short(config: dict, info: dict, spec, facts: dict, cut: int | None = None) -> str | None:
+    """Why the main PC (its facts `info`, its entry `spec`) cannot run layers [0, `cut`), or every layer alone for None,
+    on its two cards as its owner chose (stage_tune.expert_choice) when the engine of the run config `config`
+    takes_tier: the card that runs them all, or with the choice "none" one of the two for its part of them (alone the
+    larger card, which then runs every layer), is too small by the model's `facts` (stage_tune.card_short), or the
+    layers are too few to share (pool_apply.FEW_LAYERS).  The planner misses this, as it adds up a PC's cards and sizes
+    only the expert cache from them.  None when they fit, with one card, for any other engine, and with no choice, which
+    is never refused: the pool then shares the layers that do not fit the larger card (stage_tune.tier_cards)."""
+    from serve import pool_apply
+    cards, end = cards_in_use(info, spec), cut or facts.get("layers")
+    expert = stage_tune.expert_choice(spec, cards)
+    if len(cards) != 2 or expert is None or not end or not stage_tune.takes_tier(config):
         return None
-    need = (int(facts.get("session_base_bytes") or 0) + sum(sizes[:end])) / 2**30 + \
-        int(facts.get(pool_estimate.KEEP_KEY) or 0) / 1024
-    size = cards[-1]["vram_mib"] / 1024
-    return TIER_SHORT.format(pc=pool_check.MAIN, card=cards[-1].get("name") or "larger card", last=end - 1, need=need,
-                             size=size) if need > size else None
+    gpus, tier = info["gpus"], stage_tune.tier_cards(config, spec, info["gpus"], cards)
+    parts = [(tier[0] if tier else cards[-1], 0, end)]
+    if cut and not tier:
+        try:
+            at = stage_node.card_cuts(0, cut, [gpus[c] for c in cards])[0]
+        except ValueError:
+            return pool_apply.FEW_LAYERS.format(pc=pool_check.MAIN)
+        parts = [(cards[0], 0, at), (cards[1], at, cut)]
+    for card, first, last in parts:
+        over = stage_tune.card_short(facts, gpus[card], first, last)
+        if over:
+            return CARD_SHORT.format(pc=pool_check.MAIN, card=gpus[card].get("name") or "graphics card", first=first,
+                                     last=last - 1, head=" and the head" if last == end else "", need=over[0],
+                                     size=over[1]) + (OTHER_EXPERTS if tier else "")
+    return None
 
 
 def reading(info: dict, spec=None, port=None) -> dict:
@@ -1555,17 +1553,21 @@ class Pool:
         stage_tune.prepare adds them, against the nodes.json beside the run config; an entry without "gpu" ran on the
         default card, and facts that list no card at the moment do not count): a limit or the cards changed since the
         load.  This PC too when the cards it runs on (Pool.runs) are not its pick or default (the "main" block's), in
-        any order, or while it serves alone the largest card of its pick (pool_apply.one_pc); an engine that takes_tier
-        runs both when alone too, the larger first, and there another order is stale as well.  With no pick it serves
+        any order, or while it serves alone the largest card of its pick (pool_apply.one_pc).  For an engine that
+        takes_tier the cards are those an apply would run, in their order (stage_tune.tier_cards, also alone), and one
+        that only holds experts now but would not then, or the other way round, is stale too.  With no pick it serves
         alone as its run config says, stale for its cards only with an idle_card.  Only this PC without that file."""
         here, ran = g["here"], (g.get("runs") or {}).get(g["here"])
         info = self.live.get(here) or (g["results"]["pcs"].get(here) or {}).get("info") or {}
         want = cards_in_use(info, g.get("main"))
         alone, tier = g["serving"]["pcs"] == [here], stage_tune.takes_tier(self.config)
         picked = (g.get("main") or {}).get("picked") or idle_card(self.config, self.spawn()[1])
-        want = want[::-1] if tier else want[-1:] if picked and alone else want
-        main = {here} if ran and info.get("gpus") and (ran[0] != want if tier else set(ran[0]) != set(want)) and \
-            (picked or not alone) else set()
+        pair = stage_tune.tier_cards(self.config, g.get("main"), info.get("gpus") or [], want, self.facts,
+                                     None if alone else (g["serving"]["cuts"] or [None])[0])
+        want = pair or (want[-1:] if picked and alone else want)
+        moved = ran and (ran[0] != want or bool(pair) != ("--peer-device" in self.spawn()[1]) if tier else
+                         set(ran[0]) != set(want))
+        main = {here} if moved and info.get("gpus") and (picked or not alone) else set()
         try:
             nodes = json.loads((self.run_config.parent / "nodes.json").read_text(encoding="utf-8"))
             agents = {stage_node.agent_url(str(spec.get("agent") or "")): (pid, spec) for pid, _, spec, _ in g["pcs"]
@@ -1636,7 +1638,8 @@ class Pool:
         (held), with each PC's room for one by the same rule from its experts' sizes alone (no pinned K/V copies), or
         "rooms" null when its file does not give those.  A PC's "stale_limit" is true when its worker of the serving
         layout runs with an older limit (stale_limits).  "cards_by" says who picked its cards: "owner", "fastest" or
-        None (the default card).  This PC also has "drive_read" (drive_read) and "memory"
+        None (the default card).  With a model whose engine takes_tier this PC has "expert_card", the owner's choice for
+        the experts (stage_tune.expert_choice: a card, "none" or None, the pool picks).  This PC also has "drive_read" (drive_read) and "memory"
         (memory), and "drive_never" true when the engine never reads from the drive, whatever its switch says.
         "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's shown)
         and "fastest" is the setup it last found, or None (its saved)."""
@@ -1657,7 +1660,8 @@ class Pool:
         held = {pid: (f[0], self.running(g, pid, f[1])) for pid, f in facts.items()}
         stale, uses, spans = self.stale_limits(g), self.uses(g, held), \
             self.spans(g, self.facts.get("layers") or self.file_layers)
-        tier = stage_tune.takes_tier(self.config) and "--peer-device" in self.spawn()[1]
+        takes = stage_tune.takes_tier(self.config)
+        tier = takes and "--peer-device" in self.spawn()[1]
         others = [{"name": m["name"], "layers": m["layers"], "bytes": m["bytes"],
                    "rooms": {pid: room(*f, {"layers": m["layers"], "layer_arena_bytes": m["arena"]}, {}, pid != here)
                              for pid, f in facts.items()} if m["arena"] else None} for m in self.others]
@@ -1678,6 +1682,8 @@ class Pool:
                          "stale_limit": pid in stale, "now": now_view(self, pid, now, *held[pid]),
                          "cards_by": (facts[pid][1] or {}).get("cards_by"),
                          **({"cards_why": g["cards_why"][pid]} if pid in g.get("cards_why", {}) else {}),
+                         **({"expert_card": stage_tune.expert_choice(facts[pid][1], cards_in_use(*facts[pid]))}
+                            if pid == here and takes else {}),
                          **({"drive_never": True} if pid == here and nemochonk_kind.is_nemochonk(self.config) else {}),
                          **({"drive_read": drive_read(g.get("main"), self.config),
                              "memory": memory(*facts[pid], *self.room_facts())} if pid == here else {})}
@@ -2064,7 +2070,9 @@ class Pool:
     def key(self, pc: str, role: str) -> dict:
         """The key of a PC's lines in RESULTS: the PC, its role, the model, the size of its files, the engine's
         settings (see settings) and, for a PC that uses more than one card, its cards (self.card_sets), so a figure
-        measured on one card never counts for two; a one-card key is as before, so its lines keep counting.  Of the
+        measured on one card never counts for two; a one-card key is as before, so its lines keep counting.  The main PC's
+        also names the card that only holds experts ("expert_card") while one does, as the same two cards in the same
+        order may also share the layers.  Of the
         engine's environment only the variables the run config's "env" sets (a saved tuning's included) or the server
         gives a default for (speed_switches.ENGINE_START_DEFAULTS) go in, with the values the engine got: what it only
         inherits from the server's own environment (a launcher's tokens and ports) would change the key at every
@@ -2073,9 +2081,11 @@ class Pool:
         given = self.config.get("env") if isinstance(self.config.get("env"), dict) else {}
         names = {*given, *speed_switches.ENGINE_START_DEFAULTS}
         cards = self.card_sets.get(pc) or []
+        tier = role == "main" and stage_tune.takes_tier(self.config) and "--peer-device" in args
         return {"pc": pc, "role": role, "model": self.svc.model, "model_bytes": self.bytes,
                 "engine": settings(args, {k: env[k] for k in names if k in env}, layout_flags(self.config)),
-                **({"cards": cards} if len(cards) > 1 else {})}
+                **({"cards": cards} if len(cards) > 1 else {}),
+                **({"expert_card": cards[-1]} if tier and len(cards) > 1 else {})}
 
     def network(self, exe: str, main: str, worker: str, cut: int, results: dict) -> tuple[float, float] | None:
         """The planner's network time of a decode window from `main` to `worker` and back, alpha + beta ms a row, on
@@ -2384,7 +2394,7 @@ class Pool:
         (the serving layout's row too): its GPU entry in "working" then reads "assumed" with "like" naming
         that PC, and "assumed" gets SAME_GPU; a typed link between neighbours adds TYPED_LINK.  Every PC of a row
         holds a keep and the K/V copies in its RAM (reserve), and a row with no GPU time for a PC is asked again for
-        whether it fits (probed) and whether this PC's larger card can hold its layers alone (tier_short), except the
+        whether it fits (probed) and whether this PC's cards can hold its layers as its owner chose (tier_short), except the
         serving layout with nothing made up: that row is GET /pool's estimate,
         the planner's no-fit included.  Every pair of any other row must have a link with numbers (gaps), else it reads "needs
         test", and so does any row with a PC that is getting the model (members.getting), with that PC in
@@ -2474,8 +2484,7 @@ class Pool:
             kept, cuts = (est.get("layout", layout)[k] for k in ("pcs", "cuts"))
             if not plain and cuts is not None and kept[0] == g["here"] and not pool_estimate.unfit({"estimate": est}):
                 info = self.live.get(kept[0]) or (results["pcs"].get(kept[0]) or {}).get("info") or {}
-                short = (cuts or alone_on_two(self.config, g.get("main"))) and \
-                    tier_short(self.config, info, g.get("main"), facts, (cuts or [facts.get("layers")])[0])
+                short = tier_short(self.config, info, g.get("main"), facts, (cuts or [None])[0])
                 est = {**est, **pool_estimate.needs_test(est["untested"], est["band"], short)} if short else est
             donors = assumed_gpus(est, got, kept)
             neighbours = pairs & set(map(frozenset, zip(kept, kept[1:])))
