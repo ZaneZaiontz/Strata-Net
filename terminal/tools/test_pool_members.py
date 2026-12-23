@@ -32,7 +32,7 @@ class NextNameTest(unittest.TestCase):
 
 
 class HeldFileTest(unittest.TestCase):
-    """The cluster file written while the server reads it."""
+    """The pool's files written or deleted while the server reads them."""
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -46,6 +46,18 @@ class HeldFileTest(unittest.TestCase):
         threading.Timer(0.2, reader.close).start()
         self.assertTrue(pm.set_cards(self.cluster, None, [0, 1], "fastest"))
         self.assertEqual(json.loads(self.cluster.read_text())["main"], {"cards": [0, 1], "cards_by": "fastest"})
+
+    def test_a_certificate_is_deleted_once_its_reader_is_done(self):
+        """Windows refuses to delete a certificate file while it is open."""
+        peers = self.cluster.parent / "peers"
+        peers.mkdir()
+        file = peers / "b.pem"
+        file.write_text("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n")
+        reader = open(file)
+        threading.Timer(0.2, reader.close).start()
+        with mock.patch.object(sj, "fingerprint", return_value="b" * 64):
+            self.assertEqual(pm.forget(self.cluster, self.cluster.parent, "b" * 64), (True, False))
+        self.assertEqual(list(peers.iterdir()), [])
 
 
 COUNTER = """
