@@ -613,6 +613,22 @@ request's first message failed at the relay and the main engine ended.) A next w
 request ends that request as a lost link does (the server recovers it the same way). On Windows a worker's port is bound exclusively (`SO_EXCLUSIVEADDRUSE`), so
 a second worker on the same port fails as it does on Linux.
 
+A worker also ends itself when it cannot serve any more: after a fatal error of its own GPU, and after a window that
+timed out on it. This holds for `strata` and for `strata-nemochonk` (a NemoChonk pass that hangs ends by the watchdog
+above). In most cases it sends the error to the main process first (a commit and a position table have no reply).
+Then it ends with exit code 3 and the log line `strata stage worker: ERROR: the worker ends so that the node agent can
+start it again`. The agent starts it after 5 s, doubling up to 300 s ([Tools](#tools)). Meanwhile:
+
+- the main engine ends the request it was working on and stays loaded, and a new request waits for the worker for up to
+  `STRATA_REMOTE_CONNECT_S` (180 s);
+- with `--pipeline-windows` or `--batch`, on an error at a request's start (its reset or restore) and with
+  `strata-nemochonk`, the main engine ends too when it gets the error, and the server starts it again;
+- the server goes on with the answer when it can
+  ([A PC drops in the middle of an answer](#a-pc-drops-in-the-middle-of-an-answer)).
+
+The link's messages have not changed, so an older worker or main process with the same protocol still links. An older
+worker does not end after such an error: restart it by hand.
+
 **Timing lines** (`STRATA_REMOTE_TIMING=1`), what the tuner reads:
 
 ```
@@ -1097,7 +1113,7 @@ python3 terminal/tools/stage_node.py node.json
   waits), or the agent stopped with Ctrl+C or Ctrl+Break (SIGTERM on Linux). A killed agent or a closed console
   window leaves them locked until `nvidia-smi -rgc -rmc` or a reboot. `"agent_bind"` lets the agent listen on every
   interface, so the tuner's link test runs over the stage link when the workers use a second NIC.
-- A worker that ends without a `/stop` (a stall report, a crash) is started again with its port's last `/start`
+- A worker that ends without a `/stop` (a stall report, an error of its own GPU, a crash) is started again with its port's last `/start`
   that listened, after 5 s, doubling up to 300 s; a run of 10 minutes or more starts the wait from 5 s again, and a
   restart that fails counts as an end. Each decision is a line on the agent's stdout. `/stop`, a new `/start` on the
   port and the agent's end cancel a pending restart. A refused `/start` (a flag not allowed, a model not shipped)
