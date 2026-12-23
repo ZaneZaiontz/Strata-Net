@@ -167,13 +167,14 @@ class EngineSource(unittest.TestCase):
         self.assertRegex(src, r"hs\.failed = \[\]\(const std::string& e\) \{\s*exit_if_gpu_fatal\(e\);\s*if \(strata::program::worker_fatal_text\(e\)\) exit_gpu_fatal\(e\);")
 
     def test_every_window_graph_is_selected(self):
-        """A function with two selections passes the first check with one of them gone, so the selections are counted too."""
+        """A function with two selections passes the first check with one of them gone or a launch more, so both are counted."""
         src = engine_source(VERIFY)
         launches = window_launches(src)
         self.assertTrue(any("fl_exec_" in launch for launch in launches), "the pipelined launch is not found (update this test)")
         self.assertEqual([launch for launch, selected in launches.items() if not selected], [],
                          "without bp_state_.select_* before the launch the logits can be those of an older window")
-        self.assertEqual(src.count("bp_state_.select_"), 9, "a selection is gone, or a new one is there (then update the number)")
+        self.assertEqual((len(launches), src.count("bp_state_.select_")), (7, 9),
+                         "a launch or a selection is new or gone: check that each launch has its own, then update the numbers")
 
 
 @unittest.skipUnless(os.environ.get("STRATA_FLAGS_EXE"), "needs STRATA_FLAGS_EXE: a built strata")
