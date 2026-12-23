@@ -17,6 +17,7 @@ from serve.test_pool_apply import HERE, MODEL, S2, S3, Setup
 from serve.test_pool_apply import ARGS as FLASH_ARGS, FACTS as FLASH_FACTS
 from serve.test_pool_bench import Requests
 from serve import pool, pool_apply, pool_bench, pool_copy
+from tools.test_stage_node import write_gguf
 import pool_check
 import pool_estimate
 import stage_node as sn
@@ -622,6 +623,32 @@ class SwitchTest(Nemochonk):
             self.assertEqual(pool_apply.apply(self.p, "Cut 23", [HERE, S2], [23]), ("applied", "Cut 23 serves now."))
         self.assertEqual(sent, [f"models/{self.tmp.name}/m.gguf"])
         self.assertEqual([(c[2]["begin"], c[2]["model"]) for c in self.calls if c[1] == "/start"], [(23, self.model)])
+
+    def test_a_main_that_holds_only_a_part_of_the_model_is_refused(self):
+        """Main PC was sent blocks 0 to 22 as a member once: a layout that needs another block of it is refused before
+        anything starts or is copied, and without the record its file is whole."""
+        path = self.tmp / "m.gguf"
+        write_gguf(path, tuple(f"blk.{b}.a" for b in range(40)),
+                   {"general.architecture": "nemochonk", "nemochonk.block_count": 40})
+        side = Path(f"{path}.ranges.json")
+        side.write_text(json.dumps({"fp": None, "ranges": stage_ship.gguf_items(self.tmp, 0, 23)[0].ranges}))
+        self.agents.say["Server 2", "/ranges"] = {"ok": True, "recorded": False, "size": None}
+        self.pools = [{"name": "Own", "model": "m", "pcs": [HERE, S2], "cuts": [24], "path": "chain"},
+                      {"name": "Alone", "model": "m", "pcs": [HERE], "cuts": [], "path": "chain"}]
+        self.save_pools()
+        with mock.patch.object(stage_ship, "covers", self.covers):
+            for x in self.pools:
+                with self.subTest(pool=x["name"]):
+                    result, line = pool_apply.apply(self.p, x["name"], x["pcs"], x["cuts"])
+                    self.assertEqual(result, "unchanged")
+                    self.assertIn("The main PC holds only a part of m.gguf", line)
+            serving = {**self.pools[0], "cuts": [23]}
+            line, _ = pool_apply.refusal(self.p, self.p.gather(), serving, serves_ok=True)
+            self.assertIn("The main PC holds only a part of m.gguf", line)
+            self.assertEqual({c[1] for c in self.calls} - {"/info", "/ranges", "/fetch"}, set())
+            side.unlink()
+            line, plan = pool_apply.refusal(self.p, self.p.gather(), serving, serves_ok=True)
+            self.assertEqual((line, len(plan["copies"])), (None, 1))
 
     def test_the_page_shows_the_layers_held_of_the_model_that_serves(self):
         """Server 2's entry names another file, or the same name with a pack: its copy of the serving model is looked for

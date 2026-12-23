@@ -687,7 +687,7 @@ def model(dry: bool, node: Path, file: Path, context: int | None) -> None:
     first, and nothing is written when it refuses it.  Without a `context` a new config gets the default one that fits
     this PC's card (fit_context).  A config that names another model is left as it is.  In one of this model only the
     engine, the tokenizer, a missing "pool" and a given `context` change; the pool's facts go when they no longer fit,
-    so the next apply reads them again."""
+    so the next apply reads them again.  A file this PC holds only a part of is refused (stage_tune.check_main)."""
     import setup
     from strata_control import nemochonk_family
 
@@ -714,8 +714,9 @@ def model(dry: bool, node: Path, file: Path, context: int | None) -> None:
     cfg = {**cfg, "exe": str(program), "lib_dirs": lib_dirs, "tokenizer": str(folder / "tokenizer-serve")}
     if CLUSTER.exists():
         cfg.setdefault("pool", str(CLUSTER))
+    from stage_tune import check_main, with_arg
+    check_main(cfg, (cfg.get("pool_cuts") or [None])[0])
     if context is not None:
-        from stage_tune import with_arg
         cfg["args"] = with_arg(cfg["args"], "--max-context", str(context))
     sizes, card = model_sizes(cfg), ""
     if context is not None or not old:

@@ -1675,6 +1675,7 @@ stopped, and nothing is written but, at the last check, the neighbours' certific
 | A ring | A ring cannot be applied: the engine runs only a chain. |
 | The first PC is not this PC | Its first PC must be Main PC, which holds the first layers and the head. |
 | It serves already (not while the last apply's `down` stands and the engine has not been loaded since: the files still name that layout, but it does not serve) | This layout is already serving. |
+| This PC was a member before, and its model files hold only the layers it was sent: its own new layers, or ones a member needs from it, are missing | The main PC holds only a part of m.gguf: 5120 MiB of what is needed is missing, as m.gguf.ranges.json beside it says. Put the whole file there, delete that .ranges.json file, then try again. |
 | A member not approved | PC 3 is not approved yet: approve it or move it to standby. |
 | A member's agent does not answer `/info` | PC 3 does not answer: start its agent, then try again. |
 | Another release (the agent's `"engine"` against this PC's; two unknown ones count as the same) | PC 3 runs release A, this PC runs B: update it first. |

@@ -1342,6 +1342,22 @@ class ShipTest(unittest.TestCase):
         self.assertEqual(len([s for s in lines if s.startswith("  ")]), 4)   # one line a range, as before
         self.assertEqual(ss.ship(agent, items, say=lines.append), 0)        # all there: nothing again
 
+    def test_bytes_this_pc_lacks_are_not_sent(self):
+        """The sending PC was a member: its own record says it holds a part of a.gguf.  Nothing is written for a range
+        outside it; a range inside it, or a file recorded whole, is sent."""
+        agent, _ = self.agent()
+        sparse, whole = self.items()
+        side = Path(str(sparse.local) + ".ranges.json")
+        side.write_text(json.dumps({"fp": "fpa", "ranges": [[0, 200_000]]}))
+        with self.assertRaisesRegex(ss.NotHeld, "The main PC holds only a part of a.gguf: 1 MiB "):
+            ss.ship(agent, [whole, sparse], say=lambda m: None)
+        self.assertFalse(self.dst.exists())
+        sparse.ranges = [[0, 1000]]
+        self.assertEqual(ss.ship(agent, [sparse], say=lambda m: None), 1000)
+        side.write_text(json.dumps({"fp": "fpa", "ranges": [[0, sparse.total]]}))
+        sparse.ranges = [[0, 300_000]]
+        self.assertEqual(ss.ship(agent, [sparse, whole], say=lambda m: None), 599_000)
+
     def test_empty_file(self):
         agent, _ = self.agent()
         e = self.src / "empty.txt"
@@ -2362,6 +2378,30 @@ class PacklessCopyTest(unittest.TestCase):
         self.assertEqual(self.lacks(3, 8), [one + ss.LACKS, two + ss.LACKS])
         self.assertEqual(self.copy(3, 8), [(one, [[start[self.native] + 128, 32]]), (two, [[start[self.second], 64]])])
         self.assertEqual(self.lacks(3, 8), [])
+
+    def test_a_former_member_serves_and_sends_only_what_it_holds(self):
+        """A PC that was shipped blocks 0-3 of a model with a draft block after block 7 has its run config name those
+        files: it needs the draft block and its own blocks, and what it lacks is not sent on."""
+        write_gguf(self.second, tuple(f"blk.{b}.a" for b in range(4, 9)))
+        write_gguf(self.native, ("token_embd.weight", *(f"blk.{b}.a" for b in range(4))),
+                   {"nemochonk.block_count": 9, "nemochonk.nextn_predict_layers": 1})
+        self.copy(0, 4)
+        native = self.store.path(f"models/nc/{self.native.name}")
+        cfg = {"exe": "/e/strata-nemochonk", "args": ["--native", str(native)]}
+        partial = "The main PC holds only a part of nc-00002-of-00002.gguf"
+        with self.assertRaisesRegex(ss.NotHeld, partial):
+            st.check_main(cfg, 4)
+        self.copy(8, 9)
+        st.check_main(cfg, 4)
+        for end in (5, None):
+            with self.assertRaisesRegex(ss.NotHeld, partial):
+                st.check_main(cfg, end)
+        with self.assertRaisesRegex(ss.NotHeld, partial):
+            ss.to_send(lambda rel: {"ok": True, "recorded": False, "size": None},
+                       ss.wanted(native, None, None, self.MODEL, 4, 8))
+        self.copy(0, 9)
+        st.check_main(cfg, None)
+        st.check_main({**cfg, "args": ["--native", str(self.native)]}, None)
 
     def test_a_model_named_with_a_pack_is_another_one(self):
         self.assertIn('with a "dir" and no "pack"', self.lacks(6, 8, {**self.MODEL, "pack": "pk"})[0])
