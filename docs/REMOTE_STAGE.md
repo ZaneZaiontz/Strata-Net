@@ -1535,9 +1535,9 @@ measured on the short prompts of one pool and is taken as the same for every poo
 read as windows it already matches what was measured, and priced as a prompt chunk it is marked `first token`. Every
 figure is the engine's own time: a client sees its first token a little later.
 
-After an answer, NemoChonk's VRAM holds the experts that answer used. The next prompt needs others, and the main PC's
-processor usually computes those until they are in VRAM. So the first chunks take several times longer than later ones:
-on two PCs 3.3 s for the first 1,024 tokens and 0.53 s deep in a prompt. The planner does not know this before a run, so
+After an answer, NemoChonk's VRAM holds the experts that answer used. The next prompt needs others. Until those are in
+VRAM, each chunk copies them to the GPU or leaves them to the processor ([NEMOCHONK.md](NEMOCHONK.md),
+`--cold-min-tokens`). So the first chunks take longer than later ones. The planner does not know this before a run, so
 measured prompts (the benchmark's, or any other of that size) correct the first token, 4K and 30K figures. The serving
 layout shows its measured times. Another cut of the same PCs adds what the planner left out, scaled by the main's
 layers. A prompt sent right after another one reads faster than the 4K figure. NemoChonk's main sends a chunk only when
