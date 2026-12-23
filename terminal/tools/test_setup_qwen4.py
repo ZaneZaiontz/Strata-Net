@@ -152,6 +152,18 @@ class Effort(unittest.TestCase):
                 self.assertEqual((code, cfg), (2, None))
                 self.assertIn(f"for {family} (choose from", err.getvalue())
 
+    def test_a_refused_word_stops_setup_when_an_earlier_install_names_the_family(self):
+        import test_setup_golden as golden
+        earlier = dict(family="qwen4-35b-a3b", model="Compact", **dict.fromkeys(("context", "kv", "vision", "esp", "host", "api_key", "port")))
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code, out, cfg, _ = golden.install(*golden.PROFILES["64GB-1x32GB"], ["--effort", "max"], extra=[
+                mock.patch.object(setup, "previous_config", lambda *a: Path("strata-qwen4-compact.json")),
+                mock.patch.object(setup, "choices_from_config", lambda path: earlier),
+                mock.patch.object(setup, "install_qwen4", side_effect=AssertionError("installed"))])
+        self.assertEqual((code, cfg), (2, None))
+        self.assertIn("Found your earlier install", out)
+        self.assertIn("for qwen4-35b-a3b (choose from", err.getvalue())
+
 
 class Offered(unittest.TestCase):
     def test_nothing_is_offered_while_unreleased_without_a_source_a_file_or_show(self):
