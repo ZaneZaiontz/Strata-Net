@@ -122,7 +122,7 @@ def verifier_starts(src: str) -> dict[str, bool]:
 
 
 def window_launches(src: str) -> dict[str, bool]:
-    """Each launch of a window graph in verify.cpp, and whether its function selects the graph in bp_state_ before it. A commit graph
+    """Each launch of a window graph in verify.cpp, and whether its function selects a graph in bp_state_ before it. A commit graph
     (commit_*, it->second) and the graph that saves a window's rows (save_bm_) write no logits, so they are left out."""
     launches = {}
     for call in re.finditer(r"\b(?:cudaGraphLaunch\(|launch_o\.emplace\()(?!commit_|save_bm_|it->second)(\w+)", src):
@@ -158,10 +158,13 @@ class EngineSource(unittest.TestCase):
                          "a CUDA engine does not start if Verifier::init runs without bind_providers")
 
     def test_every_window_graph_is_selected(self):
-        launches = window_launches(engine_source(VERIFY))
+        """A function with two selections passes the first check with one of them gone, so the selections are counted too."""
+        src = engine_source(VERIFY)
+        launches = window_launches(src)
         self.assertTrue(any("fl_exec_" in launch for launch in launches), "the pipelined launch is not found (update this test)")
         self.assertEqual([launch for launch, selected in launches.items() if not selected], [],
                          "without bp_state_.select_* before the launch the logits can be those of an older window")
+        self.assertEqual(src.count("bp_state_.select_"), 9, "a selection is gone, or a new one is there (then update the number)")
 
 
 @unittest.skipUnless(os.environ.get("STRATA_FLAGS_EXE"), "needs STRATA_FLAGS_EXE: a built strata")
