@@ -85,7 +85,7 @@ If you unpack the zip by hand, copy only the program (`strata-nemochonk`, on Win
 the program in `node.json`: `"nemochonk": {"exe": ...}`. It loads the cuBLAS and CUDA runtime that setup already
 installed for the other engine, so `node.json`'s own `"lib_dirs"` are enough.
 
-`strata-nemochonk --version` prints this release (`strata-nemochonk 0.1.89-net.1`). A line that ends in
+`strata-nemochonk --version` prints this release (`strata-nemochonk 0.1.89-net.2`). A line that ends in
 `(ncx runtime ...)` is another program of the same name, which runs `.strata` packs and not GGUF files.
 
 ---
