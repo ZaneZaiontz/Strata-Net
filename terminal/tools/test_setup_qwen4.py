@@ -12,6 +12,7 @@ import functools
 import errno
 import hashlib
 import http.server
+import io
 import json
 import os
 import re
@@ -103,7 +104,7 @@ class Table(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
         for flag in ("qwen4-35b-a3b", "--ple", "--effort", "--loop", "--thinking", "Compact"):
             self.assertIn(flag, r.stdout)
-        self.assertIn("off|low|high|xhigh", r.stdout)
+        self.assertIn("off|low|medium|high|xhigh|max", r.stdout)
         bad = subprocess.run([sys.executable, str(HERE.parent / "setup.py"), "--family", "qwen4-35b-a3b", "--effort", "medium", "--yes", "--no-start"], capture_output=True, text=True, timeout=120)
         self.assertEqual(bad.returncode, 2)
         # --model UD-Q4_K_XL is accepted by the parser (the only complaint is the bad effort), and a name nobody has is refused
@@ -117,6 +118,39 @@ class Table(unittest.TestCase):
         self.assertIn("argument --model: invalid choice", r.stderr)
         self.assertIn("--loop", subprocess.run([sys.executable, str(HERE.parent / "setup.py"), "--family", "qwen4-35b-a3b", "--help"], capture_output=True, text=True, timeout=120).stdout)
         self.assertIn("Looped transformer loops over each word twice", " ".join(subprocess.run([sys.executable, str(HERE.parent / "setup.py"), "--family", "qwen4-35b-a3b", "--help"], capture_output=True, text=True, timeout=120).stdout.split()))
+
+
+class Effort(unittest.TestCase):
+    """`--effort` takes the words of every family; one the chosen family does not have is refused before anything is installed."""
+
+    def test_each_family_refuses_only_the_words_it_does_not_have(self):
+        words = ("off", "none", "low", "medium", "high", "xhigh", "max")
+        refused = {f: [w for w in words if setup.effort_problem(f, w)] for f in ("qwen", "nemochonk", "qwen4-35b-a3b", "glimmer", "deepseek41")}
+        self.assertEqual(refused, {"qwen": [], "nemochonk": ["medium"], "qwen4-35b-a3b": ["medium", "max"], "glimmer": [], "deepseek41": []})
+        self.assertIn("(choose from low, high, max)", setup.effort_problem("nemochonk", "medium"))
+        self.assertIn("(choose from off, low, high, xhigh)", setup.effort_problem("qwen4-35b-a3b", "max"))
+        self.assertIsNone(setup.effort_problem("nemochonk", None))
+
+    def test_a_refused_word_stops_setup_before_any_step(self):
+        import test_setup_golden as golden
+        nothing = mock.patch.object(setup, "move_over_old_layout", side_effect=AssertionError("setup went on"))
+        for family in ("nemochonk", "qwen4-35b-a3b"):
+            with self.subTest(family), contextlib.redirect_stderr(io.StringIO()) as err:
+                code, _, cfg, _ = golden.install(*golden.PROFILES["64GB-1x32GB"], ["--family", family, "--effort", "medium", "--no-start"], extra=[nothing])
+                self.assertEqual((code, cfg), (2, None))
+                self.assertIn("argument --effort: invalid choice", err.getvalue())
+
+    def test_a_refused_word_stops_setup_when_the_menu_names_the_family(self):
+        import test_setup_golden as golden
+        for back, family in ((4, "nemochonk"), (3, "qwen4-35b-a3b")):
+            with self.subTest(family), contextlib.redirect_stderr(io.StringIO()) as err:
+                code, _, cfg, _ = golden.install(*golden.PROFILES["64GB-1x32GB"], ["--effort", "medium", "--no-start"], extra=[
+                    mock.patch.object(setup, "ask", lambda question, choices, default, yes=False: choices[-back] if question == "Which model?" else default),
+                    mock.patch.object(setup, "feed_models_setup", lambda *a: None),
+                    *(mock.patch.object(setup, f"{n}_offered", lambda a=None: True) for n in ("nemochonk", "qwen4", "glimmer", "dsv41")),
+                    *(mock.patch.object(setup, n, side_effect=AssertionError("installed")) for n in ("install_nemochonk", "install_qwen4"))])
+                self.assertEqual((code, cfg), (2, None))
+                self.assertIn(f"for {family} (choose from", err.getvalue())
 
 
 class Offered(unittest.TestCase):

@@ -13625,6 +13625,20 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     return start(cfg_path, port)
 
 
+def effort_problem(family, effort) -> str | None:
+    """Why `family` does not take this `--effort` word, with the levels it has; None when it takes it, or when the family has no effort setting (the word is not used then).
+    The second tuple holds the words an installer turns into one of its own levels."""
+    levels, also = {
+        qwen4_family.FAMILY: (qwen4_family.EFFORTS, ("none",)),
+        nemochonk_family.FAMILY: (nemochonk_family.REASONING_LEVELS, ("off", "none", "xhigh")),
+        glimmer_family.FAMILY: (glimmer_family.REASONING_LEVELS, tuple(glimmer_family.REASONING_ALIASES)),
+        dsv41_family.FAMILY: (dsv41_family.REASONING_LEVELS, tuple(dsv41_family.REASONING_ALIASES)),
+    }.get(family, ((), (effort,)))
+    if effort is None or effort in levels or effort in also:
+        return None
+    return f"argument --effort: invalid choice: {effort!r} for {family} (choose from {', '.join(levels)})"
+
+
 def qwen4_effort(a) -> str:
     """The thinking effort of the start: `--effort off|low|high|xhigh`, else `--thinking on|off` as its alias (on = high), else the family default (off)."""
     return qwen4_family.effort_of(getattr(a, "effort", None)) or qwen4_family.effort_of(getattr(a, "thinking", None)) or qwen4_family.DEFAULT_EFFORT
@@ -17500,6 +17514,8 @@ def main() -> int:
                          "sycl = Intel Arc, EXPERIMENTAL: Linux, built from source (docs/INTEL_ARC.md)")
     ap.add_argument("--skip-build", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args()
+    if effort_problem(a.family, a.effort):
+        ap.error(effort_problem(a.family, a.effort))
     if a.output == "jsonl":
         jsonl_start()
     move_over_old_layout()                             # a clone's first run after its pull to the 0.2.16 layout (Q7)
@@ -17987,6 +18003,8 @@ def main() -> int:
             say("  " + tier_note(ram, low_ram_vram(gpu)))
         family = allf[int(ask("Which model?", [str(i) for i in range(1, len(allf) + 1)],
                               str(allf.index(rec_fam) + 1), a.yes)) - 1]
+        if effort_problem(family, a.effort):
+            ap.error(effort_problem(family, a.effort))
     if family in OWN_PATH_FAMILIES:                    # Qwen3.6: its own engine path, its own steps 2-7
         return install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
     if family in HY4_FAMILIES:                         # Hy4-Flash: its own engine program (strata-hy4), its own files, its own steps 2-7
