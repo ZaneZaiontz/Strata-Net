@@ -4,6 +4,7 @@
 
 #include "nc_config.hpp"
 #include "nc_cpu_mxfp4.hpp"
+#include "nc_engine_opts.hpp"
 #include "nc_kernels.cuh"
 #include "nc_safetensors.hpp"
 #include "nc_sampling.hpp"
@@ -21,40 +22,7 @@
 
 namespace strata::nemochonk {
 
-struct NcEngineOpts {
-    std::string model_dir;
-    std::vector<int> gpu_ids = {0};     // e.g. {0} for 1x3090, {0, 1} for 2x3090
-    int peer_device = -1;               // >=0: asymmetric Peer Experts GPU (all dense/KV on gpu_ids[0], cold MoE tier on peer_device)
-    int peer_direct_signal = -1;        // -1 = read STRATA_PEER_DIRECT_SIGNAL env (default 0), 0 = off, 1 = hardware mapped-flag handoff
-    int split_block = -1;               // -1 = auto balanced split across gpu_ids
-    int block_begin = 0;                // --stage-begin: first block loaded; above 0 there are no embeddings and no head
-    int block_end = -1;                 // --stage-end: one past the last block loaded (-1 = all)
-    int max_ctx = 8192;                 // max KV context length
-    int max_chunk = 0;                  // max prefill chunk size (0 = auto: 256..4096 based on VRAM headroom)
-    double vram_reserve_gib = 0.375;    // safety VRAM headroom per GPU (384 MiB)
-    double vram_experts_cap_gib = -1.0; // <0 = use all remaining VRAM after dense+KV+scratch
-    int cpu_threads = 0;                // 0 = auto
-    int promote_thresh = 3;             // dynamic LRU promote threshold during decode (0 = off/static)
-    std::string expert_profile = "auto"; // --expert-profile PATH|auto|off: hot-expert preloading profile
-    bool shortcut_overlap = true;       // overlap CPU cold experts with GPU mixer + shared + hot experts
-    bool load_mtp = false;              // load mtp_layers.0 + mtp_linear for speculative drafting
-    std::string mtp_dir;                // optional Safetensors dir supplying MTP head for GGUF models
-    int mtp_depth = 3;                  // 1..5 draft steps when load_mtp=true
-    int cuda_graph = -1;                // --cuda-graph 0|1, -1 = read STRATA_NC_CUDA_GRAPH (default off): replay each GDP block's
-                                        // decode / verify segment (T <= 6) as one CUDA graph instead of ~20 launches
-    bool mtp_adaptive = true;           // --mtp-adaptive 0|1: dynamically adapt draft depth to acceptance EMA
-    bool mtp_sample = true;             // also draft for temperature > 0 (exact speculative sampling, step_mtp_sample)
-    int lookup_min_match = 0;           // --lookup N: suffix-lookup min match (0 = off, 3 = recommended)
-    int lookup_max_t = 5;               // --lookup-max-t N: max suffix-lookup draft tokens (1..5)
-    bool elastic = false;               // --elastic: CUDA VMM dynamic KV <-> experts borrowing
-    int kv_init_tokens = 4096;          // --kv-init: initial mapped KV tokens when elastic=true
-    NcKvType kv_type = NcKvType::BF16;  // --kv: DSA K/V cache format (bf16 | q8_0 | q4_0)
-    std::string mmproj_path;            // --mmproj PATH: optional GGUF Pixtral vision projector
-    std::string dump_taps_dir;          // optional directory to dump FP32 layer taps for parity checks
-    std::string dump_rows_dir;          // --dump-rows: optional directory for the rows leaving the last loaded block
-    std::vector<int> dump_rows_at;      // --dump-rows-at: blocks whose entering rows are saved there too
-    bool quiet = false;
-};
+class NcRemoteBlocks;
 
 struct NcStats {
     uint64_t total_expert_lookups = 0;
@@ -284,15 +252,25 @@ public:
     bool load(const NcEngineOpts& opts, std::string& err);
     void unload();
 
+    // Hands the blocks after the loaded ones to `remote`, which must outlive the engine's use of it: from now on the head
+    // reads the rows that come back from there.  The loaded blocks must be the model's first ones.  Only the last row
+    // of a prompt chunk comes back, so the other rows of --dump-taps' final_norm.bin are those of the last loaded block.
+    // The remote blocks keep their part of every prefix checkpoint, under a number that is used once.  Takes one more host
+    // buffer of max_chunk rows.
+    bool set_remote(NcRemoteBlocks* remote, std::string& err);
+
     // Reset sequence state (KV caches, indexer K caches, GDP conv+ssm states, pos=0)
+    // With remote blocks they are reset too; if that fails, the next forward or reuse_prefix returns the error.
     void reset_state();
 
-    // Snapshot current KV+GDP state at cur_pos() into the prefix checkpoint ring (up to 4).
+    // Snapshot current KV+GDP state at cur_pos() into the prefix checkpoint ring (up to 4). With remote blocks they save
+    // their part too; if that fails there is no checkpoint, and an error is returned by the next forward.
     bool save_prefix_checkpoint();
 
     // Reuse the longest matching KV+GDP prefix for `token_ids[0..prompt_len)` (always leaving >= 1
     // token to evaluate for logits). Restores GDP state from a checkpoint if needed, or resets to 0.
-    // Returns the number of reused prefix tokens P in [0, max(0, prompt_len - 1)].
+    // Returns the number of reused prefix tokens P in [0, max(0, prompt_len - 1)], or -1 with `err`. Remote blocks follow;
+    // when they cannot, both start from 0.
     int reuse_prefix(const int* token_ids, int prompt_len, std::string& err);
 
     // Process a batch of tokens (prefill chunk or single decode token).
@@ -310,9 +288,18 @@ public:
                             uint64_t rng_seed, int* out_id, std::string& err);
 
     // Runs the loaded blocks on `T` rows (at most max_chunk) that come from the block before the first loaded one: T x
-    // num_residuals x dim floats.  `out` receives the rows [skip, T) as they leave the last loaded block.
+    // num_residuals x dim floats.  `out` receives the rows [skip, T) as they leave the last loaded block; none with
+    // `skip` = `T`.  With `drafted`, `T` is at most 6 and `keep_rows` may follow.
     // After an error the blocks may stand at different positions: call reset_state before the next pass.
-    bool forward_rows(const float* rows, int T, int skip, float* out, std::string& err);
+    bool forward_rows(const float* rows, int T, int skip, bool drafted, float* out, std::string& err);
+
+    // Rolls the loaded blocks back to the state after the first `n_keep` of the `T` drafted rows they ran last.
+    bool keep_rows(int T, int n_keep, std::string& err);
+
+    // Save and restore the running state of the loaded blocks, for a worker whose main process decides when.  Only the
+    // GDP state is copied: the KV rows below `pos` must not have changed since the save.
+    bool save_running_state(std::vector<uint8_t>& state, std::string& err) { return copy_gdp_state(state, false, err); }
+    bool restore_running_state(std::vector<uint8_t> state, int pos, std::string& err);
 
     // Process a batch of pre-projected BF16 embeddings (T * config().dim uint16_t elements, e.g. from
     // an external vision projector) without touching the token embedding table.
@@ -357,18 +344,39 @@ private:
                             int* out_greedy_id,
                             std::string& err);
 
+    // Copies the GDP state of every loaded block, on all GPUs, into `host`, or back onto the GPUs with `restore`.
+    bool copy_gdp_state(std::vector<uint8_t>& host, bool restore, std::string& err);
+
+    // Called after a failed draft step, which may leave drafted rows in the state: the next request then starts from a
+    // checkpoint or from 0.  Always returns false.
+    bool drop_running_state();
+
+    // Restores the GDP state of every loaded block to what it was after row `row`, counted from 0, of the last drafted
+    // window.
+    bool rollback_gdp_state(int row, std::string& err);
+
     // Runs the loaded blocks, GPU by GPU, on the `chunk` rows in the first GPU's streams.  The result is
     // in the last GPU's streams.
     // `done` is how many rows of the same call ran before this chunk, `do_dump` writes the --dump-taps files.
     bool run_blocks(int chunk, int done, bool do_dump, std::string& err);
 
+    // Sends the `chunk` rows in the last GPU's streams through the remote blocks.  All rows of a drafted window are put
+    // back in their place, and `commit` must follow.  Otherwise `head` decides: with it the last row,
+    // the only one the head reads, is put back.  Without it the remote blocks still run on the rows when this returns, and
+    // the next chunk uses the other of the two host buffers.
+    bool run_remote_blocks(const int* token_ids, int chunk, bool head, std::string& err);
+
     struct Impl;
     std::unique_ptr<Impl> impl_;
+    NcRemoteBlocks* remote_ = nullptr;
+    std::string remote_err_;
+    int64_t last_checkpoint_id_ = 0;
     NcConfig cfg_;
     NcEngineOpts opts_;
     NcPlacementSummary placement_;
     NcStats stats_;
     int cur_pos_ = 0;
+    // The tokens of the running state.  Empty after a failed pass, so nothing resumes from that state or saves it.
     std::vector<int> active_tokens_;
 };
 

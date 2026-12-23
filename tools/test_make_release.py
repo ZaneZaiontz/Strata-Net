@@ -55,6 +55,15 @@ def vision_build(path: Path, platform="windows", cuda="13.0.88", archs="75-real;
                         cuda, {f"bin/{vexe}": b"vision"})
 
 
+def nemochonk_build(path: Path, platform="windows", cuda="13.0.88", said=LINK, on="ON") -> Path:
+    exe = "strata-nemochonk.exe" if platform == "windows" else "strata-nemochonk"
+    return build_folder(path, {"CMAKE_PROJECT_VERSION": ("STATIC", VERSION), "CMAKE_BUILD_TYPE": ("STRING", "Release"),
+                               "STRATA_ENABLE_CUDA": ("BOOL", "ON"), "STRATA_PORTABLE": ("BOOL", "ON"),
+                               "STRATA_BUILD_NEMOCHONK": ("BOOL", on),
+                               "CMAKE_CUDA_ARCHITECTURES": ("UNINITIALIZED", "75-real;86-real;89-real;120a-real")},
+                        cuda, {f"nemochonk/{exe}": b"MZ " + said.encode() + b"\0 rest"})
+
+
 def quiet(fn, *args):
     with contextlib.redirect_stdout(io.StringIO()):
         return fn(*args)
@@ -110,6 +119,25 @@ class Pack(unittest.TestCase):
             modes = {i.filename: (i.external_attr >> 16) & 0o777 for i in f.infolist()}
         self.assertEqual(modes["strata"], 0o755)
         self.assertEqual(modes["strata-vision"], 0o755)
+
+    def test_the_nemochonk_zip_is_apart_from_the_engines(self):
+        z = quiet(make_release.pack_nemochonk, nemochonk_build(self.tmp / "n", platform="linux"), self.out, "linux",
+                  LINK, None)
+        self.assertEqual(z.name, "strata-nemochonk-gguf-linux-x64.zip")
+        with zipfile.ZipFile(z) as f:
+            self.assertEqual(f.namelist(), ["strata-nemochonk", "BUILD.json", "LICENSE", "NOTICE-nemochonk-gguf.txt"])
+            self.assertEqual((f.getinfo("strata-nemochonk").external_attr >> 16) & 0o777, 0o755)
+            meta = json.loads(f.read("BUILD.json"))
+        self.assertEqual(meta, {"version": VERSION, "link": LINK, "source": "release", "program": "strata-nemochonk",
+                                "models": "gguf", "archs": [75, 86, 89, 120], "ptx": False, "cuda": "13.0",
+                                "portable": True})
+        self.assertIn(f"*{z.name}\n", make_release.write_sums(self.out).read_text(encoding="ascii"))
+
+    def test_a_nemochonk_build_that_is_not_this_release_is_refused(self):
+        for i, bad in enumerate(({"said": LINK + "1"}, {"on": "OFF"}, {"cuda": "12.9.86"})):
+            with self.subTest(**bad), self.assertRaises(SystemExit):
+                quiet(make_release.pack_nemochonk, nemochonk_build(self.tmp / str(i), **bad), self.out, "windows", LINK,
+                      None)
 
     def test_the_names_are_setups(self):
         win = "windows" if setup.WIN else "linux"

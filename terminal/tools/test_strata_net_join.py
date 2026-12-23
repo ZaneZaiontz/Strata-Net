@@ -411,6 +411,91 @@ class MemberInstallTest(ToolCase):
         self.assertEqual(self.fetched, [])
         self.assertNotIn("not set up", out)
 
+    def update(self, *args: str) -> str:
+        """stratanet update, with the new Python it starts run in this one and setup.py --update left out."""
+        def call(argv, cwd):
+            if argv[1] == "-c":
+                exec(argv[2], {})
+            return 0
+        with self.windows(False), mock.patch.object(snj.subprocess, "call", side_effect=call):
+            return self.main("update", *args)
+
+    def test_an_update_installs_an_engine_only_for_a_member_that_has_none(self):
+        """No engine: the install of a first join.  One without BUILD.json: left, with what to do.  One from setup:
+        only setup's update.  No node.json, or an engine elsewhere: nothing."""
+        installs = "install what a pool member needs, no model: the engine for this PC's NVIDIA card from"
+        left = (f"stratanet: this PC's engine, {self.exe.resolve()}, was not installed by setup, so update leaves it "
+                "as it is. To get the release's engine, move that file away, then run stratanet update again.\n")
+        self.assertNotIn(installs, self.update())
+        self.node.parent.mkdir()
+        self.node.write_text(json.dumps({"exe": str(self.root / "own" / "strata")}))
+        self.assertNotIn(installs, self.update())
+        self.node.write_text(json.dumps({"exe": str(self.exe), "lib_dirs": ["/cuda"]}))
+        dry = self.update("--dry-run")
+        self.assertIn(f"stratanet (dry run): {installs}", dry)
+        with self.windows(False):
+            asset = snj.nemochonk_asset()
+        self.assertIn(f"stratanet (dry run): get the NemoChonk engine, {asset}, into", dry)
+        self.assertEqual((self.fetched, self.exe.exists()), ([], False))
+        with mock.patch.object(sj.stage_node, "program_version", return_value="0.1.90"):
+            out = self.update()
+        self.assertIn(f"stratanet: {installs}", out)
+        self.assertTrue(self.exe.exists())
+        self.mocks["get_prebuilt"].assert_called_once_with(self.base, mock.ANY, "none", toolkit=13)
+        self.mocks["pip_cuda_libs"].assert_called_once_with(13)
+        for args in ((), ("--dry-run",)):
+            out = self.update(*args)
+            self.assertIn(left, out)
+            self.assertNotIn(installs, out)
+        with mock.patch.object(self.setup, "update_engine_gpu", return_value=None):
+            out = self.update()
+        self.assertIn("so update leaves it as it is. To rebuild it by hand, see Build in docs/AMD_HIP.md.\n", out)
+        self.assertNotIn("move that file away", out)
+        (self.exe.parent / "BUILD.json").write_text('{"source": "release"}')
+        with mock.patch.object(self.setup, "update_installed_engine") as updated:
+            out = self.update()
+        updated.assert_called_once()
+        self.assertNotIn("not installed by setup", out)
+        self.assertNotIn(installs, out)
+        self.mocks["get_prebuilt"].assert_called_once()
+
+    def test_an_update_says_when_node_json_does_not_fit_the_engine_it_installed(self):
+        """Another CUDA version than before, or "lib_dirs" without the libraries the engine needs."""
+        self.node.parent.mkdir()
+        before = json.dumps({"exe": str(self.exe), "lib_dirs": ["/gone"]})
+        self.node.write_text(before)
+        for driver, toolkit in (("590.48", 13), ("560.94", 12)):
+            self.sums = f"{hashlib.sha256(self.zip).hexdigest()} *" + (
+                self.setup.CUDA12_ASSET if toolkit == 12 else self.setup.PREBUILT_ASSET) + "\n"
+            self.mocks["update_engine_gpu"].return_value = {"name": "RTX 3080", "arch": "86", "driver": driver}
+            with self.subTest(toolkit), mock.patch.object(sj.stage_node, "program_version", return_value=None), \
+                    mock.patch.object(sj, "engine_libs", return_value=["/cuda"]), \
+                    self.assertRaises(SystemExit) as e:
+                self.update()
+            self.assertEqual(str(e.exception), (
+                f'stratanet: the engine was installed but does not start with {self.node} as it is. Set "exe" there '
+                f'to {json.dumps(str(self.engine_dir(toolkit) / self.exe.name))} and "lib_dirs" to ["/cuda"], then '
+                "run stratanet update again."))
+            self.assertEqual(self.node.read_text(), before)
+            self.exe.unlink(missing_ok=True)
+
+    def test_an_update_gives_the_engines_reason_when_node_json_is_right_already(self):
+        """An engine that does not start, and one that did not answer the short version check in time."""
+        self.node.parent.mkdir()
+        self.node.write_text(json.dumps({"exe": str(self.exe), "lib_dirs": ["/cuda"]}))
+        with mock.patch.object(sj.stage_node, "program_version", return_value=None), \
+                mock.patch.object(sj, "engine_libs", return_value=["/cuda"]):
+            self.runs.return_value = mock.Mock(returncode=127, stdout="", stderr="libgomp.so.1: cannot open\n")
+            with self.assertRaises(SystemExit) as e:
+                self.update()
+            self.assertEqual(str(e.exception), (
+                f"stratanet: the engine that {self.node} names was installed, but it does not run here: the engine "
+                "does not start with the libraries in /cuda: libgomp.so.1: cannot open"))
+            self.exe.unlink()
+            self.runs.return_value = mock.Mock(returncode=0, stdout="strata 0.1.90\n", stderr="")
+            self.update()
+        self.assertTrue(self.exe.exists())
+
     def test_a_pc_without_an_nvidia_card_or_with_a_very_old_one_gets_one_line(self):
         for gpu, said in ((None, "no NVIDIA card here"),
                           ({"name": "GTX 980", "arch": "52", "driver": "590.48"}, "docs/OLDER_GPUS.md says what runs"),
@@ -580,8 +665,18 @@ class NemoChonkTest(ToolCase):
                     for name in (record, self.program.name, "LICENSE", "NOTICE-nemochonk-gguf.txt"):
                         (self.exe.parent / name).unlink()
                 before = self.state()
-                self.assertIn("and what was here is kept: in use\n", self.get())
+                self.assertTrue(self.get().endswith("\nstratanet: the NemoChonk engine was not " + (
+                    "installed, so this PC has none" if first else "updated, and what was here is kept")
+                    + ": in use\n"))
                 self.assertEqual(self.state(), before)
+
+    def test_a_node_json_that_cannot_be_written_is_named(self):
+        with mock.patch.object(sj, "write_json", side_effect=PermissionError("read-only")):
+            for _ in range(2):
+                self.assertTrue(self.get().endswith("\nstratanet: the NemoChonk engine is installed, but it could "
+                                                    f"not be added to {self.node}: read-only\n"))
+        self.assertTrue(self.program.exists())
+        self.assertEqual(json.loads(self.node.read_text()), self.before)
 
     def test_a_zip_with_any_other_file_is_refused_and_both_engines_stay(self):
         self.get()
@@ -608,8 +703,11 @@ class NemoChonkTest(ToolCase):
             with self.subTest(block):
                 self.node.write_text(json.dumps({**self.before, "nemochonk": block}))
                 before = self.state()
-                self.assertIn('and what was here is kept: nemochonk must be {"exe": PATH, ', self.get())
+                self.assertIn('was not installed, so this PC has none: nemochonk must be {"exe": PATH, ', self.get())
                 self.assertEqual(self.state(), before)
+                with self.assertRaises(SystemExit) as e:
+                    self.main("status")
+                self.assertIn(f'stratanet: {self.node}: nemochonk must be {{"exe": PATH, ', str(e.exception))
         block = {"exe": str(self.program), "args": ["--cpu-threads", "8"]}
         self.node.write_text(json.dumps({**self.before, "nemochonk": block}))
         self.assertNotIn("write", self.get())
@@ -720,11 +818,13 @@ class NemoChonkTest(ToolCase):
 
 class ModelTest(ToolCase):
     """stratanet model on a pool's main PC: a release's engine and the NemoChonk one beside it, with a stand-in for its
-    --plan-sizes, and a small tokenizer in place of the download setup checks."""
+    --plan-sizes, and a small tokenizer in place of the download setup checks.  On a card the stand-in's model takes
+    9 GiB with 262,144 tokens of context and 6 GiB with 65,536, not counting experts."""
 
     NAME = "NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE"
     SIZES = {"layers": "3", "experts": "512", "slot_bytes": "0,8,8", "layer_arena_bytes": f"0,{20 << 30},{25 << 30}",
-             "row_bytes": "4", "prompt_row_bytes": "4", "drafter_rows": "0"}
+             "row_bytes": "4", "prompt_row_bytes": "4", "drafter_rows": "0", "session_base_bytes": "0",
+             "vram_keep_main_mib": "1024"}
 
     def setUp(self):
         super().setUp()
@@ -738,9 +838,7 @@ class ModelTest(ToolCase):
         self.cluster = self.root / "pool" / "cluster.json"
         self.cluster.parent.mkdir()
         self.cluster.write_text("{}")
-        self.runs.side_effect = lambda argv, **kw: mock.Mock(
-            returncode=bool(self.refused), stderr=self.refused,
-            stdout="".join(f"{k}={v}\n" for k, v in self.sizes.items()))
+        self.runs.side_effect = self.answer
         self.files = {"tokenizer.json": json.dumps({
             "pre_tokenizer": {"type": "Sequence", "pretokenizers": [
                 {"type": "Split", "pattern": {"Regex": NEMOCHONK_PATTERN}, "behavior": "Isolated"},
@@ -762,6 +860,14 @@ class ModelTest(ToolCase):
             self.addCleanup(patch.stop)
         (self.root / "install").mkdir()
         self.gguf = self.shards(self.root / "models" / "nano")
+
+    def answer(self, argv: list, **kw) -> mock.Mock:
+        """The engine's --plan-sizes: `sizes`, and session_layer_bytes for the --max-context it was asked with."""
+        context = int(argv[argv.index("--max-context") + 1]) if "--max-context" in argv else 0
+        layer = (2 << 30) + context * 8192
+        lines = {**self.sizes, "session_layer_bytes": f"0,{layer},{layer}"}
+        return mock.Mock(returncode=bool(self.refused), stderr=self.refused,
+                         stdout="".join(f"{k}={v}\n" for k, v in lines.items()))
 
     def shards(self, folder: Path, name: str = NAME) -> Path:
         """A model in two shards; returns the first."""
@@ -794,7 +900,7 @@ class ModelTest(ToolCase):
         self.assertEqual(cfg, {
             "exe": str(self.program), "lib_dirs": [str(self.exe.parent), "/cuda"], "cwd": str(snj.STRATA.parent),
             "arch": "nemochonk", "family": "nemochonk",
-            "args": ["--native", str(self.gguf), "--prefill", "1024", "--max-context", "65536"], "gpu": [0],
+            "args": ["--native", str(self.gguf), "--prefill", "1024", "--max-context", "262144"], "gpu": [0],
             "tokenizer": str(folder / "tokenizer-serve"), "model_name": self.NAME, "drafting": "off",
             "sampling": {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005},
             "log": str(folder / f"strata-{self.NAME}.log"), "port": 8080, "pool": str(self.cluster)})
@@ -802,7 +908,7 @@ class ModelTest(ToolCase):
                          {"vocab.json", "merges.txt", "token_type.json", "tokenizer.json", "chat_template.jinja"})
         self.assertEqual(self.runs.call_args.args[0],
                          [str(self.program), "--serve", *cfg["args"], "--plan-sizes"])
-        self.assertIn("3 layers, 65536 tokens of context. The experts take 45.0 GiB of RAM; this PC has 62.0 GiB.\n"
+        self.assertIn("3 layers, 262144 tokens of context. The experts take 45.0 GiB of RAM; this PC has 62.0 GiB.\n"
                       "The server listens on this PC only, on port 8080.", out)
         self.assertIn(f"\n    {sj.command_line(['stratanet', 'serve', '--config', config])}\n", out)
         self.assertTrue(out.endswith("Then move layers to them on the Map and press Apply.\n"), out)
@@ -823,6 +929,33 @@ class ModelTest(ToolCase):
         self.assertEqual((laid["pool"], start["begin"], start["prefill"]), (str(self.cluster), 2, 1024))
         self.assertEqual(start["model"], {"dir": "nano", "native": self.gguf.name})
 
+    def test_the_context_fits_the_card_or_the_owner_is_told(self):
+        small = ("The context is 65536 tokens. With 262144 the whole model needs 9.00 GiB on one card, not counting "
+                 "experts, and this PC's card (Card) has 8.00 GiB. --context N sets another one.")
+        none = ("Warning: this PC's card is too small for the whole model. Even with 65536 tokens of context the model "
+                "needs 6.00 GiB on one card, not counting experts, and this PC's card (Card) has 4.00 GiB.")
+        large = ("Warning: with 262144 tokens of context the whole model needs 9.00 GiB on one card, not counting "
+                 "experts, and this PC's card (Card) has 8.00 GiB. If the server does not start, run this again with "
+                 "a smaller --context.")
+        unknown = "The context is 65536 tokens and not 262144, because {}. --context N sets another one."
+        engine = unknown.format("this engine does not say how much of the card the model needs")
+        card = unknown.format("the size of this PC's card cannot be read")
+        for mib, given, keys, context, said in (
+                (9216, None, True, "262144", None), (8192, None, True, "65536", small),
+                (4096, None, True, "65536", none), (8192, "262144", True, "262144", large),
+                (8192, "131072", True, "131072", None),
+                (12288, None, False, "65536", engine), (12288, "262144", False, "262144", None),
+                (None, None, True, "65536", card)):
+            gpus = [{"name": "Card", "vram_mib": mib}, {"name": "Other", "vram_mib": 2048}] if mib else []
+            self.sizes = {k: v for k, v in self.SIZES.items() if keys or k != "vram_keep_main_mib"}
+            shutil.rmtree(self.config().parent, ignore_errors=True)
+            with self.subTest(mib=mib, given=given, keys=keys), \
+                    mock.patch.object(sj.stage_node, "gpu_info", return_value=gpus):
+                out = self.main("model", str(self.gguf), *(["--context", given] if given else []))
+                self.assertEqual(json.loads(self.config().read_text())["args"][-1], context)
+                self.assertIn(f"3 layers, {context} tokens of context. The experts take 45.0 GiB of RAM; this PC has "
+                              "62.0 GiB.\n" + (f"{said}\n" if said else "") + "The server listens on", out)
+
     def test_a_later_shard_and_a_model_in_one_file_work(self):
         self.main("model", str(self.gguf.with_name(f"{self.NAME}-00002-of-00002.gguf")), "--context", "131072")
         self.assertEqual(json.loads(self.config().read_text())["args"],
@@ -831,6 +964,14 @@ class ModelTest(ToolCase):
         write_gguf(one, (), {"general.architecture": "nemochonk"})
         self.main("model", str(one))
         self.assertEqual(json.loads(self.config("one").read_text())["args"][1], str(one))
+
+    def test_a_file_this_pc_holds_only_a_part_of_is_refused(self):
+        side = Path(f"{self.gguf}.ranges.json")
+        side.write_text('{"fp": null, "ranges": []}')
+        self.assertIn(f"The main PC holds only a part of {self.gguf.name}", self.refuses(str(self.gguf)))
+        side.write_text(json.dumps({"fp": None, "ranges": [[0, self.gguf.stat().st_size]]}))
+        self.main("model", str(self.gguf))
+        self.assertTrue(self.config().exists())
 
     def test_the_same_quant_under_another_name_gets_its_own_config(self):
         self.main("model", str(self.gguf))
@@ -896,7 +1037,7 @@ class ModelTest(ToolCase):
                 got = json.loads(config.read_text())
                 self.assertEqual([k for k in got if k.startswith("pool")], ["pool"])
                 self.assertEqual((got["host"], got["args"][-1]),
-                                 ("192.0.2.10", "32768" if change == "the context" else "65536"))
+                                 ("192.0.2.10", "32768" if change == "the context" else "262144"))
 
     def test_a_file_the_engine_refuses_writes_nothing(self):
         said = "strata-nemochonk: --plan-sizes: unsupported GGUF expert types 143 and 143 in blk.3"
@@ -904,7 +1045,13 @@ class ModelTest(ToolCase):
         self.assertEqual(self.refuses(str(self.gguf)),
                          f"stratanet: the engine cannot run this file, so nothing was written:\n    {said}")
         self.refused = "error while loading shared libraries: libcublas.so.13\n"
-        self.assertTrue(self.refuses(str(self.gguf)).endswith(f"\n    {self.refused.strip()}"))
+        self.assertEqual(self.refuses(str(self.gguf)), "stratanet: the engine did not start, so nothing was written:\n"
+                                                       f"    {self.refused.strip()}")
+        with mock.patch.object(snj.subprocess, "run", side_effect=subprocess.TimeoutExpired("strata-nemochonk", 300)):
+            self.assertRegex(self.refuses(str(self.gguf)), r"the engine did not start, so nothing was written:\n    "
+                                                           r"stage_tune: .+ timed out after 300 seconds$")
+        with mock.patch.object(sj.stage_node, "program_version", return_value="0.1.90"):
+            self.assertIn("the engine cannot run this file, so nothing was written:\n", self.refuses(str(self.gguf)))
         self.download.assert_not_called()
         self.assertEqual(self.refuses(str(self.gguf.parent)),
                          f"stratanet: {self.gguf.parent} is not a .gguf file on this PC.")
@@ -927,6 +1074,7 @@ class ModelTest(ToolCase):
         self.node.parent.mkdir()
         for cfg, said in (({"exe": str(self.root / "own")}, f'"exe" in {self.node} is not this install\'s engine'),
                           ({"nemochonk": None}, f'"nemochonk": null in {self.node} keeps the NemoChonk engine off'),
+                          ({"nemochonk": "text"}, f"stratanet: {self.node}: nemochonk must be {{"),
                           ({"nemochonk": {"exe": "/gone"}}, f"in {self.node} names {Path('/gone')}, which is not")):
             with self.subTest(said):
                 self.node.write_text(json.dumps(cfg))

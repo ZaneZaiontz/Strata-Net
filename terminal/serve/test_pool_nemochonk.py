@@ -7,14 +7,17 @@ import json
 import os
 import subprocess
 import threading
+import time
 import types
 from pathlib import Path
 from unittest import mock
 
-from serve.test_pool import gguf
-from serve.test_pool_apply import HERE, MODEL, S2, Setup
+from serve.test_pool import gguf, wait_idle
+from serve.test_pool_apply import HERE, MODEL, S2, S3, Setup
+from serve.test_pool_apply import ARGS as FLASH_ARGS, FACTS as FLASH_FACTS
 from serve.test_pool_bench import Requests
 from serve import pool, pool_apply, pool_bench, pool_copy, pool_fastest
+from tools.test_stage_node import write_gguf
 import pool_check
 import pool_estimate
 import stage_node as sn
@@ -285,6 +288,118 @@ class DraftedTest(Nemochonk):
         self.assertIsNone(pool.window_line(six, True))
 
 
+def card_lines(t: int, at: int, first: int, last: int, wait: int, rows: int, worker: int) -> list[str]:
+    """The engine's lines of a prompt chunk read by a main on two cards and its worker."""
+    return [f"strata prefill: CUDA0 layers 0-8, chunk T={t} at {at}: own {first} ms",
+            f"strata prefill: layers 9-22, chunk T={t} at {at}: own {last} ms, waited {wait} ms for the previous send "
+            "(CUDA1)", f"strata remote: chunk T={t}: {rows} ms from its send to its rows = worker {worker} + link and "
+            f"queue {rows - worker} (0 rows back)"]
+
+
+RUN = [card_lines(*x) for x in (
+    (23, 0, 26, 53, 0, 55, 47), (2, 23, 4, 8, 0, 8, 7), (32, 0, 50, 135, 0, 99, 90), (1024, 0, 520, 2828, 0, 2423, 453),
+    (1024, 1024, 369, 2049, 0, 1333, 454), (716, 2048, 216, 1114, 0, 625, 399), (1024, 0, 220, 1172, 0, 1209, 426),
+    (1024, 15360, 219, 309, 188, 703, 382), (1024, 20480, 221, 311, 182, 729, 407))]
+ASK, READ_ALL = pool.Pool.ask, pool.Pool.read_all
+
+
+class RealPromptTest(Nemochonk):
+    """Cut 23 with the main on two cards on 2026-12-22: lines of the main's log and the times of the requests they are
+    from.  The 4K prompt came right after an answer, so many of its experts were not in VRAM."""
+
+    def setUp(self):
+        super().setUp()
+        log = self.tmp / "engine.log"
+        log.write_text("\n".join([*RUN[0], *sum(RUN, []), LOG[0]]) + "\n", encoding="utf-8")
+        self.engine.log_path, self.engine.first_log_start, self.engine.log_start = str(log), 0, 0
+        self.engine.gen, self.engine.ready_at = 1, None
+        self.svc.history.extend(
+            {"id": str(read), "finish": "stop", "gen": 1, "output_tokens": tokens, "drafts_accepted": 0,
+             "drafts_offered": 0, "decode_ms": decode, "prompt_read": read, "prompt_ms": prompt, "pictures": 0}
+            for read, tokens, decode, prompt in ((27, 311, 4414.4, 157.6), (32, 178, 2661.3, 207.2),
+                                                 (2766, 9, 148.8, 7765.7), (21512, 9, 138.5, 17473.9)))
+
+    def estimate(self) -> dict:
+        """The serving layout's estimate once the run is gathered."""
+        g = self.p.gather()
+        self.p.collect(g)
+        self.p.make_estimates(g)
+        return self.p.view()["serving"]["estimate"]
+
+    def test_the_cards_of_the_main_read_a_chunk_one_after_the_other(self):
+        """A chunk is the cards' sum, and the figure's chunk of 1024 tokens the 530 ms of those deep in a prompt."""
+        self.p.collect(self.p.gather())
+        [main] = [x for x in self.p.lines if x["key"]["role"] == "main"]
+        self.assertNotIn("first", main["sums"])
+        self.assertEqual((main["sums"]["chunks"]["y"], main["sums"]["deep"]["y"]), (9824.0, 1060.0))
+        fig, _ = pool.figure(main, "main", True)
+        self.assertAlmostEqual(23 * (fig["pf_layer_chunk_ms"] + 1.024 * fig["pf_layer_ms"]), 530, delta=0.1)
+
+    def test_the_worker_takes_a_chunk_in_before_it_reads_it(self):
+        """The planner gets the link's time as the worker's: 36,864 bytes a token at 940 Mbit/s over 17 layers."""
+        self.estimate()
+        text = next(x for x in self.sent if "prompt_tokens=2766\n" in x and "at=23\n" in x)
+        worker = dict(w.split("=", 1) for w in text.split("node=")[2].split()[1:] if "=" in w)
+        fig, _ = pool.figure([x for x in self.p.lines if x["key"]["role"] == "worker"][-1], "worker", True)
+        self.assertIn("prompt_row_bytes=1\n", text)
+        self.assertAlmostEqual(float(worker["pf_layer_ms"]), fig["pf_layer_ms"] + 36864 / 117.5 / 17, places=3)
+
+    def test_measured_prompts_correct_the_estimate(self):
+        """The layout itself reads what it measured.  Cut 21 adds what the planner left out there (it says 2.88 s for
+        the 4K prompt at both), by the main's layers."""
+        est = self.estimate()
+        self.assertEqual([est[k][0] for k in pool_estimate.PROMPT_FIGURES], [0.21, 7.77, 17.47])
+        self.assertEqual(est["assumed"], ["one prompt"])
+        same, moved = self.row(23, 21)
+        self.assertEqual(same, est)
+        self.assertEqual((moved["prompt_4k_s"], moved["assumed"]), ([7.34, 7.34], ["cut", "one prompt"]))
+
+    def test_prompts_measured_twice_are_not_marked(self):
+        self.svc.history.extend(list(self.svc.history))
+        est = self.estimate()
+        self.assertEqual((est["prompt_4k_s"], est["assumed"]), ([7.77, 7.77], []))
+
+    def test_prompts_measured_with_other_pcs_do_not_correct_an_estimate(self):
+        """Main PC's own figure counts with PC 3 as well, the prompt times it read with Server 2 do not."""
+        self.estimate()
+        g = self.p.gather()
+        for worker, corrected in ((S2, True), (S3, False)):
+            got = self.p.measured({"pcs": [HERE, worker], "cuts": [21]}, int(time.time()), self.p.current(g), {})
+            self.assertEqual((HERE in got["pcs"], "prompts" in got), (True, corrected))
+
+    def test_without_a_measured_prompt_the_estimate_says_what_it_leaves_out(self):
+        self.svc.history.pop()
+        self.svc.history.pop()
+        est = self.estimate()
+        self.assertEqual((est["prompt_4k_s"], est["assumed"]), ([2.88, 2.88], ["cold experts", "one prompt"]))
+
+    def looking(self) -> None:
+        """GET /pool starts its look at the PCs again, one that takes a moment."""
+        def slow(p, g):
+            time.sleep(0.3)
+            READ_ALL(p, g)
+        for patch in (mock.patch.object(pool.Pool, "ask", ASK), mock.patch.object(pool.Pool, "read_all", slow),
+                      mock.patch.object(sn, "pc_info", return_value={**self.facts[HERE]["info"], "gpus": []})):
+            patch.start()
+            self.addCleanup(patch.stop)
+            self.addCleanup(wait_idle, self.p)
+
+    def test_the_page_and_a_what_if_row_agree_after_a_request(self):
+        """The GET that starts the look at the new requests waits for it, so its figures match POST /pool/estimate."""
+        self.looking()
+        got = self.p.view()["serving"]["estimate"]
+        wait_idle(self.p)
+        self.assertEqual([got], self.row(23))
+
+    def test_a_worker_reads_runs_right_after_an_apply(self):
+        self.pools = [{"name": "Cut 21", "model": "m", "pcs": [HERE, S2], "cuts": [21], "path": "chain"}]
+        self.save_pools()
+        self.agents.info["Server 2"]["workers"] = ["7841"]
+        self.assertEqual(pool_apply.apply(self.p, "Cut 21", [HERE, S2], [21])[0], "applied")
+        self.looking()
+        self.assertEqual(self.p.view()["serving"]["workers"], {S2: "runs"})
+
+
 class MemoryTest(Nemochonk):
     def test_the_memory_bars_use_the_engines_cache_bytes_a_token(self):
         """Blocks 3, 7, ... of 1280 bytes a token at 131072 tokens, 160 MiB each: 5 of them in layers 0-22, 4 in 23-39;
@@ -427,14 +542,41 @@ class ApplyTest(Nemochonk):
         self.assertEqual([(c[1], (c[2] or {}).get("begin")) for c in self.calls if c[1] in ("/stop", "/start")],
                          [("/stop", None), ("/start", 23)])
 
-    def test_flash_next_settings_of_a_member_are_refused(self):
-        self.entry(extra=["--kv-resident", "32768"], cache=6000)
-        self.assertEqual(self.cut_21(), ("unchanged", "Server 2's NemoChonk engine does not take --kv-resident, "
-                                                      "\"cache\": remove that from its entry in the cluster file."))
-        self.assertEqual(self.starts(), [])
-        self.entry(extra=["--vram-reserve-mib", "900"], cache="auto")
-        self.assertEqual(self.cut_21()[0], "applied")
-        self.assertEqual(self.starts()[0]["extra"], ["--vram-reserve-mib", "900", "--max-context", "131072"])
+    def test_flash_next_settings_of_a_member_are_left_out_and_kept(self):
+        """Applied for NemoChonk, for Flash Next from its own folder, and for NemoChonk again: only the Flash Next
+        worker gets Flash Next's settings, and the cluster file never changes."""
+        kept = ["--vram-reserve-mib", "900"]
+        extra = ["--kv-resident", "32768", *kept, "--kv", "int8", "--vision", "--prefill", "4096", "--adapt-decay",
+                 "-1"]
+        self.entry(extra=extra, cache=6000)
+        self.agents.info["Server 2"]["extra_allow"] = sn.allowed_flags({"extra_allow": ["--prefill", "-1"]})
+        before = (self.tmp / "cluster.json").read_bytes()
+        left = ("Cut {} serves now. Saved settings not used for this model: --kv-resident, --kv, --vision, --prefill, "
+                "--adapt-decay, \"cache\" (Server 2). They stay saved.")
+        self.assertEqual(self.cut_21(), ("applied", left.format(21)))
+        self.assertEqual(pool_apply.shown(self.p)["line"], left.format(21))
+
+        folder, spawn = self.tmp / "flash", self.engine.spawn
+        folder.mkdir()
+        cfg = {**self.cfg, "exe": "strata", "args": FLASH_ARGS, "pool_args": FLASH_ARGS, "pool_cuts": [21],
+               "pool_facts": FLASH_FACTS}
+        (folder / "main.json").write_text(json.dumps(cfg))
+        (folder / "nodes.json").write_bytes((self.tmp / "nodes.json").read_bytes())
+        flash = pool.Pool(self.svc, self.tmp / "cluster.json", FLASH_FACTS, [21], cfg, copy.deepcopy(cfg),
+                          folder / "main.json")
+        self.engine.spawn, self.svc.pool, flash.waited = ("strata", FLASH_ARGS, *spawn[2:]), flash, True
+        self.pools = [{"name": "Cut 23", "model": "m", "pcs": [HERE, S2], "cuts": [23], "path": "chain"}]
+        self.save_pools()
+        with mock.patch.object(pool, "probed", return_value={"why": "needs test"}):
+            self.assertEqual(pool_apply.apply(flash, "Cut 23", [HERE, S2], [23]), ("applied", "Cut 23 serves now."))
+
+        self.engine.spawn, self.svc.pool = spawn, self.p
+        self.agents.ports["Server 2"]["7841"]["begin"] = 21
+        self.assertEqual(pool_apply.apply(self.p, "Cut 23", [HERE, S2], [23]), ("applied", left.format(23)))
+        nemochonk = ("auto", [*kept, "--max-context", "131072"])
+        self.assertEqual([(b["cache"], b["extra"]) for b in self.starts()],
+                         [nemochonk, (6000, [*extra, "--max-context", "131072", "--lookup-max-t", "16"]), nemochonk])
+        self.assertEqual((self.tmp / "cluster.json").read_bytes(), before)
 
     def test_main_pc_alone_needs_the_ram_for_every_expert(self):
         """44.6 GiB of experts fit 64 GiB of RAM; 32 GiB hold 23 of them and nothing is read from the drive, though the
@@ -750,6 +892,32 @@ class SwitchTest(Nemochonk):
             self.assertEqual(pool_apply.apply(self.p, "Cut 23", [HERE, S2], [23]), ("applied", "Cut 23 serves now."))
         self.assertEqual(sent, [f"models/{self.tmp.name}/m.gguf"])
         self.assertEqual([(c[2]["begin"], c[2]["model"]) for c in self.calls if c[1] == "/start"], [(23, self.model)])
+
+    def test_a_main_that_holds_only_a_part_of_the_model_is_refused(self):
+        """Main PC was sent blocks 0 to 22 as a member once: a layout that needs another block of it is refused before
+        anything starts or is copied, and without the record its file is whole."""
+        path = self.tmp / "m.gguf"
+        write_gguf(path, tuple(f"blk.{b}.a" for b in range(40)),
+                   {"general.architecture": "nemochonk", "nemochonk.block_count": 40})
+        side = Path(f"{path}.ranges.json")
+        side.write_text(json.dumps({"fp": None, "ranges": stage_ship.gguf_items(self.tmp, 0, 23)[0].ranges}))
+        self.agents.say["Server 2", "/ranges"] = {"ok": True, "recorded": False, "size": None}
+        self.pools = [{"name": "Own", "model": "m", "pcs": [HERE, S2], "cuts": [24], "path": "chain"},
+                      {"name": "Alone", "model": "m", "pcs": [HERE], "cuts": [], "path": "chain"}]
+        self.save_pools()
+        with mock.patch.object(stage_ship, "covers", self.covers):
+            for x in self.pools:
+                with self.subTest(pool=x["name"]):
+                    result, line = pool_apply.apply(self.p, x["name"], x["pcs"], x["cuts"])
+                    self.assertEqual(result, "unchanged")
+                    self.assertIn("The main PC holds only a part of m.gguf", line)
+            serving = {**self.pools[0], "cuts": [23]}
+            line, _ = pool_apply.refusal(self.p, self.p.gather(), serving, serves_ok=True)
+            self.assertIn("The main PC holds only a part of m.gguf", line)
+            self.assertEqual({c[1] for c in self.calls} - {"/info", "/ranges", "/fetch"}, set())
+            side.unlink()
+            line, plan = pool_apply.refusal(self.p, self.p.gather(), serving, serves_ok=True)
+            self.assertEqual((line, len(plan["copies"])), (None, 1))
 
     def test_the_page_shows_the_layers_held_of_the_model_that_serves(self):
         """Server 2's entry names another file, or the same name with a pack: its copy of the serving model is looked for

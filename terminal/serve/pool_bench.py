@@ -291,7 +291,8 @@ def rows(p) -> list[dict]:
 
 @contextlib.contextmanager
 def alone(p):
-    """The pool's look at its PCs held off while the caller gathers or estimates (p.busy, waiting while one runs)."""
+    """The pool's look at its PCs held off while the caller gathers or estimates (p.busy, waiting while one runs).
+    The next GET /pool looks again, so its estimates use what the caller gathered."""
     while True:
         with p.lock:
             if not p.busy:
@@ -302,7 +303,7 @@ def alone(p):
         yield
     finally:
         with p.lock:
-            p.busy = False
+            p.busy, p.asked_at = False, 0.0
 
 
 def estimates(p, g: dict, layouts: list[dict]) -> list[tuple[dict | None, bool]]:

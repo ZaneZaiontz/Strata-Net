@@ -53,6 +53,37 @@ Additional platform and topology compatibility:
 
 ---
 
+## Download from a release
+
+Strata-Net's releases have this engine, for GGUF files, as `strata-nemochonk-gguf-linux-x64.zip` and
+`strata-nemochonk-gguf-windows-x64.zip` (RTX 20 series or newer, driver 580 or newer).
+
+In a pool you do not download it yourself. On a PC with a CUDA 13 engine from a release, `stratanet join` and
+`stratanet update` get the zip of that same release, check it against the release's `SHA256.txt` and put the program
+into `terminal/engine`. On a member they also name it in `node.json`. `START-HERE.bat --update` and
+`./setup.sh --update` do not get it. In a git checkout, the first `stratanet update` from a release that did not have
+this engine yet does not get it either: run it a second time.
+
+Then, on the pool's main PC:
+
+1. Run `stratanet model FILE.gguf`. It writes the run config and prints the line that starts the server.
+2. Start the server with that line.
+3. Move layers to the other PCs on the Map and press **Apply**.
+
+[POOLS.md](POOLS.md#by-hand) has these steps in full, and what to do first when a server already runs.
+
+To keep this engine off a member, set `"nemochonk": null` in its `node.json`.
+
+If you unpack the zip by hand, copy only the program (`strata-nemochonk`, on Windows `strata-nemochonk.exe`) into
+`terminal/engine`. Never copy the zip's `BUILD.json` there: it would replace the other engine's. On a member, also name
+the program in `node.json`: `"nemochonk": {"exe": ...}`. It loads the cuBLAS and CUDA runtime that setup already
+installed for the other engine, so `node.json`'s own `"lib_dirs"` are enough.
+
+`strata-nemochonk --version` prints this release (`strata-nemochonk 0.1.89-net.1`). A line that ends in
+`(ncx runtime ...)` is another program of the same name, which runs `.strata` packs and not GGUF files.
+
+---
+
 ## Build
 
 Standalone build (auto-selects multi-SM architectures for CUDA 11.8 / 12.x / 13.x):

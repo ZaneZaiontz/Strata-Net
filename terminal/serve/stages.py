@@ -105,6 +105,7 @@ class MainLog:
     CARD_CHUNK = re.compile(r"strata prefill: CUDA\d+ layers \d+-\d+, chunk T=(\d+) at (\d+): own ([\d.]+) ms")
     WORKER_CHUNK = re.compile(r"strata remote: chunk T=(\d+): [\d.]+ ms from its send to its rows = worker ([\d.]+)")
     SHORT_CHUNK = (50, 64)
+    DEEP = 15000
     # A failed link as the start prints it: "strata serve: " + the link's error.  Each of engine/src/net/stage_link.cpp's
     # errors by its start, and the worker's own ("remote stage (worker): ..."); every other "strata serve: remote
     # stage: ..." line says how it goes (a checkpoint saved or restored, a session continued or dropped after
@@ -151,13 +152,14 @@ class MainLog:
         self.timing = self.no_timing()
         self.cold = {"main": True, "worker": True}
         self.max_t: int | None = None
+        self.in_turn = False
         self.cards: dict[tuple, list] = {}
 
     @staticmethod
     def no_timing() -> dict:
         """The timing lines' sums before any line (see take)."""
         return {"samples": None, "main_chunks": None, "worker_chunks": None, "deepest": None, "short_chunks": 0,
-                "skipped": False, "first": None}
+                "skipped": False, "first": None, "deep": None}
 
     def take(self) -> dict:
         """The sums of the timing lines read since the last take, cleared: "samples" the worker's ms against T of the
@@ -167,7 +169,8 @@ class MainLog:
         tokens (from the estimate's 50-token prompt to the engine's default --short-read of 64; cold ones too), and
         "skipped" whether lines were scanned past (more than READ_MAX at once), so the counts may be short, and on a
         main on several cards "first", the other cards' own ms against T on each prompt's first chunk (main_chunk), as
-        add_point keeps them.  An engine start clears them: they are of one engine run."""
+        add_point keeps them.  With `in_turn` set "deep" has the main's chunks DEEP tokens or more into their prompt
+        once more.  An engine start clears them: they are of one engine run."""
         with self.lock:
             out, self.timing = self.timing, self.no_timing()
             return out
@@ -345,8 +348,16 @@ class MainLog:
     def main_chunk(self, tokens: int, pos: int, ms: float) -> None:
         """The main's sending line of a chunk: on several cards the chunk counts as its slowest card's own time (they
         work on different chunks at once), and a prompt's first chunk adds the cards before the last to "first" once,
-        the time the last card waits before it can start."""
+        the time the last card waits before it can start.  With `in_turn` set the cards work one after the other on
+        the same chunk, so it counts as the sum of their times and nothing is added to "first"; one DEEP tokens or more
+        into its prompt is added to "deep" too."""
         others = self.cards.pop((tokens, pos), [])
+        if self.in_turn:
+            ms += sum(others)
+            self.chunk("main", tokens, ms, pos)
+            if pos >= self.DEEP:
+                self.timing["deep"] = self.add_point(self.timing["deep"], tokens, ms)
+            return
         if pos == 0 and others:
             self.timing["first"] = self.add_point(self.timing["first"], tokens, sum(others))
         self.chunk("main", tokens, max([ms, *others]), pos)
@@ -864,8 +875,9 @@ class StageMonitor:
         per-window samples of decode windows are summed: T up to the engine's --spec, its window in rows (1 when below
         1), so a short prompt's 6-row windows stay out of the worker's line.  Without --spec T is 1, or with
         NemoChonk's --lookup up to nemochonk_kind.widest_window: its engine never sends part of a prompt as a window of
-        several rows."""
+        several rows.  That engine's cards read a chunk in turn (NcEngine::run_blocks), so main_chunk sums them."""
         spawn = getattr(engine, "spawn", None)
+        self.main_log.in_turn = isinstance(spawn, tuple) and nemochonk_kind.is_nemochonk_exe(spawn[0])
         args = [str(a) for a in (spawn[1] if isinstance(spawn, tuple) and len(spawn) > 1 else None) or []]
         spec = [v for f, v in zip(args, args[1:]) if f == "--spec"]
         self.main_log.max_t = max(1, int(spec[-1])) if spec and spec[-1].isdigit() else \

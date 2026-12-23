@@ -1342,6 +1342,22 @@ class ShipTest(unittest.TestCase):
         self.assertEqual(len([s for s in lines if s.startswith("  ")]), 4)   # one line a range, as before
         self.assertEqual(ss.ship(agent, items, say=lines.append), 0)        # all there: nothing again
 
+    def test_bytes_this_pc_lacks_are_not_sent(self):
+        """The sending PC was a member: its own record says it holds a part of a.gguf.  Nothing is written for a range
+        outside it; a range inside it, or a file recorded whole, is sent."""
+        agent, _ = self.agent()
+        sparse, whole = self.items()
+        side = Path(str(sparse.local) + ".ranges.json")
+        side.write_text(json.dumps({"fp": "fpa", "ranges": [[0, 200_000]]}))
+        with self.assertRaisesRegex(ss.NotHeld, "The main PC holds only a part of a.gguf: 1 MiB "):
+            ss.ship(agent, [whole, sparse], say=lambda m: None)
+        self.assertFalse(self.dst.exists())
+        sparse.ranges = [[0, 1000]]
+        self.assertEqual(ss.ship(agent, [sparse], say=lambda m: None), 1000)
+        side.write_text(json.dumps({"fp": "fpa", "ranges": [[0, sparse.total]]}))
+        sparse.ranges = [[0, 300_000]]
+        self.assertEqual(ss.ship(agent, [sparse, whole], say=lambda m: None), 599_000)
+
     def test_empty_file(self):
         agent, _ = self.agent()
         e = self.src / "empty.txt"
@@ -2282,6 +2298,16 @@ class CoversTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             ss.to_send(lambda rel: {"ok": True, "size": None}, want(1))
 
+    def test_a_former_members_records_are_not_shipped(self):
+        """The member's data_dir as the sending PC's files: its pack and engine folders go without P.ranges.json."""
+        native, pack, profile = self.node / "models/m" / self.native.name, self.node / "packs/pk", self.node / "data/prof.bin"
+        files = ["packs/pk/dense.bin", "packs/pk/index.txt"]
+        self.assertTrue((pack / "dense.bin.ranges.json").exists())
+        self.assertEqual([it.rel for it in ss.wanted(native, pack, profile, self.MODEL, 2, 4)],
+                         ["models/m/m-00001-of-00001.gguf", *files, "data/prof.bin"])
+        self.assertEqual([it.rel for it in ss.plan(native.parent, pack, profile, pack, 2, 4)][-2:],
+                         ["bin/dense.bin", "bin/index.txt"])
+
     def test_an_older_agent_or_no_answer_is_one_line(self):
         old = lambda rel: {k: v for k, v in self.store.ranges(rel).items() if k != "recorded"}  # noqa: E731
         self.assertEqual(self.covers(ask=old), ["its agent is too old to say which parts of its files it holds: "
@@ -2352,6 +2378,30 @@ class PacklessCopyTest(unittest.TestCase):
         self.assertEqual(self.lacks(3, 8), [one + ss.LACKS, two + ss.LACKS])
         self.assertEqual(self.copy(3, 8), [(one, [[start[self.native] + 128, 32]]), (two, [[start[self.second], 64]])])
         self.assertEqual(self.lacks(3, 8), [])
+
+    def test_a_former_member_serves_and_sends_only_what_it_holds(self):
+        """A PC that was shipped blocks 0-3 of a model with a draft block after block 7 has its run config name those
+        files: it needs the draft block and its own blocks, and what it lacks is not sent on."""
+        write_gguf(self.second, tuple(f"blk.{b}.a" for b in range(4, 9)))
+        write_gguf(self.native, ("token_embd.weight", *(f"blk.{b}.a" for b in range(4))),
+                   {"nemochonk.block_count": 9, "nemochonk.nextn_predict_layers": 1})
+        self.copy(0, 4)
+        native = self.store.path(f"models/nc/{self.native.name}")
+        cfg = {"exe": "/e/strata-nemochonk", "args": ["--native", str(native)]}
+        partial = "The main PC holds only a part of nc-00002-of-00002.gguf"
+        with self.assertRaisesRegex(ss.NotHeld, partial):
+            st.check_main(cfg, 4)
+        self.copy(8, 9)
+        st.check_main(cfg, 4)
+        for end in (5, None):
+            with self.assertRaisesRegex(ss.NotHeld, partial):
+                st.check_main(cfg, end)
+        with self.assertRaisesRegex(ss.NotHeld, partial):
+            ss.to_send(lambda rel: {"ok": True, "recorded": False, "size": None},
+                       ss.wanted(native, None, None, self.MODEL, 4, 8))
+        self.copy(0, 9)
+        st.check_main(cfg, None)
+        st.check_main({**cfg, "args": ["--native", str(self.native)]}, None)
 
     def test_a_model_named_with_a_pack_is_another_one(self):
         self.assertIn('with a "dir" and no "pack"', self.lacks(6, 8, {**self.MODEL, "pack": "pk"})[0])
@@ -2955,7 +3005,8 @@ class StartTest(unittest.TestCase):
 
     def test_a_model_without_a_pack_starts_on_the_members_cards(self):
         """The main's NemoChonk run config names --native alone: the member gets that model's names, its two cards with
-        their cut, and of the main's flags only --kv; one that lacks its blocks is not started."""
+        their cut, and of the main's flags only --kv, in place of its entry's; the entry's settings for Flash Next are
+        left out and named; one that lacks its blocks is not started."""
         with tempfile.TemporaryDirectory() as t:
             native = Path(t, "owner--nc", "nc-00001-of-00001.gguf")
             native.parent.mkdir()
@@ -2964,7 +3015,8 @@ class StartTest(unittest.TestCase):
             base.write_text(json.dumps({"exe": "/e/strata-nemochonk", "args": [
                 "--native", str(native), "--kv", "bf16", "--prefill", "1024", "--max-context", "65536"]}))
             cluster = {"tls_dir": t, "nodes": [{"name": "w", "agent": "https://192.0.2.12:7840", "host": "192.0.2.12",
-                                                "cards": [0, 1]}]}
+                                                "cards": [0, 1], "cache": 6000,
+                                                "extra": ["--kv", "int8", "--spec", "4"]}]}
             info = {"ok": True, "host": "w", "gpus": [self.RTX_3070, self.RTX_3080], "start_split": True,
                     "extra_allow": sn.allowed_flags({}), "seconds": 1}
             calls, held = [], {"ok": True, "size": native.stat().st_size, "recorded": False, "ranges": []}
@@ -2974,12 +3026,15 @@ class StartTest(unittest.TestCase):
                 return held if path.startswith("/ranges") else info
 
             with mock.patch.object(st.Node, "call", call), mock.patch.object(st.stage_node, "client_context"), \
-                    mock.patch.object(st.stage_node, "tls_dir", return_value=Path(t)), mock.patch.object(st, "say"):
+                    mock.patch.object(st.stage_node, "tls_dir", return_value=Path(t)), \
+                    mock.patch.object(st, "say") as say:
                 st.start(cluster, Path(t, "out"), "23", str(base))
                 self.assertEqual(calls[-1], ("/start", {
                     "begin": 23, "port": 7841, "prefill": 1024, "cache": "auto",
                     "extra": ["--max-context", "65536", "--kv", "bf16"],
                     "model": {"dir": "owner--nc", "native": native.name}, "gpu": [0, 1], "split": [29]}))
+                self.assertIn("w: saved settings not used for this model: --kv, --spec, \"cache\". They stay saved.",
+                              [c.args[0] for c in say.call_args_list])
                 self.assertEqual(sn.refused_flags(calls[-1][1]["extra"], sn.NEMOCHONK_ALLOWED), [])
                 calls.clear()
                 held["size"] = None

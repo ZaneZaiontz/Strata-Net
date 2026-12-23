@@ -146,11 +146,17 @@ and restarts the agent if it was running. On a PC with no model it also updates 
 `START-HERE.bat --update` and `./setup.sh --update` skip. In a folder from an install script it updates only the
 engine, and prints the line that installs the newest release's code. Run that, then `stratanet update` again.
 
+On a pool member whose engine is gone, `stratanet update` installs it again: the release's engine for this PC's NVIDIA
+card, checked against `SHA256.txt`, and NVIDIA's CUDA libraries, as the first join does. That holds for a PC
+that left its pool too: `stratanet leave` keeps its `node.json`. An engine without a `BUILD.json` beside it was not
+installed by setup, and the update leaves it alone. On a PC with an NVIDIA card, to get the release's engine instead,
+move that file away and run `stratanet update`.
+
 A join and an update also get the engine for NemoChonk GGUF models when this PC runs a CUDA 13 engine from a release
 that has one (`strata-nemochonk-gguf-*.zip`), and `node.json` gets a `"nemochonk"` block that names it. A
 `"nemochonk"` block of your own is kept, and `"nemochonk": null` keeps that engine off this PC. In a git checkout, the
-first `stratanet update` from a release that did not have this engine yet does not get it. Run `stratanet update` a
-second time.
+first `stratanet update` from an older release still runs that release's steps, so it gets neither this engine nor a
+missing normal one. Run `stratanet update` a second time.
 
 The NemoChonk engine goes beside the first one. Once an update has replaced both, `setup.py --rollback-engine` rolls
 both back. After this engine's first install there is no older one, so only the first engine goes back and this one
@@ -160,22 +166,32 @@ The main PC needs the same release of that engine as its members. Run `stratanet
 stopped: on a main PC (it has `terminal/pool/cluster.json` and no `node.json`) it gets the engine the same way.
 
 **Serve a NemoChonk GGUF file.** The pool must exist already ([On a LAN](#on-a-lan)), since only the normal engine can
-make this PC's key. Then, on the main PC:
+make this PC's key. Without a pool, `stratanet model` works only when the NemoChonk engine is here already, for
+example put here by hand, and the model then runs on this PC alone. With a pool, on the main PC:
 
 1. Run `stratanet update` here and on each member.
 2. Run `stratanet model FILE.gguf`. The engine checks the file first. If it refuses the file, the command stops with
    the engine's own message. Otherwise the command gets the tokenizer (56 MB, once) and writes the run config into
-   `terminal/pool/NAME/`, where NAME is the file's name. The context is 65,536 tokens unless you add `--context N`.
-   `--dry-run` shows what it would write.
+   `terminal/pool/NAME/`, where NAME is the file's name. `--dry-run` shows what it would write.
+
+   A new run config gets a context of 262,144 tokens when that fits this PC's largest card, else 65,536, and the
+   command says why. The engine says how much of one card the whole model takes, not counting experts, and the command
+   compares that with the card's size. It also warns when the card is too small even for 65,536 tokens.
+
+   `--context N` sets another context. If it does not fit, the command warns but writes it anyway. The server then most
+   likely stops at its start with `ERROR loading engine: cudaMalloc(N MiB) failed on GPU 0: out of memory`. Run the
+   command again with a smaller `--context`. The same can happen when other programs use much of the card. A smaller
+   context also leaves more of the card for experts.
 3. If a server runs now, apply the main PC alone on its Map, then stop it. Start the new one with the
    `stratanet serve --config ...` line the command prints.
 4. Move layers to the other PCs on the Map and press **Apply**.
 
 The server uses the address, port and API key of the run config in `terminal/` that names this pool. When there is
 none or more than one, it listens on this PC only, on port 8080. Running the command again keeps your changes to the
-file. To go back to Qwen, do step 3 with its run config. A member's `"extra"` and `"cache"` count for both models, so
-read [Another model](REMOTE_STAGE.md#applying-a-layout-post-poolapply) before you switch. If the main PC's RAM cannot
-hold every expert, that part also says how to start with another PC.
+file. To go back to Qwen, do step 3 with its run config. The settings a member has for Qwen can stay in the cluster
+file: Apply leaves out the ones NemoChonk does not use and names them in its result, and Qwen gets them again
+([Another model](REMOTE_STAGE.md#applying-a-layout-post-poolapply)). If the main PC's RAM cannot hold every expert, that
+part also says how to start with another PC.
 
 The join takes a few more options. `--data-dir DIR` is where this PC keeps models (`data_dir` in `node.json`); the
 join prints it with its drive's free space and stops when this PC cannot write there. Downloads onto this PC are off:

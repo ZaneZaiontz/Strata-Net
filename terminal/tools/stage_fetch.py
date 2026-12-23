@@ -140,7 +140,9 @@ def fetch(repo, revision, files, data_dir: Path, pack=None, pack_args=(), profil
     """Download `files` of `repo` at `revision` and check each against Hugging Face's SHA-256, then build the pack and
     copy the profile when asked; their paths.  ValueError, before any file is downloaded, for a name or option this
     tool does not take, a file the commit does not hold as a stored (LFS) file, or too little disk; setup's stop
-    (SystemExit) for a download or a check that fails; ValueError for a pack that cannot be built."""
+    (SystemExit) for a download or a check that fails; ValueError for a pack that cannot be built.  The record of a part
+    the agent was shipped before (stage_node.Store.side) goes once its file is whole: a file with one is hashed again,
+    whatever its finish mark says, as the parts may have come after the mark."""
     names = stage_node.check_request(repo, revision, files)
     stage_node.check_pack(names, pack, pack_args, profile)
     import hf_pin_fetch
@@ -175,10 +177,14 @@ def fetch(repo, revision, files, data_dir: Path, pack=None, pack_args=(), profil
             if marked_sha256(setup.mark_text(p)) not in (None, sha):
                 p.unlink(missing_ok=True)
                 p.with_name(p.name + ".done").unlink(missing_ok=True)
+            record = stage_node.Store.side(p)
+            if record.exists():
+                setup.unmark(p)
             setup.event("file", name=p.name, state="downloading", size=size)
             setup.download(f"{setup.hf_endpoint()}/{repo}/resolve/{revision}/{f}", p, p.name)
             setup.event("file", name=p.name, state="checking", size=size)
             setup.verify_sha256(p, size, sha)
+            record.unlink(missing_ok=True)
             setup.event("file", name=p.name, state="ok", size=size)
         if pack is not None:
             setup.event("pack", name=pack, state="building")
@@ -189,6 +195,7 @@ def fetch(repo, revision, files, data_dir: Path, pack=None, pack_args=(), profil
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(stage_node.DATA / profile, dst.with_name(dst.name + ".tmp"))
             os.replace(dst.with_name(dst.name + ".tmp"), dst)
+            stage_node.Store.side(dst).unlink(missing_ok=True)
     finally:
         if kept is None:
             setup.REV_PINS.pop(key, None)

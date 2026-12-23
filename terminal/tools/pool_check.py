@@ -348,7 +348,8 @@ def pc_entry(info: dict, now: int) -> dict:
     when (stage_node.idle_reading), None until it read them or from an agent too old to say.  Each card keeps its
     place in /info's list as "index" (nvidia-smi's number) and the CARD facts /info gives (its CUDA number, SMs, top
     clock, slot and the transfer speed from RAM last measured on it, with when).  A card that shares the system's
-    memory (/info's "shared") keeps "shared": true; no other card gets the key."""
+    memory (/info's "shared") keeps "shared": true; no other card gets the key.
+    "start_split" is whether its agent can start a worker on two cards, false from an agent too old to say."""
     gpus, ram, cpu, drive = info.get("gpus"), info.get("ram"), info.get("cpu"), info.get("drive")
     lent, idle = info.get("limit"), info.get("idle")
     return {"at": now, "info": {"system": text(info.get("system")), "engine": text(info.get("engine")),
@@ -364,6 +365,7 @@ def pc_entry(info: dict, now: int) -> dict:
                                 "ram_mib": number(ram.get("total_mib")) if isinstance(ram, dict) else None,
                                 "drive": {**known(drive, DRIVE), "read": known(drive.get("read"), DRIVE_READ)}
                                 if isinstance(drive, dict) else None,
+                                "start_split": info.get("start_split") is True,
                                 "limit": {**{k: number(lent.get(k)) for k in ("vram_mib", "ram_mib")},
                                           "cards": [c for c in lent["cards"] if type(c) is int]
                                           if isinstance(lent.get("cards"), list) else None}

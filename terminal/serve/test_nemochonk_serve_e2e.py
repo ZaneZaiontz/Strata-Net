@@ -567,6 +567,55 @@ class NemochonkServeE2E(unittest.TestCase):
             self.assertGreater(m["engine"]["nemochonk"]["drafting"]["drafts_offered_total"], 0)
             self.assertEqual(get_json(f"{h.base}/v1/status")["nemochonk"]["experts"]["total"], 14336)
 
+    def test_session_files_are_refused_and_the_engine_keeps_running(self):
+        """The engine ignores SAVE and RESTORE, and a server that waits for its answer ends it."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            (Path(td) / "a.bin").write_bytes(b"x")
+            with Harness(Path(td), ["Hi" + EOS], cfg_extra={"slot_save_path": td, "session_on_unload": True, "engine_silence_s": 1}) as h:
+                gen = get_json(f"{h.base}/metrics")["engine"]["gen"]
+                for action in ("save", "restore"):
+                    code, body = post_error(f"{h.base}/slots/0?action={action}", {"filename": "a.bin"})
+                    self.assertEqual((code, body["error"]["message"]), (501, "session files: not supported by the NemoChonk-Nano-95B-A7B engine"))
+                post_json(f"{h.base}/v1/chat/completions", {"messages": [{"role": "user", "content": "x"}]})
+                self.assertEqual(get_json(f"{h.base}/metrics")["engine"]["gen"], gen)
+                self.assertEqual(post_json(f"{h.base}/unload", {})["status"], "unloaded")
+            out = h.proc.stdout.read()
+            self.assertIn("slot_save_path and session_on_unload are ignored", out)
+            self.assertNotIn("the conversation was not saved", out)
+
+    def test_an_image_job_sends_the_engine_no_save(self):
+        """The unload before an image job saves a session file, whatever the settings are."""
+        from unittest import mock
+        from serve import server
+        engine = object.__new__(server.StrataEngine)
+        engine.batch, engine.nemochonk_engine, engine.silence_s, engine.proc = 0, True, 1, mock.Mock()
+        engine.lines = mock.Mock(get=mock.Mock(side_effect=server.queue.Empty))
+        with self.assertRaisesRegex(ValueError, "session files: not supported"):
+            engine.session_file("save", "a.bin")
+        engine.proc.stdin.write.assert_not_called()
+
+    def test_a_vram_reserve_is_refused_loaded_or_not(self):
+        """A reserve set while the model was unloaded made the first chat after every load wait 120 s for an answer."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td, Harness(Path(td), ["Hi" + EOS]) as h:
+            for unload in (False, True):
+                if unload:
+                    post_json(f"{h.base}/unload", {})
+                code, body = post_error(f"{h.base}/v1/vram", {"reserve_mib": 1000})
+                self.assertEqual((code, body["error"]["message"]), (400, "this engine cannot resize its VRAM use"))
+            post_json(f"{h.base}/v1/chat/completions", {"messages": [{"role": "user", "content": "x"}]})
+
+    def test_an_image_job_sends_the_engine_no_vram_command(self):
+        """The image setting "shrink" asks the engine itself, without the server's check."""
+        from unittest import mock
+        from serve import server
+        engine = object.__new__(server.StrataEngine)
+        engine.batch, engine.nemochonk_engine, engine.proc = 0, True, mock.Mock()
+        engine.proc.poll.return_value = None
+        engine.lines = mock.Mock(get=mock.Mock(side_effect=server.queue.Empty))
+        with self.assertRaisesRegex(ValueError, "cannot resize"):
+            engine.vram(1000)
+        engine.proc.stdin.write.assert_not_called()
+
     def test_other_engines_have_no_nemochonk_block(self):
         import inspect
         from serve import server

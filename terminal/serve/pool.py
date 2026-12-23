@@ -5,8 +5,9 @@ The run config's "pool" names the cluster file (tools/stage_tune.py's).  Its PCs
 it, or one pool that mirrors what is serving, with the PCs that serve nothing on standby, while there is none.  Each
 PC's facts come from its node agent's /info (this PC's are read here), asked on threads of their own at most every
 stages.AGENT_EVERY_S, while the page asks or a layout with other PCs serves (Pool.watched), so a slow or dead agent is
-never on a request's path.  The first request after a start waits up to FIRST_WAIT_S for the first answers.  The
-estimates (tools/pool_estimate.py) are made on that thread as well, and only again when what they rest on changed.  Nothing in the answer names an address, a
+never on a request's path.  The first request after a start, and one while a look with news runs (Pool.news), waits up
+to FIRST_WAIT_S for the answers.  The estimates (tools/pool_estimate.py) are made on that thread as well, and only
+again when what they rest on changed.  Nothing in the answer names an address, a
 host, a path or an error's text: a PC is its id and its name.
 
 What the serving two-PC chain measured is gathered on that thread too: the requests the server noted and the main
@@ -73,7 +74,7 @@ KEEP_WINDOWS = 5000
 LINES_MAX, LINES_KEPT = 1000, 500
 CODE = sum(c["window_tokens"] for c in pool_estimate.REFERENCE_COUNTS.values()) / 2
 NEAR = 0.10
-DEEP = 15000
+DEEP = stages.MainLog.DEEP
 SERVER_ADDED = ("--draft-costs", "--draft-costs-key", "--conversation-cache-min-tokens")
 LAYOUT = ("--layer-split", "--split-device", "--remote-stage")
 TWO_CARDS = ("--peer-device", "--gpus", "--gpu-ids")
@@ -464,7 +465,8 @@ def figure(line: dict, role: str, one_row: bool = False) -> tuple[dict | None, s
     larger at least twice the smaller, B > 0 and A >= 0); a main on several cards also its wait for a prompt's first
     chunk of T tokens, "prompt_first_ms": [A, B] for A + B·T ms (stages.MainLog.main_chunk; [mean, 0] from one size,
     or when the fit falls with T or goes below 0), and whether it reads short prompts as windows ("short_reads"), when
-    such prompts were counted."""
+    such prompts were counted.  With "deep" chunks (MainLog.main_chunk) the fit's B is the one that meets their mean, so
+    the extra time a prompt's first chunks take for experts not in VRAM is not counted for every chunk."""
     s, layers = line["sums"], line["layers"]
     try:
         fig = {"role": role, "layers": layers}
@@ -482,6 +484,9 @@ def figure(line: dict, role: str, one_row: bool = False) -> tuple[dict | None, s
         a, b = stages.MainLog.fit(c) if c and 0 < 2 * c["lo"] <= c["hi"] else (-1, 0)
         if b <= 0 or a < 0:
             return None, "no prompt chunks of two sizes that fit a line"
+        d = s.get("deep")
+        if d and d["y"] > a * d["n"]:
+            b = (d["y"] - a * d["n"]) / d["x"]
         fig.update(pf_layer_ms=round(1000 * b / layers, 4), pf_layer_chunk_ms=round(a / layers, 4),
                    long_prompts=s.get("deepest", 0) >= DEEP)
         f = s.get("first") if role == "main" else None
@@ -1216,6 +1221,7 @@ class Pool:
         self.run_config = run_config
         self.lines: list[dict] = []
         self.counted: set = set()
+        self.last_row = None
         self.code_ids: set = set()
         self.blocked: str | None = None
         self.seen: dict[str, dict | None] = {}
@@ -1607,8 +1613,10 @@ class Pool:
         return lost or (ready is None and not self.svc.loaded())
 
     def view(self, live: bool = False) -> dict | None:
-        """The answer of GET /pool, None when there is no pool data.  "cards_per_pc" is how many graphics cards a PC
-        may use in a pool (stage_node.CARDS_PER_PC), "checkpoints" whether the engine keeps conversation checkpoints
+        """The answer of GET /pool, None when there is no pool data.  It waits up to FIRST_WAIT_S for a look under way
+        that has news, so its estimate is the one POST /pool/estimate gives and a worker reads "runs" after an apply.
+        "cards_per_pc" is how many graphics cards a PC may use in a pool (stage_node.CARDS_PER_PC), "checkpoints"
+        whether the engine keeps conversation checkpoints
         (checkpoints), which a member on several cards cannot serve.  "serving" is the layout that serves now, in a
         pool's shape without a name, also when no saved pool equals it, with what the members' agents say of its
         workers (workers).  Each PC's "room" is room's, from its facts now (its agent's last answer, else its
@@ -1639,7 +1647,7 @@ class Pool:
         self.ask(g)
         if live:
             self.ask_lives(g)
-        if not self.waited:
+        if not self.waited or self.busy and self.news():
             self.waited = True
             self.first.wait(FIRST_WAIT_S)
         now, live, here, invite = int(time.time()), dict(self.live), g["here"], self.invite
@@ -1826,7 +1834,19 @@ class Pool:
             if self.busy or now - self.asked_at < stages.AGENT_EVERY_S:
                 return
             self.busy, self.asked_at = True, now
+            self.first.clear()
         threading.Thread(target=self.refresh, args=(g,), daemon=True, name="pool-agents").start()
+
+    def newest(self):
+        """The id of the server's last finished request, None without one."""
+        rows = getattr(self.svc, "history", None)
+        return rows[-1].get("id") if rows and isinstance(rows[-1], dict) else None
+
+    def news(self) -> bool:
+        """Whether the look under way has more to show than the last one: an apply ended since that one began, or a
+        request has finished."""
+        s = self.apply_state
+        return not s["running"] and self.read_at < (s["at"] or 0) or self.newest() != self.last_row
 
     def read_lives(self, g: dict) -> None:
         """GET /live of every PC of `g` in use (in_use: serving and on standby), all at once, each through its agent's
@@ -1918,7 +1938,7 @@ class Pool:
             except Exception as e:
                 self.say(f"the model's file cannot be read for the layers each PC holds: {e!r}")
             members.recover_once(self, g)
-            before, started = members.removed_fps(self), time.time()
+            before, started, row = members.removed_fps(self), time.time(), self.newest()
             self.read_all(g)
             self.read_at = started
             self.workers(g)
@@ -1931,6 +1951,7 @@ class Pool:
             except Exception as e:
                 self.say(f"what the pool measured could not be gathered: {e!r}")
             self.make_estimates(g)
+            self.last_row = row
             self.test_new(g)
         finally:
             with self.lock:
@@ -2172,7 +2193,7 @@ class Pool:
                     "sums": sums}
 
         write_lines(path, [entry(main, "main", cut, {**own, "chunks": t["main_chunks"], "deepest": t["deepest"],
-                                                     "first": t["first"]}),
+                                                     "first": t["first"], "deep": t["deep"]}),
                            entry(worker, "worker", held,
                                  {"samples": t["samples"], "chunks": t["worker_chunks"], "deepest": t["deepest"]})])
         self.lines = read_lines(path)
@@ -2202,8 +2223,10 @@ class Pool:
         the main, see figure_of, from the lines of `exact`, the layout itself when not given), and the main's counts
         of each kind with MODEL_WINDOWS windows or more.  A PC of `like` ({ID: [IDS]}, a PC and the PCs to take its
         figure from, itself first when it is real) takes the figure of the first of those measured in that role, with
-        "like" naming it when it is another PC.  Nothing while self.blocked says why.  A real PC without a figure is
-        said once, with its own why (a made-up one is not, so made-up ids do not pile up)."""
+        "like" naming it when it is another PC.  For a model without a pack also "prompts", the prompt times (seen) of
+        the main's line when it is of the same PCs, with that layout's cuts and "once", whether one of those times is of
+        a single prompt.  Nothing while self.blocked says why.  A real PC without a figure is said once, with its own
+        why (a made-up one is not, so made-up ids do not pile up)."""
         if self.blocked:
             return {}
         out: dict = {"pcs": {}}
@@ -2221,6 +2244,12 @@ class Pool:
                 self.say(f"{names.get(pc, pc)} has no measured figure as the {role} yet: {whys[0]}")
             if line and not i and counts(line["sums"]):
                 out["counts"] = counts(line["sums"])
+            ran = (line or {}).get("layout") or {}
+            if fig and not i and "rows" in self.facts and ran.get("pcs") == layout["pcs"]:
+                took = seen(line["sums"])
+                out["prompts"] = {"cuts": ran["cuts"],
+                                  "once": any(len(x) == 1 for x in (line["sums"].get("prompts") or {}).values()),
+                                  "seconds": {k: took[k] for k in pool_estimate.PROMPT_FIGURES if took[k] is not None}}
         return out
 
     def twins(self, g: dict) -> dict:

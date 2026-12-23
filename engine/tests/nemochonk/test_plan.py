@@ -21,7 +21,7 @@ EXE = os.environ.get("STRATA_NEMOCHONK_EXE", "")
 PLAN_EXE = os.environ.get("STRATA_PLAN_EXE", "")
 TYPES = {"F32": (0, 1, 4), "Q4_K": (12, 256, 144), "BF16": (30, 1, 2), "MXFP4": (39, 32, 17), "IQ2_XXS": (16, 256, 66)}
 DIM, EXPERTS, LATENT, INNER, KEY, INDEX_KEY, VOCAB = 256, 4, 256, 512, 32, 16, 100
-GDP_STATE = (32 + 96 + 48) * 3 * 2 + 2 * 8 * 16 * 4
+GDP_STATE = 7 * ((32 + 96 + 48) * 3 * 2 + 2 * 8 * 16 * 4)
 
 
 def size(kind: str, *dims: int) -> int:
@@ -88,8 +88,39 @@ class PlanTest(unittest.TestCase):
             size("BF16", 16, DIM) + GDP_STATE, size("F32", DIM) + GDP_STATE])
         self.assertEqual((got["row_bytes"], got["prompt_row_bytes"], got["drafter_rows"]), (3 * DIM * 4, 3 * DIM * 4, 0))
         self.assertEqual((got["kv_host_layer"], got["vram_keep_main_mib"] - got["vram_keep_node_mib"]), (0, 1))
-        longer = sizes(self.model, "--ctx", 1000, "--chunk", 128)
-        self.assertGreater(longer["session_base_bytes"], got["session_base_bytes"])
+        self.assertEqual(got["cache_token_bytes"], [0, 4 * KEY + 2 * INDEX_KEY, 0, 0])
+        longer = sizes(self.model, "--ctx", 1000, "--chunk", 1024)
+        self.assertEqual((longer["session_base_bytes"], got["session_base_bytes"]), (0, 0))
+        self.assertGreater(longer["vram_keep_node_mib"], got["vram_keep_node_mib"])
+
+    def test_the_pools_names_of_the_flags(self):
+        pool = ("--serve", "--native", self.model, "--max-context", 1000, "--prefill", 64, "--vram-reserve-mib", 1024, "--vram-reserve-later-mib", 512,
+                "--gpu", "1,0", "--layer-split", "1,2", "--split-device", 1, "--remote-stage", "192.0.2.1:7841", "--mtp", 0)
+        own = ("--model", self.model, "--ctx", 1000, "--chunk", 64, "--vram-reserve-gb", 1, "--vram-reserve-later-mib", 512)
+        self.assertEqual(run(EXE, *pool, "--plan-sizes").stdout, run(EXE, *own, "--plan-sizes").stdout)
+
+    def test_gpu_says_that_it_overrides_the_environment(self):
+        with mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "7", "HIP_VISIBLE_DEVICES": "7"}):
+            for cards, times in ((1, 1), (7, 0)):
+                r = run(EXE, "--model", self.model, "--gpu", cards, "--plan-sizes")
+                self.assertEqual(r.stderr.count(f"warning: --gpu {cards} overrides "), times)
+
+    def test_a_split_that_cannot_run_is_refused_before_the_load(self):
+        main = ("--serve", "--native", self.model, "--split-device", 0, "--remote-stage", "192.0.2.1:7841", "--layer-split")
+        worker = ("--serve", "--native", self.model, "--stage-worker", 7841)
+        for args, why in (((*main, 4), "rising cuts from 1 to 3"), ((*main, 2, "--lookup", 3), "strata generate: remote stage: "),
+                          ((*main, 2, "--elastic", 1), "--elastic and --mtp"), ((*main, 2, "--mtp", 1), "--elastic and --mtp"),
+                          ((*main, 2, "--stage-worker", 7841), "exclude each other"), ((*main, 2, "--port", 8080), "do not work with --port"),
+                          ((*main, 2, "--gpu-ids", 1), "--gpu-ids does not work with --layer-split"),
+                          (("--native", self.model, "--gpus", 2, "--gpu", "0,1"), "--gpus does not work with --gpu"),
+                          (worker, "needs --stage-begin K, 1 to 3"), ((*worker, "--stage-begin", 2, "--stage-end", 3), "no --stage-end"),
+                          (("--native", self.model, "--stage-worker", 7841, "--stage-begin", 2), "needs --serve"),
+                          ((*main, 2), "strata generate: remote stage: ")):
+            with self.subTest(args=args[2:]), mock.patch.dict(os.environ):
+                os.environ.pop("STRATA_STAGE_TLS", None)
+                r = run(EXE, *args)
+                self.assertEqual((r.returncode, r.stdout), (2, ""))
+                self.assertIn(why, r.stderr)
 
     def test_the_version_is_the_release(self):
         release = (Path(__file__).resolve().parents[3] / "LINK_VERSION").read_text(encoding="utf-8").strip()
@@ -104,6 +135,13 @@ class PlanTest(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout), (1, ""))
         self.assertIn("unsupported GGUF expert types 16 and 16 in blk.3", r.stderr)
 
+    def test_mtp_and_a_missing_file_are_refused(self):
+        for args, why in ((("--model", self.model, "--mtp", 1), "--mtp is not counted"), (("--model", self.dir / "none.gguf"), "does not exist")):
+            r = run(EXE, "--plan-sizes", *args)
+            self.assertEqual((r.returncode, r.stdout), (1, ""))
+            self.assertIn(why, r.stderr)
+        self.assertEqual(run(EXE, "--plan-sizes", "--model", self.model, "--mtp", 0).returncode, 0)
+
     def facts(self, text: str) -> Path:
         path = self.dir / "facts.txt"
         path.write_text(text, encoding="utf-8")
@@ -111,7 +149,7 @@ class PlanTest(unittest.TestCase):
 
     def model_facts(self) -> str:
         lines = run(EXE, "--model", self.model, "--plan-sizes").stdout.splitlines()
-        return "\n".join(x for x in lines if not x.startswith(("vram_keep_", "kv_host_layer="))) + "\nmiss_ms=0\n"
+        return "\n".join(x for x in lines if not x.startswith(("vram_keep_", "kv_host_layer=", "cache_token_bytes="))) + "\nmiss_ms=0\n"
 
     def test_the_sizes_are_facts_the_planner_takes(self):
         pcs = "node=a vram_room=9000000000 ram_room=1000000 layer_ms=1\nnode=b vram_room=9000000000 ram_room=1200000 layer_ms=1\n"

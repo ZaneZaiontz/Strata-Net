@@ -1381,6 +1381,25 @@ class DefaultTest(Setup):
         sent = [body for who, path, body in self.calls if (who, path) == ("Server 2", "/start")][-1]
         self.assertEqual((sent["gpu"], "split" in sent), ([1], False))
 
+    def read_member(self, **says) -> dict:
+        """Server 2 in GET /pool after the page has read its agent's /info, which gives both cards and the facts in
+        `says`. The main PC keeps no checkpoints."""
+        self.p.file_layers = 48
+        self.engine.spawn = (self.engine.spawn[0], ARGS, *self.engine.spawn[2:])
+        self.agents.info["Server 2"] = {"gpus": self.cards, "ram": {"total_mib": 65536}, **says}
+        g = self.p.gather()
+        self.p.read_pc(S2, next(spec for pid, _, spec, _ in g["pcs"] if pid == S2), g)
+        return self.pc(S2)
+
+    def test_a_member_whose_agent_can_split_shows_both_cards(self):
+        member = self.read_member(start_split=True)
+        self.assertEqual(([c["use"] for c in member["cards"]], member.get("cards_why")), ([True, True], None))
+
+    def test_a_member_whose_agent_is_older_shows_one_card_and_why(self):
+        member = self.read_member()
+        self.assertEqual(([c["use"] for c in member["cards"]], member["cards_why"]),
+                         ([False, True], pool_apply.DEFAULT_WHY[pool_apply.AGENT_CARDS].format(pc="Server 2")))
+
     def test_the_default_falls_back_to_one_card_and_says_why(self):
         """Where two cards cannot run, the default stays on one card, Apply goes through and the page says why: a
         member whose agent is older, a relay, checkpoints on the main, a main that parks conversations, too few
