@@ -883,9 +883,9 @@ class TierTest(Nemochonk):
                                  ([([0, at], False, False), ([at, 22], True, False)], None))
 
     def test_main_pc_alone_refuses_the_pools_pick_when_it_is_too_big(self):
-        """Alone there is no second PC to share the layers beside, so with no choice for the experts Apply and the estimate
-        refuse them, nothing is written or stopped, and the same sizes with Server 2 are shared.  So they do with no card
-        picked and a run config on both cards, which Apply keeps."""
+        """Main PC alone cannot share its layers, so with no choice for the experts Apply and the estimate refuse them and
+        nothing is written or stopped.  With Server 2 the same layers are shared.  With no card picked and a run config
+        on both cards, which Apply keeps, they are refused alone too."""
         self.sized(300, 4096)
         why = "Main PC's RTX 3080 cannot hold layers 0 to 39 and the head (15.7 GiB needed, 10.0 GiB of VRAM), and the " \
               "other card only holds experts"
@@ -1017,8 +1017,8 @@ class TierTest(Nemochonk):
         self.assertIsNone(stage_tune.tier_cards(self.p.config, {"expert_card": 1}, self.cards, [0, 1]))
 
     def test_a_card_tick_renews_a_drafts_estimate(self):
-        """The RTX 3080, named by the other card's choice, cannot hold these layers alone: the draft says so until the
-        RTX 3070 is unticked."""
+        """With the experts on the RTX 3070, the RTX 3080 cannot hold these layers: the draft says so until the RTX 3070
+        is unticked."""
         self.sized(300, 4096)
         said = []
         for cards, expert in (((0, 1), 0), ((1,), None)):

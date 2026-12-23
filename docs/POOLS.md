@@ -429,8 +429,8 @@ memory shows ("8 of 12 GB").
   what it ran before; a comparison also loads a PC with pending cards on what it ran. If the server stops in the middle
   of a card trial, the card the main PC ran before is stored as the test's choice, so its second card stays off until
   you switch it on or a later test keeps both. **Leave to the fastest test** beside your pick (`"cards": null` in `POST
-  /pool/members`) keeps the cards as they are, and the test may then change them; it also takes your choice of expert
-  card away. A lender can keep cards out with `"cards"` in its node.json; a card kept out is never used, even when you
+  /pool/members`) keeps the cards as they are, and the test may then change them; it also clears your choice of expert
+  card. A lender can keep cards out with `"cards"` in its node.json; a card kept out is never used, even when you
   picked it, and a PC with no card left takes no layers.
 - **Expert card**: only for a NemoChonk model, and only on a main PC with two cards. One card runs all of the main PC's
   layers and the head, and the other only holds experts for it. Each card's line in the main PC's panel and its box on
@@ -438,11 +438,11 @@ memory shows ("8 of 12 GB").
   /pool/members`):
   - **Let the pool pick** (`null`): the experts go on the smaller card, the one with less VRAM. That wrote faster than
     shared layers in the one test so far, with two unequal cards. When the larger card cannot hold the layers, as can
-    happen with a long context, both cards share them. This choice is never refused for the size of a card while a second
-    PC is in the pool. The main PC alone cannot share them, so there Apply refuses layers that do not fit the larger
-    card, or its only card in use.
+    happen with a long context, both cards share them, so with a second PC in the pool Apply never refuses this choice
+    over a card's size. The main PC serving alone cannot share them: there Apply refuses layers that do not fit the
+    larger card, or the only card in use.
   - **One of the two cards** (its number): the experts go there, and the other card runs the layers. Apply refuses it
-    when they do not fit.
+    when the layers do not fit.
   - **No expert card, both share the layers** (`"none"`): the layers are cut between the cards as with any other model.
     Apply refuses it when a card cannot hold its part, or when there are too few layers to cut. With the main PC serving
     alone the larger card runs them all, and the other does nothing.
@@ -450,9 +450,9 @@ memory shows ("8 of 12 GB").
   The sizes are those `stage_tune.py start` last read, so run it again after you change the context.
 
   Save stores the choice and makes the cards your pick. It counts from the next load, which **Load again** starts. A
-  benchmark, a comparison or the fastest test also loads the saved choice. The estimate of the layout that serves does
-  not check a choice you just saved, so there a refusal only comes at Apply. A member with two cards always shares its
-  layers between them and has no such choice.
+  benchmark, a comparison or the fastest test also loads the saved choice. The estimate of the serving layout does not
+  check a choice you just saved, only Apply does. A member with two cards always shares its layers between them and has
+  no such choice.
 - **VRAM**: its workers start with `--vram-reserve-mib`, so the engine's automatic expert cache stops at the limit.
   Under the lender's limit that is the card's free VRAM at the worker's start less the limit, so the worker takes at
   most the limit even while other programs hold part of the card; under yours alone it is the card's size less it.

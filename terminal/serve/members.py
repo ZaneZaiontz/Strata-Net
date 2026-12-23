@@ -63,9 +63,8 @@ NOT_SAVED = "The members could not be changed: the server's log says why."
 ONE_CARD = f"A pool uses at most {stage_node.CARDS_PER_PC} graphics cards per PC: pick fewer."
 MAIN_CARDS = "The main PC takes no limits here, only its graphics cards, at least one."
 MAIN_SAME = pool_members.MAIN_SAME
-EXPERT_CARD = ("A card for the experts needs two cards in use and must be one of them: tick both, or let the pool "
-               "pick.")
-EXPERT_MAIN = "Only the main PC can keep a card for experts."
+EXPERT_CARD = "The expert card must be one of two cards in use: tick both cards, or let the pool pick."
+EXPERT_MAIN = "Only the main PC can have an expert card."
 REMOVED = ("{} removed. Engines started before now still accept it until they restart. It can rejoin only with a new "
            "key.")
 AGAIN = "then run the download command its approval gave."

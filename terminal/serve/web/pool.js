@@ -480,8 +480,8 @@ function monTotalsHtml(rows) {
 
 /**
  * Returns an opened row: the PC's name, mark, card and layers (with each graphics card's part when GET pool's "cards"
- * split them or one only holds experts, cardRuns), then this PC's own metric cards (app.js moves them into the slot) or a worker's cards with
- * graphs of the figures this page kept while open. A PC on standby has none.
+ * split them or one only holds experts, cardRuns), then this PC's own metric cards (app.js moves them into the slot) or
+ * a worker's cards with graphs of the figures this page kept while open. A PC on standby has none.
  */
 function openHtml(r, n, m) {
   const pc = r.pc, prev = r.prev, kept = monSeen.get(r.key) || [];

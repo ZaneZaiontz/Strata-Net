@@ -807,7 +807,10 @@ function cardsHtml(pc, on) {
   }).join("")}</ul>`;
 }
 
-/** Returns the cards of a PC that each run their own part of its layers or only hold experts: none while they all run the same. */
+/**
+ * Returns the cards of a PC that each run their own part of its layers or only hold experts: none while they all run
+ * the same.
+ */
 function cardRuns(pc) {
   const runs = (pc.cards || []).filter((g) => g.layers || g.experts);
   return new Set(runs.map((g) => String(g.layers))).size > 1 ? runs : [];
@@ -1314,9 +1317,9 @@ function perRow(count, width) {
 }
 
 /**
- * Returns one PC in the chain: its order, name, layers (each graphics card's part of them when its cards split them or one only holds experts,
- * cardRuns, left out like the drop-down below), how full it is ("N of ROOM" when GET pool gives its room, else
- * the layer count), and a status only when it is not answering, is out of use, gets layers copied (copyHtml), runs no worker, is measured or loaded by the test, is started by an apply,
+ * Returns one PC in the chain: its order, name, layers (each graphics card's part of them when its cards split them or
+ * one only holds experts, cardRuns, left out like the drop-down below), how full it is
+ * ("N of ROOM" when GET pool gives its room, else the layer count), and a status only when it is not answering, is out of use, gets layers copied (copyHtml), runs no worker, is measured or loaded by the test, is started by an apply,
  * is added or taken out by one (with a dashed outline, dimmed when taken out), or is new in a draft. In Stops the layers are also a bar.
  * A card can be dragged along the chain; the chosen one shows its controls in place of being a button itself. Under
  * them is its Memory drop-down (memHtml), left out while a draft or the layout an apply loads is drawn. Only the card's
