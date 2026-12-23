@@ -772,7 +772,6 @@ void test_processes() {
     m->send("BADS");
     check(m->ended(15) && m->code == 1, "an unload that hangs does not keep it for 15 s");
 
-    worker = start_worker();
     {
         Reader r("127.0.0.1:" + g_port);
         check(worker && r.stage.connect(r.err) && r.read(kBadToken, 1) == -1 && !worker->ended(1), "a worker's own error does not end it");
