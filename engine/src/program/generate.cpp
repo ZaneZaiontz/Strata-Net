@@ -4120,7 +4120,9 @@ static bool prepare_gated_window(strata::core::gated::Packet& packet,
 // runtime holds a sticky error, with "ERR fatal GPU error: ..." as its last stdout line: the server fails the request in flight with a 503
 // and starts the engine again on the next request, like any engine death.
 // STRATA_INJECT_FATAL=N (a test hook, off when unset): the Nth decode window fails with the text of a real fatal error, the same way.
+static bool g_stage_worker = false;
 [[noreturn]] static void exit_gpu_fatal(const std::string& what) {
+    if (g_stage_worker) strata::program::end_worker(what);
     std::fprintf(stderr, "strata serve: fatal GPU error (%s): the engine ends so that the server can start it again\n", what.c_str());
     std::fflush(stderr);
     std::printf("ERR fatal GPU error: %s\n", what.c_str());
@@ -23272,9 +23274,10 @@ int main(int argc, char** argv) {
                     return v ? (int64_t) std::atoll(v) : 0;
                 }();
                 int64_t wk_runs = 0;
+                g_stage_worker = true;
                 hs.failed = [](const std::string& e) {
                     exit_if_gpu_fatal(e);
-                    if (strata::program::worker_fatal_text(e)) exit_gpu_fatal(e);
+                    if (strata::program::worker_fatal_text(e)) strata::program::end_worker(e);
                 };
                 hs.run = [&](int T, const int32_t* tokens, int64_t pos0, std::string& e) -> bool {
                     const WkBusy busy("stage worker window");

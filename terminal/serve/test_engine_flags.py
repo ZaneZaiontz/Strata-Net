@@ -164,7 +164,8 @@ class EngineSource(unittest.TestCase):
         body = src[src.index("static void exit_if_gpu_fatal("):]
         body = body[:body.index("\n}\n")]
         self.assertEqual((body.count("gpu_fatal_text("), body.count("exit_gpu_fatal("), "launch failure" in body), (2, 3, False))
-        self.assertRegex(src, r"hs\.failed = \[\]\(const std::string& e\) \{\s*exit_if_gpu_fatal\(e\);\s*if \(strata::program::worker_fatal_text\(e\)\) exit_gpu_fatal\(e\);")
+        self.assertRegex(src, r"hs\.failed = \[\]\(const std::string& e\) \{\s*exit_if_gpu_fatal\(e\);\s*if \(strata::program::worker_fatal_text\(e\)\) strata::program::end_worker\(e\);")
+        self.assertIn("g_stage_worker = true;", src)
 
     def test_every_window_graph_is_selected(self):
         """The first check only sees whether a function selects a graph at all, so the launches and the selections are counted too."""

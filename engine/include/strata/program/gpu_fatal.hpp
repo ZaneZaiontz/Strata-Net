@@ -2,6 +2,8 @@
 // Header-only, checked by tests/program/gpu_fatal_test.cpp.
 #pragma once
 
+#include <cstdio>
+#include <cstdlib>
 #include <string>
 
 namespace strata::program {
@@ -24,6 +26,13 @@ inline bool gpu_fatal_text(const std::string& err) {
 inline bool worker_fatal_text(const std::string& err) {
     if (err.rfind("remote stage", 0) == 0 || err.rfind("relay: ", 0) == 0) return false;
     return gpu_fatal_text(err) || err.find("(#267)") != std::string::npos;
+}
+
+/// Ends a stage worker for `err` with exit code 3, without the destructors: they can hang on a dead GPU.
+[[noreturn]] inline void end_worker(const std::string& err) {
+    std::fprintf(stderr, "strata stage worker: %s: the worker ends so that the node agent can start it again\n", err.c_str());
+    std::fflush(stderr);
+    std::_Exit(3);
 }
 
 }  // namespace strata::program

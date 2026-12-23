@@ -536,10 +536,7 @@ int nc_serve_stage(const std::string& bind_addr, int port, std::shared_ptr<net::
     };
 
     h.failed = [](const std::string& err) {
-        if (!program::worker_fatal_text(err)) return;
-        std::fprintf(stderr, "strata serve: stage worker: fatal GPU error (%s): ending\n", err.c_str());
-        std::fflush(stderr);
-        std::_Exit(3);
+        if (program::worker_fatal_text(err)) program::end_worker(err);
     };
 
     start_watchdog();
