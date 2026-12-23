@@ -386,7 +386,7 @@ Run **`strata connect`** to see setup instructions for your tool. [Connection gu
 - **A pool PC on several graphics cards** builds on upstream Strata's layer split (Niko1221 and the Strata contributors,
   MIT) and lask3802's remote stage (Strata-Link). The ideas of local cards plus a network stage in one program, and of
   cutting only a PC's own layers, come from [Project Maya](https://github.com/mw00/project-maya) (MIT, Peasant Smith
-  and the Project Maya contributors). No Project Maya code is used.
+  and the Project Maya contributors). No Project Maya code is used for this.
 - **The real events while a long prompt is read** are by [suifei](https://github.com/suifei), from upstream
   [PR #4340](https://github.com/Niko1221/Strata/pull/4340) (closed unmerged), ported by way of StrataPool.
 - [YukihiroHemmi](https://github.com/YukihiroHemmi) (Arinko) read the link's code while building a SYCL worker, and
