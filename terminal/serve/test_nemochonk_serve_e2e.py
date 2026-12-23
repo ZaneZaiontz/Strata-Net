@@ -567,10 +567,119 @@ class NemochonkServeE2E(unittest.TestCase):
             self.assertGreater(m["engine"]["nemochonk"]["drafting"]["drafts_offered_total"], 0)
             self.assertEqual(get_json(f"{h.base}/v1/status")["nemochonk"]["experts"]["total"], 14336)
 
+    def test_session_files_are_refused_and_the_engine_keeps_running(self):
+        """The engine ignores SAVE and RESTORE, and a server that waits for its answer ends it."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            (Path(td) / "a.bin").write_bytes(b"x")
+            with Harness(Path(td), ["Hi" + EOS], cfg_extra={"slot_save_path": td, "session_on_unload": True, "engine_silence_s": 1}) as h:
+                gen = get_json(f"{h.base}/metrics")["engine"]["gen"]
+                for action in ("save", "restore"):
+                    code, body = post_error(f"{h.base}/slots/0?action={action}", {"filename": "a.bin"})
+                    self.assertEqual((code, body["error"]["message"]), (501, "session files: not supported by the NemoChonk-Nano-95B-A7B engine"))
+                post_json(f"{h.base}/v1/chat/completions", {"messages": [{"role": "user", "content": "x"}]})
+                self.assertEqual(get_json(f"{h.base}/metrics")["engine"]["gen"], gen)
+                self.assertEqual(post_json(f"{h.base}/unload", {})["status"], "unloaded")
+            out = h.proc.stdout.read()
+            self.assertIn("slot_save_path and session_on_unload are ignored", out)
+            self.assertNotIn("the conversation was not saved", out)
+
+    def test_an_image_job_sends_the_engine_no_save(self):
+        """The unload before an image job saves a session file, whatever the settings are."""
+        from unittest import mock
+        from serve import server
+        engine = object.__new__(server.StrataEngine)
+        engine.batch, engine.nemochonk_engine, engine.silence_s, engine.proc = 0, True, 1, mock.Mock()
+        engine.lines = mock.Mock(get=mock.Mock(side_effect=server.queue.Empty))
+        with self.assertRaisesRegex(ValueError, "session files: not supported"):
+            engine.session_file("save", "a.bin")
+        engine.proc.stdin.write.assert_not_called()
+
+    def test_a_vram_reserve_is_refused_loaded_or_not(self):
+        """A reserve set while the model was unloaded made the first chat after every load wait 120 s for an answer."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td, Harness(Path(td), ["Hi" + EOS]) as h:
+            for unload in (False, True):
+                if unload:
+                    post_json(f"{h.base}/unload", {})
+                code, body = post_error(f"{h.base}/v1/vram", {"reserve_mib": 1000})
+                self.assertEqual((code, body["error"]["message"]), (400, "this engine cannot resize its VRAM use"))
+            post_json(f"{h.base}/v1/chat/completions", {"messages": [{"role": "user", "content": "x"}]})
+
+    def test_an_image_job_sends_the_engine_no_vram_command(self):
+        """The image setting "shrink" asks the engine itself, without the server's check."""
+        from unittest import mock
+        from serve import server
+        engine = object.__new__(server.StrataEngine)
+        engine.batch, engine.nemochonk_engine, engine.proc = 0, True, mock.Mock()
+        engine.proc.poll.return_value = None
+        engine.lines = mock.Mock(get=mock.Mock(side_effect=server.queue.Empty))
+        with self.assertRaisesRegex(ValueError, "cannot resize"):
+            engine.vram(1000)
+        engine.proc.stdin.write.assert_not_called()
+
     def test_other_engines_have_no_nemochonk_block(self):
         import inspect
         from serve import server
         self.assertIn('nemochonk_engine", False) is True', inspect.getsource(server.Service.v1_status))
+
+
+class RemoteStageE2E(unittest.TestCase):
+    """The first PC of a pool: the run config names the model and the other PC's layers as a Flash-Next one does."""
+    ADDR = "127.0.0.1:7841"
+    TEXT = "0123456789 and the rest of the answer"
+
+    def serve(self, td: str, *more: str) -> Harness:
+        """The server on a run config with the pool's names, the arguments `more` and no "arch"."""
+        tmp = Path(td)
+        self.lose = tmp / "lose-link"
+        model = "NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE-00001-of-00002.gguf"
+        args = ["--native", str(tmp / model), "--prefill", "1024", "--max-context", "32768", "--layer-split", "23", "--split-device", "0", "--remote-stage", self.ADDR,
+                "--script", str(tmp / "scripts.json"), "--record", str(tmp / "gens.log"), "--lose-link", str(self.lose), *more]
+        return Harness(tmp, [self.TEXT + EOS], model_file_name=model,
+                       cfg_extra={"arch": None, "args": args, "log": str(tmp / "engine.log"), "recover_wait_s": 30, "env": {"STRATA_REMOTE_TIMING": "1"}})
+
+    def ask(self, h: Harness) -> list[dict]:
+        """One streamed chat turn's events; the answer has to be whole."""
+        events = post_sse(f"{h.base}/v1/chat/completions", {"messages": [{"role": "user", "content": "go"}]})
+        self.assertFalse([e for e in events if "error" in e], events)
+        self.assertEqual("".join(e["choices"][0]["delta"].get("content") or "" for e in events if e.get("choices")), self.TEXT)
+        return events
+
+    def test_link_times_layers_and_the_prompt_read_are_shown(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td, self.serve(td) as h:
+            self.ask(h)
+            m = get_json(f"{h.base}/metrics?workers=1")
+            self.assertEqual((m["engine"]["max_context"], m["engine"]["nemochonk"]["experts"]["vram"]), (32768, 6468))
+            self.assertEqual((m["stages"]["local_layers"], m["stages"]["rows"], m["stages"]["chunk"], m["stages"]["gap_ms"]), ([0, 22], "fp32", 1024, 11.5))
+            (w,) = m["stages"]["workers"]
+            self.assertEqual((w["state"], w["layers"], w["round_trip_ms"], w["worker_ms"], w["link_ms"]), ("connected", [23, 43], 9.2, 8.0, 1.2))
+            self.assertEqual(m["requests"][0]["prompt_read"], len(h.gens()[0][2]))
+
+    def test_lookup_drafts_are_counted_as_the_drafts_of_a_request(self):
+        """/metrics has the request's drafts and says drafting is on, though the engine's start line has mtp=0."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td, self.serve(td, "--lookup", "3") as h:
+            self.ask(h)
+            m = get_json(f"{h.base}/metrics?workers=1")
+            (r,) = m["requests"]
+            n = r["output_tokens"]
+            self.assertEqual((r["drafts_accepted"], r["drafts_offered"]), (int(n * 0.6), int(n * 0.9)))
+            self.assertGreater(r["drafts_accepted"], 0)
+            self.assertTrue(m["engine"]["nemochonk"]["drafting"]["on"])
+            self.assertEqual(m["stages"]["workers"][0]["worker_ms"], 8.0)
+
+    def test_an_answer_goes_on_after_the_link_is_lost(self):
+        """Kept: the same process connects again.  Ended: the worker's own error ends it, and it is started again."""
+        for how in ("kept", "ended"):
+            with self.subTest(how), tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td, self.serve(td) as h:
+                gen = get_json(f"{h.base}/metrics")["engine"]["gen"]
+                self.lose.write_text(f"{how} 5", encoding="utf-8")
+                events = self.ask(h)
+                self.assertTrue([e for e in events if (e.get("strata_status") or {}).get("state") == "recovering"])
+                first, again = (ids for _, _, ids in h.gens())
+                self.assertEqual(again, first + h.tok.encode(self.TEXT, parse_special=True)[:5])
+                m = get_json(f"{h.base}/metrics?workers=1")
+                (w,) = m["stages"]["workers"]
+                self.assertEqual((w["state"], w["reconnects"], m["engine"]["gen"] - gen), ("connected", 1, int(how == "ended")))
+                self.ask(h)
 
 
 if __name__ == "__main__":

@@ -45,6 +45,12 @@ def model_of(cfg: dict) -> dict:
     return members.model_of({"native": native, "pack": pack, "profile": profile})
 
 
+def model_for(cfg: dict, named) -> dict:
+    """The "model" a member's worker gets for the run config `cfg` and its cluster entry's `named`
+    (stage_tune.model_for), the main's own names (model_of) for an entry that names none."""
+    return stage_tune.model_for(cfg, named) or model_of(cfg)
+
+
 def speeds(p, g: dict) -> dict:
     """Each tested pair of `g`'s PCs (a frozenset of their ids): the slower way of its link in Mbit/s, None without
     both."""

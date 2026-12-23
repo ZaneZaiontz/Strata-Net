@@ -5,8 +5,9 @@ The run config's "pool" names the cluster file (tools/stage_tune.py's).  Its PCs
 it, or one pool that mirrors what is serving, with the PCs that serve nothing on standby, while there is none.  Each
 PC's facts come from its node agent's /info (this PC's are read here), asked on threads of their own at most every
 stages.AGENT_EVERY_S, while the page asks or a layout with other PCs serves (Pool.watched), so a slow or dead agent is
-never on a request's path.  The first request after a start waits up to FIRST_WAIT_S for the first answers.  The
-estimates (tools/pool_estimate.py) are made on that thread as well, and only again when what they rest on changed.  Nothing in the answer names an address, a
+never on a request's path.  The first request after a start, and one while a look with news runs (Pool.news), waits up
+to FIRST_WAIT_S for the answers.  The estimates (tools/pool_estimate.py) are made on that thread as well, and only
+again when what they rest on changed.  Nothing in the answer names an address, a
 host, a path or an error's text: a PC is its id and its name.
 
 What the serving two-PC chain measured is gathered on that thread too: the requests the server noted and the main
@@ -52,7 +53,7 @@ import pool_members
 import stage_node
 import stage_ship
 import stage_tune
-from serve import health, members, oomd_pacer, stages
+from serve import health, members, nemochonk_kind, oomd_pacer, stages
 from serve.server_parts.engines import gpu_list
 from strata_control import speed_switches, vram_fit
 
@@ -73,7 +74,7 @@ KEEP_WINDOWS = 5000
 LINES_MAX, LINES_KEPT = 1000, 500
 CODE = sum(c["window_tokens"] for c in pool_estimate.REFERENCE_COUNTS.values()) / 2
 NEAR = 0.10
-DEEP = 15000
+DEEP = stages.MainLog.DEEP
 SERVER_ADDED = ("--draft-costs", "--draft-costs-key", "--conversation-cache-min-tokens")
 LAYOUT = ("--layer-split", "--split-device", "--remote-stage")
 NEW_ID = re.compile(r"[A-Za-z0-9._-]{1,32}")
@@ -285,34 +286,37 @@ def windows(r: dict) -> int:
     return n - kept if n - kept >= REQUEST_WINDOWS else 0
 
 
-def prompt_kind(r: dict) -> str | None:
+def prompt_kind(r: dict, sizes: dict | None = None) -> str | None:
     """Which of pools[].measured's prompt figures a finished request's prompt time counts in, if any: a prompt that
-    read within NEAR of a reference request's tokens, the 50-token one without pictures only."""
+    read within NEAR of a reference request's tokens (`sizes`, pool_estimate.REQUESTS when not given), the chat turn's
+    without pictures only."""
+    sizes = sizes or pool_estimate.REQUESTS
     read = r.get("prompt_read")
     if r.get("finish") not in ("stop", "length") or type(read) is not int \
             or type(r.get("prompt_ms")) not in (int, float):
         return None
-    if abs(read - pool_estimate.REQUESTS["chat"]) <= NEAR * pool_estimate.REQUESTS["chat"] and r.get("pictures") == 0:
+    if abs(read - sizes["chat"]) <= NEAR * sizes["chat"] and r.get("pictures") == 0:
         return "first_token_s"
-    return next((f for f, size in (("prompt_4k_s", pool_estimate.REQUESTS["4k"]),
-                                   ("prompt_30k_s", pool_estimate.REQUESTS["30k"]))
+    return next((f for f, size in (("prompt_4k_s", sizes["4k"]), ("prompt_30k_s", sizes["30k"]))
                  if abs(read - size) <= NEAR * size), None)
 
 
-def sums(rows: list[dict]) -> dict:
+def sums(rows: list[dict], sizes: dict | None = None, code: set = frozenset()) -> dict:
     """What a main's line sums from the server's history rows `rows`: "counts" per kind of the requests that count (see
-    windows; a request is "code" at CODE tokens a window or more: n, w, o the drafts offered, ms) and "prompts" (each
-    prompt figure's times in ms, see prompt_kind)."""
+    windows; a request is "code" at CODE tokens a window or more, or when its id is in `code`, the benchmark's own
+    for a model with Pool.mostly_one_row: n, w, o the drafts offered, ms) and "prompts" (each prompt figure's times in
+    ms, see prompt_kind, which takes `sizes`)."""
     own: dict = {"counts": {}, "prompts": {}}
     for r in rows:
         w = windows(r)
         if w:
-            c = own["counts"].setdefault("code" if r["output_tokens"] / w >= CODE else "prose",
+            coded = r["output_tokens"] / w >= CODE or r.get("id") in code
+            c = own["counts"].setdefault("code" if coded else "prose",
                                          {"n": 0, "w": 0, "o": 0, "ms": 0.0})
             c.update(n=c["n"] + r["output_tokens"], w=c["w"] + w, o=c["o"] + r["drafts_offered"],
                      ms=c["ms"] + r["decode_ms"])
-        if prompt_kind(r):
-            own["prompts"].setdefault(prompt_kind(r), []).append(r["prompt_ms"])
+        if prompt_kind(r, sizes):
+            own["prompts"].setdefault(prompt_kind(r, sizes), []).append(r["prompt_ms"])
     return own
 
 
@@ -417,13 +421,24 @@ def gathered(lines: list[dict], key: dict, now: int, current: dict | None,
     return got, "" if got else why
 
 
-def figure(line: dict, role: str) -> tuple[dict | None, str]:
+def window_line(s: dict | None, one_row: bool = False) -> tuple[float, float] | None:
+    """A worker's ms a window as A + B ms a row through its per-window samples `s` (MainLog.add_point's): the fit
+    through windows of two sizes at least, or their mean and 0 when all have one row and `one_row` is set
+    (Pool.mostly_one_row).  None without samples, and for any other single size."""
+    if s and s["lo"] < s["hi"]:
+        return stages.MainLog.fit(s)
+    return (s["y"] / s["n"], 0.0) if s and one_row and s["hi"] == 1 else None
+
+
+def figure(line: dict, role: str, one_row: bool = False) -> tuple[dict | None, str]:
     """A PC's figure for pool_estimate.estimate from its gathered line in `role`, or (None, why): the main's c ms a
-    row from its requests (Pool.collect), the worker's a + b ms a row through its per-window samples (two sizes at
-    least), each from MODEL_WINDOWS windows or more, and the prompt chunk fit (two chunk sizes, the larger at least
-    twice the smaller, B > 0 and A >= 0); a main on several cards also its wait for a prompt's first chunk of T
-    tokens, "prompt_first_ms": [A, B] for A + B·T ms (stages.MainLog.main_chunk; [mean, 0] from one size, or when
-    the fit falls with T or goes below 0)."""
+    row from its requests (Pool.collect), the worker's a + b ms a row through its per-window samples (window_line,
+    which takes `one_row`), each from MODEL_WINDOWS windows or more, and the prompt chunk fit (two chunk sizes, the
+    larger at least twice the smaller, B > 0 and A >= 0); a main on several cards also its wait for a prompt's first
+    chunk of T tokens, "prompt_first_ms": [A, B] for A + B·T ms (stages.MainLog.main_chunk; [mean, 0] from one size,
+    or when the fit falls with T or goes below 0), and whether it reads short prompts as windows ("short_reads"), when
+    such prompts were counted.  With "deep" chunks (MainLog.main_chunk) the fit's B is the one that meets their mean, so
+    the extra time a prompt's first chunks take for experts not in VRAM is not counted for every chunk."""
     s, layers = line["sums"], line["layers"]
     try:
         fig = {"role": role, "layers": layers}
@@ -434,13 +449,16 @@ def figure(line: dict, role: str) -> tuple[dict | None, str]:
             fig.update(rows_ms=[0.0, round(m["ms"] / m["rows"], 4)], rows=[round(m["lo"], 3), round(m["hi"], 3)])
         else:
             w = s.get("samples")
-            if s.get("windows", 0) < MODEL_WINDOWS or not w or w["lo"] == w["hi"]:
+            if s.get("windows", 0) < MODEL_WINDOWS or not window_line(w, one_row):
                 return None, f"{s.get('windows', 0)} of {MODEL_WINDOWS} windows measured, or samples of one size"
-            fig.update(rows_ms=[round(v, 4) for v in stages.MainLog.fit(w)], rows=[w["lo"], w["hi"]])
+            fig.update(rows_ms=[round(v, 4) for v in window_line(w, one_row)], rows=[w["lo"], w["hi"]])
         c = s.get("chunks")
         a, b = stages.MainLog.fit(c) if c and 0 < 2 * c["lo"] <= c["hi"] else (-1, 0)
         if b <= 0 or a < 0:
             return None, "no prompt chunks of two sizes that fit a line"
+        d = s.get("deep")
+        if d and d["y"] > a * d["n"]:
+            b = (d["y"] - a * d["n"]) / d["x"]
         fig.update(pf_layer_ms=round(1000 * b / layers, 4), pf_layer_chunk_ms=round(a / layers, 4),
                    long_prompts=s.get("deepest", 0) >= DEEP)
         f = s.get("first") if role == "main" else None
@@ -675,11 +693,11 @@ def off(spec) -> bool:
     return isinstance(spec, dict) and spec.get("off") is True
 
 
-def drive_read(spec) -> bool:
+def drive_read(spec, config: dict | None = None) -> bool:
     """Whether a pool of the main PC alone may be applied when its memory looks too small for the model (the engine
     then reads the rest from its drive by its own rule): the cluster file's "main" block (`spec`) says so unless its
-    "drive_read" is false."""
-    return not (isinstance(spec, dict) and spec.get("drive_read") is False)
+    "drive_read" is false.  Never when the engine of the run config `config` keeps every expert in RAM (NemoChonk's)."""
+    return not (isinstance(spec, dict) and spec.get("drive_read") is False or nemochonk_kind.is_nemochonk(config))
 
 
 def limits(info: dict, spec) -> dict:
@@ -821,31 +839,41 @@ def memory_use(info: dict, now: dict, facts: dict, node_facts: dict, args: list,
     In RAM ("ram"), "layers" is the experts' arenas of the range and "cache" is the main's pinned copies when it
     streams: kv_copies whole copies of each state.
 
+    A model whose facts give the engine's own "cache_token_bytes" (pool_estimate.CACHE_KEY) needs none of that: its
+    "cache" is those bytes of the range for every token, all on the card, and "layers" the charge less them.
+
     "used_mib", "available_mib" and "expert_cache_mib" are `now`'s and the totals are `info`'s cards (Pool.uses gives
     those the pool uses) and RAM, each None when not known.  The result is None without the session sizes, the
-    experts' sizes, layer_kv, kv_host_layer, the context or a known --kv format, and when a figure would be below
-    zero (facts read with other args than the engine has now).  Not counted: the drafter's own K/V on the main PC (a
-    separate allocation) and the extra sessions of a batch server.  The per-token sizes are this model family's and
-    the least window is the CUDA engine's."""
+    experts' sizes, kv_host_layer, the context, or layer_kv and a known --kv format (or the engine's own), and when a
+    figure would be below zero (facts read with other args than the engine has now).  Not counted: the drafter's
+    own K/V on the main PC (a separate allocation) and the extra sessions of a batch server.  The per-token sizes are
+    this model family's and the least window is the CUDA engine's."""
     n = facts.get("layers")
     session, arena, flags = (per_layer(facts.get(k), n) for k in ("session_layer_bytes", "layer_arena_bytes",
                                                                    "layer_kv"))
     base, host = str(facts.get("session_base_bytes")), str(node_facts.get("kv_host_layer"))
     kv = pool_estimate.arg_value(args, "--kv") or "fp16"
     cell = vram_fit.KV_BYTES.get("q4_0" if kv == "q4" else kv)
-    if None in (session, arena, flags, cell, ctx) or not any(flags) or not (base.isdigit() and host.isdigit()):
+    own = per_layer(facts.get(pool_estimate.CACHE_KEY), n)
+    if None in (session, arena, ctx) or not (base.isdigit() and host.isdigit()) \
+            or own is None and (None in (flags, cell) or not any(flags)):
         return None
     lo, hi = span
-    resident = pool_estimate.arg_value(args, "--kv-resident") or ""
-    window = min(ctx, max(int(resident) if resident.isdigit() else 0, vram_fit.KV_RESIDENT_MIN)) if int(host) else ctx
-    attn = sum(map(bool, flags[lo:hi]))
-    first = next(i for i, f in enumerate(flags) if f)
-    states, measured = max(attn, 1), 1 + attn - (lo <= first < hi)
-    keys, rope = ctx * INDEX_BYTES, ctx * ROPE_BYTES
     charge = int(base) + sum(session[lo:hi])
-    cache = states * ((window if main else ctx) * cell + keys) + rope
-    layers = charge - measured * (window * cell + keys) - rope
-    copies = states * max(int(facts.get("kv_copies") or 1), 1) * int(host) if main else 0
+    if own is not None:
+        cache, copies = ctx * sum(own[lo:hi]), 0
+        layers = charge - cache
+    else:
+        resident = pool_estimate.arg_value(args, "--kv-resident") or ""
+        window = min(ctx, max(int(resident) if resident.isdigit() else 0, vram_fit.KV_RESIDENT_MIN)) if int(host) \
+            else ctx
+        attn = sum(map(bool, flags[lo:hi]))
+        first = next(i for i, f in enumerate(flags) if f)
+        states, measured = max(attn, 1), 1 + attn - (lo <= first < hi)
+        keys, rope = ctx * INDEX_BYTES, ctx * ROPE_BYTES
+        cache = states * ((window if main else ctx) * cell + keys) + rope
+        layers = charge - measured * (window * cell + keys) - rope
+        copies = states * max(int(facts.get("kv_copies") or 1), 1) * int(host) if main else 0
     if layers < 0:
         return None
     sizes = [g.get("vram_mib") for g in info.get("gpus") or [] if isinstance(g, dict)]
@@ -900,11 +928,12 @@ def network(spec) -> str | None:
 
 
 def held_model(first: Path) -> dict | None:
-    """A model file's name (without the shard part), size, layers and each layer's experts' arena as room counts it
-    (gate, up and down of every expert, as tools/iq_pack.py packs them), from its shards' headers alone
-    (gguf_reader.GGUFFile): the layers are the trunk's blocks that route experts.  "arena" is None when the headers do
-    not give every such layer's three expert tensors in whole blocks; then the layers are the trunk's blocks.  None for
-    a file that is not a model's first shard, a model with a shard missing, or one with no block count."""
+    """A model file's name (without the shard part), size, architecture, layers (the trunk's blocks) and each layer's
+    experts' arena as room counts it (up, down and, where the model has one, gate of every expert, as tools/iq_pack.py
+    packs them; 0 for a block that routes no experts), from its shards' headers alone (gguf_reader.GGUFFile).  "arena"
+    is None when no block routes experts, or when one that does lacks an expert tensor the others have or has one not
+    in whole blocks.  None for a file that is not a model's first shard, a model with a shard missing, or one with no
+    block count."""
     from gguf_reader import GGUFFile
     split = SHARD.fullmatch(first.name)
     shards = oomd_pacer._gguf_split_siblings(first)
@@ -922,12 +951,11 @@ def held_model(first: Path) -> dict | None:
         hit = EXPERTS.fullmatch(t.name)
         if hit and int(hit[1]) < trunk:
             parts.setdefault(int(hit[1]), {})[hit[2]] = t.expected_bytes()
-    layers = sorted(parts)
-    whole = bool(layers) and layers == list(range(layers[0], trunk)) \
-        and all(len(v) == 3 and None not in v.values() for v in parts.values())
-    return {"name": split[1] if split else first.stem, "bytes": sum(size(s) for s in shards),
-            "layers": len(layers) if whole else trunk,
-            "arena": ",".join(str(sum(parts[b].values())) for b in layers) if whole else None}
+    kinds = set().union(*parts.values())
+    whole = {"up", "down"} <= kinds and all(set(v) == kinds and None not in v.values() for v in parts.values())
+    return {"name": split[1] if split else first.stem, "bytes": sum(size(s) for s in shards), "arch": arch,
+            "layers": trunk,
+            "arena": ",".join(str(sum(parts.get(b, {}).values())) for b in range(trunk)) if whole else None}
 
 
 def kv_bound(first: Path, args: list, n: int) -> dict | None:
@@ -1116,14 +1144,15 @@ def layout_body(req, g: dict, model: str, layers) -> tuple[int, dict | None]:
 
 
 def spawn_of(svc) -> tuple[str, list, dict, str]:
-    """The program (a path with a folder in it is read from the engine's working folder, as the engine is started),
-    arguments, environment and working folder ("" for the server's own) of the engine `svc` runs; "" as the program
-    when it runs none."""
+    """The program (a path with a folder in it is read from the engine's working folder, as the engine is started; a
+    pool_estimate.Program, so the planner runs in the engine's environment), arguments, environment and working
+    folder ("" for the server's own) of the engine `svc` runs; "" as the program when it runs none."""
     s = getattr(svc.engine, "spawn", None)
     s = s if isinstance(s, tuple) and len(s) > 4 else ("", [], None, None, None)
     cwd = s[2] or ""
     exe = os.path.join(cwd, s[0]) if os.path.dirname(s[0]) else s[0]
-    return exe, list(s[1] or []), s[4] if isinstance(s[4], dict) else dict(os.environ), cwd
+    env = s[4] if isinstance(s[4], dict) else dict(os.environ)
+    return pool_estimate.Program(exe, env), list(s[1] or []), env, cwd
 
 
 class Pool:
@@ -1145,6 +1174,8 @@ class Pool:
         self.run_config = run_config
         self.lines: list[dict] = []
         self.counted: set = set()
+        self.last_row = None
+        self.code_ids: set = set()
         self.blocked: str | None = None
         self.seen: dict[str, dict | None] = {}
         self.lock = threading.Lock()
@@ -1376,9 +1407,10 @@ class Pool:
         return gpu_list(self.config) or None
 
     def facts_for(self, layout: dict, g: dict, off: dict) -> dict:
-        """self.facts with the row sizes `layout` would run with once applied.  The run config's env decides, less a
-        bf16 that start wrote itself (noted as "pool_rows"), plus bf16 rows where apply would add them for the layout's
-        PCs (stage_tune.off_lan_rows).  So a format the person set stays theirs, and the row sizes the facts were read
+        """self.facts with the row sizes `layout` would run with once applied, from the model's own fp32 sizes when its
+        facts give them ("rows", pool_estimate.no_pack_facts).  The run config's env decides, less a bf16 that start
+        wrote itself (noted as "pool_rows"), plus bf16 rows where apply would add them for the layout's PCs
+        (stage_tune.off_lan_rows).  So a format the person set stays theirs, and the row sizes the facts were read
         with do not carry over to another layout.  `off` keeps each host's answer, since off_lan_rows may look a name
         up, so one estimate call or refresh asks about each host once.  Not for the serving layout, which is priced
         with self.facts, the facts its engine was started with."""
@@ -1392,8 +1424,20 @@ class Pool:
                 off[host] = stage_tune.off_lan_rows(env, [host])
         if any(off[host] for host in hosts):
             env = {**env, "STRATA_REMOTE_ROWS": "bf16"}
-        return {**{k: v for k, v in self.facts.items() if k not in ROW_KEYS},
-                **pool_estimate.row_facts({**os.environ, **env})}
+        rows = self.facts.get("rows") or {}
+        return {**{k: v for k, v in self.facts.items() if k not in ROW_KEYS}, **rows,
+                **pool_estimate.row_facts({**os.environ, **env}, rows)}
+
+    def request_sizes(self) -> dict:
+        """The reference requests' token counts for the model: from its facts ("requests"), before those are read from
+        its file's family (pool_estimate.FAMILY_REQUESTS), else pool_estimate.REQUESTS."""
+        return self.facts.get("requests") or self.file_facts.get("requests") or pool_estimate.REQUESTS
+
+    def mostly_one_row(self) -> bool:
+        """Whether most decode windows of the model have one row: its facts say nothing is drafted, or it has no pack
+        (its facts have "rows", pool_estimate.no_pack_facts), and then its engine only drafts repeated text in a
+        pool."""
+        return self.facts.get("window_rows") == 1 or "rows" in self.facts
 
     def applied(self, pool: dict, g: dict) -> bool:
         """Whether `pool` is the layout that serves."""
@@ -1520,8 +1564,10 @@ class Pool:
         return lost or (ready is None and not self.svc.loaded())
 
     def view(self, live: bool = False) -> dict | None:
-        """The answer of GET /pool, None when there is no pool data.  "cards_per_pc" is how many graphics cards a PC
-        may use in a pool (stage_node.CARDS_PER_PC), "checkpoints" whether the engine keeps conversation checkpoints
+        """The answer of GET /pool, None when there is no pool data.  It waits up to FIRST_WAIT_S for a look under way
+        that has news, so its estimate is the one POST /pool/estimate gives and a worker reads "runs" after an apply.
+        "cards_per_pc" is how many graphics cards a PC may use in a pool (stage_node.CARDS_PER_PC), "checkpoints"
+        whether the engine keeps conversation checkpoints
         (checkpoints), which a member on several cards cannot serve.  "serving" is the layout that serves now, in a
         pool's shape without a name, also when no saved pool equals it, with what the members' agents say of its
         workers (workers).  Each PC's "room" is room's, from its facts now (its agent's last answer, else its
@@ -1542,7 +1588,8 @@ class Pool:
         "rooms" null when its file does not give those.  A PC's "stale_limit" is true when its worker of the serving
         layout runs with an older limit (stale_limits).  "cards_by" says who picked its cards: "owner", "fastest" or
         None (the default card).  This PC also has "drive_read" (drive_read) and "memory"
-        (memory).  "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's shown)
+        (memory), and "drive_never" true when the engine never reads from the drive, whatever its switch says.
+        "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's shown)
         and "fastest" is the setup it last found, or None (its saved)."""
         from serve import pool_apply, pool_bench, pool_fastest
         g = self.gather()
@@ -1551,7 +1598,7 @@ class Pool:
         self.ask(g)
         if live:
             self.ask_lives(g)
-        if not self.waited:
+        if not self.waited or self.busy and self.news():
             self.waited = True
             self.first.wait(FIRST_WAIT_S)
         now, live, here, invite = int(time.time()), dict(self.live), g["here"], self.invite
@@ -1581,7 +1628,8 @@ class Pool:
                          "stale_limit": pid in stale, "now": now_view(self, pid, now, *held[pid]),
                          "cards_by": (facts[pid][1] or {}).get("cards_by"),
                          **({"cards_why": g["cards_why"][pid]} if pid in g.get("cards_why", {}) else {}),
-                         **({"drive_read": drive_read(g.get("main")),
+                         **({"drive_never": True} if pid == here and nemochonk_kind.is_nemochonk(self.config) else {}),
+                         **({"drive_read": drive_read(g.get("main"), self.config),
                              "memory": memory(*facts[pid], *self.room_facts())} if pid == here else {})}
                         for pid, name, spec, ok in g["pcs"]],
                 "links": [link_view(e, self.kind_now(e, here), now) for e in self.links(g)],
@@ -1643,18 +1691,18 @@ class Pool:
     def holds_of(self, pid: str, spec: dict | None, g: dict) -> list | None:
         """The layers PC `pid` holds on its drive: every layer for this PC (`spec` None), else drive_layers over its
         agent's /ranges for the shards of self.shards under the folder its cluster entry's "model" names (the main
-        PC's own model when it names none, as an apply copies it).  None when that cannot be told, or for a member
-        whose entry names another model."""
+        PC's own model when it names none or another one, as an apply copies it: pool_copy.model_for).  None when that
+        cannot be told."""
+        from serve import pool_copy
         n = self.facts.get("layers") or self.file_layers
         if not n:
             return None
         if spec is None:
             return [[0, n - 1]]
         try:
-            model = spec.get("model") or members.model_of(dict(zip(("native", "pack", "profile"),
-                                                                   stage_tune.model_files(self.written))))
-            if not self.shards or model.get("native") != self.shards[0][0].name:
+            if not self.shards:
                 return None
+            model = pool_copy.model_for(self.written, spec.get("model"))
             node = members.node(g["keys"], spec)
             return drive_layers(lambda rel: node.call(f"/ranges?path={urllib.parse.quote(rel)}",
                                                       timeout=stages.AGENT_TIMEOUT_S),
@@ -1736,7 +1784,19 @@ class Pool:
             if self.busy or now - self.asked_at < stages.AGENT_EVERY_S:
                 return
             self.busy, self.asked_at = True, now
+            self.first.clear()
         threading.Thread(target=self.refresh, args=(g,), daemon=True, name="pool-agents").start()
+
+    def newest(self):
+        """The id of the server's last finished request, None without one."""
+        rows = getattr(self.svc, "history", None)
+        return rows[-1].get("id") if rows and isinstance(rows[-1], dict) else None
+
+    def news(self) -> bool:
+        """Whether the look under way has more to show than the last one: an apply ended since that one began, or a
+        request has finished."""
+        s = self.apply_state
+        return not s["running"] and self.read_at < (s["at"] or 0) or self.newest() != self.last_row
 
     def read_lives(self, g: dict) -> None:
         """GET /live of every PC of `g` in use (in_use: serving and on standby), all at once, each through its agent's
@@ -1828,7 +1888,7 @@ class Pool:
             except Exception as e:
                 self.say(f"the model's file cannot be read for the layers each PC holds: {e!r}")
             members.recover_once(self, g)
-            before, started = members.removed_fps(self), time.time()
+            before, started, row = members.removed_fps(self), time.time(), self.newest()
             self.read_all(g)
             self.read_at = started
             self.workers(g)
@@ -1841,6 +1901,7 @@ class Pool:
             except Exception as e:
                 self.say(f"what the pool measured could not be gathered: {e!r}")
             self.make_estimates(g)
+            self.last_row = row
             self.test_new(g)
         finally:
             with self.lock:
@@ -1849,15 +1910,17 @@ class Pool:
 
     def read_shards(self, model: Path | None) -> None:
         """self.shards (shard_blocks of each of `model`'s shards) and self.file_facts (its layers and experts' sizes,
-        held_model's) read once, and again when a shard changes size or time."""
+        held_model's, and its family's "requests", request_sizes) read once, and again when a shard changes size or
+        time."""
         shards = oomd_pacer._gguf_split_siblings(model) if model and model.exists() else []
         stamp = [(s, s.stat().st_size, s.stat().st_mtime_ns) for s in shards]
         if stamp != getattr(self, "shard_stamp", None):
             self.shards = [(s, *shard_blocks(s)) for s in shards]
             got = held_model(model) if shards else None
             kv = kv_bound(model, self.spawn()[1], got["layers"]) if got and got["arena"] else None
-            self.file_facts = {"layers": got["layers"], "layer_arena_bytes": got["arena"], **kv} \
-                if kv is not None else {}
+            own = pool_estimate.FAMILY_REQUESTS.get(got["arch"]) if got else None
+            self.file_facts = {"layers": got["layers"], "layer_arena_bytes": got["arena"], **kv,
+                               **({"requests": own} if own else {})} if kv is not None else {}
             self.shard_stamp = stamp
 
     def held(self, model: Path) -> list[dict]:
@@ -2005,10 +2068,11 @@ class Pool:
         "counts" and "prompts" (see sums), "short_prompts" (the prompts without pictures
         that read MainLog.SHORT_CHUNK tokens) and "short_chunks" (the main's chunk lines of that size: figure says
         such prompts were read as windows when there were fewer of them than prompts; neither is counted from a look
-        that scanned lines past); for the worker "samples"; for both "chunks" and "deepest".  The main's part needs
-        the worker's line (its newest lines of the layers it holds now, and these samples) and the planner's network:
-        without them the requests count for everything else.  No address, path, name, prompt or answer goes into a
-        line."""
+        that scanned lines past, nor for a model without a pack, whose engine cuts a prompt at the last turn's end, so
+        that such a prompt can leave no chunk line of its size); for the worker "samples"; for both "chunks" and
+        "deepest".  The main's part needs the worker's line (its newest lines of the layers it holds now, and these
+        samples) and the planner's network: without them the requests count for everything else.  No address, path,
+        name, prompt or answer goes into a line."""
         exe, _, env, _ = self.spawn()
         engine = self.svc.engine
         path, now = self.file.parent / RESULTS, int(time.time())
@@ -2046,9 +2110,9 @@ class Pool:
         (main, worker), cut, current = serving["pcs"], serving["cuts"][0], self.current(g)
         use = [(r, windows(r)) for r in new if windows(r)]
         part = {"windows": sum(w for _, w in use)}
-        own = sums(new)
+        own = sums(new, self.request_sizes(), self.code_ids)
         lo, hi = stages.MainLog.SHORT_CHUNK
-        if not t["skipped"]:
+        if not t["skipped"] and "rows" not in self.facts:
             own["short_prompts"] = sum(r.get("pictures") == 0 and type(r.get("prompt_read")) is int
                                        and lo <= r["prompt_read"] <= hi for r in new)
             own["short_chunks"] = t["short_chunks"]
@@ -2057,10 +2121,10 @@ class Pool:
                            current.get(worker))
         older = (line or {"sums": {}})["sums"].get("samples")
         samples = merged(t["samples"], older) if t["samples"] and older else t["samples"] or older
-        net = self.network(exe, main, worker, cut, g["results"]) if use and samples and samples["lo"] < samples["hi"] \
-            else None
+        fit = window_line(samples, self.mostly_one_row())
+        net = self.network(exe, main, worker, cut, g["results"]) if use and fit else None
         if net:
-            (alpha, beta), (a, b) = net, stages.MainLog.fit(samples)
+            (alpha, beta), (a, b) = net, fit
             rows = [(w + r["drafts_offered"]) / w for r, w in use]
             own["main"] = {"ms": sum(r["decode_ms"] - (alpha + a) * w - (beta + b) * (w + r["drafts_offered"])
                                      for r, w in use),
@@ -2079,7 +2143,7 @@ class Pool:
                     "sums": sums}
 
         write_lines(path, [entry(main, "main", cut, {**own, "chunks": t["main_chunks"], "deepest": t["deepest"],
-                                                     "first": t["first"]}),
+                                                     "first": t["first"], "deep": t["deep"]}),
                            entry(worker, "worker", held,
                                  {"samples": t["samples"], "chunks": t["worker_chunks"], "deepest": t["deepest"]})])
         self.lines = read_lines(path)
@@ -2097,7 +2161,7 @@ class Pool:
         tried = []
         for shape in shapes:
             line, why = gathered(self.lines, key, now, current.get(pc), shape)
-            fig, why = figure(line, role) if line else (None, why)
+            fig, why = figure(line, role, self.mostly_one_row()) if line else (None, why)
             if fig:
                 return fig, line, ""
             tried.append((line, why))
@@ -2109,8 +2173,10 @@ class Pool:
         the main, see figure_of, from the lines of `exact`, the layout itself when not given), and the main's counts
         of each kind with MODEL_WINDOWS windows or more.  A PC of `like` ({ID: [IDS]}, a PC and the PCs to take its
         figure from, itself first when it is real) takes the figure of the first of those measured in that role, with
-        "like" naming it when it is another PC.  Nothing while self.blocked says why.  A real PC without a figure is
-        said once, with its own why (a made-up one is not, so made-up ids do not pile up)."""
+        "like" naming it when it is another PC.  For a model without a pack also "prompts", the prompt times (seen) of
+        the main's line when it is of the same PCs, with that layout's cuts and "once", whether one of those times is of
+        a single prompt.  Nothing while self.blocked says why.  A real PC without a figure is said once, with its own
+        why (a made-up one is not, so made-up ids do not pile up)."""
         if self.blocked:
             return {}
         out: dict = {"pcs": {}}
@@ -2128,6 +2194,12 @@ class Pool:
                 self.say(f"{names.get(pc, pc)} has no measured figure as the {role} yet: {whys[0]}")
             if line and not i and counts(line["sums"]):
                 out["counts"] = counts(line["sums"])
+            ran = (line or {}).get("layout") or {}
+            if fig and not i and "rows" in self.facts and ran.get("pcs") == layout["pcs"]:
+                took = seen(line["sums"])
+                out["prompts"] = {"cuts": ran["cuts"],
+                                  "once": any(len(x) == 1 for x in (line["sums"].get("prompts") or {}).values()),
+                                  "seconds": {k: took[k] for k in pool_estimate.PROMPT_FIGURES if took[k] is not None}}
         return out
 
     def twins(self, g: dict) -> dict:

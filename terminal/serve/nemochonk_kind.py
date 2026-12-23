@@ -10,9 +10,14 @@ The protocol (what nc_main.cpp --serve does today, checked against its source):
     start    strata-nemochonk --serve --model PATH [--ctx N] [--chunk N] [--promote N] [--elastic 0|1] [--kv-init N] [--kv bf16|q8_0|q4_0] [--lookup N] [--cpu-threads N] [--gpus N] [--gpu-ids CSV]
              [--peer-device ID] [--peer-direct 0|1] [--vram-experts-gb F] [--vram-reserve-gb F] [--expert-profile P] [--overlap 0|1] [--mtp 0|1] [--mtp-dir PATH | --mtp-gguf PATH] [--mtp-depth K]
              [--mtp-adaptive 0|1] [--mtp-sample 0|1] [--mmproj PATH] [--cuda-graph 0|1]       (serve puts `--serve` first; --model is a safetensors folder or a GGUF file today)
+    pool     The first PC of a pool is named as a Flash-Next one is: --native GGUF --prefill N --max-context N --layer-split [B,]K --split-device 0|1 --remote-stage HOST:PORT [--vram-reserve-mib N]
+             (--native, --prefill and --max-context are the same settings as --model, --chunk and --ctx).  Its link lines are worded as the Flash-Next engine's, so serve/stages.py reads them.
+             A link lost in a request: `INFO remote_stage_kept=1`, `ERR remote stage: ...`, and it stays; while a request waits for the worker: `INFO remote_stage_wait=S` every 10 s; the
+             worker's own error: `ERR remote stage (worker): ...`, and it ends.
     stdout   INFO engine=strata-nemochonk-serve-0 arch=nemochonk backend=cuda gpus=N blocks=N vocab=N chunk=N vram_experts=A/B mtp=0|1
              READY <max_ctx> stop
-             per request:  [RESUME n]  PP <done> <total> <ms> <tok/s>  (T <id>)...  DONE <made> <prompt_tokens> <prompt_ms> <decode_ms> <finish> <mtp_accepted> <mtp_drafted> <reused>      ERR <code or text>
+             per request:  [RESUME n]  PP <done> <total> <ms> <tok/s>  (T <id>)...  DONE <made> <prompt_tokens> <prompt_ms> <decode_ms> <finish> <drafts_accepted> <drafts_offered> <reused>      ERR <code or text>
+             The two draft fields count MTP and --lookup drafts together, in a pool --lookup drafts only.  An accepted draft past the answer's end is counted too.
              finish = stop | length | stopped (a STOP; the other engines say cancel: serve reads both)
     stdin    GEN <max_new> [temperature=T | temp=T] [top_p=P] [min_p=M] [top_k=K] [seed=S] [prefill=1] <id>,<id>,...      STOP      QUIT | EXIT
              Defaults of the engine: greedy (temperature 0), top_p 1.0, min_p 0.005, top_k 0, seed 42.  An unknown key=value is IGNORED (no error): `image=<path>` does nothing here yet.
@@ -48,7 +53,8 @@ REFUSED = {"logprobs": "logprobs: not supported by the NemoChonk-Nano-95B-A7B en
            "logit_bias": "logit_bias: not supported by the NemoChonk-Nano-95B-A7B engine",
            "repetition_penalty": "repetition_penalty: not supported by the NemoChonk-Nano-95B-A7B engine (the model card: never use one, it crushes the structural tokens)",
            "frequency_penalty": "frequency_penalty: not supported by the NemoChonk-Nano-95B-A7B engine",
-           "presence_penalty": "presence_penalty: not supported by the NemoChonk-Nano-95B-A7B engine"}
+           "presence_penalty": "presence_penalty: not supported by the NemoChonk-Nano-95B-A7B engine",
+           "session_files": "session files: not supported by the NemoChonk-Nano-95B-A7B engine"}
 #: the START wait: the expert store fills (the card's hot experts, the pinned RAM) before READY, and a 47 GiB pack is read from the disk.  Serve's READY deadline moves with every sign of life
 #: (the engine's log, bytes read); this is the window (seconds) used when the config says none ("engine_ready_s").
 READY_WINDOW_S = 1800.0
@@ -256,6 +262,19 @@ def _flag_value(args: list[str], flag: str) -> str | None:
     return next((str(args[i + 1]) for i, a in enumerate(args[:-1]) if a == flag), None)
 
 
+def widest_window(args: list) -> int:
+    """The most rows a decode window sends to a pool's worker when the engine starts with `args`: 1 without --lookup, else the last token and up to 5 drafts, fewer with a lower
+    --lookup-max-t or a --prefill below 6 (NcEngine::step_mtp_impl).  When a flag is given twice the last one counts, as in the engine."""
+    given = dict(zip(args, args[1:]))
+
+    def number(flag: str, default: int) -> int:
+        value = str(given.get(flag, default))
+        return int(value) if value.isdigit() else 0
+    if not number("--lookup", 0):
+        return 1
+    return 1 + min(5, number("--lookup-max-t", 5), (number("--prefill", 0) or 6) - 1)
+
+
 def _plain_vision_hold(cfg: dict, args: list[str], model: str, amd: bool = False, *, hip_names: list[str] | None = None) -> float:
     """The GPU picture reader's room for a start WITHOUT the drafter (nemochonk_fit.plan vision_hold): when the plan keeps 40 % of the experts in VRAM the engine turns its speculative decoding on
     and allocates its state history after READY, and with the pool filling the card the picture reader then failed to allocate (live 0.2.35 engine, RTX 5090, 12-19).  0 when the card cannot be read."""
@@ -332,11 +351,11 @@ def memory_args(args: list[str], cfg: dict, mine: list[str], *, environ=None, ex
       person's own STRATA_RAM_KEEP_GIB wins over both), at most the experts' size.  Made at every start from the live figure; ncx's own default (the free RAM less 20 GiB) is the conservative rule.
     * `--vram-gib N` (and `--vram-gib1` for the second card): only when the person typed "GPU memory for other apps": the card less that number.  Neither profile holds video memory back.
     A `--ram-gib` / `--vram-gib` the person wrote by hand stays as it is; the launcher's own is replaced.  A community GGUF (the PR engine) and the Mac engine are untouched here: the PR engine's
-    `--vram-reserve-gb` is the person's number in GiB, nothing else."""
+    `--vram-reserve-gb` is the person's number in GiB, nothing else, and is left out when the arguments already have a reserve (`--vram-reserve-mib` is the pool's name for the same setting)."""
     model = next((str(args[i + 1]) for i, a in enumerate(args[:-1]) if a == "--model"), "")
     reserve_mib = person_vram_reserve_mib(cfg, mine)
     if not model.lower().endswith(".strata"):
-        if str(cfg.get("backend") or "").lower() != "metal" and reserve_mib and "--vram-reserve-gb" not in args:
+        if str(cfg.get("backend") or "").lower() != "metal" and reserve_mib and not {"--vram-reserve-gb", "--vram-reserve-mib"} & set(args):
             return [*args, ENGINE_FLAGS_GGUF_RESERVE, f"{reserve_mib / 1024.0:g}"]
         return args
     if str(cfg.get("backend") or "").lower() == "metal":
@@ -517,7 +536,7 @@ def stats_view(info: dict | None, last: dict | None, stat: dict | None, totals: 
     return {
         "gpus": info.get("gpus"),
         "experts": {"vram": in_vram, "total": total, "vram_share": round(in_vram / total, 3) if in_vram is not None and total else None},
-        "drafting": {"on": str(info.get("mtp")) == "1", "acceptance": stat.get("spec_accept"), "tokens_per_verify": stat.get("tok_per_verify"),
+        "drafting": {"on": str(info.get("mtp")) == "1" or offered > 0, "acceptance": stat.get("spec_accept"), "tokens_per_verify": stat.get("tok_per_verify"),
                      "drafts_accepted_total": accepted, "drafts_offered_total": offered, "acceptance_total": round(accepted / offered, 3) if offered else None},
         "images": None if info.get("images") is None else str(info.get("images")) == "1",
         "last_request": {

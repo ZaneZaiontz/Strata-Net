@@ -50,6 +50,12 @@ class KindTest(unittest.TestCase):
         for banned in ("--draft", "--spec", "--batch", "--vram-reserve-mib", "--resident-budget-gib"):
             self.assertNotIn(banned, K.engine_args({"args": ["--model", "M"]}))
 
+    def test_a_reserve_named_the_pools_way_is_not_given_twice(self):
+        """The last reserve on the command line counts, so --vram-reserve-gb after the pool's --vram-reserve-mib would replace it."""
+        args = ["--native", "NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE.gguf", "--vram-reserve-mib", "900"]
+        self.assertEqual(K.engine_args({"args": args, "vram_reserve_mib": 700}), args)
+        self.assertEqual(K.engine_args({"args": args[:2], "vram_reserve_mib": 1024}), [*args[:2], "--vram-reserve-gb", "1"])
+
     def test_a_packs_drafter_and_pictures_follow_the_run_configs_keys(self):
         from unittest import mock
         with mock.patch.object(K, "_card_gib", return_value=None), mock.patch.object(K, "_lead_card", return_value=None):      # (the card cannot be read: no --vram-gib, the key is taken as it is)
@@ -116,6 +122,11 @@ class KindTest(unittest.TestCase):
         self.assertIsNone(K.config_effort({"reasoning_effort": "low"}))
         self.assertEqual(K.config_effort({}), "high")
 
+    def test_the_widest_window_of_a_pool_follows_the_engines_limits(self):
+        for flags, want in (("", 1), ("--lookup 0", 1), ("--lookup 3", 6), ("--lookup 3 --lookup 0", 1), ("--lookup 3 --lookup-max-t 2", 3), ("--lookup 3 --lookup-max-t 12", 6),
+                            ("--lookup 3 --lookup-max-t 0", 1), ("--lookup 3 --prefill 4", 4), ("--lookup 3 --prefill 2944", 6), ("--lookup 3 --prefill 1", 1), ("--lookup 3 --prefill 0", 6)):
+            self.assertEqual(K.widest_window(flags.split()), want, flags)
+
     def test_stat_and_stats_view(self):
         self.assertEqual(K.parse_stat("STAT decode_tps=61.5 prefill_tps=480 unknown=3 bad=x spec_accept=oops"), {"decode_tps": 61.5, "prefill_tps": 480.0})
         info = {"gpus": 1, "vram_experts": "6468/14336", "mtp": 1}
@@ -123,6 +134,9 @@ class KindTest(unittest.TestCase):
         self.assertEqual(v["experts"], {"vram": 6468, "total": 14336, "vram_share": 0.451})
         self.assertEqual((v["drafting"]["on"], v["drafting"]["acceptance_total"]), (True, 0.6))
         self.assertEqual((v["last_request"]["expert_hit_rate"], v["last_request"]["decode_tok_s"]), (0.75, 60.0))
+        v = K.stats_view({**info, "mtp": 0}, None, None, {"drafts_offered": 10, "drafts_accepted": 6})
+        self.assertTrue(v["drafting"]["on"])
+        self.assertFalse(K.stats_view({**info, "mtp": 0}, None, None)["drafting"]["on"])
         self.assertEqual(K.stats_view(None, None, None)["experts"], {"vram": None, "total": None, "vram_share": None})
 
     def test_prediction_text_and_the_predict_key(self):
@@ -166,6 +180,19 @@ class KindTest(unittest.TestCase):
         self.assertEqual((eng.last["reused"], eng.last["hits"], eng.last["lookups"], eng.last["pred_drafted"], eng.last["pred_accepted"]), (16, 300, 400, 9, 7))
         eng._parse_done("DONE 12 120 10.5 22.0 stop 2 3 16")                       # the PR engine's line: no such fields
         self.assertNotIn("pred_drafted", eng.last)
+
+    def test_the_prompt_tokens_read_are_the_prompt_less_the_reused(self):
+        """No field of this engine's DONE line says it.  A cancelled read stopped somewhere the line does not say either."""
+        from serve import server
+        eng = server.StrataEngine.__new__(server.StrataEngine)
+        eng.nemochonk_engine = True
+        eng._parse_done("DONE 12 2766 9000.0 220.0 length 0 0 16 300 400")
+        self.assertEqual(eng.last["prompt_read"], 2750)
+        eng._parse_done("DONE 0 2766 90.0 0.0 stopped 0 0 16 0 0")
+        self.assertNotIn("prompt_read", eng.last)
+        eng.nemochonk_engine = False
+        eng._parse_done("DONE 12 2766 9000.0 220.0 length 0 0 16 300 400")
+        self.assertNotIn("prompt_read", eng.last)
 
 
 class MockProtocolTest(unittest.TestCase):

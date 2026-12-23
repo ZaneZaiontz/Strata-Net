@@ -35,7 +35,7 @@ import pool_members
 import stage_node
 import stage_tune
 from serve.members import held_certs, node as pinned_node, report
-from serve import pool as pools, pool_copy
+from serve import nemochonk_kind, pool as pools, pool_copy
 from serve.server_parts.engines import gpu_list, monitored_gpu
 from strata_control import drafting, gpu_fit
 
@@ -45,12 +45,14 @@ MAIN_READY_S = 300.0
 END_S = 60.0
 CALL_S = 660
 ASK_S = 10
+VERSION_WAIT_S = 2.0
 HELD_WAIT_S = 5.0
 BAD_APPLY = 'send {"name": NAME, "pcs": [IDS], "cuts": [CUTS]} of a saved pool'
 NO_POOL = "no saved pool of that name"
 SAVING = "The settings are being saved. Try again in a moment."
 APPLIED = "{pool} serves now."
 GONE = " {pcs} did not answer, so nothing was stopped there."
+UNUSED = " Saved settings not used for this model: {left}. They stay saved."
 OLD_GONE = ("{pool} could not start: {why}. The old layout cannot come back either, as {pcs} did not answer. Nothing "
             "serves now: apply another layout.")
 DRAINED = "Nothing was changed: a request still ran after 5 minutes. Try again when the server is idle."
@@ -102,6 +104,10 @@ NOT_APPROVED = "{pc} is not approved yet: approve it or move it to standby."
 OFF = "{pc} is out of use: switch it on in its panel, or move it to standby."
 SILENT = "{pc} does not answer: start its agent, then try again."
 RELEASE = "{pc} runs release {theirs}, this PC runs {mine}: update it first."
+NO_PROGRAM = "{pc} has no NemoChonk engine in its node.json: add it there first. This PC runs {mine}."
+PROGRAM = "{pc} runs NemoChonk engine {theirs}, this PC runs {mine}: update it first."
+NO_VERSION = ("{pc}'s NemoChonk engine did not give its version: try again. If that does not help, check that the "
+              "engine starts there.")
 NEIGHBOURS = ("{a} and {b} are neighbours in this layout, but their workers cannot link without each other's cert.pem: "
               "copy {a}'s from its key folder into {b}'s peers/ folder and {b}'s into {a}'s, where it is missing, then "
               "try again. Nothing was changed.")
@@ -150,6 +156,8 @@ NO_RAM = "{pc}'s RAM is not known yet, so the fit cannot be checked: run a link 
 NO_FIT = "This layout does not fit: {why}."
 NO_DRIVE = (f"{pool_check.MAIN}'s RAM holds about {{held}} of the {{needed}} GiB the model needs there. Turn on "
             "\"Read from the drive when memory is short\" in its panel to apply this layout.")
+NO_TIER = (f"{pool_check.MAIN}'s RAM holds about {{held}} of the {{needed}} GiB the model needs there, and this "
+           "model's engine cannot read the rest from the drive: add a PC to this layout.")
 FREE_NOW = " Other programs on {pc} leave {gb:.1f} GiB of its RAM free."
 FIT_UNKNOWN = "The fit could not be checked: the server's log says why."
 DRAINING = "The server is shutting down."
@@ -230,13 +238,15 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     Pool.stale_limits, so applying it again starts it with the new one; never with `serves_ok`, for a
     caller that checks the layout it will put back later); this PC's picked cards when it cannot run on them (several)
     or when they changed on an AMD or Intel engine, which Apply does not move (MAIN_BACKEND);
-    a member that is not approved, is out of use (pool.off), does not answer /info, runs another release, has no card
-    or cannot run on the several it has (several); the new run config and nodes.json entries
+    a member that is not approved, is out of use (pool.off), does not answer /info, runs another release (for a
+    NemoChonk model also of that engine: other_program, a version not answered yet asked once more), has no card or
+    cannot run on the several it has (several); the new run config and nodes.json entries
     (stage_tune.prepare from the run config as its file holds it) cannot be made; a member whose agent does not take
     --lookup-max-t (an older agent: its worker would run its own verify window, which may be smaller than the one the
     others are told, stage_tune.agreed_flags, and the link is then refused) or would refuse a flag of its new worker
-    (its /info's "extra_allow"; an agent too old to list them is not checked), or that does not hold every byte of its
-    new layers (stage_tune.check_held, a member that names no model given this PC's) and they cannot be copied there
+    (its /info's "extra_allow"; an agent too old to list them is not checked), or that does not hold every
+    byte of its new layers (stage_tune.check_held, a member that names no model, or another one, given this PC's:
+    pool_copy.model_for) and they cannot be copied there
     (NOT_HELD, pool_copy.planned), its drive is too full for them (pool_copy.short) or its RAM limit too small
     (pool_copy.over); a member's
     new port running, supervised or waiting to restart a worker that the old nodes.json does not name; an old worker
@@ -260,10 +270,11 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     its "pool_args"), the fit is left to the checks run asks again once probe read them (the plan's "probe"); the
     workers an unfinished first layout may have left (pool.first_left) count as this pool's, and those still running
     on a port no new worker takes are the plan's "strays", which forward stops.  Returns (that line, None), or (None,
-    what the apply needs, the engine's new arguments and the copies the apply makes first ("copies") included).  The
-    agents are only asked, each call for at most
-    ASK_S seconds; nothing is started or stopped, and nothing is written but what neighbours hands out once every other
-    check passed.  After "already serving", a pool of this PC alone is one_pc's to check."""
+    what the apply needs, the engine's new arguments and the copies the apply makes first ("copies") included, and
+    the members' saved settings a NemoChonk worker is started without ("unused", stage_tune.nemochonk_settings), which
+    the apply's result names).  The agents are only asked, each call for at most ASK_S seconds; nothing is started or
+    stopped, and nothing is written but what neighbours hands out once every other check passed.  After "already
+    serving", a pool of this PC alone is one_pc's to check."""
     over = pool.get("cards") or {}
     names = {pid: name for pid, name, _, _ in g["pcs"]}
     specs = {pid: {**spec, "cards": over[pid], "picked": True} if pid in over and spec else spec
@@ -319,7 +330,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     def node(spec: dict, name: str) -> pool_check.Node:
         return pinned_node(g["keys"], {"host": "-", **spec, "name": name})
 
-    infos, mine = {}, stage_node.release()
+    infos, mine, plain = {}, stage_node.release(), nemochonk_kind.is_nemochonk(p.config)
+    program = stage_node.program_version(p.spawn()[0], env=env) if plain else None
     for pid in members:
         info = node(specs[pid], names[pid]).call("/info", timeout=ASK_S)
         if not info.get("ok"):
@@ -328,6 +340,15 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
         if info.get("engine") != mine:
             theirs = info["engine"] if pool_check.RELEASE.fullmatch(str(info.get("engine") or "")) else "unknown"
             return RELEASE.format(pc=names[pid], theirs=theirs, mine=mine or "unknown"), None
+        if plain and info.get("nemochonk") and not info["nemochonk"].get("version"):
+            time.sleep(VERSION_WAIT_S)
+            info = node(specs[pid], names[pid]).call("/info", timeout=ASK_S)
+            if not info.get("ok"):
+                log(f"{names[pid]} does not answer: {info.get('error')!r}")
+                return SILENT.format(pc=names[pid]), None
+        line = other_program(names[pid], info, program) if plain else None
+        if line:
+            return line, None
         if not isinstance(specs[pid].get("cards"), list) or specs[pid].get("picked") is False:
             one = stage_node.served_gpus(info.get("gpus") or [], None, stage_node.lent_cards(info))
             cards = default_cards(info, one, names[pid], True, args, relay=pid != members[-1], span=spans.get(pid))[0]
@@ -367,8 +388,10 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
             cfg["log"] = p.written["log"]
     fresh = "pool_args" in p.written and not pools.args_differ(cfg["args"], p.written["pool_args"])
     facts = p.facts if fresh or not alone else {}
-    copies = []
+    copies, unused = [], []
     for pid, spec in zip(members, reqs):
+        skipped = stage_tune.nemochonk_settings(specs[pid])[1] if plain else []
+        unused += [f"{', '.join(skipped)} ({names[pid]})"] if skipped else []
         allowed = infos[pid].get("extra_allow")
         if isinstance(allowed, list) and "--lookup-max-t" not in allowed:
             return OLD_AGENT.format(pc=names[pid]), None
@@ -376,7 +399,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
         if refused:
             return FLAGS.format(pc=names[pid], flags=" ".join(refused)), None
         try:
-            spec["model"] = spec.get("model") or pool_copy.model_of(cfg)
+            spec["model"] = pool_copy.model_for(cfg, spec.get("model"))
             stage_tune.check_held(ctx, cfg, [spec], ASK_S, lambda s: member_node(g, s))
         except SystemExit as e:
             log(str(e))
@@ -478,7 +501,24 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
         spawn[4].update({k: cfg["env"][k] for k in ("STRATA_STAGE_TLS", "STRATA_REMOTE_TIMING")})
     return None, {"pool": pool, "cfg": cfg, "reqs": reqs, "old": old, "strays": strays, "ctx": ctx, "outdir": outdir,
                   "node": lambda s: member_node(g, s), "spawn": spawn, "probe": not facts, "copies": copies,
-                  "gone": gone, "defaults": added}
+                  "gone": gone, "defaults": added, "unused": unused}
+
+
+def other_program(pc: str, info: dict, mine: str | None) -> str | None:
+    """Why the member `pc` (its /info `info`) cannot run a worker beside this PC's NemoChonk engine of the version
+    `mine`: the line that says its node.json names no such engine or one of another version, or that one of the two gave
+    no version, which may only have taken too long (NO_VERSION; the next apply asks again); None when both are the
+    same."""
+    own = info.get("nemochonk")
+    if not mine:
+        return NO_VERSION.format(pc=pool_check.MAIN)
+    if not own:
+        return NO_PROGRAM.format(pc=pc, mine=mine)
+    if not own.get("version"):
+        return NO_VERSION.format(pc=pc)
+    theirs = str(own["version"])
+    return None if theirs == mine else PROGRAM.format(
+        pc=pc, theirs=theirs if pool_check.RELEASE.fullmatch(theirs) else "unknown", mine=mine)
 
 
 def usable(info: dict) -> list[int]:
@@ -549,10 +589,11 @@ def several(info: dict, cards: list, member: bool = False, relay: bool = False, 
 def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None]:
     """refusal for a pool of this PC alone: OLD_CONFIG while a pool of more PCs serves without its run config's
     "pool_members" or its nodes.json; with the cluster file's "main" block turning reading from the drive off
-    (pool.drive_read), NO_RAM when this PC's memory for the model is not known (pool.memory) and NO_DRIVE when it is
-    short; HOOKS and CHANGED as for any pool.  Else run's plan: the old workers (none while this PC serves alone, as
-    after an apply that ended "down"), those whose agent does not answer as "gone", the workers an unfinished first
-    layout may have left that still run as "strays", no new worker, the run config less POOL_KEYS and the layout flags
+    (pool.drive_read) or an engine that never reads from it, NO_RAM when this PC's memory for the model is not known
+    (pool.memory) and NO_DRIVE, or NO_TIER for such an engine, when it is short; HOOKS and CHANGED as for any pool.
+    Else run's plan: the old workers (none while this PC serves alone, as after an apply that ended "down"), those
+    whose agent does not answer as "gone", the workers an unfinished first layout may have left that still run as
+    "strays", no new worker, the run config less POOL_KEYS and the layout flags
     (pool.LAYOUT), and the engine's spawn without them.  With a pick (the "main" block's "cards") it runs on the
     largest card of it alone, as its "gpu" when that differs; without one the run config stays as it is.  Both cards
     with no pool is a Settings start (a plain local split of every layer), not a pool's."""
@@ -561,9 +602,10 @@ def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None
         return OLD_CONFIG, None
     info = p.live.get(g["here"]) or (g["results"]["pcs"].get(g["here"]) or {}).get("info") or {}
     held = pools.memory(info, g.get("main"), *p.room_facts())
-    if not pools.drive_read(g.get("main")) and (held is None or held[0] < held[1]):
+    if not pools.drive_read(g.get("main"), p.config) and (held is None or held[0] < held[1]):
+        short = NO_TIER if nemochonk_kind.is_nemochonk(p.config) else NO_DRIVE
         return (NO_RAM.format(pc=pool_check.MAIN) if held is None else
-                NO_DRIVE.format(held=held[0] // 2**30, needed=round(held[1] / 2**30))), None
+                short.format(held=held[0] // 2**30, needed=round(held[1] / 2**30))), None
     if getattr(p.svc, "before_load", None) or getattr(p.svc, "model_control", None):
         return HOOKS, None
     if changed(p):
@@ -955,7 +997,9 @@ def run(p, plan: dict) -> tuple[str, str]:
         svc.stages.agents_cfg = cfg.get("stage_agents")
         unrecord(outdir)
         gone = ", ".join(dict.fromkeys(s["name"] for s in plan["gone"]))
-        return ended(p, "applied", APPLIED.format(pool=name) + (GONE.format(pcs=gone) if gone else ""))
+        unused = plan.get("unused")
+        return ended(p, "applied", APPLIED.format(pool=name) + (GONE.format(pcs=gone) if gone else "")
+                     + (UNUSED.format(left="; ".join(unused)) if unused else ""))
     except Exception as e:
         log(f"the apply stopped: {e!r}")
         if p.written is not cfg:

@@ -2,6 +2,7 @@
 """Pack built engines as the ready-made zips setup.py downloads, with their BUILD.json and the release's SHA256.txt.
 
     python tools/make_release.py --engine build-rel --vision build-rel-vision --out dist [--platform windows|linux]
+    python tools/make_release.py --nemochonk build-rel-nemochonk --out dist [--platform windows|linux]
     python tools/make_release.py --sums dist         (SHA256.txt again, for every strata-*.zip in dist)
 
 --engine is a CUDA build folder of the engine (cmake --build <it> --target strata, configured with
@@ -16,6 +17,12 @@ BUILD.json is what setup.py reads: "version" (CMakeLists.txt's, the one every MI
 "archs" (the real code, CMAKE_CUDA_ARCHITECTURES) and "ptx" (PTX too: newer cards JIT it), "cuda" (the toolkit, major.minor),
 "vision": "gpu" with "vision_archs", "portable", and for a CUDA 12 build "toolkit": 12 and "experimental".  The asset's
 name follows from the platform and the CUDA major version (setup.py's PREBUILT_ASSET / CUDA12_ASSET).
+
+--nemochonk is a CUDA 13 build folder of the engine for NemoChonk GGUF files (engine/ with -DSTRATA_BUILD_NEMOCHONK=ON,
+target strata-nemochonk).  It gets a zip of its own, strata-nemochonk-gguf-<platform>-x64.zip, which stratanet join
+and update download, not setup.py: strata-nemochonk(.exe), BUILD.json, LICENSE and NOTICE-nemochonk-gguf.txt.
+Upstream's strata-nemochonk package (tools/packaging/nemochonk) is another program under the same name: ncx, for .strata
+packs, whose --version line ends in "(ncx runtime ...)".  This one prints "strata-nemochonk <LINK_VERSION>".
 
 SHA256.txt has a "<sha256> *<asset>" line per zip in the output folder, sorted by name.
 """
@@ -77,11 +84,12 @@ def cuda_archs(value: str, where: Path) -> tuple[list[int], bool]:
 
 
 def program(folder: Path, name: str) -> Path:
-    """A build's program: in the folder itself (the engine) or in its bin/ (tools/vision's RUNTIME_OUTPUT_DIRECTORY)."""
-    for p in (folder / name, folder / "bin" / name):
+    """A build's program: in the folder itself (the engine), in its bin/ (tools/vision's RUNTIME_OUTPUT_DIRECTORY) or in
+    its nemochonk/ (the engine's subfolder for strata-nemochonk)."""
+    for p in (folder / name, folder / "bin" / name, folder / "nemochonk" / name):
         if p.is_file():
             return p
-    sys.exit(f"{folder}: no {name} (in it or in its bin/)")
+    sys.exit(f"{folder}: no {name} (in it, its bin/ or its nemochonk/)")
 
 
 def link_version() -> str:
@@ -121,24 +129,76 @@ def write_sums(out: Path) -> Path:
     return sums
 
 
-def pack(engine: Path, vision: Path, out: Path, platform: str, link: str, commit: str | None) -> Path:
-    win = platform == "windows"
-    exe, vexe = ("strata.exe", "strata-vision.exe") if win else ("strata", "strata-vision")
-    ec, vc = cache_values(engine), cache_values(vision)
-    for build, cache, need in ((engine, ec, {"STRATA_ENABLE_CUDA": "ON", "STRATA_PORTABLE": "ON",
-                                             "CMAKE_BUILD_TYPE": "Release"}),
-                               (vision, vc, {"STRATA_VISION_CUDA": "ON", "STRATA_PORTABLE": "ON",
-                                             "CMAKE_BUILD_TYPE": "Release"})):
-        for k, v in need.items():
-            if cache.get(k, "").upper() != v.upper():
-                sys.exit(f"{build}: {k}={cache.get(k)!r}, a release needs {v}")
-    version = ec.get("CMAKE_PROJECT_VERSION") or ec.get("strata_VERSION") or ""
+def release_cache(build: Path, need: dict) -> dict:
+    """cache_values of a build folder, refused unless it is a portable Release build with the values in `need`."""
+    cache = cache_values(build)
+    for k, v in {**need, "STRATA_PORTABLE": "ON", "CMAKE_BUILD_TYPE": "Release"}.items():
+        if cache.get(k, "").upper() != v.upper():
+            sys.exit(f"{build}: {k}={cache.get(k)!r}, a release needs {v}")
+    return cache
+
+
+def engine_version(engine: Path, cache: dict, link: str) -> str:
+    """The engine version a build folder was configured with, refused unless `link` is a release of it."""
+    version = cache.get("CMAKE_PROJECT_VERSION") or cache.get("strata_VERSION") or ""
     if not re.fullmatch(r"\d+(\.\d+)+", version):
         sys.exit(f"{engine}: no project version in CMakeCache.txt (CMAKE_PROJECT_VERSION={version!r})")
     m = re.fullmatch(r"(\d+(?:\.\d+)+)-(?:link|net)\.(\d+)", link)
     if not m or m.group(1) != version:
         sys.exit(f"LINK_VERSION is {link!r}: it must be <the engine's version>-net.<n> (or -link.<n>), "
                  f"the engine is {version}")
+    return version
+
+
+def write_zip(asset: Path, programs: list[Path], meta: dict, win: bool, texts: tuple[Path, ...] = ()) -> Path:
+    """The zip `asset`: the programs, BUILD.json with `meta`, and the text files."""
+    asset.parent.mkdir(parents=True, exist_ok=True)
+    tmp = asset.with_name(asset.name + ".part")
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        for f in programs:
+            info = zipfile.ZipInfo.from_file(f, f.name)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            if not win:                          # unzip keeps the mode; setup.py chmods the two programs itself
+                info.create_system = 3
+                info.external_attr = 0o100755 << 16
+            with open(f, "rb") as src, z.open(info, "w") as dst:
+                while True:
+                    b = src.read(16 << 20)
+                    if not b:
+                        break
+                    dst.write(b)
+        z.writestr("BUILD.json", json.dumps(meta))
+        for t in texts:
+            z.write(t, t.name)
+    tmp.replace(asset)
+    print(f"{asset.name}: {', '.join(f.name for f in programs)}, BUILD.json {json.dumps(meta)}")
+    return asset
+
+
+def pack_nemochonk(build: Path, out: Path, platform: str, link: str, commit: str | None) -> Path:
+    """The zip of the NemoChonk GGUF engine."""
+    win = platform == "windows"
+    cache = release_cache(build, {"STRATA_ENABLE_CUDA": "ON", "STRATA_BUILD_NEMOCHONK": "ON"})
+    version = engine_version(build, cache, link)
+    cuda = cuda_version(build)
+    if cuda.split(".")[0] != "13":
+        sys.exit(f"{build}: built with CUDA {cuda}, the NemoChonk zip is a CUDA 13 one")
+    archs, ptx = cuda_archs(cache.get("CMAKE_CUDA_ARCHITECTURES", ""), build)
+    exe = program(build, "strata-nemochonk.exe" if win else "strata-nemochonk")
+    if not re.search(re.escape(link.encode()) + rb"(?!\d)", exe.read_bytes()):
+        sys.exit(f"{exe} does not hold the release {link}: a stale binary")
+    meta = {"version": version, "link": link, "source": "release", "program": "strata-nemochonk", "models": "gguf",
+            "archs": archs, "ptx": ptx, "cuda": cuda, "portable": True, **({"commit": commit} if commit else {})}
+    return write_zip(out / f"strata-nemochonk-gguf-{platform}-x64.zip", [exe], meta, win,
+                     (ROOT / "LICENSE", ROOT / "tools" / "packaging" / "nemochonk" / "NOTICE-nemochonk-gguf.txt"))
+
+
+def pack(engine: Path, vision: Path, out: Path, platform: str, link: str, commit: str | None) -> Path:
+    win = platform == "windows"
+    exe, vexe = ("strata.exe", "strata-vision.exe") if win else ("strata", "strata-vision")
+    ec = release_cache(engine, {"STRATA_ENABLE_CUDA": "ON"})
+    vc = release_cache(vision, {"STRATA_VISION_CUDA": "ON"})
+    version = engine_version(engine, ec, link)
     cuda, vcuda = cuda_version(engine), cuda_version(vision)
     if cuda != vcuda:
         sys.exit(f"the engine is built with CUDA {cuda}, the image encoder with {vcuda}: one toolkit per zip")
@@ -153,32 +213,14 @@ def pack(engine: Path, vision: Path, out: Path, platform: str, link: str, commit
     meta = {"version": version, "link": link, "source": "release", "archs": archs, "vision_archs": varchs,
             "ptx": ptx, "cuda": cuda, **({"toolkit": 12, "experimental": True} if major == 12 else {}),
             "vision": "gpu", "portable": True, **({"commit": commit} if commit else {})}
-    out.mkdir(parents=True, exist_ok=True)
-    asset = out / asset_name(platform, major)
-    tmp = asset.with_name(asset.name + ".part")
-    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-        for f in files:
-            info = zipfile.ZipInfo.from_file(f, f.name)
-            info.compress_type = zipfile.ZIP_DEFLATED
-            if not win:                          # unzip keeps the mode; setup.py chmods the two programs itself
-                info.create_system = 3
-                info.external_attr = 0o100755 << 16
-            with open(f, "rb") as src, z.open(info, "w") as dst:
-                while True:
-                    b = src.read(16 << 20)
-                    if not b:
-                        break
-                    dst.write(b)
-        z.writestr("BUILD.json", json.dumps(meta))
-    tmp.replace(asset)
-    print(f"{asset.name}: {', '.join(f.name for f in files)}, BUILD.json {json.dumps(meta)}")
-    return asset
+    return write_zip(out / asset_name(platform, major), files, meta, win)
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--engine", type=Path, help="the engine's CUDA build folder")
     ap.add_argument("--vision", type=Path, help="tools/vision's CUDA build folder")
+    ap.add_argument("--nemochonk", type=Path, help="strata-nemochonk's CUDA build folder: its zip alone")
     ap.add_argument("--out", type=Path, help="the folder the zip and SHA256.txt go to")
     ap.add_argument("--platform", choices=("windows", "linux"), default="windows" if os.name == "nt" else "linux",
                     help="whose programs these are (default: this machine's)")
@@ -188,8 +230,12 @@ def main() -> int:
     if a.sums:
         print(write_sums(a.sums).read_text(encoding="ascii"), end="")
         return 0
-    if not (a.engine and a.vision and a.out):
-        ap.error("--engine, --vision and --out are needed (or --sums DIR)")
+    if a.nemochonk and a.out and not (a.engine or a.vision):
+        pack_nemochonk(a.nemochonk, a.out, a.platform, a.link or link_version(), git_commit())
+        print(write_sums(a.out).read_text(encoding="ascii"), end="")
+        return 0
+    if not (a.engine and a.vision and a.out) or a.nemochonk:
+        ap.error("--engine, --vision and --out are needed (or --nemochonk and --out, or --sums DIR)")
     pack(a.engine, a.vision, a.out, a.platform, a.link or link_version(), git_commit())
     print(write_sums(a.out).read_text(encoding="ascii"), end="")
     return 0

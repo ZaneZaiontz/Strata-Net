@@ -1628,6 +1628,8 @@ class StrataEngine:
             self.last.update(offloaded=int(f[15]))
         if getattr(self, "nemochonk_engine", False) and len(f) >= 13:     # strata-nemochonk (nc/fastmtp): `... reused hits lookups pred_drafted pred_accepted`
             self.last.update(pred_drafted=int(f[11]), pred_accepted=int(f[12]))
+        if getattr(self, "nemochonk_engine", False) and len(f) >= 9 and self.last["finish"] != "cancel":
+            self.last.update(prompt_read=max(0, self.last["prompt_tokens"] - self.last["reused"]))
         for tok in f[16:]:                                # key=value fields after the positional ones (the prompt's
             key, eq, value = tok.partition("=")           # first chunk and its streamed expert blobs)
             if eq and key in ("chunk", "experts_streamed"):
@@ -1661,7 +1663,10 @@ class StrataEngine:
         """#533: `VRAM <reserve_mib>` between requests (the caller holds the service's FIFO): the engine shrinks its
         expert cache until that much VRAM is free, or grows it back when more is free; None: back to the reserve it
         started with.  -> the engine's figures (expert_slots, expert_cache_mib, vram_free_mib, ...); raises ValueError
-        with the engine's reason (e.g. it was not started with --vram-elastic), EngineDied when it ended."""
+        with the engine's reason (e.g. it was not started with --vram-elastic), or before anything is sent for the
+        NemoChonk engine, which would not answer; EngineDied when it ended."""
+        if getattr(self, "nemochonk_engine", False):
+            raise ValueError("this engine cannot resize its VRAM use")
         if not self.alive():
             raise EngineDied("the engine is not running")
         if device is not None and reserve_mib is None:   # per-GPU (#533): a device only makes sense with an explicit reserve.
@@ -3463,9 +3468,12 @@ class StrataEngine:
         explicit allowance (at most SESSION_WAIT_MAX_S) when it is longer than engine_silence_s - no more, so a step
         that never ends is still ended.  `deadline` (time.monotonic(); None: none): no answer by then ends the engine
         (EngineDied) - the two sides cannot be put back in step in the middle of a file, so only a caller that stops
-        the engine next passes one (session_on_unload)."""
+        the engine next passes one (session_on_unload).  ValueError before anything is sent for the NemoChonk engine, which
+        would ignore both lines."""
         if action not in ("save", "restore") or any(c in path for c in "\r\n\0"):
             raise ValueError("invalid session command")
+        if getattr(self, "nemochonk_engine", False):
+            raise ValueError(nemochonk_kind.REFUSED["session_files"])
         try:
             self.proc.stdin.write(f"{'SAVE' if action == 'save' else 'RESTORE'} {path}\n")
             self.proc.stdin.flush()
@@ -5696,6 +5704,8 @@ class Service:
                                     "type": "invalid_request_error" if code < 500 else "server_error"}}
         if self.model_arch == "hy4-flash":
             return error(501, "hy4-flash does not support session files")
+        if self.nemochonk:
+            return error(501, nemochonk_kind.REFUSED["session_files"])
         if not self.slot_save_path or not hasattr(self.engine, "session_file"):
             return error(501, "slot save/restore is disabled (start the server with --slot-save-path DIR)")
         if getattr(self.engine, "batch", 0):
@@ -6400,8 +6410,10 @@ class Service:
         """#533, POST /v1/vram: keep `reserve_mib` of VRAM free for other programs (None: the reserve the engine
         started with), applied between requests - a request that is running finishes first (up to wait_s).  Only an
         engine started with --vram-elastic (the config's "vram_elastic": true) can do it; it never resizes on its own.
-        An unloaded engine applies it when it loads.  -> {"status": ..., and the engine's figures}."""
-        if not hasattr(self.engine, "vram") or (self.loaded() and not self._engine_has_vram_command()):
+        An unloaded engine applies it when it loads.  ValueError for the NemoChonk engine, loaded or not: it has no such
+        command.  -> {"status": ..., and the engine's figures}."""
+        if (not hasattr(self.engine, "vram") or getattr(self.engine, "nemochonk_engine", False)
+                or (self.loaded() and not self._engine_has_vram_command())):
             raise ValueError("this engine cannot resize its VRAM use")
         if not self.fifo.acquire(timeout=self.vram_wait_s):
             raise ModelBusy("a request is still running; try again when it has finished")
@@ -12428,7 +12440,9 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
                  or "nothing else"), flush=True)
     # --slot-save-path is relative to the working directory the server was started in; the config's slot_save_path
     # to the config's "cwd" (the engine's folder) when it has one.  Either way the engine gets an absolute path.
-    if a.slot_save_path or cfg.get("slot_save_path"):
+    if svc.nemochonk and (a.slot_save_path or cfg.get("slot_save_path") or cfg.get("session_on_unload")):
+        print(f"[strata] slot_save_path and session_on_unload are ignored: {nemochonk_kind.REFUSED['session_files']}", flush=True)
+    elif a.slot_save_path or cfg.get("slot_save_path"):
         try:
             svc.slot_save_path = slot_save_dir(a.slot_save_path) if a.slot_save_path else \
                 slot_save_dir(cfg["slot_save_path"], cfg.get("cwd"))
@@ -12439,6 +12453,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     sou = cfg.get("session_on_unload", False)           # opt-in: the conversation kept across an unload
     if not isinstance(sou, bool):
         raise SystemExit(f"[strata] config \"session_on_unload\" must be true or false, not {sou!r}")
+    sou = sou and not svc.nemochonk
     if sou and not svc.slot_save_path:
         raise SystemExit("[strata] config \"session_on_unload\" needs \"slot_save_path\" (the folder the "
                          "conversation is saved in)")

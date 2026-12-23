@@ -532,6 +532,208 @@ class LentTest(unittest.TestCase):
                           w.start({"begin": 0, "cache": 8})["error"])
 
 
+class NemoChonkTest(unittest.TestCase):
+    """A model without a pack (a NemoChonk GGUF): node.json's "nemochonk" program runs it, with its own arguments, under
+    the same checks as a model with one."""
+
+    setUp, tearDown, workers, argv_of = (SessionDirTest.setUp, SessionDirTest.tearDown, SessionDirTest.workers,
+                                         SessionDirTest.argv_of)
+    MODEL = {"dir": "nc", "native": "nc-00001-of-00002.gguf"}
+    PROGRAM = {"exe": "strata-nemochonk", "args": ["--cpu-threads", "8"], "lib_dirs": ["/nc/lib"]}
+
+    def nc_workers(self, **extra) -> sn.Workers:
+        """An agent whose data_dir holds a 40-block model in two shards, blocks 8 and 23 without experts."""
+        d = Path(self.tmp.name, "models", "nc")
+        d.mkdir(parents=True, exist_ok=True)
+        names = [f"blk.{b}.ffn_{p}_exps.weight" for b in range(40) if b not in (8, 23) for p in ("up", "down")]
+        write_gguf(d / self.MODEL["native"], names[:30],
+                   {"general.architecture": "nemochonk", "nemochonk.block_count": 40})
+        write_gguf(d / "nc-00002-of-00002.gguf", names[30:])
+        return self.workers(data_dir=self.tmp.name, **{"nemochonk": self.PROGRAM, **extra})
+
+    def test_the_command_line_for_three_cuts(self):
+        """From block 8, 36 and 23, the last on two cards: the program and arguments of the "nemochonk" block alone, and
+        nothing of the pack, the profile or node.json's own "args"."""
+        native = str(Path(self.tmp.name, "models", "nc", self.MODEL["native"]))
+        cards = [{"vram_mib": 8192, "cuda": 1}, {"vram_mib": 10240, "cuda": 0}]
+        for begin, asked, flags in ((8, {}, []), (36, {"gpu": [1]}, ["--gpu", "1"]),
+                                    (23, {"gpu": [0, 1], "split": [30]},
+                                     ["--gpu", "0,1", "--layer-split", "30", "--split-device", "1"])):
+            with mock.patch.object(sn, "gpu_info", return_value=cards):
+                argv = self.argv_of(self.nc_workers(), {
+                    "begin": begin, "prefill": 1024, "model": self.MODEL, "extra": ["--max-context", "65536"], **asked})
+            self.assertEqual(argv, ["strata-nemochonk", "--serve", "--stage-worker", "7841", "--stage-begin", str(begin),
+                                    *flags, "--native", native, "--prefill", "1024", "--stage-bind", "127.0.0.1",
+                                    "--cpu-threads", "8", "--max-context", "65536"])
+
+    def test_its_library_folders_and_the_vram_limit(self):
+        """Its own "lib_dirs" else node.json's go on the library path, and the PC's VRAM limit becomes the reserve."""
+        envs = []
+
+        def popen(args, env, **kw):
+            envs.append((env["PATH" if os.name == "nt" else "LD_LIBRARY_PATH"].split(os.pathsep)[0], args[-2:]))
+            raise OSError("not started (test)")
+        with mock.patch.object(sn, "gpu_info", return_value=[{"vram_mib": 10240, "cuda": 0}]), \
+                mock.patch.object(sn.subprocess, "Popen", side_effect=popen):
+            for program in (self.PROGRAM, {"exe": "strata-nemochonk"}):
+                self.nc_workers(lib_dirs=["/own/lib"], max_vram_gb=6, nemochonk=program).start(
+                    {"begin": 23, "model": self.MODEL})
+        self.assertEqual(envs, [("/nc/lib", ["--vram-reserve-mib", "4096"]),
+                                ("/own/lib", ["--vram-reserve-mib", "4096"])])
+
+    def test_refused_before_a_process_starts(self):
+        w = self.nc_workers(extra_allow=["--own-flag"], stage_session_dir=SessionDirTest.SESSIONS)
+        ask = {"begin": 23, "model": self.MODEL}
+        with mock.patch.object(sn.subprocess, "Popen", side_effect=AssertionError("started")):
+            self.assertIn('needs a "nemochonk" program', self.nc_workers(nemochonk=None).start(ask)["error"])
+            for bad in ("..", "../nc", "nc/x", "C:x", ""):
+                for k in ("dir", "native"):
+                    self.assertIn("plain file or directory name",
+                                  w.start({**ask, "model": {**self.MODEL, k: bad}})["error"], bad)
+            self.assertIn("native is not shipped here",
+                          w.start({**ask, "model": {**self.MODEL, "native": "other.gguf"}})["error"])
+            for flag in ("--expert-profile", "--mmproj", "--model", "--dump-taps", "--own-flag", "--spec"):
+                self.assertIn("not allowed here", w.start({**ask, "extra": [flag, "x"]})["error"], flag)
+            for more in ({"cache": 900}, {"session_dir": True}):
+                self.assertIn("a model without a pack takes no", w.start({**ask, **more})["error"])
+            free = mock.patch.object(sn, "ram_info", return_value={"available_mib": sn.FREE_KEEP_MIB})
+            with free:
+                self.assertIn("for the worker itself", w.start(ask)["error"])
+
+    def test_files_that_cannot_run_leave_the_old_worker_running(self):
+        """No RAM limit is set.  A missing or unreadable shard, a folder and another model's file are refused while the
+        worker on the port runs; the same model with its architecture named reaches the stop."""
+        first, second = (Path(self.tmp.name, "models", "nc", f"nc-0000{i}-of-00002.gguf") for i in (1, 2))
+        ask = {"begin": 36, "model": self.MODEL}
+        other = {"general.architecture": "qwen4exp", "qwen4exp.block_count": 48}
+
+        def folder():
+            first.unlink()
+            first.mkdir()
+
+        def start(spoil) -> tuple[dict, mock.Mock]:
+            w = self.nc_workers()
+            spoil()
+            old = w.procs[7841] = mock.Mock(**{"poll.return_value": None})
+            w.reqs[7841] = {"begin": 30}
+            with mock.patch.object(sn.subprocess, "Popen", side_effect=OSError("not started (test)")):
+                answer = w.start(ask)
+            self.assertEqual(w.reqs.get(7841), None if old.terminate.called else {"begin": 30})
+            return answer, old
+
+        named = {"general.architecture": "nemochonk", "nemochonk.block_count": 40}
+        answer, old = start(lambda: write_gguf(first, ("blk.36.a",), named))
+        self.assertIn("cannot start the worker", answer["error"])
+        old.terminate.assert_called_once()
+        for name, spoil, why in (
+                ("second shard missing", second.unlink, second.name),
+                ("second shard is text", lambda: second.write_text("not a model " * 9), "not a GGUF file"),
+                ("second shard of another model", lambda: write_gguf(second, ("blk.36.a",), other), "qwen4exp"),
+                ("first shard is text", lambda: first.write_text("not a model " * 9), "not a GGUF file"),
+                ("another model", lambda: write_gguf(first, ("blk.36.a",), other), "qwen4exp"),
+                ("no model facts", lambda: write_gguf(first, ("blk.36.a",)), "nemochonk.block_count"),
+                ("no architecture", lambda: write_gguf(first, ("blk.36.a",), {"nemochonk.block_count": 40}),
+                 "general.architecture"),
+                ("a folder", folder, first.name)):
+            with self.subTest(name):
+                answer, old = start(spoil)
+                old.terminate.assert_not_called()
+                self.assertIn("this model cannot run here: ", answer["error"])
+                self.assertIn(why, answer["error"])
+
+    def test_the_block_is_checked(self):
+        sn.check_nemochonk(None)
+        sn.check_nemochonk(self.PROGRAM)
+        for bad in ("strata-nemochonk", {}, {"exe": ""}, {"exe": 1}, {"exe": "x", "args": "--a"},
+                    {"exe": "x", "args": [1]}, {"exe": "x", "lib_dirs": [None]}, {"exe": "x", "data_dir": "/"}):
+            with self.assertRaises(ValueError, msg=bad):
+                sn.check_nemochonk(bad)
+
+    def test_info_gives_its_version(self):
+        """The version is what the program prints, read again when the file changes, and None when it does not run; a
+        PC without the block reports nothing."""
+        exe = Path(self.tmp.name, "strata-nemochonk.exe")
+        exe.write_bytes(b"")
+        exe.chmod(0o755)
+        says = ["strata-nemochonk 0.1.81\n"]
+
+        def info(cfg: dict) -> dict:
+            w = self.workers(**cfg)
+            handler = sn.make_handler(w.cfg, w, sn.Store(w.cfg), sn.Services(w.cfg), sn.Fetcher(w.cfg))
+            h = handler.__new__(handler)
+            h.path, h.authorized, got = "/info", lambda path: True, []
+            h.reply = lambda code, obj: got.append(obj)
+            with mock.patch.object(sn, "pc_info", return_value={"gpus": [], "ram": {}, "drive": None}), \
+                    mock.patch.object(sn, "trust_ids", return_value=None), \
+                    mock.patch.object(sn, "VERSION_WAIT_S", 30), \
+                    mock.patch.object(sn.subprocess, "run", side_effect=lambda args, **kw:
+                                      subprocess.CompletedProcess(args, 0, says[0])):
+                h.do_GET()
+            return got[0]
+        program = {"nemochonk": {"exe": str(exe)}}
+        self.assertEqual(info(program)["nemochonk"], {"version": "0.1.81"})
+        says[0] = "strata-nemochonk 0.1.82\n"
+        self.assertEqual(info(program)["nemochonk"], {"version": "0.1.81"})
+        os.utime(exe, (1, 1))
+        self.assertEqual(info(program)["nemochonk"], {"version": "0.1.82"})
+        self.assertEqual(info({"nemochonk": {"exe": str(exe) + ".gone"}})["nemochonk"], {"version": None})
+        self.assertNotIn("nemochonk", info({}))
+        self.assertRegex(sn.program_version(sys.executable), r"^3\.\d+")
+
+    def test_info_does_not_wait_for_a_slow_program(self):
+        """/info answers without the version while the program still runs; what it then prints is kept, and a run that
+        ended without an answer is made again.  Nothing depends on timing: the first /info waits 0 s for a program that
+        started and cannot end, the later ones up to 30 s."""
+        submit = sn.VERSION_RUNS.submit
+        exe = Path(self.tmp.name, "strata-nemochonk.exe")
+        exe.write_bytes(b"")
+        exe.chmod(0o755)
+        w = self.workers(nemochonk={"exe": str(exe)})
+        handler = sn.make_handler(w.cfg, w, sn.Store(w.cfg), sn.Services(w.cfg), sn.Fetcher(w.cfg))
+
+        def version() -> str | None:
+            h = handler.__new__(handler)
+            h.path, h.authorized, got = "/info", lambda path: True, []
+            h.reply = lambda code, obj: got.append(obj)
+            h.do_GET()
+            return got[0]["nemochonk"]["version"]
+
+        def printed(args):
+            return subprocess.CompletedProcess(args, 0, "strata-nemochonk 0.1.89\n")
+
+        def timeout(args):
+            raise subprocess.TimeoutExpired(args, 10)
+
+        for stamp, (end, count) in enumerate(((printed, 1), (timeout, 2),
+                                              (lambda args: subprocess.CompletedProcess(args, 127, ""), 2)), 1):
+            os.utime(exe, (stamp, stamp))
+            began, go, runs = threading.Event(), threading.Event(), []
+
+            def run(args, **kw):
+                if args[1:] != ["--version"]:
+                    raise OSError("not run (test)")
+                runs.append(args)
+                if len(runs) > 1:
+                    return printed(args)
+                began.set()
+                go.wait(30)
+                return end(args)
+
+            def started(*args):
+                future = submit(*args)
+                began.wait(30)
+                return future
+            with self.subTest(count=count), mock.patch.object(sn.subprocess, "run", side_effect=run), \
+                    mock.patch.object(sn, "pc_info", return_value={"gpus": [], "ram": {}, "drive": None}), \
+                    mock.patch.object(sn, "trust_ids", return_value=None), \
+                    mock.patch.object(sn.VERSION_RUNS, "submit", started):
+                with mock.patch.object(sn, "VERSION_WAIT_S", 0):
+                    self.assertIsNone(version())
+                go.set()
+                with mock.patch.object(sn, "VERSION_WAIT_S", 30):
+                    self.assertEqual((version(), version(), len(runs)), ("0.1.89", "0.1.89", count))
+
+
 class CardCutsTest(unittest.TestCase):
     """The order a PC's cards run in and the cuts the pool gives between them."""
 
@@ -1982,11 +2184,12 @@ class GgufItemsTest(unittest.TestCase):
 
 def write_gguf(path: Path, names: tuple, meta: dict | None = None) -> None:
     """A GGUF v3 of F32[8] tensors (32 bytes each, back to back) after a 32-byte-aligned data start, with `meta`'s
-    keys as UINT32 values."""
+    keys as UINT32 values, or STRING for a text."""
     meta = meta or {}
     b = bytearray(struct.pack("<IIQQ", 0x46554747, 3, len(names), len(meta)))
     for k, v in meta.items():
-        b += struct.pack("<Q", len(k)) + k.encode() + struct.pack("<II", 4, v)
+        b += struct.pack("<Q", len(k)) + k.encode()
+        b += struct.pack("<IQ", 8, len(v)) + v.encode() if isinstance(v, str) else struct.pack("<II", 4, v)
     for i, n in enumerate(names):
         b += struct.pack("<Q", len(n)) + n.encode() + struct.pack("<IQIQ", 1, 8, 0, 32 * i)
     path.write_bytes(bytes(b) + bytes(-len(b) % 32) + os.urandom(32 * len(names)))
@@ -2106,6 +2309,58 @@ class CoversTest(unittest.TestCase):
     def test_own_files_that_cannot_be_read_are_one_line(self):
         self.native.write_bytes(b"not a gguf")
         self.assertIn("cannot read its own model files", self.covers()[0])
+
+
+class PacklessCopyTest(unittest.TestCase):
+    """A model without a pack, two shards of blocks 0-3 and 4-7 beside another quant and an mmproj: what a member lacks
+    for its blocks and what a copy sends it, against a real Store as its agent."""
+
+    MODEL = {"dir": "nc", "native": "nc-00001-of-00002.gguf"}
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.here = Path(tmp.name, "here")
+        self.here.mkdir()
+        self.native, self.second = self.here / self.MODEL["native"], self.here / "nc-00002-of-00002.gguf"
+        write_gguf(self.native, ("token_embd.weight", *(f"blk.{b}.a" for b in range(4))), {"nemochonk.block_count": 8})
+        write_gguf(self.second, tuple(f"blk.{b}.a" for b in range(4, 8)))
+        write_gguf(self.here / "nc-Q3-00001-of-00001.gguf", ("blk.0.a",))
+        (self.here / "mmproj.gguf").write_bytes(b"not read")
+        self.store = sn.Store({"data_dir": str(Path(tmp.name, "node")), "drop_cache": False})
+
+    def lacks(self, lo: int, hi: int, model: dict | None = None) -> list[str]:
+        return ss.covers(self.store.ranges, self.native, None, None, model or self.MODEL, lo, hi)
+
+    def copy(self, lo: int, hi: int) -> list[tuple[str, list]]:
+        """What to_send picks for blocks [lo, hi), put into the member's store."""
+        items = ss.to_send(self.store.ranges, ss.wanted(self.native, None, None, self.MODEL, lo, hi))
+        for it in items:
+            data = it.local.read_bytes()
+            for off, n in it.ranges:
+                self.store.put(it.rel, off, it.total, io.BytesIO(data[off:off + n]), n, None, it.fp)
+        return [(it.rel, it.ranges) for it in items]
+
+    def test_a_copy_sends_the_missing_blocks_of_its_own_shards(self):
+        """Blocks 6-7: both headers, the tensor outside the blocks and the two blocks.  Then 3-7 adds what is new."""
+        one, two = (f"models/nc/{p.name}" for p in (self.native, self.second))
+        start = {p: ss.GGUFFile(p).data_start for p in (self.native, self.second)}
+        self.assertEqual(self.lacks(6, 8), [f"{one} is not there", f"{two} is not there"])
+        self.assertEqual(self.copy(6, 8), [(one, [[0, start[self.native] + 32]]),
+                                           (two, [[0, start[self.second]], [start[self.second] + 64, 64]])])
+        self.assertEqual(self.lacks(6, 8), [])
+        self.assertEqual(self.lacks(3, 8), [one + ss.LACKS, two + ss.LACKS])
+        self.assertEqual(self.copy(3, 8), [(one, [[start[self.native] + 128, 32]]), (two, [[start[self.second], 64]])])
+        self.assertEqual(self.lacks(3, 8), [])
+
+    def test_a_model_named_with_a_pack_is_another_one(self):
+        self.assertIn('with a "dir" and no "pack"', self.lacks(6, 8, {**self.MODEL, "pack": "pk"})[0])
+        self.assertIn('with a "dir" and a "pack"', ss.covers(self.store.ranges, self.native, self.here, self.native,
+                                                             self.MODEL, 6, 8)[0])
+
+    def test_a_missing_shard_here_is_one_line(self):
+        self.second.unlink()
+        self.assertIn("this PC cannot read its own model files", self.lacks(6, 8)[0])
 
 
 class NodePathsTest(unittest.TestCase):
@@ -2697,6 +2952,80 @@ class StartTest(unittest.TestCase):
             self.assertIn("w: its model is set in its own node.json, so this PC cannot check that its drive holds "
                           "its layers", [c.args[0] for c in say.call_args_list])
             self.assertEqual(calls[-1], "/start")
+
+    def test_a_model_without_a_pack_starts_on_the_members_cards(self):
+        """The main's NemoChonk run config names --native alone: the member gets that model's names, its two cards with
+        their cut, and of the main's flags only --kv, in place of its entry's; the entry's settings for Flash Next are
+        left out and named; one that lacks its blocks is not started."""
+        with tempfile.TemporaryDirectory() as t:
+            native = Path(t, "owner--nc", "nc-00001-of-00001.gguf")
+            native.parent.mkdir()
+            write_gguf(native, tuple(f"blk.{b}.a" for b in range(40)), {"nemochonk.block_count": 40})
+            base = Path(t, "run.json")
+            base.write_text(json.dumps({"exe": "/e/strata-nemochonk", "args": [
+                "--native", str(native), "--kv", "bf16", "--prefill", "1024", "--max-context", "65536"]}))
+            cluster = {"tls_dir": t, "nodes": [{"name": "w", "agent": "https://192.0.2.12:7840", "host": "192.0.2.12",
+                                                "cards": [0, 1], "cache": 6000,
+                                                "extra": ["--kv", "int8", "--spec", "4"]}]}
+            info = {"ok": True, "host": "w", "gpus": [self.RTX_3070, self.RTX_3080], "start_split": True,
+                    "extra_allow": sn.allowed_flags({}), "seconds": 1}
+            calls, held = [], {"ok": True, "size": native.stat().st_size, "recorded": False, "ranges": []}
+
+            def call(node, path, body=None, timeout=900, **kw):
+                calls.append((path, body))
+                return held if path.startswith("/ranges") else info
+
+            with mock.patch.object(st.Node, "call", call), mock.patch.object(st.stage_node, "client_context"), \
+                    mock.patch.object(st.stage_node, "tls_dir", return_value=Path(t)), \
+                    mock.patch.object(st, "say") as say:
+                st.start(cluster, Path(t, "out"), "23", str(base))
+                self.assertEqual(calls[-1], ("/start", {
+                    "begin": 23, "port": 7841, "prefill": 1024, "cache": "auto",
+                    "extra": ["--max-context", "65536", "--kv", "bf16"],
+                    "model": {"dir": "owner--nc", "native": native.name}, "gpu": [0, 1], "split": [29]}))
+                self.assertIn("w: saved settings not used for this model: --kv, --spec, \"cache\". They stay saved.",
+                              [c.args[0] for c in say.call_args_list])
+                self.assertEqual(sn.refused_flags(calls[-1][1]["extra"], sn.NEMOCHONK_ALLOWED), [])
+                calls.clear()
+                held["size"] = None
+                with self.assertRaisesRegex(SystemExit, "w not started on layers 23-39: .* is not there"):
+                    st.start(cluster, Path(t, "out"), "23", str(base))
+            self.assertNotIn("/start", [path for path, _ in calls])
+
+    def test_a_member_named_with_the_other_models_files_gets_the_mains(self):
+        """A member's cluster entry names the model it ran last: a pack's under a NemoChonk main and the other way
+        round, or a file of the same name with a pack on one side only, gives the main's own names.  An entry that names
+        the main's model keeps its folder and profile, and one that names none gets names only without a pack."""
+        packless = {"dir": "owner--nc", "native": "nc-00001-of-00001.gguf"}
+        with tempfile.TemporaryDirectory() as t:
+            packed, store = self.shipped(t)
+            native = Path(t, packless["dir"], packless["native"])
+            native.parent.mkdir()
+            write_gguf(native, ("blk.0.a", "blk.1.a", "blk.2.a", "blk.3.a"), {"nemochonk.block_count": 4})
+            plain = Path(t, "plain.json")
+            plain.write_text(json.dumps({"exe": "/e/strata-nemochonk", "args": ["--native", str(native)]}))
+
+            def call(node, path, body=None, timeout=900, **kw):
+                return self.ranges(store, path) if path.startswith("/ranges") else {"ok": True, "gpus": []}
+
+            def named(base: Path, model: dict | None) -> tuple[dict, list]:
+                node = {"name": "w", "agent": "https://192.0.2.12:7840", "host": "192.0.2.12"}
+                return st.prepare({"tls_dir": t, "nodes": [{**node, **({"model": model} if model else {})}]},
+                                  Path(t, "out"), "2", str(base))
+
+            with mock.patch.object(st.Node, "call", call), mock.patch.object(st.stage_node, "client_context"), \
+                    mock.patch.object(st.stage_node, "tls_dir", return_value=Path(t)), mock.patch.object(st, "say"):
+                own = {**SHIPPED, "dir": "here"}
+                for base, entry, sent in (
+                        (plain, SHIPPED, packless), (packed, packless, SHIPPED),
+                        (plain, {**packless, "pack": "pk"}, packless),
+                        (packed, {"dir": "m", "native": SHIPPED["native"]}, SHIPPED),
+                        (plain, {**packless, "dir": "x"}, {**packless, "dir": "x"}), (packed, own, own),
+                        (plain, None, packless), (packed, None, None)):
+                    with self.subTest(base=base.name, entry=entry):
+                        cfg, reqs = named(base, entry)
+                        self.assertEqual(reqs[0].get("model"), sent)
+                st.check_held(None, *named(packed, packless))
 
     def test_names_the_cluster_file_and_the_model_facts_for_the_pool_page(self):
         with tempfile.TemporaryDirectory() as t:

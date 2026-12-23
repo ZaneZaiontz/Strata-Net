@@ -34,7 +34,6 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import pool_check
-import pool_estimate
 import stage_node
 from serve import pool as pools
 from serve import pool_apply
@@ -120,15 +119,16 @@ def requests(long: bool) -> list[tuple[str, int]]:
     return asked + [(needle(4000, stamp + len(asked)), 32)] + ([(needle(30000, stamp + 99), 32)] if long else [])
 
 
-def send(svc, text: str, most: int, cancel: threading.Event) -> dict | None:
+def send(svc, text: str, most: int, cancel: threading.Event, code_ids: set | None = None) -> dict | None:
     """One request through the server's own path (Service.prepare, Service.run, as a chat route runs it after HTTP),
     waited for: its history row, found by the request's id, or None when it raised (the reason in the log), set no id
-    or left no row."""
+    or left no row.  Its id goes into `code_ids` (Pool.code_ids), when given, as soon as it runs, before its row."""
     try:
         ids, thinking, max_new = svc.prepare([{"role": "user", "content": text}], None, {"enable_thinking": False},
                                              most, cancel=cancel)
         for _ in svc.run(ids, thinking, None, max_new, dict(SAMPLING), cancel):
-            pass
+            if code_ids is not None:
+                code_ids.add(getattr(cancel, "_strata_request_id", None))
     except Exception as e:
         log(f"a request failed: {e!r}")
         return None
@@ -145,7 +145,8 @@ def measure(p, run, long: bool) -> dict:
     "cancelled" when `run.cancel` is set).  GET /pool's "bench" follows each request.  Returns a row's part:
     "measured" (the five figures of the requests that finished, the warm-up left out; the 30K prompt None when it is
     not sent, and then named in "skipped"), "requests" ([answered, sent]), "wall_s", "result" ("ok" or one of the
-    three) and "line"."""
+    three) and "line".  The code requests are marked as such (Pool.code_ids) only for a model with
+    Pool.mostly_one_row, which drafts too little to tell them from prose."""
     asked, t0, rows, sent = requests(long), time.monotonic(), [], 0
     result, line = "ok", None
     for n, (text, most) in enumerate(asked, 1):
@@ -160,7 +161,9 @@ def measure(p, run, long: bool) -> dict:
         timer = threading.Timer(min(REQUEST_S, left), cancel.set)
         timer.start()
         try:
-            got, sent = send(p.svc, text, most, cancel), sent + 1
+            code = p.mostly_one_row() and text.endswith(SHORT["code"])
+            got = send(p.svc, text, most, cancel, p.code_ids if code else None)
+            sent += 1
         finally:
             timer.cancel()
             run.request = None
@@ -170,7 +173,8 @@ def measure(p, run, long: bool) -> dict:
         result, line = ("cancelled", CANCELLED) if run.cancel.is_set() else \
             ("capped", REQUEST_CAP if REQUEST_S <= left else RUN_CAP) if cancel.is_set() else ("failed", FAILED)
         break
-    return {"measured": pools.seen(pools.sums(rows[1:])) if rows else dict.fromkeys(FIGURES),
+    seen = pools.seen(pools.sums(rows[1:], p.request_sizes(), p.code_ids)) if rows else dict.fromkeys(FIGURES)
+    return {"measured": seen,
             "skipped": [] if long else ["prompt_30k_s"], "requests": [len(rows), sent],
             "wall_s": round(time.monotonic() - t0, 1), "result": result,
             "line": line and line.format(n=n, total=len(asked), request_s=REQUEST_S, run_s=RUN_S)}
@@ -215,7 +219,7 @@ def long_ok(p, found: list[dict], here: str) -> bool:
     """Whether the 30K prompt is sent: every neighbour link was a LAN when tested and is one now where this PC `here`
     sees its kind (Pool.kind_now), and the engine's context holds it."""
     return all(e["kind"] == "lan" and p.kind_now(e, here) in ("lan", None) for e in found) \
-        and p.svc.reported_ctx() >= pool_estimate.REQUESTS["30k"] + LONG_ROOM
+        and p.svc.reported_ctx() >= p.request_sizes()["30k"] + LONG_ROOM
 
 
 def unnamed(g: dict, line: str | None) -> str | None:
@@ -287,7 +291,8 @@ def rows(p) -> list[dict]:
 
 @contextlib.contextmanager
 def alone(p):
-    """The pool's look at its PCs held off while the caller gathers or estimates (p.busy, waiting while one runs)."""
+    """The pool's look at its PCs held off while the caller gathers or estimates (p.busy, waiting while one runs).
+    The next GET /pool looks again, so its estimates use what the caller gathered."""
     while True:
         with p.lock:
             if not p.busy:
@@ -298,7 +303,7 @@ def alone(p):
         yield
     finally:
         with p.lock:
-            p.busy = False
+            p.busy, p.asked_at = False, 0.0
 
 
 def estimates(p, g: dict, layouts: list[dict]) -> list[tuple[dict | None, bool]]:

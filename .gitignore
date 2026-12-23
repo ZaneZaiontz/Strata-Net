@@ -43,6 +43,7 @@ td.log
 /terminal/run-*.sh
 /run-*.sh
 /terminal/strata-*.json
+/terminal/pool/
 /strata-*.json
 /terminal/strata-*.log
 /strata-*.log
@@ -67,6 +68,7 @@ build-vision-cuda12.bat
 /terminal/engine-feed/
 /engine-feed/
 /terminal/engine-cuda12/
+/terminal/engine-nemochonk/
 /engine-cuda12/
 /terminal/build-release*/
 /build-release*/

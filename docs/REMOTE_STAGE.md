@@ -422,7 +422,9 @@ more than the layout flags (`--layer-split`, `--split-device`, `--remote-stage`)
 the estimates. The member's worker runs the model its cluster.json entry names as `"model"` (a model in its data folder,
 written as a `/start` names one: the `"model"` of its `/fetch` job, which `stage_fetch.py start --cluster` writes),
 else the one its `node.json` names (`pack`,
-`native`, `expert_profile`); with neither, its agent refuses and `start` stops with a line that says both ways. When any
+`native`, `expert_profile`); with neither, its agent refuses and `start` stops with a line that says both ways. An entry
+can still name the model the pool ran before (another `"native"` file name than the main's, or a `"pack"` on one side
+only). Its worker then gets the main's own names. When any
 start fails, `start` stops the workers this run already started, by agent and port. It also stops the failing member's
 port when that start may have changed it: the agent's answer names the port (it took the port, then the worker did not
 come up), or no answer came at all (a timeout, say, and the worker can still come up). A start the agent refused without
@@ -449,10 +451,10 @@ stage_tune: PC B not started on layers 30-47: models/owner--name/m-00002-of-0000
 
 Each file it lacks says why: `is not there`, `has another size`, `is part of another copy` or `lacks bytes these layers
 need` (at most three, then `and N more`); ship the layers (`stage_ship.py`) and run `start` again. An answer from the
-agent that cannot be read stops it with one line, and so does a `"model"` whose `"native"` is not the main's `--native`
-file name, or that has no `"dir"` or `"pack"`, and a run config without `--native`, `--pack` or `--expert-profile`. An
-agent from before this check does not answer `"recorded"`, so `start` refuses that member whenever its entry names a
-`"model"`, with `its agent is too old to say which parts of its files it holds: update it to this PC's release`: update
+agent that cannot be read stops it with one line, and so does a `"model"` without a `"dir"` (in `apply`, which runs
+`nodes.json` as it is, also one that is not the main's), and a run config without `--native`, `--pack` or
+`--expert-profile`. An agent from before this check does not answer `"recorded"`, so `start` refuses that
+member whenever its entry names a `"model"`, with `its agent is too old to say which parts of its files it holds: update it to this PC's release`: update
 the member's release. A member whose entry names no `"model"` runs the model its own `node.json` names, which the main
 cannot see: `start` prints `NAME: its model is set in its own node.json, so this PC cannot check that its drive holds
 its layers` and goes on as before. When every worker runs, a leftover `apply.json` in the output folder (the record of a
@@ -952,6 +954,11 @@ node's come from its agent's `/info` as they were the last time no worker of tha
   `--kv-resident`, `layer_kv` (the full-attention layers, from the GGUF's `full_attention_interval`); from its env
   over this shell's, half the fp32 row size for each stream `STRATA_REMOTE_ROWS` sends as bf16 (the size given in
   `"facts"`, else the planner's), so `drafter_row_bytes=20480` with nothing set.
+- **For a model without a pack** (a NemoChonk GGUF) the engine's `--plan-sizes` gives the layers, the experts' sizes
+  (0 for a layer without experts), the bytes of a decode row and of a prompt row, and the prompt rows a drafter needs
+  back. Without drafting a window is one row and one token, and the estimates use that. With drafting they start
+  from the same, and a pool's prose and code each get their own counts once 200 windows of that kind are measured.
+  `plan` has no such counts: give `window_tokens` and `window_rows` in `"facts"`.
 - **From the engine:** `session_base_bytes`, `session_layer_bytes` (a range's session state and dense weights),
   `kv_host_layer` and a default `vram_keep_mib` for the main and for the nodes (below), from `strata --serve ARGS
   --plan-sizes` with the main's `exe` and the main config's args and env.
@@ -1049,6 +1056,29 @@ python3 terminal/tools/stage_node.py node.json
   dots alone and not a Windows device name, so every path stays inside `data_dir`. So **one agent serves every model
   shipped to it**; without `"model"` the worker runs the model node.json names (`pack`, `native`, `ple_gguf`,
   `expert_profile`, optional with `data_dir`).
+- `"nemochonk"` in node.json names a second engine program, for a model without a pack (a NemoChonk GGUF, whose
+  `"model"` has no `"pack"`):
+
+  ```json
+  "nemochonk": {"exe": "/opt/strata/bin/strata-nemochonk", "args": ["--cpu-threads", "8"],
+                "lib_dirs": ["/opt/strata/bin"]}
+  ```
+
+  `stratanet join` and `stratanet update` write the block when a release has the program. The main PC has no
+  node.json: `stratanet model FILE.gguf` names the program in its run config ([POOLS.md](POOLS.md)). `null` means
+  none. `"exe"` is needed, the other two are optional. The program gets its own `"args"`, never the ones above it, and
+  node.json's `"lib_dirs"` when it names none. Only this file can name the program, not a `/start`. Keep the program
+  and its libraries outside `data_dir`, where a `/put` could replace them. The agent reads node.json when it starts, so
+  restart it after a change. With an unknown key or a wrong type in the block it does not start. `GET /info` then has
+  `"nemochonk": {"version": ...}`, what the program prints for `--version`: null when it does not run, or has not
+  answered yet (`/info` waits one second for it, and a later one has it). For such a model the agent refuses a `/start`,
+  and the worker on that port keeps running, when:
+  - node.json has no `"nemochonk"` block;
+  - a shard is missing or cannot be read, or the file is another model's;
+  - `"extra"` has a flag other than `--max-context`, `--stage-bind`, `--vram-reserve-mib`, `--vram-reserve-later-mib`
+    and `--kv` (`"extra_allow"` does not count here);
+  - `"cache"` is not `auto`, or `"session_dir"` is true;
+  - a check every model gets fails: the cards, the RAM the PC lends or has free.
 - `"gpu": [CARD, ...]` in a `/start` runs the worker on those graphics cards, numbered as nvidia-smi numbers them
   (the engine's `--gpu`), run by VRAM, the largest last, whatever order the list has. With two or more cards,
   `"split": [K1, ...]` gives the layer each card after the first starts at, one cut fewer than the cards, inside the
@@ -1148,7 +1178,9 @@ python3 terminal/tools/stage_node.py node.json
 agent's `data_dir`: every GGUF shard's header and the tensors of the node's layers at their own offsets, in files of
 the shards' full sizes (sparse on the node, so the loader and the pack's index work unchanged); the non-layer tensors
 except the PLE table (`per_layer_token_embd`, ~26.8 GB for RVN IQ3_S), which only a node running layer 1 would need;
-the pack directory, the expert profile and optionally the engine's directory. What the node already has is skipped
+the pack directory, the expert profile and optionally the engine's directory. For a NemoChonk GGUF leave `--pack-dir`
+and `--profile` out. Every `*.gguf` in `--model-dir` counts as a shard, so keep other models, quants and companion files
+(`mtp-`, `mmproj-`) out of that folder. What the node already has is skipped
 (a source file whose header or size changed voids what was written of it), and every 64 MiB piece's sha256 is
 compared on arrival.
 
@@ -1410,7 +1442,10 @@ no request on it.
 
 Each PC's facts come from its agent's `/info` (this PC's are read here), asked at most every 15 s and only while the
 page asks, on threads of their own, so a slow agent never holds the answer. The first request after the server starts
-waits up to 2 s for the first answers; a PC that has not answered shows its saved facts as offline. A PC is approved
+waits up to 2 s for the first answers. A later one also waits up to 2 s if the PCs are being asked right then and a
+request to the model has finished or an apply has ended since the last time. Its estimate is then the one
+`POST /pool/estimate` gives, and a new worker reads "runs". A PC that has not answered shows its saved facts as
+offline. A PC is approved
 when its certificate is in this PC's `peers/`; one whose certificate is removed from there while it serves shows as not
 approved, and its pool's estimate then reads "cuts do not match the PCs" (with `"pool_facts"` in the run config; without
 them no pool has an estimate). Every PC and link says whether it needs a new test: never tested, older than 7 days, its
@@ -1464,6 +1499,8 @@ per window of prose and of code, the prompt times, and how many text prompts rea
 chunk lines of that size there were (fewer chunk lines than prompts means the main reads such prompts as windows). A
 main on several cards counts each chunk as its slowest card (the cards work on different chunks at once), and adds once
 per prompt the time the last card waits for the first chunk: the other cards' own time on it, fitted against its size.
+With NemoChonk the main's cards read a chunk one after the other, so a chunk counts as the sum of its cards. Its chunks
+15,000 tokens or more into a prompt, once there are any, set the time of a chunk with its experts in VRAM.
 No address, host or user name, path, PC name, prompt or answer goes into a line.
 
 A line's key is the PC, its role, the model, the size of the model's files and a short hash of the engine's settings:
@@ -1476,8 +1513,9 @@ that starts the server is not seen, so put engine settings in the run config.
 A PC's figure for a layout adds the newest lines of its key until they hold 5,000 windows, and needs 200 of them. It
 takes the lines of that very layout first, so a cut that was served is priced from its own lines, then those of each
 other layout of its key, newest first, and keeps the first that gives a figure. A best row (see `POST /pool/estimate`)
-starts from the serving layout's lines. The worker also needs samples of two sizes, and each PC needs prompt chunks of
-two sizes, the larger at least twice the smaller. A line older than 7 days, or of a PC whose hardware or engine
+starts from the serving layout's lines. The worker also needs samples of two sizes (one is enough without drafting,
+when every window has one row), and each PC needs prompt chunks of two sizes, the larger at least twice the smaller. A
+line older than 7 days, or of a PC whose hardware or engine
 changed since, no longer counts. Past 1,000 lines each key keeps its newest lines up to 5,000 windows (at most 500
 lines), so one busy model never pushes out another's, and a line the server does not understand is skipped. A PC
 without a figure is named in the log once, with the reason.
@@ -1485,7 +1523,10 @@ without a figure is named in the log once, with the reason.
 An estimate's `"assumed"` lists what it rests on that was not measured for its layout: `prose counts` or `code counts`
 (the pool served fewer than 200 windows of that kind, so reference counts are used), `rows` (a kind's rows per window
 lie outside what a PC was measured over), `cut` (a PC holds another number of layers than it was measured with),
-`first token` (priced as a prompt chunk), `long prompts` (no chunk 15,000 tokens or more into a prompt was measured;
+`first token` (priced as a prompt chunk), `cold experts` (NemoChonk only: a 4K and a 30K prompt were not both
+measured, so the main's extra time for experts not in VRAM is left out and prompt times may read low), `one prompt`
+(NemoChonk only: a prompt time was measured only once. If a PC was busy then, the figure can be too high until the
+benchmark has run twice more), `long prompts` (no chunk 15,000 tokens or more into a prompt was measured;
 a 30K prompt then reads about 9% low) and `near cut` (a best row's search stopped at the main's lowest layer count, see
 `POST /pool/estimate`). The first token of the 50-token reference request is priced as the windows a main reads a short
 prompt in, when it was seen doing so. That rule is checked against prompts of 44 to 56 tokens; a shorter prompt reads
@@ -1494,9 +1535,18 @@ measured on the short prompts of one pool and is taken as the same for every poo
 read as windows it already matches what was measured, and priced as a prompt chunk it is marked `first token`. Every
 figure is the engine's own time: a client sees its first token a little later.
 
+After an answer, NemoChonk's VRAM holds the experts that answer used. The next prompt needs others, and the main PC's
+processor usually computes those until they are in VRAM. So the first chunks take several times longer than later ones:
+on two PCs 3.3 s for the first 1,024 tokens and 0.53 s deep in a prompt. The planner does not know this before a run, so
+measured prompts (the benchmark's, or any other of that size) correct the first token, 4K and 30K figures. The serving
+layout shows its measured times. Another cut of the same PCs adds what the planner left out, scaled by the main's
+layers. A prompt sent right after another one reads faster than the 4K figure. NemoChonk's main sends a chunk only when
+the worker is done with the one before, so the estimate adds the link's time for a chunk to the worker's.
+
 A pool's `"measured"` is what that very layout measured, each figure a number or null: `prose_tok_s` and `code_tok_s`
 pooled over its requests, `first_token_s`, `prompt_4k_s` and `prompt_30k_s` the median time to read prompts within 10%
-of 50 (without pictures), 3,804 and 30,137 tokens. It is null while the layout has no line that counts.
+of 50 (without pictures), 3,804 and 30,137 tokens (33, 2,766 and 21,512 for NemoChonk, whose tokenizer reads the
+benchmark's prompts as fewer tokens). It is null while the layout has no line that counts.
 
 The page's test buttons send `POST /pool/check` (JSON from the server's own page, with the API key when there is one).
 `{}` tests every pair of approved PCs whose link, or either PC's own entry, was never tested or needs a new test,
@@ -1628,6 +1678,9 @@ stopped, and nothing is written but, at the last check, the neighbours' certific
 | A member not approved | PC 3 is not approved yet: approve it or move it to standby. |
 | A member's agent does not answer `/info` | PC 3 does not answer: start its agent, then try again. |
 | Another release (the agent's `"engine"` against this PC's; two unknown ones count as the same) | PC 3 runs release A, this PC runs B: update it first. |
+| With a NemoChonk model: no `"nemochonk"` in the agent's `/info` | PC 3 has no NemoChonk engine in its node.json: add it there first. This PC runs B. |
+| With a NemoChonk model: another version of that engine there than this PC's | PC 3 runs NemoChonk engine A, this PC runs B: update it first. |
+| With a NemoChonk model: that engine there or here did not give its version. It may only have been slow: a member is asked twice, and the next apply asks again | PC 3's NemoChonk engine did not give its version: try again. If that does not help, check that the engine starts there. |
 | The new run config cannot be made (`stage_tune.py`'s own checks of the split, the members and their trust) | The new run config could not be made: the server's log says why. |
 | A member's model is set in its own `node.json` | PC 3's model is set in its node.json, so this server cannot see its files: name the model in the cluster file. |
 | A member's agent would refuse a flag its new worker gets (the agent's `/info` lists what it allows in `"extra_allow"`; an agent too old to list them is not checked, and refuses at the start as before) | PC 3's agent would refuse --bad-flag: add each to extra_allow in its node.json, or take it out of the cluster file. |
@@ -1666,6 +1719,27 @@ way back ended `down`) leaves `apply.json`: the next start says "A first layout 
 alone, as its run config says. A worker of that layout may still run on PC 3: the next apply stops it.", and the next
 apply counts those workers as the pool's own and stops each one that still runs where no new worker takes its port.
 
+**Another model.** To switch the pool to another model, apply Main PC alone, which stops the workers. Then start the
+server on the other model's run config (with the same `"pool"`) and apply a layout. A member's entry in the cluster file
+names one model. When that is not the one served, its worker gets Main PC's names, and the layers it lacks are copied to
+it. The entry stays as it is.
+
+- **A folder for each run config.** `nodes.json` and `apply.json` lie beside the run config the server runs, and
+  `stage_tune.py start` writes `main.json` there too, so two models in one folder would overwrite each other's files.
+- **One set of settings for each member.** Flash Next's workers get all of an entry's `"extra"` and `"cache"`. A
+  NemoChonk worker gets only what its engine takes: `--vram-reserve-mib`, `--vram-reserve-later-mib`, `--stage-bind` and
+  `--max-context` (where Main PC's value wins, as for Flash Next). `--kv` always comes from Main PC's run config: every
+  PC needs the same one, and the two models take different values. All other flags are left out, and `"cache"` counts
+  as `auto`. The entry is not changed, so the next Flash Next layout uses all of it again. The apply's result names
+  what was left out: "Pool B serves now. Saved settings not used for this model: --kv-resident, "cache" (PC 3).
+  They stay saved." `stage_tune.py start` prints them too. If you set `"cache"` to keep VRAM free on a member, set
+  its VRAM limit instead: that one counts for both models.
+- **When Main PC cannot hold the whole model.** To serve a NemoChonk model alone, its RAM must hold every expert. With
+  less, you cannot go through Main PC alone, to that model or away from it. Switch from the command line instead: stop
+  the server, stop the workers with `stage_tune.py stop CLUSTER OLD_FOLDER`, run `stage_tune.py start CLUSTER NEW_FOLDER
+  --layer-split K --config RUN_CONFIG` for the other model, then start the server on the `main.json` it wrote. This way
+  copies nothing, so send each member its layers of that model first (`stage_ship.py`).
+
 **Main PC alone.** A saved pool of Main PC alone (`"pcs": [MAIN], "cuts": []`) is applied as any other: the
 workers stop, `nodes.json` is removed, and the engine starts on the run config without `"pool_cuts"`,
 `"pool_members"` and the layout flags. If it does not start, the pool from before is put back. After an apply that
@@ -1673,8 +1747,9 @@ ended `down` it starts the engine again. When the model needs more RAM than Main
 from its drive by its own rule, which is slower. `"drive_read": false` in the cluster file's `"main"` block (the
 switch "Read from the drive when memory is short" in Main PC's panel) refuses such a layout instead: "Main PC's
 RAM holds about 47 of the 54 GiB the model needs there. Turn on "Read from the drive when memory is short" in its
-panel to apply this layout.", or, with its RAM not known, the line for that above. Only Main PC reads from its
-drive. The run config keeps the pool's `--prefill`, `--max-context` and model name.
+panel to apply this layout.", or, with its RAM not known, the line for that above. The NemoChonk engine keeps every
+expert in RAM, so there a layout that does not fit Main PC's RAM is refused, whatever the switch says. Only Main PC
+reads from its drive. The run config keeps the pool's `--prefill`, `--max-context` and model name.
 
 Then the apply, in this order:
 
@@ -1804,8 +1879,10 @@ the engine holds, so the next turn of a chat reads its prompt again.
 
 **The figures**, with the page's own arithmetic, from the benchmark's own history rows (each found by its request's
 id): decode tok/s per kind pooled over the requests with 32 decode windows or more (an answer counts as code at 2.8
-tokens a window or more, so the short questions count as prose), and the median engine prompt time of the prompts
-within 10% of 50, 3,804 and 30,137 tokens read. One request may take at most 300 s and the whole benchmark at most
+tokens a window or more, so the short questions count as prose; for a NemoChonk model, with or without
+`--lookup`, the benchmark's own code requests count as code), and the median engine prompt time of the prompts within
+10% of 50, 3,804 and 30,137 tokens read
+(the model's own sizes, as above). One request may take at most 300 s and the whole benchmark at most
 900 s. The benchmark stops at the first request that fails, hits a cap or is cancelled, and keeps the figures of the
 requests that finished.
 

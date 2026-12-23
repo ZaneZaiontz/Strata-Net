@@ -540,8 +540,8 @@ def get_model(p, keys: Path, pid: str, name: str) -> None:
         if src["source"] is None:
             got = {"ok": False, "none": "the main PC's run config names no Hugging Face model to download"}
         else:
-            body = stage_fetch.start_body(src["source"], [src["shards"]], src["pack"].name, src["pack_args"],
-                                          src["profile"].name)
+            body = stage_fetch.start_body(src["source"], [src["shards"]], model.get("pack"), src["pack_args"],
+                                          model.get("profile"))
             got = n.call("/fetch", body, timeout=stages.AGENT_TIMEOUT_S)
     except Exception as e:
         got = {"ok": False, "error": repr(e)}
@@ -559,9 +559,9 @@ def get_model(p, keys: Path, pid: str, name: str) -> None:
 
 
 def model_of(src: dict) -> dict:
-    """A member's "model" for the files of served_source `src`."""
-    return {"dir": src["native"].parent.name, "native": src["native"].name, "pack": src["pack"].name,
-            "profile": src["profile"].name}
+    """A member's "model" for the files of served_source `src`; no "pack" or "profile" for a model without them."""
+    return {"dir": src["native"].parent.name, "native": src["native"].name,
+            **{k: src[k].name for k in ("pack", "profile") if src[k]}}
 
 
 def ranges(n, rel: str) -> dict:
@@ -613,12 +613,13 @@ def read_fetch(p, g: dict, pid: str, spec: dict) -> None:
         if not job or job.get("state") != "done":
             return
         src = served_source(p)
+        model = model_of(src) if src else {}
         repo, _, pin = str((src or {}).get("source") or "").partition("@")
         files = job.get("files")
         if repo and job.get("repo") == repo and (not pin or job.get("revision") == pin) \
                 and isinstance(files, dict) and sorted(files) == shard_names(src["native"]) \
                 and [job.get(k) for k in ("pack", "pack_args", "profile")] == \
-                [src["pack"].name, src["pack_args"], src["profile"].name]:
+                [model.get("pack"), src["pack_args"], model.get("profile")]:
             name_model(p, Path(g["keys"]), spec, stage_fetch.member_model({**job, "files": list(files)}))
     except Exception as e:
         p.say(f"a member's download could not be read: {e!r}")

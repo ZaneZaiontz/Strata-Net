@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
+import zipfile
 from pathlib import Path
 
 from strata_control import components, engine_component as ec, feed as feedmod, shape_engine, updater
@@ -22,7 +23,6 @@ NC = PACK / "nemochonk"
 sys.path.insert(0, str(PACK))
 sys.path.insert(0, str(NC))
 import package_engine  # noqa: E402
-import engine_version  # noqa: E402
 
 
 def load(name: str, path: Path):
@@ -33,6 +33,7 @@ def load(name: str, path: Path):
     return mod
 
 
+engine_version = load("engine_version", NC / "engine_version.py")
 build = load("nemochonk_build", NC / "build.py")
 verify = load("nemochonk_verify_pkg", NC / "verify_pkg.py")
 VERSION = engine_version.engine_version()
@@ -623,6 +624,15 @@ class VerifyPackage(unittest.TestCase):
         self.assertTrue(verify.version_problems(folder, comp, "0.1.84", VERSION))                      # the Metal program today: a bare version number
         self.assertTrue(verify.version_problems(folder, comp, "strata-nemochonk 0.2.33 (.strata)", VERSION))    # nemochonk_main.cpp's hard-coded constant
 
+    def test_the_gguf_engine_may_say_the_forks_release(self):
+        comp = ec.read_manifest_any(make_package(self.root))
+        folder = self.root / f"{VERSION}-x"
+        folder.mkdir()
+        release = (REPO / "LINK_VERSION").read_text(encoding="utf-8").strip()
+        self.assertEqual(verify.version_problems(folder, comp, f"strata-nemochonk {release}", VERSION), [])
+        for line in (f"strata-nemochonk {release}1", f"strata-nemochonk {release} (ncx runtime, NemoChonk .strata v3.1, CUDA)"):
+            self.assertTrue(verify.version_problems(folder, comp, line, VERSION), line)
+
     def test_doctor_json_rules(self):
         comp = ec.read_manifest_any(make_package(self.root))
         good = {"ok": True, "engine": "strata-nemochonk", "version": VERSION, "backend_mode": "cuda"}
@@ -644,6 +654,23 @@ class VerifyPackage(unittest.TestCase):
         notes: list[str] = []
         self.assertEqual(verify.check(folder, run=True, notes=notes), [], notes)
         self.assertTrue(any(n.startswith("--doctor: backend_mode=cuda") for n in notes), notes)
+
+
+class ReleaseZip(unittest.TestCase):
+    def test_the_release_zip_holds_what_the_install_accepts(self):
+        """tools/make_release.py's zip for each system against the file names strata_net_join.install_nemochonk takes."""
+        release = load("nemochonk_release_builds", REPO / "tools" / "test_make_release.py")
+        join = load("nemochonk_strata_net_join", ROOT / "tools" / "strata_net_join.py")
+        for system, engine in (("linux", "strata"), ("windows", "strata.exe")):
+            with self.subTest(system), tempfile.TemporaryDirectory(prefix="strata-ncrel-") as tmp:
+                made = release.quiet(release.make_release.pack_nemochonk, release.nemochonk_build(Path(tmp) / "build", platform=system),
+                                     Path(tmp), system, release.LINK, None)
+                with zipfile.ZipFile(made) as z:
+                    packed = set(z.namelist())
+                with unittest.mock.patch.object(join.stage_join, "default_exe", return_value=Path(engine)):
+                    accepted = {join.nemochonk_program().name, *join.NEMOCHONK_TEXTS}
+                self.assertEqual(packed, accepted, f"only make_release.py's zip has {sorted(packed - accepted)}, "
+                                                   f"only strata_net_join.py's list has {sorted(accepted - packed)}")
 
 
 class FeedRoundTrip(unittest.TestCase):
