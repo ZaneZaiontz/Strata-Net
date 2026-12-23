@@ -82,6 +82,7 @@ if sys.platform == "win32":
     sys.modules["_wmi"] = None
 
 import collections
+import contextlib
 import ipaddress
 import itertools
 import json
@@ -100,8 +101,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pool_check  # noqa: E402
 from pool_check import LINK_TIMEOUT_S, Node  # noqa: E402
-from pool_estimate import (Program, arg_value, engine_env, engine_facts, facts_text, link_facts,  # noqa: E402
-                           model_facts, pc_facts, plan_split, row_facts, say)
+from pool_estimate import (KEEP_KEY, Program, arg_value, engine_env, engine_facts, facts_text, link_facts,  # noqa: E402
+                           model_facts, pc_facts, per_layer, plan_split, row_facts, say)
 import pool_members  # noqa: E402
 import stage_join  # noqa: E402
 import stage_node  # noqa: E402  (the agents' TLS)
@@ -119,6 +120,8 @@ SHORT_ANSWER = 256
 MODEL_HINT = ("; either name a model in its data folder as its cluster.json entry's \"model\" (`stage_fetch.py start "
               "... --pack PACK --profile PROFILE --cluster FILE` writes it), or enter the three in its node.json by "
               "hand")
+TIER_ARGS = ["--peer-device", "1", "--peer-direct", "1"]
+TIER = tuple(TIER_ARGS[::2])
 PROBE_MIB = 1
 LINK_TEST_S = 5.0
 
@@ -240,14 +243,16 @@ class Main:
         self.log_path = outdir / "main-engine.log"
 
     def config(self, splits: list[int], chunk: int, first: Node, timing: bool, max_context: int, extra=(),
-               park: bool = False, cards: list[int] | None = None, cuts: list[int] = ()) -> dict:
+               park: bool = False, cards: list[int] | None = None, cuts: list[int] = (), tier: bool = False) -> dict:
         """The base config run on this split: every copy of its layout flags dropped before the new ones are added (a
         base that already is a pool's) and "-stages" added to its model name once.  Parking
         (--conversation-cache-mib, docs/remote-stage/PARKING.md) is not what is tuned, so it is off unless `park`.
         `cards` (nvidia-smi numbers, in the order they run) become its "gpu" when given, and `cuts` the cuts between
-        them before the pool's, each later card one more --split-device."""
+        them before the pool's, each later card one more --split-device.  With `tier` the first card runs every layer
+        and the second only holds experts for it (TIER_ARGS); old TIER flags of a base that takes_tier are dropped."""
         args = list(self.base["args"])
-        drop = ["--layer-split", "--split-device", "--remote-stage"] + ([] if park else ["--conversation-cache-mib"])
+        drop = ["--layer-split", "--split-device", "--remote-stage"] + ([] if park else ["--conversation-cache-mib"]) \
+            + (list(TIER) if takes_tier(self.base) else [])
         for flag in drop:
             while flag in args:
                 i = args.index(flag)
@@ -256,7 +261,7 @@ class Main:
         args = with_arg(args, "--max-context", str(max_context))
         devices = ",".join(map(str, range(1, len(cuts) + 1))) or "0"
         args += ["--layer-split", ",".join(map(str, [*cuts, splits[0]])), "--split-device", devices,
-                 "--remote-stage", first.stage_addr]
+                 *(TIER_ARGS if tier else []), "--remote-stage", first.stage_addr]
         args += [str(a) for a in self.spec.get("extra", [])] + [str(a) for a in extra]
         cfg = {**self.base, **({"gpu": cards} if cards is not None else {})}
         env = dict(cfg.get("env") or {})
@@ -764,22 +769,77 @@ def main_cards(cfg: dict) -> list[int] | None:
     return gpu_list(cfg) or None
 
 
+def takes_tier(cfg: dict) -> bool:
+    """Whether the engine of the run config `cfg` can run the main PC's layers on its larger card while the second one
+    only holds experts for it, also beside a remote stage: the NemoChonk engine's CUDA build on a GGUF."""
+    root = str(Path(__file__).resolve().parents[1])
+    if root not in sys.path:
+        sys.path.append(root)
+    from serve.nemochonk_kind import is_nemochonk
+    return is_nemochonk(cfg) and cfg.get("backend") not in ("hip", "sycl") and "--native" in (cfg.get("args") or [])
+
+
+def expert_choice(block, cards: list[int]) -> int | str | None:
+    """The owner's choice for the experts on the main PC, from the cluster file's "main" `block` and the `cards` in use
+    there: its "expert_card" when that is "none" (both cards share the layers) or one of two cards in use; None when
+    the pool picks, also for a stored card that is not one of two in use."""
+    expert = (block or {}).get("expert_card")
+    return expert if expert == "none" or type(expert) is int and len(cards) == 2 and expert in cards else None
+
+
+def card_short(facts, gpu: dict, first: int, end: int | None) -> tuple[float, float] | None:
+    """What layers [`first`, `end`) (to the last layer for None) need on the main PC's card `gpu`, and the card's size,
+    both in GiB, when they do not fit: the model's `facts` give the layers (session_base_bytes, session_layer_bytes) and
+    what the engine keeps beside them (KEEP_KEY, 0 in facts saved without it).  None when they fit, and without those
+    facts or the card's size."""
+    facts, size = facts or {}, gpu.get("vram_mib")
+    sizes = per_layer(facts.get("session_layer_bytes"), facts.get("layers"))
+    if sizes is None or type(size) not in (int, float) or size < 1:
+        return None
+    need = (int(facts.get("session_base_bytes") or 0) + sum(sizes[first:end])) / 2**30 + \
+        int(facts.get(KEEP_KEY) or 0) / 1024
+    return (need, size / 1024) if need > size / 1024 else None
+
+
+def tier_cards(cfg: dict, block, gpus: list, cards: list[int], facts=None, cut: int | None = None) -> list[int] | None:
+    """[the card that runs the main PC's layers, the card that only holds experts for it] of its two `cards` in use
+    (stage_node.served_gpus of its `gpus`, the larger last), or None when no card is kept for experts: one card, an
+    engine that does not take one (takes_tier of the run config `cfg`), or the owner's "none".  A card the owner named
+    (expert_choice of the "main" `block`) holds the experts.  With no choice it is the smaller card, unless the larger
+    cannot hold layers 0 to `cut` by the model's `facts` (card_short) while the two can share them; without a `cut` (the
+    main PC alone, whose cards never share layers in a pool) that is not asked."""
+    expert = expert_choice(block, cards)
+    if len(cards) != 2 or not takes_tier(cfg) or expert == "none":
+        return None
+    if expert is not None:
+        return [c for c in cards if c != expert] + [expert]
+    if cut and card_short(facts, gpus[cards[-1]], 0, cut):
+        with contextlib.suppress(ValueError):
+            stage_node.card_cuts(0, cut, [gpus[c] for c in cards])
+            return None
+    return cards[::-1]
+
+
 def main_split(block, base: dict, cut: int) -> dict:
-    """Main.config's "cards" and "cuts" for layers 0 to `cut`: the cluster file's "main" `block`'s "cards" (the owner's
-    pick, at most CARDS_PER_PC), in the order they run on this PC's cards read now (stage_node.served_gpus) and cut
-    between them by stage_node.card_cuts; "cards" only when they differ from the run config `base`'s (main_cards).
-    {} without a pick, so the config stays as it is, whatever cards it names.  SystemExit when the cards cannot share
-    the layers."""
+    """Main.config's "cards", "cuts" and "tier" for layers 0 to `cut`: the cluster file's "main" `block`'s "cards" (the
+    owner's pick, at most CARDS_PER_PC), in the order they run on this PC's cards read now (stage_node.served_gpus) and
+    cut between them by stage_node.card_cuts; "cards" only when they differ from the run config `base`'s (main_cards).
+    When one of the two only holds experts (tier_cards, with `base`'s "pool_facts") they are not cut: the other comes
+    first and runs every layer ("tier").  {} without a pick, so the config stays as it is, whatever cards it names.
+    SystemExit when the cards cannot share the layers."""
     picked = stage_node.member_cards(block).get("cards") if isinstance(block, dict) else None
     if not picked:
         return {}
     gpus = stage_node.gpu_info()
     cards = stage_node.served_gpus(gpus, picked)
+    tier = tier_cards(base, block, gpus, cards, base.get("pool_facts"), cut)
     try:
-        cuts = stage_node.card_cuts(0, cut, [gpus[i] for i in cards])
+        cuts = [] if tier else stage_node.card_cuts(0, cut, [gpus[i] for i in cards])
     except ValueError as e:
         sys.exit(f"stage_tune: the main PC: {e}")
-    return {"cuts": cuts, **({"cards": cards} if cards and cards != main_cards(base) else {})}
+    cards = tier or cards
+    return {"cuts": cuts, **({"tier": True} if tier else {}),
+            **({"cards": cards} if cards and cards != main_cards(base) else {})}
 
 
 def free_mib(gpus: list, cards: list | None, default: int) -> int:
@@ -1089,12 +1149,14 @@ def pool_facts(cfg: dict) -> tuple[dict, dict]:
     line saying why when they cannot be read.  They are read here, before the server starts: `strata --plan-sizes`
     runs the engine's PCIe probe first, which takes a CUDA context and 256 MiB of VRAM, and that must not happen
     beside a serving engine.  With a pack the model's own files are read first, so a config they refuse never pays for
-    that run; without one model_facts makes such a run itself."""
+    that run; without one model_facts makes such a run itself, and the facts also hold what the engine keeps free on the
+    main PC's card beside its layers (KEEP_KEY: work buffers, head and reserve), for pool.tier_short."""
     try:
         model = model_facts(cfg["args"], cfg)
         sizes = engine_facts(cfg["exe"], cfg, set())
         return ({**model, **row_facts({**os.environ, **cfg.get("env", {})}, model),
-                 **{k: sizes[k] for k in ("session_base_bytes", "session_layer_bytes")}},
+                 **{k: sizes[k] for k in ("session_base_bytes", "session_layer_bytes")},
+                 **({KEEP_KEY: sizes[KEEP_KEY]} if "rows" in model else {})},
                 {"kv_host_layer": sizes["kv_host_layer"]})
     except (SystemExit, OSError, ValueError, AttributeError, IndexError) as e:
         say(f"no model facts for the Pools page's estimates: {e}")
@@ -1102,7 +1164,8 @@ def pool_facts(cfg: dict) -> tuple[dict, dict]:
 
 
 def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster_file: Path | None = None,
-            members: str | None = None, timeout: float = 30, node_of=None) -> tuple[dict, list[dict]]:
+            members: str | None = None, timeout: float = 30, node_of=None,
+            facts: dict | None = None) -> tuple[dict, list[dict]]:
     """`start` without its writes: the nodes that serve (serving_members: `members`, else every node) checked to be
     trusted (check_trusted), the split checked for them (check_splits) and each of their agents asked for /info (at most
     `timeout` seconds); returns main.json's config (with "stage_agents" naming each node's own agent address, the
@@ -1114,8 +1177,9 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
     of its entry's "cards" and its lender's) when either names any, the cuts between two cards or more as "split"
     (stage_node.card_cuts; for the last node only, whose agent must take "split": its /info's "start_split") and a
     node entry's "model" (a model in its data folder, named as /start names one) or the main's own names (model_for);
-    the main's own cards and cuts are main_split's.  The main config is cluster.json's "main" block, or `config` (a
-    run config of its own, a pool's main.json too: its saved facts and Settings edits, parking included, are kept).
+    the main's own cards and cuts are main_split's, with `facts` in place of the run config's "pool_facts" when given.
+    The main config is cluster.json's "main" block, or `config` (a run config of its own, a pool's main.json too: its
+    saved facts and Settings edits, parking included, are kept).
     With `cluster_file` (the file `cluster` was read from), main.json also names it as "pool" and holds every cut of the
     chain ("pool_cuts") and the ids of the nodes that serve in chain order ("pool_members", a node without a
     fingerprint left out), for the server's GET /pool.  The prompt chunk is the main's --prefill, 2048 without one or
@@ -1146,7 +1210,8 @@ def prepare(cluster: dict, outdir: Path, split: str, config: str | None, cluster
             "number in Settings (or in the run config)")
     max_context = int(arg_value(main.base["args"], "--max-context") or 131072)
     cfg = {**main.config(splits, chunk, nodes[0], True, max_context, park=True,
-                         **main_split(cluster.get("main"), main.base, splits[0])),
+                         **main_split(cluster.get("main"), {**main.base, **({"pool_facts": facts} if facts else {})},
+                                      splits[0])),
            "stage_agents": {n.stage_addr: n.agent for n in nodes}}
     files = stage_join.model_files(cfg)
     plain = files is not None and files[1] is None
@@ -1198,13 +1263,18 @@ def start(cluster: dict, outdir: Path, split: str, config: str | None, cluster_f
     """A split given by hand, without tuning: prepare's config and entries checked (check_held; a refusal leaves
     OUTDIR as it was), then with `cluster_file` main.json's "pool_facts" and "pool_node_facts" read anew (pool_facts)
     with the engine args they were read with ("pool_args"), OUTDIR/main.json and OUTDIR/nodes.json written and the
-    workers started by `apply`.  A main that lacks layers of its own is refused the same way (check_main)."""
+    workers started by `apply`.  When the facts changed and the engine takes_tier, prepare runs again with the new ones,
+    as they may change what the main PC's cards do (tier_cards).  A main that lacks layers of its own is refused the
+    same way (check_main)."""
     cfg, reqs = prepare(cluster, outdir, split, config, cluster_file, members)
     check_main(cfg, reqs[0]["begin"])
     check_held(stage_node.client_context(stage_node.tls_dir(cluster.get("tls_dir"), "stage_tune"), "stage_tune"),
                cfg, reqs)
     if cluster_file is not None:
-        cfg["pool_facts"], cfg["pool_node_facts"] = pool_facts(cfg)
+        facts, node_facts = pool_facts(cfg)
+        if takes_tier(cfg) and facts != cfg.get("pool_facts"):
+            cfg, reqs = prepare(cluster, outdir, split, config, cluster_file, members, facts=facts)
+        cfg["pool_facts"], cfg["pool_node_facts"] = facts, node_facts
         cfg["pool_args"] = list(cfg["args"])
     outdir.mkdir(parents=True, exist_ok=True)
     (outdir / "main.json").write_text(json.dumps(cfg, indent=1), encoding="utf-8")

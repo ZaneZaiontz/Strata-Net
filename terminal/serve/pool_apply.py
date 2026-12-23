@@ -237,7 +237,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     "down" stands, see shown: its files still name the old layout, which does not serve; nor while a worker of it is
     gone, Pool.workers, so applying it again starts that worker, nor while one runs with an older limit,
     Pool.stale_limits, so applying it again starts it with the new one; never with `serves_ok`, for a
-    caller that checks the layout it will put back later); this PC's picked cards when it cannot run on them (several)
+    caller that checks the layout it will put back later); this PC's picked cards when it cannot run on them (several),
+    when its owner has them share too few layers to cut (pool.tier_short, asked without facts, so before any size)
     or when they changed on an AMD or Intel engine, which Apply does not move (MAIN_BACKEND); a model file this PC
     holds only a part of, without all of its own layers (stage_tune.check_main);
     a member that is not approved, is out of use (pool.off), does not answer /info, runs another release (for a
@@ -260,7 +261,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     layout without a RAM figure in check.json; a layout that does not fit, or whose fit the planner could not tell
     (pool.probed, keep and limits: one without a speed yet passes), counted with each PC's newest reading of what is
     free (Pool.live's, as GET /pool counts room), its line naming every PC whose free RAM lowered its room and how
-    much is free (FREE_NOW); a neighbour link never tested; a before_load command or model_control on this server; a
+    much is free (FREE_NOW), or one whose layers this PC's cards cannot hold as its owner chose (pool.tier_short); a
+    neighbour link never tested; a before_load command or model_control on this server; a
     member with a download running, or whose agent does not answer for it; no old nodes.json or a run config that is
     not a pool's; a run config whose file changed since the server started; last, two neighbouring members that do not
     hold each other in their peers/ (neighbours, which hands them the certificates when `local`).  The new run config
@@ -305,6 +307,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
         return one_pc(p, g, pool, alone)
     here = p.live.get(g["here"]) or (g["results"]["pcs"].get(g["here"]) or {}).get("info") or {}
     line = several(here, pools.cards_in_use(here, g["main"]) if (g.get("main") or {}).get("picked") else [])
+    line = line or pools.tier_short(p.config, here, g.get("main"), {}, (pool["cuts"] or [None])[0])
     if line:
         return line.format(pc=pool_check.MAIN), None
     (_, args, env, _), defaults, added = p.spawn(), {}, []
@@ -323,7 +326,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     if not (g.get("main") or {}).get("picked") and p.config.get("backend") not in ("hip", "sycl"):
         largest = pools.cards_in_use(here, {"cards": one})[-1:]
         cards = default_cards(here, largest, pool_check.MAIN, False, args, main_keeps(p, args, env),
-                              span=spans.get(g["here"]))[0]
+                              span=None if stage_tune.takes_tier(p.config) else spans.get(g["here"]))[0]
         by_default(g["here"], pool_check.MAIN, here, cards, one)
     for pid in members:
         if pid not in g["approved"]:
@@ -395,7 +398,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
         cfg.pop("log")
         if "log" in p.written:
             cfg["log"] = p.written["log"]
-    fresh = "pool_args" in p.written and not pools.args_differ(cfg["args"], p.written["pool_args"])
+    layout_flags = pools.layout_flags(cfg)
+    fresh = "pool_args" in p.written and not pools.args_differ(cfg["args"], p.written["pool_args"], layout_flags)
     facts = p.facts if fresh or not alone else {}
     copies, unused = [], []
     for pid, spec in zip(members, reqs):
@@ -485,6 +489,9 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
                  if rooms[pid].get("ram_room") != room_of(pid, {**current[pid], "idle": None}).get("ram_room")]
         return NO_FIT.format(why=pools.with_names(why, names)) + "".join(
             FREE_NOW.format(pc=names[pid], gb=current[pid]["idle"]["available_mib"] / 1024) for pid in tight), None
+    short = pools.tier_short(p.config, here, g.get("main"), facts, pool["cuts"][0])
+    if short:
+        return NO_FIT.format(why=short), None
     latest = {frozenset((e["a"], e["b"])): e for e in p.links(g)}
     for a, b in zip(pool["pcs"], pool["pcs"][1:]):
         e = latest.get(frozenset((a, b)))
@@ -507,7 +514,7 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     line = neighbours(p, g, members, infos, local, lambda pid: node(specs[pid], names[pid]))
     if line:
         return line, None
-    spawn = respawned(p.svc.engine.spawn, cfg, pools.LAYOUT + (("--prefill", "--max-context") if alone else ()))
+    spawn = respawned(p.svc.engine.spawn, cfg, layout_flags + (("--prefill", "--max-context") if alone else ()))
     if alone:
         spawn[4].update({k: cfg["env"][k] for k in ("STRATA_STAGE_TLS", "STRATA_REMOTE_TIMING")})
     return None, {"pool": pool, "cfg": cfg, "reqs": reqs, "old": old, "strays": strays, "ctx": ctx, "outdir": outdir,
@@ -546,7 +553,10 @@ def main_keeps(p, args, env: dict | None) -> str | None:
     """What the main PC of `p` (a Pool) uses that its engine turns off on two cards, by its engine's `args` and `env`:
     parking, --pipeline-windows or --loop-adapter (KEEPS, given a value other than 0, named by KEEP_NAMES), an env
     switch of KEEPS_ENV other than 0, or session files (SESSIONS: the server's or the run config's slot_save_path,
-    which session_on_unload needs too); None when it uses none of them."""
+    which session_on_unload needs too); None when it uses none of them, and for an engine that takes_tier, which has
+    none of these features on one card either."""
+    if stage_tune.takes_tier(p.config):
+        return None
     on, env = pools.flags(args), env or {}
     keeps = [KEEP_NAMES[f] for f in KEEPS if on.get(f, "0") != "0"] + \
         [k for k in KEEPS_ENV if str(env.get(k) or "0") != "0"] + \
@@ -562,7 +572,8 @@ def default_cards(info: dict, one: list, name: str, member: bool, args, keeps: s
     stays on `one` although two could serve, None else.  Why: DEFAULT_WHY of several()'s line for a member (a `relay`,
     an older agent, or the main's engine `args` asking for checkpoints); MAIN_KEEPS when the main PC `keeps` something
     its engine turns off on two cards (main_keeps); FEW_LAYERS when its layers `span` (FIRST, END) cannot be cut between
-    them (stage_node.card_cuts). An END that is not known (None) keeps `one`, unsaid."""
+    them (stage_node.card_cuts). An END that is not known (None) keeps `one`, unsaid; no `span` for a main PC whose
+    engine takes_tier, as one of its cards can hold experts for the other instead."""
     two = usable(info)
     if len(two) < 2:
         return one, None
@@ -601,13 +612,18 @@ def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None
     """refusal for a pool of this PC alone: OLD_CONFIG while a pool of more PCs serves without its run config's
     "pool_members" or its nodes.json; with the cluster file's "main" block turning reading from the drive off
     (pool.drive_read) or an engine that never reads from it, NO_RAM when this PC's memory for the model is not known
-    (pool.memory) and NO_DRIVE, or NO_TIER for such an engine, when it is short; HOOKS and CHANGED as for any pool.
+    (pool.memory) and NO_DRIVE, or NO_TIER for such an engine, when it is short; NO_FIT when the card
+    that would run the layers cannot hold every one (pool.tier_short); HOOKS and CHANGED as
+    for any pool.
     Else run's plan: the old workers (none while this PC serves alone, as after an apply that ended "down"), those
     whose agent does not answer as "gone", the workers an unfinished first layout may have left that still run as
     "strays", no new worker, the run config less POOL_KEYS and the layout flags
     (pool.LAYOUT), and the engine's spawn without them.  With a pick (the "main" block's "cards") it runs on the
-    largest card of it alone, as its "gpu" when that differs; without one the run config stays as it is.  Both cards
-    with no pool is a Settings start (a plain local split of every layer), not a pool's."""
+    largest card of it alone, as its "gpu" when that differs, or for an engine that takes_tier on both, one of them for
+    experts, as in a pool (stage_tune.tier_cards; with the owner's "none" on the largest alone); without one the run
+    config stays as it is, unless such an engine would leave a card it names idle (pool.idle_card): then it runs on the
+    default cards.  Both cards sharing the layers with no pool is a Settings start (a plain local split of every
+    layer), not a pool's."""
     outdir = p.run_config.parent if p.run_config else None
     if outdir is None or not alone and ("pool_members" not in p.written or not (outdir / "nodes.json").exists()):
         return OLD_CONFIG, None
@@ -617,6 +633,12 @@ def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None
         short = NO_TIER if nemochonk_kind.is_nemochonk(p.config) else NO_DRIVE
         return (NO_RAM.format(pc=pool_check.MAIN) if held is None else
                 short.format(held=held[0] // 2**30, needed=round(held[1] / 2**30))), None
+    cfg = {k: v for k, v in p.written.items() if k not in POOL_KEYS}
+    facts, picked = p.room_facts()[0], (g.get("main") or {}).get("picked") or \
+        pools.idle_card(cfg, without(cfg["args"], pools.LAYOUT))
+    short = pools.tier_short(p.config, info, g.get("main"), facts)
+    if short:
+        return NO_FIT.format(why=short), None
     if getattr(p.svc, "before_load", None) or getattr(p.svc, "model_control", None):
         return HOOKS, None
     if changed(p):
@@ -629,14 +651,15 @@ def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None
         return NOT_MADE, None
     gone = [s for s in old if not member_node(g, s).call("/info", timeout=ASK_S).get("ok")]
     strays = [s for s in pools.first_left(outdir) if runs(member_node(g, s).call("/info", timeout=ASK_S), s["port"])]
-    cfg = {k: v for k, v in p.written.items() if k not in POOL_KEYS}
-    cfg["args"] = without(cfg["args"], pools.LAYOUT)
-    largest = pools.cards_in_use(info, g.get("main"))[-1:] if (g.get("main") or {}).get("picked") else []
-    if largest and largest != gpu_list(cfg):
-        cfg["gpu"] = largest
+    cards = pools.cards_in_use(info, g.get("main")) if picked else []
+    layout, tier = pools.layout_flags(cfg), stage_tune.tier_cards(cfg, g.get("main"), info.get("gpus"), cards)
+    cfg["args"] = without(cfg["args"], layout if cards else pools.LAYOUT) + (stage_tune.TIER_ARGS if tier else [])
+    cards = tier or cards[-1:]
+    if cards and cards != gpu_list(cfg):
+        cfg["gpu"] = cards
     return None, {"pool": pool, "cfg": cfg, "reqs": [], "old": old, "strays": strays, "ctx": ctx, "outdir": outdir,
-                  "node": lambda s: member_node(g, s), "spawn": respawned(p.svc.engine.spawn, cfg), "probe": False,
-                  "copies": [], "gone": gone}
+                  "node": lambda s: member_node(g, s), "spawn": respawned(p.svc.engine.spawn, cfg, layout),
+                  "probe": False, "copies": [], "gone": gone}
 
 
 def runs(info: dict, port: int) -> bool:
@@ -820,7 +843,7 @@ def respawned(spawn: tuple, cfg: dict, swap: tuple = pools.LAYOUT) -> tuple:
     the run config's MTP ones, as a server start on that run config decides (drafting.blocked_by: DFlash2 does not run
     beside a remote stage, and the engine ends at once without an MTP to fall back on).  A `cfg` that names its cards
     ("gpu", a CUDA engine) sets CUDA_VISIBLE_DEVICES to them in that order, as a server start does beside
-    --layer-split."""
+    --layer-split or --peer-device."""
     args, given, mtp = list(spawn[1]), pools.flags(cfg["args"]), []
     if "--remote-stage" in given and pools.flags(args).get("--draft") == "dflash2":
         args, swap = drafting.strip_mtp_flags(drafting.strip_draft_flags(args)), swap + ("--spec",)

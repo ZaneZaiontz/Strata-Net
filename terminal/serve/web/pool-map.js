@@ -746,24 +746,43 @@ function limitText(lent, size) {
  * ticked from being unticked, as "In use" is how a PC is taken out) with who picked them (the owner's pick with a
  * link that hands it to the fastest test: POST pool/members "cards": null, its saved limits sent as they are) and, on
  * a member that may use one while the main PC keeps conversation checkpoints, why; then a member's "In use", and Save.
- * The main PC (`main`) has only its cards and Save. What is typed stays across the Map's redraws until it is saved
- * (mapLimit).
+ * The main PC (`main`) has only its cards, the choice for the experts (expertHtml) and Save. What is typed or chosen
+ * stays across the Map's redraws until it is saved (mapLimit).
  */
 function limitHtml(pc, main) {
   const c = pc.cap || {}, gbOf = (mib) => (mib ? String(Math.round(mib / 102.4) / 10) : "");
   const v = mapLimit && mapLimit.id === pc.id ? mapLimit : {vram: gbOf(c.vram_mib), ram: gbOf(c.ram_mib), on: !pc.off,
-    cards: (pc.cards || []).filter((g) => g.owner_on).map((g) => g.index)};
+    cards: (pc.cards || []).filter((g) => g.owner_on).map((g) => g.index), expert: pc.expert_card};
   const field = (key, word) => `<label>${word} <input class="st-input" type="number" min="0" step="any" placeholder="all" data-limit="${key}"
     value="${esc(v[key])}" aria-label="Most ${word} in GB"> GB</label>`;
   const by = {owner: ", picked by you", fastest: ", left to the fastest test"}[pc.cards_by] || "";
   const back = pc.cards_by === "owner" ? ` <button class="linkish" type="button" data-cards-back
     aria-disabled="${memberBlocked("limit")}">Leave to the fastest test</button>` : "";
   const one = cardsMost(pc.id) < (poolState?.cards_per_pc || 1) && !pc.cards_why ? `<span class="small muted">${MAP_ONE_CARD}</span>` : "";
-  return `<div class="limit" data-id="${esc(pc.id)}" data-was="${(pc.cards || []).filter((g) => g.owner_on).map((g) => g.index)}">${main ? ""
+  const experts = main && "expert_card" in pc && (pc.cards || []).length > 1;
+  return `<div class="limit" data-id="${esc(pc.id)}" data-was="${(pc.cards || []).filter((g) => g.owner_on).map((g) => g.index)}"${experts ? ` data-was-expert="${pc.expert_card}"` : ""}>${main ? ""
     : `<span class="small muted">Use at most</span>${field("vram", "VRAM")}${field("ram", "RAM")}`}
-    ${(pc.cards || []).length > 1 ? `<span class="small muted">Graphics cards${by}</span>${back}${cardsHtml(pc, v.cards || [])}${one}${pc.cards_why && !(pc.cards || []).some((g) => !g.owner_on && !g.lender_off) ? `<span class="small muted">${esc(pc.cards_why)}</span>` : ""}` : ""}
+    ${(pc.cards || []).length > 1 ? `<span class="small muted">Graphics cards${by}</span>${back}${cardsHtml(pc, v.cards || [])}${one}${pc.cards_why && !(pc.cards || []).some((g) => !g.owner_on && !g.lender_off) ? `<span class="small muted">${esc(pc.cards_why)}</span>` : ""}` : ""}${experts ? expertHtml(pc, v.expert) : ""}
     ${main ? "" : `<label><input type="checkbox" data-limit="on"${v.on ? " checked" : ""}> In use</label>`}
     <button class="st-btn st-btn--secondary pool-btn-sm" type="button" data-limits aria-disabled="${memberBlocked("limit")}">Save</button></div>`;
+}
+
+/**
+ * Returns the main PC's choice for the experts, for a model whose engine can keep a graphics card for them (GET pool's
+ * "expert_card"): the pool picks (null), one of its cards by index, or "none", which says what the cards then do in the
+ * layout that serves; `chosen` is the one marked.
+ */
+function expertHtml(pc, chosen) {
+  const choices = [[null, "Let the pool pick"], ...pc.cards.map((g) => [g.index, esc(g.name || "GPU") + gpuMark(pc, g)]),
+    ["none", `No expert card, ${servingOf(poolState).pool?.pcs?.length === 1 ? "the larger card runs every layer" : "both share the layers"}`]];
+  return `<div class="gcards" role="radiogroup" aria-labelledby="pool-experts"><span class="small muted" id="pool-experts">Experts go on</span>
+    ${choices.map(([value, text]) => `<label><input type="radio" name="expert-card" data-limit="expert-${value}" data-expert="${value}"${
+      value === chosen ? " checked" : ""}> ${text}</label>`).join("")}</div>`;
+}
+
+/** Returns " (GPU n)" for a card of a PC whose name another card of that PC has too, where the cards have roles; else "". */
+function gpuMark(pc, g) {
+  return "expert_card" in pc && pc.cards.some((x) => x !== g && x.name === g.name) ? ` (GPU ${g.index})` : "";
 }
 
 /**
@@ -771,25 +790,31 @@ function limitHtml(pc, main) {
  * PC's layers and the head where it holds it (cardRuns), and how fast data moved from RAM to it when last measured.
  * With `on` (the indices the owner ticked) each name is the label of its switch, off and locked when the PC's lender
  * keeps the card out, which then keeps the owner's choice for Save (data-keep) and says when it was the one picked;
- * without it a card the pool does not use says so.  A card left off on a PC with no pick says why (its "cards_why").
+ * without it a card the pool does not use says so. Where a card can be kept for experts ("expert_card") every card in
+ * use says what it does now: its layers, "Experts only" or "No layers now".  A card left off on a PC with no pick says
+ * why (its "cards_why").
  */
 function cardsHtml(pc, on) {
   const runs = cardRuns(pc);
   return `<ul class="gcards">${pc.cards.map((g) => {
-    const part = runs.includes(g) ? `Layers ${g.layers[0]} to ${g.layers[1] - 1}${g.head ? " and the head" : ""}` : "";
+    const part = g.experts ? "Experts only" : g.layers && ("expert_card" in pc || runs.includes(g)) ? `Layers ${g.layers[0]} to ${g.layers[1] - 1}${g.head ? " and the head" : ""}`
+      : "expert_card" in pc && g.use ? "No layers now" : "";
     const says = [slotText(g), ...(g.lender_off ? [on && on.includes(g.index) ? "Picked, kept out by its lender" : "Kept out by its lender"] : !g.use && !on ? ["Not in use"] : [part, speedText(g) && `RAM to card ${speedText(g)}`]),
       !g.owner_on && !g.lender_off && pc.cards_why ? esc(pc.cards_why) : ""];
     const box = on ? `<input type="checkbox" data-limit="card" data-card="${g.index}"${g.lender_off ? ` disabled${on.includes(g.index) ? " data-keep" : ""}`
       : on.includes(g.index) ? " checked" : ""} aria-label="${esc(g.name || "GPU")} in use"> ` : "";
-    return `<li class="gcard${g.use ? "" : " off"}"><label>${box}<b>${gpuText(g)}</b></label>
+    return `<li class="gcard${g.use ? "" : " off"}"><label>${box}<b>${gpuText(g)}${gpuMark(pc, g)}</b></label>
       <span class="small muted">${says.filter(Boolean).map((x) => `<span>${x}</span>`).join("")}</span></li>`;
   }).join("")}</ul>`;
 }
 
-/** Returns the cards of a PC that each run their own part of its layers: none while they all run the same. */
+/**
+ * Returns the cards of a PC that each run their own part of its layers or only hold experts: none while they all run
+ * the same.
+ */
 function cardRuns(pc) {
-  const runs = (pc.cards || []).filter((g) => g.layers);
-  return new Set(runs.map((g) => g.layers.join())).size > 1 ? runs : [];
+  const runs = (pc.cards || []).filter((g) => g.layers || g.experts);
+  return new Set(runs.map((g) => String(g.layers))).size > 1 ? runs : [];
 }
 
 /** Returns a graphics card's slot in plain words, such as "PCIe 4, x16", or "" when its agent did not say. */
@@ -818,25 +843,28 @@ function driveHtml(pc) {
  * Returns what a limits box (limitHtml) holds now: the PC's id, the two fields' text, whether "In use" is ticked and,
  * when it has graphics card switches, the indices of the cards the owner wants (those ticked, then those the lender
  * keeps out that the owner had on, data-keep, at most GET pool's "cards_per_pc") and the ones he had on when it was
- * drawn (was).
+ * drawn (was), and the choice for the experts (expertHtml) with the saved one (wasExpert), undefined without one.
  */
 function limitOf(box) {
   const field = (key) => box.querySelector(`[data-limit="${key}"]`), cards = [...box.querySelectorAll("[data-card]")];
+  const expert = box.querySelector("[data-expert]:checked")?.dataset.expert;
   return {id: box.dataset.id, vram: field("vram")?.value, ram: field("ram")?.value, on: field("on")?.checked ?? true,
           cards: cards.length ? [...cards.filter((x) => x.checked), ...cards.filter((x) => "keep" in x.dataset)].slice(0, poolState?.cards_per_pc || 1)
-            .map((x) => Number(x.dataset.card)) : null, was: box.dataset.was};
+            .map((x) => Number(x.dataset.card)) : null, was: box.dataset.was,
+          expert: expert === "null" ? null : expert === "none" ? expert : expert && Number(expert), wasExpert: box.dataset.wasExpert};
 }
 
 /**
  * Sends a PC's limits (limitOf's) as POST pool/members: GB as MiB, an empty field or 0 as no limit, "In use" as off,
- * and the graphics cards the owner wants when they differ from the ones he had on (never an empty list). The main PC
- * has only cards, so it sends nothing while they are unchanged.
+ * and the graphics cards the owner wants when they differ from the ones he had on (never an empty list), always with
+ * his choice for the experts where there is one, also when only that changed. The main PC has only these, so it sends
+ * nothing while they are unchanged.
  */
 function saveLimits(v) {
   const mib = (text) => (Number(text) > 0 ? Math.round(Number(text) * 1024) : null);
-  const changed = v.cards?.length && [...v.cards].sort((a, b) => a - b).join() !== v.was;
+  const changed = v.cards?.length && ([...v.cards].sort((a, b) => a - b).join() !== v.was || v.expert !== undefined && String(v.expert) !== v.wasExpert);
   mapLimit = null;
-  if (changed || v.id !== poolState?.self) sendMembers({limit: v.id, vram_mib: mib(v.vram), ram_mib: mib(v.ram), off: !v.on, ...(changed ? {cards: v.cards} : {})});
+  if (changed || v.id !== poolState?.self) sendMembers({limit: v.id, vram_mib: mib(v.vram), ram_mib: mib(v.ram), off: !v.on, ...(changed ? {cards: v.cards, expert_card: v.expert} : {})});
 }
 
 /**
@@ -1290,9 +1318,9 @@ function perRow(count, width) {
 }
 
 /**
- * Returns one PC in the chain: its order, name, layers (each graphics card's part of them when its cards split them,
- * cardRuns, left out like the drop-down below), how full it is ("N of ROOM" when GET pool gives its room, else
- * the layer count), and a status only when it is not answering, is out of use, gets layers copied (copyHtml), runs no worker, is measured or loaded by the test, is started by an apply,
+ * Returns one PC in the chain: its order, name, layers (each graphics card's part of them when its cards split them or
+ * one only holds experts, cardRuns, left out like the drop-down below), how full it is
+ * ("N of ROOM" when GET pool gives its room, else the layer count), and a status only when it is not answering, is out of use, gets layers copied (copyHtml), runs no worker, is measured or loaded by the test, is started by an apply,
  * is added or taken out by one (with a dashed outline, dimmed when taken out), or is new in a draft. In Stops the layers are also a bar.
  * A card can be dragged along the chain; the chosen one shows its controls in place of being a button itself. Under
  * them is its Memory drop-down (memHtml), left out while a draft or the layout an apply loads is drawn. Only the card's
@@ -1311,7 +1339,7 @@ function pcCard(row, i, rows, dir, stop) {
   const total = rows.reduce((sum, r) => sum + (r.n || 0), 0);
   const gantt = stop && n != null ? `<span class="gantt" aria-hidden="true"><i style="left:${(a / total) * 100}%;width:${(n / total) * 100}%"></i></span>` : "";
   const runs = cardRuns(pc), split = runs.length && !draft && !mapLoads(poolState) ? `<span class="pc__gpus">${runs.map((g) =>
-    `<span>${esc(String(g.name || "GPU").replace(/^NVIDIA (GeForce )?/, ""))} · ${g.layers[0]} to ${g.layers[1] - 1}</span>`).join("")}</span>` : "";
+    `<span>${esc(String(g.name || "GPU").replace(/^NVIDIA (GeForce )?/, ""))}${gpuMark(pc, g)} · ${g.experts ? "experts only" : `${g.layers[0]} to ${g.layers[1] - 1}`}</span>`).join("")}</span>` : "";
   return `<div class="pc${stop ? " pc--stop" : ""}" style="--c:${row.c}" data-k="pc:${esc(row.id)}" data-id="${esc(row.id)}" data-i="${i}" data-dir="${dir}"
       data-n="${n ?? ""}" data-over="${over}" data-down="${down}"${move ? ` data-move="${move}"` : ""}${edit ? ` draggable="true" data-drag="row:${esc(row.id)}"` : ""}>
     <div class="pc__main"${ctl ? "" : ` tabindex="0" role="button"`} data-k="pc:${esc(row.id)}">

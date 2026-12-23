@@ -408,26 +408,51 @@ memory shows ("8 of 12 GB").
   leave it out (`"cards"` in `POST /pool/members`, also for the main PC; an empty list is no card on a member), then
   apply the pool again. Nothing moves before an apply or a test: a PC that would run on other cards shows the change
   as pending. Two cards share the PC's layers by SMs and top clock, each within its share of the VRAM, the larger card
-  last (on the main PC it holds the head), and no cut comes before layer 2. Where a second card cannot run, the PC
+  last (on the main PC it holds the head), and no cut comes before layer 2. With a NemoChonk model one of the main
+  PC's two cards can hold only experts instead (see **Expert card** below). Where a second card cannot run, the PC
   stays on one and its panel says why: a member that passes layers on to another PC, a member whose agent is older, a
   member while the main PC keeps conversation checkpoints (`--prompt-cache N`), a main PC that parks conversations,
   keeps session files (`slot_save_path`), or uses `--pipeline-windows`, `--loop-adapter`, `STRATA_SPLIT_OVERLAP`,
-  `STRATA_ADAPT_OVERLAP`, `STRATA_PCIE_BALANCE` or `STRATA_HC_REQ8`, and a PC that holds too few layers to cut. Two
-  cards you picked are refused at Apply on a member in one of those cases, on any PC that holds too few layers to cut,
-  and when they are not NVIDIA cards. Two cards you picked on a main PC that uses one of those features are applied,
-  those features are off there, and its panel says so. When a start fails with a card that was on by default, the line
-  names that card. The main PC serving alone runs on one card, the larger of two you picked; with nothing picked it
-  shows its usable cards on but no pending change, and moves to them at its first Apply with a member. Both cards with
-  no pool is a Settings start. **Test and find the fastest setup** also tries each PC that may use two cards on its
-  other card set, and a PC whose two cards are still pending on both. A setup is kept only when it wins by the test's
-  2% bar, and a winner's cards are stored as the test's choice; otherwise a pending default stays pending. The test
-  never changes cards you picked, does not try a main PC on two cards while it uses one of those features, and ends
-  each PC on cards it measured in that test or on what it ran before; a comparison also loads a PC with pending cards
-  on what it ran. If the server stops in the middle of a card trial, the card the main PC ran before is stored as the
-  test's choice, so its second card stays off until you switch it on or a later test keeps both. **Leave to the
-  fastest test** beside your pick (`"cards": null` in `POST /pool/members`) keeps the cards as they are, and the test
-  may then change them. A lender can keep cards out with `"cards"` in its node.json; a card kept out is never used,
-  even when you picked it, and a PC with no card left takes no layers.
+  `STRATA_ADAPT_OVERLAP`, `STRATA_PCIE_BALANCE` or `STRATA_HC_REQ8`, and a PC that holds too few layers to cut. A main PC
+  with a NemoChonk model still uses both: its engine has none of those features. Two cards you picked are refused at
+  Apply on a member in one of those cases, on any PC that holds too few layers to cut (a NemoChonk main PC only with
+  **No expert card**), and when they are not NVIDIA cards. Two cards you picked on a main PC that uses one of those
+  features are applied, those features are off there, and its panel says so. When a start fails with a card that was on
+  by default, the line names that card. The main PC serving alone runs on one card, the larger of two you picked (with
+  a NemoChonk model on both, when one of them holds experts); with nothing picked it shows its usable cards on but no
+  pending change, and moves to them at its first Apply with a member (a pending change does show when a NemoChonk run
+  config names two cards in `"gpu"` and leaves one idle). Both cards with no pool is a Settings start. **Test and find
+  the fastest setup** also tries each PC that may use two cards on its other card set, and a PC whose two cards are
+  still pending on both. A setup is kept only when it wins by the test's 2% bar, and a winner's cards are stored as the
+  test's choice; otherwise a pending default stays pending. The test never changes cards you picked, does not try a
+  main PC on two cards while it uses one of those features, and ends each PC on cards it measured in that test or on
+  what it ran before; a comparison also loads a PC with pending cards on what it ran. If the server stops in the middle
+  of a card trial, the card the main PC ran before is stored as the test's choice, so its second card stays off until
+  you switch it on or a later test keeps both. **Leave to the fastest test** beside your pick (`"cards": null` in `POST
+  /pool/members`) keeps the cards as they are, and the test may then change them; it also clears your choice of expert
+  card. A lender can keep cards out with `"cards"` in its node.json; a card kept out is never used, even when you
+  picked it, and a PC with no card left takes no layers.
+- **Expert card**: only for a NemoChonk model, and only on a main PC with two cards. One card runs all of the main PC's
+  layers and the head, and the other only holds experts for it. Each card's line in the main PC's panel and its box on
+  the Map say what the card does now. **Experts go on** picks the card (`"expert_card"` beside `"cards"` in `POST
+  /pool/members`):
+  - **Let the pool pick** (`null`): the experts go on the smaller card, the one with less VRAM. That wrote faster than
+    shared layers in the one test so far, with two unequal cards. When the larger card cannot hold the layers, as can
+    happen with a long context, both cards share them, so with a second PC in the pool Apply never refuses this choice
+    over a card's size. The main PC serving alone cannot share them: there Apply refuses layers that do not fit the
+    larger card, or the only card in use.
+  - **One of the two cards** (its number): the experts go there, and the other card runs the layers. Apply refuses it
+    when the layers do not fit.
+  - **No expert card, both share the layers** (`"none"`): the layers are cut between the cards as with any other model.
+    Apply refuses it when a card cannot hold its part, or when there are too few layers to cut. With the main PC serving
+    alone the choice reads **No expert card, the larger card runs every layer**, and the other card does nothing.
+
+  The sizes are those `stage_tune.py start` last read, so run it again after you change the context.
+
+  Save stores the choice and makes the cards your pick. It counts from the next load, which **Load again** starts. A
+  benchmark, a comparison or the fastest test also loads the saved choice. The estimate of the serving layout does not
+  check a choice you just saved, only Apply does. A member with two cards always shares its layers between them and has
+  no such choice.
 - **VRAM**: its workers start with `--vram-reserve-mib`, so the engine's automatic expert cache stops at the limit.
   Under the lender's limit that is the card's free VRAM at the worker's start less the limit, so the worker takes at
   most the limit even while other programs hold part of the card; under yours alone it is the card's size less it.
