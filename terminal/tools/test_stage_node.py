@@ -2106,6 +2106,22 @@ class TrustListsTest(unittest.TestCase):
             self.assertEqual(self.post(self.boss, "/trust", {"drop": [fp], "peers": True})[1]["dropped"], 0)
             self.assertTrue((self.node / "peers" / f"{fp}.pem").exists())
 
+    def test_a_certificate_file_that_is_being_read_is_changed(self):
+        """Windows refuses to replace or delete a certificate file while it is open."""
+        pem = (self.stranger / "cert.pem").read_text()
+        fp = min(sn.fingerprints(pem))
+        for peers in (True, False):
+            folder = self.node / ("peers" if peers else sn.LINK_DIR)
+            for body, left in (({"add": [pem]}, True), ({"add": [pem]}, True), ({"drop": [fp]}, False)):
+                with self.subTest(folder=folder.name, body=list(body)):
+                    file = folder / f"{fp}.pem"
+                    if file.exists():
+                        reader = open(file)
+                        self.addCleanup(reader.close)
+                        threading.Timer(0.2, reader.close).start()
+                    self.assertEqual(sn.trust_request(self.node, {**body, "peers": peers})[0], 200)
+                    self.assertEqual((file.exists(), list(folder.glob("*.tmp"))), (left, []))
+
     def test_a_pem_with_carriage_returns_keeps_the_overseer(self):
         self.oversee(self.boss)
         self.serve()
