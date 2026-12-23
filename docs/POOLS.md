@@ -445,7 +445,7 @@ memory shows ("8 of 12 GB").
     when the layers do not fit.
   - **No expert card, both share the layers** (`"none"`): the layers are cut between the cards as with any other model.
     Apply refuses it when a card cannot hold its part, or when there are too few layers to cut. With the main PC serving
-    alone the larger card runs them all, and the other does nothing.
+    alone the choice reads **No expert card, the larger card runs every layer**, and the other card does nothing.
 
   The sizes are those `stage_tune.py start` last read, so run it again after you change the context.
 

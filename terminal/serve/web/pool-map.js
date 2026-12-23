@@ -769,11 +769,12 @@ function limitHtml(pc, main) {
 
 /**
  * Returns the main PC's choice for the experts, for a model whose engine can keep a graphics card for them (GET pool's
- * "expert_card"): the pool picks (null), one of its cards by index, or "none"; `chosen` is the one marked.
+ * "expert_card"): the pool picks (null), one of its cards by index, or "none", which says what the cards then do in the
+ * layout that serves; `chosen` is the one marked.
  */
 function expertHtml(pc, chosen) {
   const choices = [[null, "Let the pool pick"], ...pc.cards.map((g) => [g.index, esc(g.name || "GPU") + gpuMark(pc, g)]),
-    ["none", "No expert card, both share the layers"]];
+    ["none", `No expert card, ${servingOf(poolState).pool?.pcs?.length === 1 ? "the larger card runs every layer" : "both share the layers"}`]];
   return `<div class="gcards" role="radiogroup" aria-labelledby="pool-experts"><span class="small muted" id="pool-experts">Experts go on</span>
     ${choices.map(([value, text]) => `<label><input type="radio" name="expert-card" data-limit="expert-${value}" data-expert="${value}"${
       value === chosen ? " checked" : ""}> ${text}</label>`).join("")}</div>`;

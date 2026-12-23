@@ -1124,6 +1124,14 @@ class PoolTab(unittest.TestCase):
         self.assertIn("<span>Layers 0 to 29 and the head</span>", side)
         self.assertIn('data-expert="1"> RTX 3070 (GPU 1)</label>', side)
 
+    def test_the_choice_of_no_expert_card_says_what_the_cards_then_do(self):
+        """Both share the layers beside a second PC; alone the larger card runs them all."""
+        for pcs, cuts, says in (([S1, S2], [30], "both share the layers"), ([S1], [], "the larger card runs every layer")):
+            p = roles_state([1, 0], [], True, None)
+            p["serving"].update(pcs=pcs, cuts=cuts)
+            with self.subTest(pcs=len(pcs)):
+                self.assertIn(f'data-expert="none"> No expert card, {says}</label>', self.switches(p, "", S1)["side"])
+
     def test_flash_next_shows_no_expert_choice(self):
         """A main PC without "expert_card" with two cards ticked and one serving, and a member: no radio buttons, no word
         on what a card does, and a changed pick is sent without the field."""
