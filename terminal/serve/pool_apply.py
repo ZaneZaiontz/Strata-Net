@@ -33,6 +33,7 @@ import pool_check
 import pool_estimate
 import pool_members
 import stage_node
+import stage_ship
 import stage_tune
 from serve.members import held_certs, node as pinned_node, report
 from serve import nemochonk_kind, pool as pools, pool_copy
@@ -237,7 +238,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     gone, Pool.workers, so applying it again starts that worker, nor while one runs with an older limit,
     Pool.stale_limits, so applying it again starts it with the new one; never with `serves_ok`, for a
     caller that checks the layout it will put back later); this PC's picked cards when it cannot run on them (several)
-    or when they changed on an AMD or Intel engine, which Apply does not move (MAIN_BACKEND);
+    or when they changed on an AMD or Intel engine, which Apply does not move (MAIN_BACKEND); a model file this PC
+    holds only a part of, without all of its own layers (stage_tune.check_main);
     a member that is not approved, is out of use (pool.off), does not answer /info, runs another release (for a
     NemoChonk model also of that engine: other_program, a version not answered yet asked once more), has no card or
     cannot run on the several it has (several); the new run config and nodes.json entries
@@ -246,9 +248,9 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     others are told, stage_tune.agreed_flags, and the link is then refused) or would refuse a flag of its new worker
     (its /info's "extra_allow"; an agent too old to list them is not checked), or that does not hold every
     byte of its new layers (stage_tune.check_held, a member that names no model, or another one, given this PC's:
-    pool_copy.model_for) and they cannot be copied there
-    (NOT_HELD, pool_copy.planned), its drive is too full for them (pool_copy.short) or its RAM limit too small
-    (pool_copy.over); a member's
+    pool_copy.model_for) and they cannot be copied there, as this PC lacks them too (stage_ship.NotHeld) or for
+    another reason (NOT_HELD, pool_copy.planned), its drive is too full for them (pool_copy.short)
+    or its RAM limit too small (pool_copy.over); a member's
     new port running, supervised or waiting to restart a worker that the old nodes.json does not name; an old worker
     that runs other layers than the old nodes.json's (one its agent does not know at all is gone, which an apply
     starts again), or a first worker that is not the one the engine links to
@@ -292,6 +294,13 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
         return SERVES, None
     if p.config.get("backend") in ("hip", "sycl") and g["here"] in p.stale_limits(g):
         return MAIN_BACKEND, None
+    try:
+        stage_tune.check_main(p.config, (pool["cuts"] or [None])[0])
+    except stage_ship.NotHeld as e:
+        return str(e), None
+    except SystemExit as e:
+        log(str(e))
+        return NOT_MADE, None
     if not members:
         return one_pc(p, g, pool, alone)
     here = p.live.get(g["here"]) or (g["results"]["pcs"].get(g["here"]) or {}).get("info") or {}
@@ -405,6 +414,8 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
             log(str(e))
             try:
                 job = pool_copy.planned(p, g, cfg, pid, spec, member_node(g, spec))
+            except stage_ship.NotHeld as e:
+                return str(e), None
             except (SystemExit, OSError, ValueError, TypeError, AttributeError) as e:
                 log(f"{names[pid]}'s layers cannot be copied: {e}")
                 top = spec.get("end") or facts.get("layers")

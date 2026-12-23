@@ -107,6 +107,23 @@ def subtract(want: list[list[int]], have: list[list[int]]) -> list[list[int]]:
     return out
 
 
+class NotHeld(SystemExit):
+    """A file this PC is to send or serve, with bytes missing that its own record of it does not list."""
+
+
+def check_here(it: Item) -> None:
+    """NotHeld when this PC's record of the file `it` (stage_node.stored_ranges: P.ranges.json beside it, a part this
+    PC was shipped once) lacks bytes of `it.ranges`, which then read as zeros.  A file without a record is whole."""
+    if not stage_node.Store.side(it.local).exists():
+        return
+    lacks = sum(n for _, n in subtract(it.ranges, merge(stage_node.stored_ranges(it.local))))
+    if lacks:
+        name = it.local.name
+        raise NotHeld(f"The main PC holds only a part of {name}: {-(-lacks >> 20)} MiB of what is needed is missing, "
+                      f"as {name}.ranges.json beside it says. Put the whole file there, delete that .ranges.json file, "
+                      "then try again.")
+
+
 def gguf_items(model_dir: Path, lo: int, hi: int, shards: list[Path] | None = None) -> list[Item]:
     """Every shard (`shards`, else each *.gguf of `model_dir`): its header, layers [lo, hi), the non-layer tensors but
     the PLE (unless layer 1 is in range)."""
@@ -193,7 +210,8 @@ def wanted(native: Path, pack_dir: Path | None, profile: Path | None, model: dic
 def to_send(ask, items: list[Item]) -> list[Item]:
     """Of `items`, those a node lacks bytes of, as covers tells it (`ask(rel)`: its /ranges answer), each cut to the
     ranges it lacks: a missing file, one of another size or from another copy whole, a shipped part the ranges it has
-    not got; a whole file of the right size is held.  ValueError for an answer that cannot be used."""
+    not got; a whole file of the right size is held.  ValueError for an answer that cannot be used, NotHeld for bytes
+    this PC lacks itself (check_here)."""
     out = []
     for it in items:
         have = ask(it.rel)
@@ -204,16 +222,22 @@ def to_send(ask, items: list[Item]) -> list[Item]:
             continue
         got = merge(have.get("ranges") or []) if same and (it.fp is None or have.get("fp") in (None, it.fp)) else []
         it.ranges = subtract(it.ranges, got)
+        check_here(it)
         if it.ranges or have.get("size") is None:
             out.append(it)
     return out
+
+
+def is_record(p: Path) -> bool:
+    """Whether p is an agent's own record of what it was shipped (stage_node.Store.side), never a file to ship."""
+    return p.name.endswith(".ranges.json")
 
 
 def tree_items(src: Path, prefix: str) -> list[Item]:
     if src.is_file():
         return [Item(src, f"{prefix}/{src.name}")]
     return [Item(p, f"{prefix}/{src.name}/{p.relative_to(src).as_posix()}")
-            for p in sorted(src.rglob("*")) if p.is_file()]
+            for p in sorted(src.rglob("*")) if p.is_file() and not is_record(p)]
 
 
 class Agent:
@@ -290,7 +314,8 @@ def ship(agent: Agent, items: list[Item], say=print, parallel: int = 4, stop_whe
     """Send what the node lacks; returns the bytes sent.  A reader thread reads and hashes the pieces READ_AHEAD
     ahead, `parallel` senders put them (each on its own connection): at most parallel + READ_AHEAD + 1 pieces in
     memory.  The first piece that fails stops the run (SystemExit) once the pieces in flight are answered, and so does
-    `stop_when(bytes sent so far)` returning true (STOPPED), asked after each piece and each second."""
+    `stop_when(bytes sent so far)` returning true (STOPPED), asked after each piece and each second.  Nothing is sent
+    when this PC lacks bytes the node needs from it (check_here)."""
     todo = []
     for it in items:
         have = agent.ranges(it.rel)
@@ -303,6 +328,7 @@ def ship(agent: Agent, items: list[Item], say=print, parallel: int = 4, stop_whe
             remote = agent.sha256(it.rel)
             if remote.get("sha256") != file_sha256(it.local):
                 miss = list(it.ranges)
+        check_here(Item(it.local, it.rel, miss))
         todo.append((it, miss))
     need = sum(n for _, miss in todo for _, n in miss)
     say(f"ship: {sum(it.nbytes for it in items) / 2**30:.2f} GiB wanted, {need / 2**30:.2f} GiB to send "
@@ -429,7 +455,7 @@ def plan(model_dir: Path, pack_dir: Path | None, profile: Path | None, bin_dir: 
     if pack_dir is not None:
         items += tree_items(pack_dir, "packs") + tree_items(profile, "data")
     if bin_dir is not None:
-        items += [Item(p, f"bin/{p.name}") for p in sorted(bin_dir.iterdir()) if p.is_file()]
+        items += [Item(p, f"bin/{p.name}") for p in sorted(bin_dir.iterdir()) if p.is_file() and not is_record(p)]
     return items
 
 

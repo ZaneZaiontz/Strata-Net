@@ -1675,6 +1675,7 @@ stopped, and nothing is written but, at the last check, the neighbours' certific
 | A ring | A ring cannot be applied: the engine runs only a chain. |
 | The first PC is not this PC | Its first PC must be Main PC, which holds the first layers and the head. |
 | It serves already (not while the last apply's `down` stands and the engine has not been loaded since: the files still name that layout, but it does not serve) | This layout is already serving. |
+| This PC was a member before, and its model files hold only the layers it was sent: its own new layers are missing | The main PC holds only a part of m.gguf: 5120 MiB of what is needed is missing, as m.gguf.ranges.json beside it says. Put the whole file there, delete that .ranges.json file, then try again. |
 | A member not approved | PC 3 is not approved yet: approve it or move it to standby. |
 | A member's agent does not answer `/info` | PC 3 does not answer: start its agent, then try again. |
 | Another release (the agent's `"engine"` against this PC's; two unknown ones count as the same) | PC 3 runs release A, this PC runs B: update it first. |
@@ -1684,6 +1685,7 @@ stopped, and nothing is written but, at the last check, the neighbours' certific
 | The new run config cannot be made (`stage_tune.py`'s own checks of the split, the members and their trust) | The new run config could not be made: the server's log says why. |
 | A member's model is set in its own `node.json` | PC 3's model is set in its node.json, so this server cannot see its files: name the model in the cluster file. |
 | A member's agent would refuse a flag its new worker gets (the agent's `/info` lists what it allows in `"extra_allow"`; an agent too old to list them is not checked, and refuses at the start as before) | PC 3's agent would refuse --bad-flag: add each to extra_allow in its node.json, or take it out of the cluster file. |
+| A member lacks bytes of its new layers, and this PC's own files lack them too | The line above about a part of m.gguf. |
 | A member lacks a byte of its new layers (the same check as `start`'s, above) | PC 3 does not hold layers 30 to 47 on its drive: download the model there (stage_fetch.py), then apply. |
 | A member's new port runs, supervises or is about to restart a worker the old `nodes.json` does not name | PC 3 already runs a worker on its port that this pool did not start. |
 | An old worker no longer runs the layers of the old `nodes.json`, or the engine does not link to its first worker | The pool was changed from outside since it was started: start it again by hand (stage_tune.py start), then apply. |
