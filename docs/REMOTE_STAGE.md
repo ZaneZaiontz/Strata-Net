@@ -1688,6 +1688,7 @@ stopped, and nothing is written but, at the last check, the neighbours' certific
 |---|---|
 | A ring | A ring cannot be applied: the engine runs only a chain. |
 | The first PC is not this PC | Its first PC must be Main PC, which holds the first layers and the head. |
+| Right after a server start: Main PC has two or more cards, they are not read yet, and `check.json` lacks their SMs or top clock. Apply then asks for the reading. Not on an AMD or Intel engine, nor for Main PC alone | Main PC's graphics cards have not been read yet. Try again in a moment. |
 | It serves already (not while the last apply's `down` stands and the engine has not been loaded since: the files still name that layout, but it does not serve) | This layout is already serving. |
 | This PC was a member before, and its model files hold only the layers it was sent: its own new layers are missing | The main PC holds only a part of m.gguf: 5120 MiB of what is needed is missing, as m.gguf.ranges.json beside it says. Put the whole file there, delete that .ranges.json file, then try again. |
 | With a NemoChonk model and `"expert_card": "none"`: Main PC holds too few layers to cut between two cards | Main PC holds too few layers in this layout to share them between two graphics cards. |

@@ -2051,7 +2051,9 @@ class Pool:
             self.readings[pid] = reading(info, self.running(g, pid, g.get("main") if spec is None else spec),
                                          None if spec is None else spec.get("port", 7841)) \
                 if info.get("ok", True) else {}
-        except Exception:
+        except Exception as e:
+            if spec is None:
+                self.say(f"this PC's facts cannot be read: {e!r}")
             self.live[pid] = None
             self.readings[pid] = {}
             if spec is not None:

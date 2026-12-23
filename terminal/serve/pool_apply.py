@@ -123,7 +123,9 @@ HANDED = ("{pc} did not take the certificates of its neighbours in this layout: 
 NOT_MADE = "The new run config could not be made: the server's log says why."
 OLD_AGENT = "{pc} runs an older pool agent: update it first."
 NO_CARD = "{pc} has no graphics card the pool may use: turn one on in its panel."
-NOT_NVIDIA = "{pc}'s graphics cards cannot share its layers: only NVIDIA cards can. Turn one off."
+NOT_NVIDIA = ("{pc}'s graphics cards cannot share its layers: one is not an NVIDIA card, or its driver does not give its "
+              "speed. Turn one off.")
+NOT_READ = f"{pool_check.MAIN}'s graphics cards have not been read yet. Try again in a moment."
 RELAY_CARDS = ("{pc} passes layers on to another PC, which it cannot do on two graphics cards yet: turn its other "
                "card off, or put it last in the chain.")
 AGENT_CARDS = "{pc} runs an older pool agent that cannot use two graphics cards: update it, or turn its other card off."
@@ -233,7 +235,9 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
             local: bool = False) -> tuple[str | None, dict | None]:
     """Why the saved pool `pool` cannot be applied by the server of `p` (a Pool; `g` its gather()), its "cards" ({ID:
     [CARD, ...]}, the fastest test's own layouts) taking the place of those PCs' picks, checked in this order, the
-    first that holds: a ring; a first PC that is not this PC; already serving (not while the last apply's
+    first that holds: a ring; a first PC that is not this PC; two or more cards here that this server has not read yet
+    since it started, while their saved facts lack the SMs or top clock (NOT_READ, not on an AMD or Intel engine nor for
+    this PC alone; the cards are then asked for); already serving (not while the last apply's
     "down" stands, see shown: its files still name the old layout, which does not serve; nor while a worker of it is
     gone, Pool.workers, so applying it again starts that worker, nor while one runs with an older limit,
     Pool.stale_limits, so applying it again starts it with the new one; never with `serves_ok`, for a
@@ -289,6 +293,13 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
         return RING, None
     if pool["pcs"][:1] != [g["here"]]:
         return HEAD, None
+    now = p.live.get(g["here"])
+    here = now or (g["results"]["pcs"].get(g["here"]) or {}).get("info") or {}
+    gpus = here.get("gpus") or []
+    if members and not now and p.config.get("backend") not in ("hip", "sycl") and len(gpus) > 1 \
+            and not all(c.get("sms") and c.get("max_clock_mhz") for c in gpus):
+        p.ask(g)
+        return NOT_READ, None
     ran = {pid: set(cards) for pid, (cards, _) in (g.get("runs") or {}).items()}
     if not serves_ok and p.applied(pool, g) and all(set(c) == ran.get(pid) for pid, c in over.items()) \
             and shown(p)["result"] != "down" and "gone" not in p.workers(g)["workers"].values() \
@@ -305,7 +316,6 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
         return NOT_MADE, None
     if not members:
         return one_pc(p, g, pool, alone)
-    here = p.live.get(g["here"]) or (g["results"]["pcs"].get(g["here"]) or {}).get("info") or {}
     line = several(here, pools.cards_in_use(here, g["main"]) if (g.get("main") or {}).get("picked") else [])
     line = line or pools.tier_short(p.config, here, g.get("main"), {}, (pool["cuts"] or [None])[0])
     if line:

@@ -41,7 +41,7 @@ const MAP_WHY = {
   no_figure: () => "out, a figure or link test is missing",
   not_answering: () => "out, not answering at the test",
 };
-const MAP_CARDS_SKIP = {not_nvidia: "only NVIDIA cards can share layers", relay_cards: "it passes layers on to another PC",
+const MAP_CARDS_SKIP = {not_nvidia: "one card is not NVIDIA's or gives no speed", relay_cards: "it passes layers on to another PC",
                         agent_cards: "it runs an older pool agent", checkpoint_cards: "the main PC keeps conversation checkpoints",
                         main_keeps: "its run config uses a feature two cards turn off", apply_refused: "Apply refused it"};
 const MAP_END_WHY = {

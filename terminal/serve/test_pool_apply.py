@@ -738,6 +738,36 @@ class ApplyTest(Setup):
         (self.tmp / "cluster.json").write_text(json.dumps(cluster))
         self.assertEqual(refused(self.named("Pool A")), pool_apply.NOT_NVIDIA.format(pc=pool_check.MAIN))
 
+    def test_the_main_pcs_cards_are_judged_only_once_read(self):
+        """Right after a start check.json's older facts name the main PC's two cards without SMs and top clock: picked
+        or by default, the apply is refused as not read yet and the cards are asked for.  Once they are read, or when
+        the saved facts are complete, it goes through."""
+        cards = [{"name": "RTX 3070", "vram_mib": 8192, "sms": 46, "max_clock_mhz": 2100},
+                 {"name": "RTX 3080", "vram_mib": 10240, "sms": 68, "max_clock_mhz": 2100}]
+        saved = {"ram_mib": 65536, "gpus": [{k: c[k] for k in ("name", "vram_mib")} for c in cards]}
+        read = {**saved, "gpus": cards}
+        cluster = json.loads((self.tmp / "cluster.json").read_text())
+
+        def line(info: dict, live: dict | None) -> str | None:
+            self.p.live[HERE], self.facts[HERE] = live, {"info": info}
+            (self.tmp / "check.json").write_text(json.dumps({"v": 1, "pcs": self.facts, "links": self.links}))
+            return pool_apply.refusal(self.p, self.p.gather(), self.named("Pool B"))[0]
+        for main in ({"main": {"cards": [0, 1]}}, {}):
+            (self.tmp / "cluster.json").write_text(json.dumps({**cluster, **main}))
+            with self.subTest(main=main), mock.patch.object(sn, "gpu_info", return_value=cards):
+                self.p.ask.reset_mock()
+                self.assertEqual(line(saved, None),
+                                 "Main PC's graphics cards have not been read yet. Try again in a moment.")
+                self.p.ask.assert_called_once()
+                self.assertIsNone(line(saved, read))
+                self.assertIsNone(line(read, None))
+
+    def test_a_failed_reading_of_the_main_pc_is_logged(self):
+        with mock.patch.object(sn, "pc_info", side_effect=ValueError("no VRAM figure")):
+            self.p.read_pc(HERE, None, self.p.gather())
+        self.assertIn("this PC's facts cannot be read: ValueError('no VRAM figure')", self.p.said)
+        self.assertIsNone(self.p.live[HERE])
+
     def test_a_remote_stage_swaps_dflash2_for_the_run_configs_mtp(self):
         """DFlash2 does not run beside a remote stage: a first layout from a main PC that runs it starts the MTP of the
         run config instead, with its --spec; without a remote stage the drafter stays."""
