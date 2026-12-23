@@ -188,9 +188,12 @@ void test_cold_experts() {
     check(nc_cold_break_even(3342336, 26.2, 5) == 12, "fewer threads do not lower the break-even");
     check(nc_cold_break_even(3342336, 26.2, 26) == 24, "twice the threads double the break-even");
 
-    check(nc_cold_copy_all_from(36.0, 32, 256) == 32 && nc_cold_copy_all_from(22.0, 12, 512) == 512, "a fast link: all are copied");
-    check(nc_cold_copy_all_from(22.0, 13, 512) == 0 && nc_cold_copy_all_from(21.9, 12, 512) == 0 &&
-          nc_cold_copy_all_from(22.0, 12, 511) == 0, "more threads, a slower link or a shorter chunk: none are");
+    check(nc_cold_copy_all_from(36.0, 32, 256, false) == 32 && nc_cold_copy_all_from(22.0, 12, 512, false) == 512,
+          "a fast link: all are copied");
+    check(nc_cold_copy_all_from(22.0, 13, 512, false) == 0 && nc_cold_copy_all_from(21.9, 12, 512, false) == 0 &&
+          nc_cold_copy_all_from(22.0, 12, 511, false) == 0, "more threads, a slower link or a shorter chunk: none are");
+    check(nc_cold_copy_all_from(33.1, 5, 1024, true) == 0 && nc_cold_copy_all_from(33.1, 4, 1024, true) == 512 &&
+          nc_cold_copy_all_from(36.0, 5, 1024, true) == 32, "auto copies all with 4 threads or from 36 GB/s, else it chooses");
 
     int n = 5;
     check(NcEngineOpts().cold_min_tokens == kNcColdAuto, "auto by default");

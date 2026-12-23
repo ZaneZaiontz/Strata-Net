@@ -4006,7 +4006,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
                     cudaEventDestroy(pe0);
                     cudaEventDestroy(pe1);
                     const int eff_cpu_thr = (opts.cpu_threads > 0) ? opts.cpu_threads : nc_auto_cpu_threads();
-                    const int all_from = opts.peer_device < 0 ? nc_cold_copy_all_from(gbps, eff_cpu_thr, Tmax) : 0;
+                    const int all_from = opts.peer_device < 0 ? nc_cold_copy_all_from(gbps, eff_cpu_thr, Tmax, cold_auto) : 0;
                     if (all_from > 0) {
                         enable_cold_stage = true;
                         cold_min_t = all_from;

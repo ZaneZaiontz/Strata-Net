@@ -24,8 +24,8 @@ constexpr int kNcColdCpuThreads = 13;
 constexpr int kNcColdAuto = -1;
 
 /// The fewest tokens of a chunk for which copying an expert of `expert_bytes` over a link of `link_gbs` GB/s takes no
-/// longer than computing them on the CPU.  It grows with the CPU threads above 13.  Fewer threads do not lower it: that was
-/// not measured.
+/// longer than computing them on the CPU.  It grows with the CPU threads above 13.  Fewer threads do not lower it: with 5
+/// threads and 33 GB/s, 12 was faster than copying every expert, and no lower number was tried.
 inline int nc_cold_break_even(double expert_bytes, double link_gbs, int cpu_threads) {
     const double copy_us = kNcColdCopyUs + expert_bytes / (link_gbs * 1e3);
     const double faster_cpu = std::max(1.0, (double)cpu_threads / kNcColdCpuThreads);
@@ -34,10 +34,12 @@ inline int nc_cold_break_even(double expert_bytes, double link_gbs, int cpu_thre
 
 /// The shortest prompt chunk whose cold experts are all copied to the GPU, 0 when no chunk is treated so: then `auto`
 /// chooses for each expert, and without it the CPU computes them all.  PCIe Gen4/5 x16 (22 GB/s or more) beats a CPU with few
-/// threads; PCIe Gen3 / x8 does not.
-inline int nc_cold_copy_all_from(double link_gbs, int cpu_threads, int max_chunk) {
+/// threads; PCIe Gen3 / x8 does not.  With `can_choose` (`auto` can choose for each expert) few means at most 4 threads: with
+/// 5 choosing was faster, fewer were not measured.
+inline int nc_cold_copy_all_from(double link_gbs, int cpu_threads, int max_chunk, bool can_choose) {
     if (link_gbs >= 36.0) return 32;
-    return link_gbs >= 22.0 && max_chunk >= 512 && cpu_threads <= 12 ? 512 : 0;
+    const int few_threads = can_choose ? 4 : 12;
+    return link_gbs >= 22.0 && max_chunk >= 512 && cpu_threads <= few_threads ? 512 : 0;
 }
 
 /// Reads the value of --cold-min-tokens: "auto" (kNcColdAuto) or a number of tokens, 0 for off.  False for anything else.
