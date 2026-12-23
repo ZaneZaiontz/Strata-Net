@@ -32,8 +32,9 @@ inline int nc_cold_break_even(double expert_bytes, double link_gbs, int cpu_thre
     return (int)std::ceil(copy_us / (kNcColdCpuUs - kNcColdGpuUs) * faster_cpu);
 }
 
-/// The shortest prompt chunk whose cold experts are all copied to the GPU, 0 when the CPU computes them.  PCIe Gen4/5 x16
-/// (22 GB/s or more) beats a CPU with few threads; PCIe Gen3 / x8 does not.
+/// The shortest prompt chunk whose cold experts are all copied to the GPU, 0 when no chunk is treated so: then `auto`
+/// chooses for each expert, and without it the CPU computes them all.  PCIe Gen4/5 x16 (22 GB/s or more) beats a CPU with few
+/// threads; PCIe Gen3 / x8 does not.
 inline int nc_cold_copy_all_from(double link_gbs, int cpu_threads, int max_chunk) {
     if (link_gbs >= 36.0) return 32;
     return link_gbs >= 22.0 && max_chunk >= 512 && cpu_threads <= 12 ? 512 : 0;

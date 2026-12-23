@@ -4052,14 +4052,15 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
                 g.allocated = bytes_before;
             }
         }
-        g.cold_count = g.cold_stage_slots > 0 && g.cold_min_tokens > 1;
+        const bool cold_copies = g.cold_stage_slots > 0 && (opts.promote_thresh > 0 || opts.elastic);
+        g.cold_count = cold_copies && g.cold_min_tokens > 1;
         if (g.cold_count)
             std::fprintf(stderr, "[nc]   GPU %d: cold experts with %d or more tokens of a prompt chunk are computed on the "
                                  "GPU, the others on the CPU\n",
                          g.dev_id, g.cold_min_tokens);
-        else if (opts.cold_min_tokens > 0 && g.cold_stage_slots == 0 && pcie_cold_mode != 0)
+        else if (opts.cold_min_tokens > 0 && !cold_copies && pcie_cold_mode != 0)
             std::fprintf(stderr, "[nc]   GPU %d: --cold-min-tokens has no effect: it needs tensor cores, a chunk of 32 or "
-                                 "more and 65 MiB of VRAM\n",
+                                 "more, 65 MiB of VRAM, and --promote above 0 or --elastic 1\n",
                          g.dev_id);
         g.scratch_bytes += g.allocated - allocated_before;
         const size_t planned = nc_plan_scratch_bytes(cfg_, opts_, impl_->max_eb_total) + (4u << 20);
