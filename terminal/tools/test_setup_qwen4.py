@@ -100,8 +100,10 @@ class Table(unittest.TestCase):
             self.assertNotIn(b, setup.MODELS)
 
     def refused(self, *argv):
-        """What setup says when it refuses `argv`. Its first step after the checks is stubbed: a lost refusal fails here and installs nothing."""
-        with mock.patch.object(sys, "argv", ["setup.py", *argv]), mock.patch.object(setup, "move_over_old_layout", side_effect=AssertionError("setup went on")), \
+        """What setup says when it refuses `argv`. Its first step after the checks and the Qwen4 installer are stubbed: a lost refusal fails here and installs nothing."""
+        went_on = AssertionError("setup went on")
+        with mock.patch.object(sys, "argv", ["setup.py", *argv]), mock.patch.object(setup, "move_over_old_layout", side_effect=went_on), \
+                mock.patch.object(setup, "install_qwen4", side_effect=went_on), \
                 contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as stop:
             setup.main()
         self.assertEqual(stop.exception.code, 2)
