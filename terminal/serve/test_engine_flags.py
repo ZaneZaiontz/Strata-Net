@@ -3,7 +3,7 @@
 - every flag the server, the pool, the node agent, setup and the app put on the engine's command line is one its parser takes;
 - every part of the parser's flag chain sets parsed the way the next part needs it;
 - every Verifier gets its CUDA providers before it starts;
-- a fatal GPU error is told by gpu_fatal_text alone, on the main PC and on a worker;
+- a fatal GPU error is told by gpu_fatal.hpp alone, on the main PC and on a worker;
 - every window graph the Verifier launches is first selected in bp_state_, which says how its logits are read.
 
 SOURCES is the code that builds or edits this engine's arguments. setup.py and `strata launch` are covered only by the command lines saved
