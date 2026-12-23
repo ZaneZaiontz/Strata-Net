@@ -635,6 +635,11 @@ if(STRATA_BUILD_TESTS)
   target_link_libraries(gpu_report_test PRIVATE ${CMAKE_DL_LIBS})
   add_test(NAME gpu_report_test COMMAND gpu_report_test)
 
+  # which error texts end the engine as a fatal GPU fault: this GPU's, not the remote stage's (header-only, no GPU)
+  add_executable(gpu_fatal_test tests/program/gpu_fatal_test.cpp)
+  target_include_directories(gpu_fatal_test PRIVATE include)
+  add_test(NAME gpu_fatal_test COMMAND gpu_fatal_test)
+
   # #3702: the later-stage reserve of the layer split search (header-only arithmetic, pinned against the old expression)
   add_executable(stage_reserve_test tests/program/stage_reserve_test.cpp)
   target_include_directories(stage_reserve_test PRIVATE include)

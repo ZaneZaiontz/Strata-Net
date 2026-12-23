@@ -179,6 +179,7 @@
 #include "strata/program/split_rules.hpp"
 #include "strata/program/stage_reserve.hpp"
 #include "strata/program/split_walk.hpp"
+#include "strata/program/gpu_fatal.hpp"
 #include "strata/program/gpu_report.hpp"
 #include "strata/program/kv_stream_telemetry.hpp"
 #include "strata/prefill/loan_rules.hpp"
@@ -4139,24 +4140,16 @@ static void exit_if_gpu_fatal(const std::string& err) {
         }
         if (fire) exit_gpu_fatal("injected (STRATA_INJECT_FATAL): an illegal memory access was encountered");
     }
-    static const char* const gone[] = {"illegal memory access", "illegal address", "unspecified launch failure", "launch failure",
-                                       "hardware exception", "illegal instruction", "misaligned address", "uncorrectable", "launch timed out",
-                                       "device-side assert", "device lost"};
-    const auto has_fatal_phrase = [](const std::string& s) {
-        for (const char* w : gone)
-            if (s.find(w) != std::string::npos) return true;
-        return false;
-    };
     const cudaError_t sticky = cudaPeekAtLastError();
     if (sticky != cudaSuccess) {
         // (by the runtime's own text, so that CUDA, HIP and SYCL builds read it the same way)
         const std::string text = cudaGetErrorString(sticky);
-        if (has_fatal_phrase(text)) exit_gpu_fatal(err.empty() ? text : err);
+        if (strata::program::gpu_fatal_text(text)) exit_gpu_fatal(err.empty() ? text : err);
     }
     // #10775: even when an upstream error path already consumed the sticky runtime status (e.g. after WDDM VRAM
     // eviction), a fatal CUDA/WDDM phrase in `err` means the device context is poisoned and must exit cleanly so the
     // server restarts it rather than hanging half-open.
-    if (!err.empty() && has_fatal_phrase(err)) exit_gpu_fatal(err);
+    if (strata::program::gpu_fatal_text(err)) exit_gpu_fatal(err);
 }
 
 namespace {
