@@ -4115,12 +4115,14 @@ static bool prepare_gated_window(strata::core::gated::Packet& packet,
     return true;
 }
 
+static bool g_stage_worker = false;
+
 // #4350: after a fatal GPU error (an illegal memory access, a launch failure) the device context cannot be used again, and unwinding the
 // destructors on it can hang until the stall watchdog (#224).  A failed decode window / commit therefore ends the engine at once when the
 // runtime holds a sticky error, with "ERR fatal GPU error: ..." as its last stdout line: the server fails the request in flight with a 503
 // and starts the engine again on the next request, like any engine death.
 // STRATA_INJECT_FATAL=N (a test hook, off when unset): the Nth decode window fails with the text of a real fatal error, the same way.
-static bool g_stage_worker = false;
+// A stage worker prints none of these lines: end_worker ends it with a line of its own, and the node agent starts it again.
 [[noreturn]] static void exit_gpu_fatal(const std::string& what) {
     if (g_stage_worker) strata::program::end_worker(what);
     std::fprintf(stderr, "strata serve: fatal GPU error (%s): the engine ends so that the server can start it again\n", what.c_str());

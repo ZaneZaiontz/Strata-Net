@@ -617,12 +617,14 @@ A worker also ends itself when it cannot serve any more: after a fatal error of 
 timed out on it. This holds for `strata` and for `strata-nemochonk` (a NemoChonk pass that hangs ends by the watchdog
 above). In most cases it sends the error to the main process first (a commit and a position table have no reply).
 Then it ends with exit code 3 and the log line `strata stage worker: ERROR: the worker ends so that the node agent can
-start it again`. The agent starts it after 5 s, doubling up to 300 s ([Tools](#tools)). Meanwhile:
+start it again`. The agent starts it after 5 s, doubling up to 300 s ([Tools](#tools)). Without an agent, or with
+`"restart": false`, start it by hand. Meanwhile:
 
 - the main engine ends the request it was working on and stays loaded, and a new request waits for the worker for up to
   `STRATA_REMOTE_CONNECT_S` (180 s);
-- with `--pipeline-windows` or `--batch`, on an error at a request's start (its reset or restore) and with
-  `strata-nemochonk`, the main engine ends too when it gets the error, and the server starts it again;
+- with `--pipeline-windows` or `--batch` (there also when the link is lost before an error arrives), on an error at a
+  request's start (its reset or restore) and with `strata-nemochonk`, the main engine ends too, and the server starts it
+  again;
 - the server goes on with the answer when it can
   ([A PC drops in the middle of an answer](#a-pc-drops-in-the-middle-of-an-answer)).
 
