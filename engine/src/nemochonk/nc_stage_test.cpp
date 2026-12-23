@@ -27,7 +27,7 @@ namespace net = strata::net;
 
 namespace {
 
-constexpr int kCut = 2, kContext = 4096, kChunk = 8, kBadToken = 5000, kHangToken = 5001, kSlowToken = 6000;
+constexpr int kCut = 2, kContext = 4096, kChunk = 8, kBadToken = 5000, kHangToken = 5001, kFaultToken = 5002, kSlowToken = 6000;
 constexpr int kHangSave = 701, kHangRestore = 702, kHangRollback = 703;
 int g_fail = 0;
 
@@ -72,7 +72,7 @@ std::vector<int> expected(int prompt, int n) {
 
 std::atomic<bool> g_stop{false};
 
-/// `worker PORT`: serves blocks that add up their rows; the row of kBadToken fails, that of kSlowToken takes 50 ms, that of
+/// `worker PORT`: serves blocks that add up their rows; the row of kBadToken fails, that of kFaultToken as on a dead GPU, that of kSlowToken takes 50 ms, that of
 /// kHangToken makes progress for 6 s and then never returns.  Saving the sum kHangSave and restoring the sum kHangRestore
 /// never return either, nor does a rollback to the sum kHangRollback.
 int worker_child(int port) {
@@ -90,6 +90,10 @@ int worker_child(int port) {
             if ((int)in[0] == kSlowToken) std::this_thread::sleep_for(std::chrono::milliseconds(50));
             if ((int)in[0] == kBadToken) {
                 err = "this worker's own error";
+                return false;
+            }
+            if ((int)in[0] == kFaultToken) {
+                err = "CUDA error at nc_engine.cu:1: unspecified launch failure";
                 return false;
             }
             for (int s = 0; (int)in[0] == kHangToken; ++s) {
@@ -767,6 +771,18 @@ void test_processes() {
     check(m->says("READY", 5), "a third main process links");
     m->send("BADS");
     check(m->ended(15) && m->code == 1, "an unload that hangs does not keep it for 15 s");
+
+    worker = start_worker();
+    {
+        Reader r("127.0.0.1:" + g_port);
+        check(worker && r.stage.connect(r.err) && r.read(kBadToken, 1) == -1 && !worker->ended(1), "a worker's own error does not end it");
+    }
+    {
+        Reader r("127.0.0.1:" + g_port);
+        check(worker && r.stage.connect(r.err) && r.read(kFaultToken, 1) == -1 && worker->ended(5) && worker->code == 3,
+              "a fatal GPU error does, with exit 3");
+        check(contains(r.err, "unspecified launch failure"), "after its error reached the main process");
+    }
 
     worker.reset();
     ::setenv("STRATA_WATCHDOG_S", "3", 1);

@@ -5,6 +5,7 @@
 #include "strata/core/watchdog_limits.hpp"
 #include "strata/net/stage_cards.hpp"
 #include "strata/net/stage_ckpt_store.hpp"
+#include "strata/program/gpu_fatal.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -532,6 +533,13 @@ int nc_serve_stage(const std::string& bind_addr, int port, std::shared_ptr<net::
     h.prefill = [&](const int64_t*, int64_t T, int64_t pos0, int64_t, int64_t skip, const float* rows_in,
                     float* rows_out, std::string& err) {
         return pass(rows_in, T, skip, pos0, false, rows_out + (size_t)skip * row, err);
+    };
+
+    h.failed = [](const std::string& err) {
+        if (!program::worker_fatal_text(err)) return;
+        std::fprintf(stderr, "strata serve: stage worker: fatal GPU error (%s): ending\n", err.c_str());
+        std::fflush(stderr);
+        std::_Exit(3);
     };
 
     start_watchdog();
