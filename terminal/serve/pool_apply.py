@@ -620,9 +620,10 @@ def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None
     "strays", no new worker, the run config less POOL_KEYS and the layout flags
     (pool.LAYOUT), and the engine's spawn without them.  With a pick (the "main" block's "cards") it runs on the
     largest card of it alone, as its "gpu" when that differs, or for an engine that takes_tier on both, one of them for
-    experts, as in a pool (stage_tune.tier_cards; with the owner's "none" on the largest alone); without one the run config stays as it is, unless such an engine
-    would leave a card it names idle (pool.idle_card): then it runs on the default cards.  Both cards sharing the
-    layers with no pool is a Settings start (a plain local split of every layer), not a pool's."""
+    experts, as in a pool (stage_tune.tier_cards; with the owner's "none" on the largest alone); without one the run
+    config stays as it is, unless such an engine would leave a card it names idle (pool.idle_card): then it runs on the
+    default cards.  Both cards sharing the layers with no pool is a Settings start (a plain local split of every
+    layer), not a pool's."""
     outdir = p.run_config.parent if p.run_config else None
     if outdir is None or not alone and ("pool_members" not in p.written or not (outdir / "nodes.json").exists()):
         return OLD_CONFIG, None

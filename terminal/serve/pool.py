@@ -577,8 +577,8 @@ def cards_view(info: dict, spec, span: list | None, main: bool, ran: list | None
     as its agent last read it idle (None when not read), whether the pool uses it (stage_node.served_gpus), the
     layers [FIRST, END) of `span` each card it runs on holds (`ran`, in the order they run, cut at `cuts`, Pool.runs;
     else the cards in use, each the whole span; with `tier` the first holds them all and the others none, only experts,
-    which "experts" says on them), the output head on the main PC's last one with layers, where the engine keeps it, and the transfer speed from RAM
-    its engine last measured on it, with when ("link_gbps", "link_at").
+    which "experts" says on them), the output head on the main PC's last one with layers, where the engine keeps it,
+    and the transfer speed from RAM its engine last measured on it, with when ("link_gbps", "link_at").
     "owner_on" is the owner's own choice (the entry's "cards", else the default card), kept apart from "use"
     (owner_on and not lender_off).  "lender_off" is a card the lending PC keeps out (its "limit"'s
     "cards", stage_node.lent)."""
@@ -1639,10 +1639,10 @@ class Pool:
         "rooms" null when its file does not give those.  A PC's "stale_limit" is true when its worker of the serving
         layout runs with an older limit (stale_limits).  "cards_by" says who picked its cards: "owner", "fastest" or
         None (the default card).  With a model whose engine takes_tier this PC has "expert_card", the owner's choice for
-        the experts (stage_tune.expert_choice: a card, "none" or None, the pool picks).  This PC also has "drive_read" (drive_read) and "memory"
-        (memory), and "drive_never" true when the engine never reads from the drive, whatever its switch says.
-        "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's shown)
-        and "fastest" is the setup it last found, or None (its saved)."""
+        the experts (stage_tune.expert_choice: a card, "none" or None, the pool picks).  This PC also has "drive_read"
+        (drive_read) and "memory" (memory), and "drive_never" true when the engine never reads from the drive, whatever
+        its switch says. "fastest_run" follows the job of "Test and find the fastest setup" (serve/pool_fastest.py's
+        shown) and "fastest" is the setup it last found, or None (its saved)."""
         from serve import pool_apply, pool_bench, pool_fastest
         g = self.gather()
         if g is None:
@@ -2070,9 +2070,9 @@ class Pool:
     def key(self, pc: str, role: str) -> dict:
         """The key of a PC's lines in RESULTS: the PC, its role, the model, the size of its files, the engine's
         settings (see settings) and, for a PC that uses more than one card, its cards (self.card_sets), so a figure
-        measured on one card never counts for two; a one-card key is as before, so its lines keep counting.  The main PC's
-        also names the card that only holds experts ("expert_card") while one does, as the same two cards in the same
-        order may also share the layers.  Of the
+        measured on one card never counts for two; a one-card key is as before, so its lines keep counting.  The main
+        PC's also names the card that only holds experts ("expert_card") while one does, as the same two cards in the
+        same order may also share the layers.  Of the
         engine's environment only the variables the run config's "env" sets (a saved tuning's included) or the server
         gives a default for (speed_switches.ENGINE_START_DEFAULTS) go in, with the values the engine got: what it only
         inherits from the server's own environment (a launcher's tokens and ports) would change the key at every
@@ -2394,8 +2394,8 @@ class Pool:
         (the serving layout's row too): its GPU entry in "working" then reads "assumed" with "like" naming
         that PC, and "assumed" gets SAME_GPU; a typed link between neighbours adds TYPED_LINK.  Every PC of a row
         holds a keep and the K/V copies in its RAM (reserve), and a row with no GPU time for a PC is asked again for
-        whether it fits (probed) and whether this PC's cards can hold its layers as its owner chose (tier_short), except the
-        serving layout with nothing made up: that row is GET /pool's estimate,
+        whether it fits (probed) and whether this PC's cards can hold its layers as its owner chose (tier_short),
+        except the serving layout with nothing made up: that row is GET /pool's estimate,
         the planner's no-fit included.  Every pair of any other row must have a link with numbers (gaps), else it reads "needs
         test", and so does any row with a PC that is getting the model (members.getting), with that PC in
         "untested".  A best row (cuts None) is searched by pool_estimate.estimate, which checks every pair itself and

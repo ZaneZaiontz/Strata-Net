@@ -1263,8 +1263,9 @@ def start(cluster: dict, outdir: Path, split: str, config: str | None, cluster_f
     """A split given by hand, without tuning: prepare's config and entries checked (check_held; a refusal leaves
     OUTDIR as it was), then with `cluster_file` main.json's "pool_facts" and "pool_node_facts" read anew (pool_facts)
     with the engine args they were read with ("pool_args"; facts that are new to an engine that takes_tier have it
-    prepared once more, as they may change what the main PC's cards do: tier_cards), OUTDIR/main.json and OUTDIR/nodes.json written and the
-    workers started by `apply`.  A main that lacks layers of its own is refused the same way (check_main)."""
+    prepared once more, as they may change what the main PC's cards do: tier_cards), OUTDIR/main.json and
+    OUTDIR/nodes.json written and the workers started by `apply`.  A main that lacks layers of its own is refused the
+    same way (check_main)."""
     cfg, reqs = prepare(cluster, outdir, split, config, cluster_file, members)
     check_main(cfg, reqs[0]["begin"])
     check_held(stage_node.client_context(stage_node.tls_dir(cluster.get("tls_dir"), "stage_tune"), "stage_tune"),

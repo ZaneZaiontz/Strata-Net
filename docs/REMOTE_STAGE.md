@@ -1520,8 +1520,9 @@ every flag with its value and every `STRATA_*` variable the run config's `"env"`
 default for, with the value the engine gets, a path by its last part only. The layout flags (`--layer-split`,
 `--split-device`, `--remote-stage`, and for a NemoChonk model `--peer-device` and `--peer-direct`), the three flags
 the server adds itself and `STRATA_REMOTE_TIMING` are left out. The key lists a PC's two cards in the order they run,
-and names the main PC's card that only holds experts (`"expert_card"`; a benchmark row does too). So a changed setting starts a new key, whose figures count again after 200 windows. A
-setting given only through the shell that starts the server is not seen, so put engine settings in the run config.
+and names the main PC's card that only holds experts (`"expert_card"`; a benchmark row does too). So a changed setting
+starts a new key, whose figures count again after 200 windows. A setting given only through the shell that starts the
+server is not seen, so put engine settings in the run config.
 
 A PC's figure for a layout adds the newest lines of its key until they hold 5,000 windows, and needs 200 of them. It
 takes the lines of that very layout first, so a cut that was served is priced from its own lines, then those of each
