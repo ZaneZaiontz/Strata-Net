@@ -1,8 +1,9 @@
-"""Checks engine/src/program/generate.cpp for merge mistakes that still compile.
+"""Checks engine/src/program/generate.cpp and engine/src/core/verify.cpp for merge mistakes that still compile.
 
 - every flag the server, the pool, the node agent, setup and the app put on the engine's command line is one its parser takes;
 - every part of the parser's flag chain sets parsed the way the next part needs it;
-- every Verifier gets its CUDA providers before it starts.
+- every Verifier gets its CUDA providers before it starts;
+- every window graph the Verifier launches is first selected in bp_state_, which says how its logits are read.
 
 SOURCES is the code that builds or edits this engine's arguments. setup.py and `strata launch` are covered only by the command lines saved
 in the config snapshot and by FROM_SETUP, the flags setup.py adds that the snapshot does not show. A flag in SOURCES that is not for this
@@ -23,18 +24,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 TERMINAL = ROOT / "terminal"
 GENERATE = ROOT / "engine" / "src" / "program" / "generate.cpp"
+VERIFY = ROOT / "engine" / "src" / "core" / "verify.cpp"
 
 SOURCES = [
     *(p for d in ("serve", "serve/server_parts") for p in sorted((TERMINAL / d).glob("*.py"))
-      if not re.match(r"test_|hy4_|inkling_|ling32_|nemochonk_|images|lastrun|mcp_fake", p.name)),
+      if not re.match(r"test_|hy4_|inkling_|ling32_|nemochonk_|muse_|dsv41_|ds_pictures|images|lastrun|mcp_fake", p.name)),
     *(TERMINAL / "tools" / f"{n}.py" for n in ("stage_node", "stage_tune", "pool_estimate")),
     *(TERMINAL / "strata_control" / f"{n}.py" for n in ("setup_config", "drafting", "tune_knobs", "user_args", "conversation_cache_size",
                                                          "vram_fit", "gpu_fit", "arg_layers", "calibration", "mac_fit")),
     *(ROOT / "app" / "host" / "server" / f"native-{n}.mjs" for n in ("control", "resources", "user-args")),
 ]
 
-OTHER_ENGINES = {"--context", "--cpu", "--ctx", "--device", "--draft-max", "--dspark", "--engram", "--expert-vram", "--hybrid-rows", "--lookup",
-                 "--max-ctx", "--model", "--mtp-dir", "--mtp-gguf", "--parallel", "--reasoning-effort", "--threads", "--vision-device", "--vision-max-pixels",
+OTHER_ENGINES = {"--context", "--cpu", "--ctx", "--device", "--draft-max", "--dspark", "--dspark-gguf", "--engram", "--expert-vram", "--hybrid-rows", "--lookup",
+                 "--max-ctx", "--model", "--mtp-dir", "--mtp-gguf", "--parallel", "--reasoning-effort", "--threads", "--vision-device", "--vision-max-pixels", "--vision-mode",
                  "--vision-shard", "--vram-reserve"}
 PICTURE_READER = {"--max-tokens", "--min-tokens", "--mmproj"}
 BEFORE_THE_PARSER = {"--export-tokenizer", "--info", "--list-devices", "--plan-split", "--version"}
@@ -44,10 +46,10 @@ FROM_SETUP = {"--embd-gguf", "--peer-reserve-mib", "--remote-expert-opt"}
 OTHER = OTHER_ENGINES | PICTURE_READER | BEFORE_THE_PARSER | OTHER_PROGRAMS
 
 
-def engine_source() -> str:
-    """generate.cpp without its comments, on the same line numbers."""
+def engine_source(path: Path = GENERATE) -> str:
+    """A C++ source without its comments, on the same line numbers."""
     return re.sub(r"""("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])')|//[^\n]*|/\*.*?\*/""", lambda m: m[1] or "\n" * m[0].count("\n"),
-                  GENERATE.read_text(encoding="utf-8", errors="replace"), flags=re.S)
+                  path.read_text(encoding="utf-8", errors="replace"), flags=re.S)
 
 
 def flag_chain(src: str) -> str:
@@ -119,6 +121,16 @@ def verifier_starts(src: str) -> dict[str, bool]:
     return starts
 
 
+def window_launches(src: str) -> dict[str, bool]:
+    """Each launch of a window graph in verify.cpp, and whether its function selects the graph in bp_state_ before it. A commit graph
+    (commit_*, it->second) and the graph that saves a window's rows (save_bm_) write no logits, so they are left out."""
+    launches = {}
+    for call in re.finditer(r"\b(?:cudaGraphLaunch\(|launch_o\.emplace\()(?!commit_|save_bm_|it->second)(\w+)", src):
+        body = src[src.rfind("\n}\n", 0, call.start()):call.start()]
+        launches[f"verify.cpp:{src.count(chr(10), 0, call.start()) + 1}: {call[0]}"] = "bp_state_.select_" in body
+    return launches
+
+
 class EngineSource(unittest.TestCase):
     def test_the_parts_of_the_flag_chain_set_parsed(self):
         """The flag parser is one else-if chain cut into parts for MSVC's nesting limit. A middle part starts with parsed = true, and every
@@ -144,6 +156,12 @@ class EngineSource(unittest.TestCase):
         self.assertTrue(starts, "no Verifier::init call found (update this test)")
         self.assertEqual([call for call, bound in starts.items() if not bound], [],
                          "a CUDA engine does not start if Verifier::init runs without bind_providers")
+
+    def test_every_window_graph_is_selected(self):
+        launches = window_launches(engine_source(VERIFY))
+        self.assertTrue(any("fl_exec_" in launch for launch in launches), "the pipelined launch is not found (update this test)")
+        self.assertEqual([launch for launch, selected in launches.items() if not selected], [],
+                         "without bp_state_.select_* before the launch the logits can be those of an older window")
 
 
 @unittest.skipUnless(os.environ.get("STRATA_FLAGS_EXE"), "needs STRATA_FLAGS_EXE: a built strata")
