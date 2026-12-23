@@ -140,6 +140,26 @@ class FetchTest(unittest.TestCase):
         self.assertFalse(bad.exists())
         self.assertTrue(bad.with_name(bad.name + ".bad").is_file())
 
+    def test_a_whole_file_loses_the_record_of_its_shipped_parts(self):
+        """Both files were checked once and have a record of parts.  The first is whole: hashed, not downloaded.  The
+        second has holes: its old mark is not trusted and its record stays until it is whole."""
+        paths = self.fetch()
+        profile = self.tmp / "data" / "prof.bin"
+        profile.parent.mkdir()
+        sides = [sn.Store.side(p) for p in (*paths, profile)]
+        for side in sides:
+            side.write_text(json.dumps({"fp": None, "ranges": [[0, 100]]}))
+        paths[1].write_bytes(bytes(len(DATA[FILES[1]])))
+        self.hub.requests.clear()
+        with self.assertRaises(SystemExit):
+            self.fetch()
+        self.assertEqual([r for r in self.downloads() if r.endswith(paths[0].name)], [])
+        self.assertEqual([side.exists() for side in sides], [False, True, True])
+        with self.packing():
+            self.fetch(profile="prof.bin")
+        self.assertEqual(paths[1].read_bytes(), DATA[FILES[1]])
+        self.assertEqual([side.exists() for side in sides], [False, False, False])
+
     def test_a_file_checked_for_another_commit_is_replaced_at_once(self):
         self.fetch()
         p = self.dest / FILES[1].split("/")[-1]

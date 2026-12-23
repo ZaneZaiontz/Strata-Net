@@ -910,6 +910,29 @@ def check_held(ctx, cfg: dict, nodes: list[dict], timeout: float = 60, node_of=N
                      + (f"; and {len(lacking) - 3} more" if len(lacking) > 3 else ""))
 
 
+def check_main(cfg: dict, end: int | None) -> None:
+    """Before anything starts: SystemExit when a file of the main's run config `cfg` that this PC was shipped once as a
+    member lacks bytes the main needs (stage_ship.check_here): layers 0 to `end` (not included; None: every layer), the
+    blocks after the last layer (a draft block) and what is outside the blocks.  Without such a record nothing is
+    read."""
+    import stage_ship
+    files = stage_join.model_files(cfg)
+    if files is None:
+        return
+    native, pack, profile = files
+    records = "*.ranges.json"
+    if not any(native.parent.glob(records)) and \
+            not (pack and (any(pack.rglob(records)) or stage_node.Store.side(profile).exists())):
+        return
+    try:
+        layers = model_layers(str(native))[0]
+        for lo, hi in ((0, end or layers), (layers, sys.maxsize)):
+            for it in stage_ship.wanted(native, pack, profile, {"dir": "", "pack": ""}, lo, hi):
+                stage_ship.check_here(it)
+    except (OSError, ValueError) as e:
+        sys.exit(f"stage_tune: this PC cannot read its own model files: {e}")
+
+
 def start_workers(ctx, nodes: list[dict], timeout: float = 900, node_of=None) -> tuple[str, str] | None:
     """Each nodes.json entry's worker started through its agent, the last first (a relay connects to the next when it
     starts), with a line for each that listens, each call to an agent given at most `timeout` seconds.  At the first
@@ -1175,8 +1198,9 @@ def start(cluster: dict, outdir: Path, split: str, config: str | None, cluster_f
     """A split given by hand, without tuning: prepare's config and entries checked (check_held; a refusal leaves
     OUTDIR as it was), then with `cluster_file` main.json's "pool_facts" and "pool_node_facts" read anew (pool_facts)
     with the engine args they were read with ("pool_args"), OUTDIR/main.json and OUTDIR/nodes.json written and the
-    workers started by `apply`."""
+    workers started by `apply`.  A main that lacks layers of its own is refused the same way (check_main)."""
     cfg, reqs = prepare(cluster, outdir, split, config, cluster_file, members)
+    check_main(cfg, reqs[0]["begin"])
     check_held(stage_node.client_context(stage_node.tls_dir(cluster.get("tls_dir"), "stage_tune"), "stage_tune"),
                cfg, reqs)
     if cluster_file is not None:

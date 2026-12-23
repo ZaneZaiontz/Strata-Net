@@ -965,6 +965,14 @@ class ModelTest(ToolCase):
         self.main("model", str(one))
         self.assertEqual(json.loads(self.config("one").read_text())["args"][1], str(one))
 
+    def test_a_file_this_pc_holds_only_a_part_of_is_refused(self):
+        side = Path(f"{self.gguf}.ranges.json")
+        side.write_text('{"fp": null, "ranges": []}')
+        self.assertIn(f"The main PC holds only a part of {self.gguf.name}", self.refuses(str(self.gguf)))
+        side.write_text(json.dumps({"fp": None, "ranges": [[0, self.gguf.stat().st_size]]}))
+        self.main("model", str(self.gguf))
+        self.assertTrue(self.config().exists())
+
     def test_the_same_quant_under_another_name_gets_its_own_config(self):
         self.main("model", str(self.gguf))
         before = self.written()
