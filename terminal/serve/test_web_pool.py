@@ -158,6 +158,17 @@ def cards_state() -> dict:
     return p
 
 
+def roles_state(ran: list, cuts: list, tier: bool, expert, name: str = "RTX 3080") -> dict:
+    """members_state() of a NemoChonk pool with no PC waiting, Server 1 serving layers 0 to 29 on an RTX 3070 (card 0) and a
+    card `name` (1), both ticked by the owner: it runs `ran` in that order, cut at `cuts` or with `tier` the first alone,
+    and the saved choice for the experts is `expert`."""
+    p = members_state(waiting=[], cards_per_pc=2, checkpoints=False)
+    p["pcs"][0].update(cards_by="owner", expert_card=expert, drive_never=True, cards=pools.cards_view(
+        {"gpus": [gpu("RTX 3070", 8192, pcie_gen="3", pcie_width="4"), gpu(name, 10240)]}, {"cards": [0, 1]}, [0, 30], True,
+        ran, cuts, tier))
+    return p
+
+
 def one_pick() -> dict:
     """cards_state() with PC 3's owner on its first card only, as a server with one card per PC keeps it."""
     p = cards_state()
@@ -998,8 +1009,8 @@ class PoolTab(unittest.TestCase):
 
     def switches(self, p: dict, steps: str, pid: str = PC3) -> dict:
         """The panel of PC `pid` drawn from `p`, its switches and fields read from the rendered panel, then `steps`:
-        JavaScript that can flip(i) a switch through the page's input handler and save(). The bodies sent, the ticks
-        after each flip and the panel."""
+        JavaScript that can flip(i) a switch or choose(value) for the experts through the page's input handler, and save().
+        The bodies sent, the ticks after each flip and the panel."""
         return self.map_page(f"""const sent = [], kept = [];
             globalThis.fetch = async (url, opts) => {{ if (url === 'pool') return {{ok: false, status: 500}};
               sent.push(JSON.parse(opts.body)); return {{ok: true, status: 200, json: async () => ({{ok: true, message: 'saved'}})}}; }};
@@ -1008,7 +1019,11 @@ class PoolTab(unittest.TestCase):
               dataset: {{limit: 'card', card, ...(rest.includes('data-keep') ? {{keep: ''}} : {{}})}}}}));
             const fields = html.includes('data-limit="vram"') ? {{'[data-limit="vram"]': {{value: ''}}, '[data-limit="ram"]': {{value: ''}},
               '[data-limit="on"]': {{checked: true}}}} : {{}};
-            const box = {{dataset: {{id: '{pid}', was: /data-was="([^"]*)"/.exec(html)[1]}}, querySelector: (q) => fields[q], querySelectorAll: () => ticks}};
+            const wasExpert = (/data-was-expert="([^"]*)"/.exec(html) || [])[1];
+            fields['[data-expert]:checked'] = wasExpert && {{dataset: {{limit: 'expert', expert: /data-expert="([^"]*)" checked/.exec(html)[1]}}}};
+            const box = {{dataset: {{id: '{pid}', was: /data-was="([^"]*)"/.exec(html)[1], wasExpert}}, querySelector: (q) => fields[q], querySelectorAll: () => ticks}};
+            const choose = (value) => {{ fields['[data-expert]:checked'].dataset.expert = value;
+              $('pool-page-map').oninput({{target: {{dataset: {{limit: `expert-${{value}}`}}, matches: () => false, closest: () => box, checked: true}}}}); }};
             const save = async () => {{ mapClick({{target: {{closest: (s) => (s === '[data-limits]' ? {{}} : s === '.limit' ? box : null)}}}}); await settle(); }};
             const flip = (i) => {{ ticks[i].checked = !ticks[i].checked; $('pool-page-map').oninput({{target: Object.assign(ticks[i], {{closest: () => box}})}});
               kept.push(ticks.map((x) => x.checked)); }};
@@ -1062,6 +1077,60 @@ class PoolTab(unittest.TestCase):
         self.assertEqual(got["kept"], [[True, True]])
         self.assertEqual(got["innerHTML"], [{"limit": S1, "vram_mib": None, "ram_mib": None, "off": False, "cards": [0, 1]}])
         self.assertEqual(members.members_body(got["innerHTML"][0]), ("limit", (S1, None, None, False, [0, 1])))
+
+    def test_the_page_shows_and_moves_the_expert_card(self):
+        """The three layouts of a NemoChonk main PC: each card's line in its panel, its box on the Map and its Monitor row
+        say what the card does now, and the radio buttons the saved choice.  A choice is drawn again before it is saved,
+        and Save sends it with the cards in a body the server takes; unchanged it sends nothing."""
+        for ran, cuts, tier, expert, lines, box, row in (
+                ([1, 0], [], True, None, ("Experts only", "Layers 0 to 29 and the head"),
+                 ("experts only", "0 to 29"), "GPU 0 experts only, GPU 1 0-29"),
+                ([0, 1], [], True, 1, ("Layers 0 to 29 and the head", "Experts only"),
+                 ("0 to 29", "experts only"), "GPU 0 0-29, GPU 1 experts only"),
+                ([0, 1], [11], False, "none", ("Layers 0 to 10", "Layers 11 to 29 and the head"),
+                 ("0 to 10", "11 to 29"), "GPU 0 0-10, GPU 1 11-29")):
+            with self.subTest(expert=expert):
+                p = roles_state(ran, cuts, tier, expert)
+                got = self.switches(p, "", S1)
+                side = " ".join(got["side"].split())
+                self.assertEqual(re.findall(r"<span>PCIe [34], x\d+</span><span>([^<]*)</span>", side), list(lines))
+                self.assertIn('role="radiogroup" aria-labelledby="pool-experts"', side)
+                self.assertEqual(re.findall(r'type="radio"[^>]*data-expert="(\w+)"( checked)?> ([^<]*)</label>', side), [
+                    (str(v).replace("None", "null"), " checked" * (v == expert), text) for v, text in (
+                        (None, "Let the pool pick"), (0, "RTX 3070"), (1, "RTX 3080"),
+                        ("none", "No expert card, both share the layers"))])
+                els = self.map_page("els.seen = {innerHTML: openHtml({key: 'k', id: '" + S1 + "', name: 'Server 1', layers: "
+                                    "[0, 29], pc: {}, prev: {}, at: 0}, 0, {warm: false})};", p)
+                self.assertIn(f'<span class="pc__gpus"><span>RTX 3070 · {box[0]}</span><span>RTX 3080 · {box[1]}</span></span>',
+                              els["pool-map-chain"]["innerHTML"])
+                self.assertIn(f"layers 0-29 ({row})".replace("-", "–"), els["seen"]["innerHTML"])
+        got = self.switches(roles_state([1, 0], [], True, None), """await save(); choose('1'); drawMap(poolState);
+            const again = $('pool-map-side').innerHTML; await save(); choose('none'); await save(); choose('null'); flip(0); await save();
+            sent.push(/data-expert="([^"]*)" checked/.exec(again)[1]);""", S1)["innerHTML"]
+        body = {"limit": S1, "vram_mib": None, "ram_mib": None, "off": False}
+        self.assertEqual(got, [{**body, "cards": [0, 1], "expert_card": 1}, {**body, "cards": [0, 1], "expert_card": "none"},
+                               {**body, "cards": [1], "expert_card": None}, "1"])
+        self.assertEqual([members.members_body(x)[1][4:] for x in got[:3]], [([0, 1], 1), ([0, 1], "none"), ([1], None)])
+
+    def test_a_nemochonk_main_pc_says_what_each_ticked_card_does(self):
+        """Alone with no expert card the smaller card holds nothing now; two cards of one name carry their numbers."""
+        side = " ".join(self.switches(roles_state([1], [], False, "none", "RTX 3070"), "", S1)["side"].split())
+        self.assertIn("<b>RTX 3070 8 GB (GPU 0)</b>", side)
+        self.assertIn("<span>No layers now</span>", side)
+        self.assertIn("<b>RTX 3070 10 GB (GPU 1)</b>", side)
+        self.assertIn("<span>Layers 0 to 29 and the head</span>", side)
+        self.assertIn('data-expert="1"> RTX 3070 (GPU 1)</label>', side)
+
+    def test_flash_next_shows_no_expert_choice(self):
+        """A main PC without "expert_card" with two cards ticked and one serving, and a member: no radio buttons, no word
+        on what a card does, and a changed pick is sent without the field."""
+        p = roles_state([1], [], False, None)
+        del p["pcs"][0]["expert_card"]
+        got = self.switches(p, "flip(0); await save();", S1)
+        for text in ("Experts", "data-expert", "data-was-expert", "No layers now", "Layers 0 to 29"):
+            self.assertNotIn(text, got["side"])
+        self.assertEqual(got["innerHTML"], [{"limit": S1, "vram_mib": None, "ram_mib": None, "off": False, "cards": [1]}])
+        self.assertNotIn("data-expert", self.switches(cards_state(), "")["side"])
 
     def test_an_owners_pick_can_be_handed_to_the_fastest_test(self):
         """PC 3's cards picked by its owner show "Leave to the fastest test"; it sends "cards": null with PC 3's saved
