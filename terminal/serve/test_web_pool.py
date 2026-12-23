@@ -1110,6 +1110,9 @@ class PoolTab(unittest.TestCase):
         body = {"limit": S1, "vram_mib": None, "ram_mib": None, "off": False}
         self.assertEqual(got, [{**body, "cards": [0, 1], "expert_card": 1}, {**body, "cards": [0, 1], "expert_card": "none"},
                                {**body, "cards": [1], "expert_card": None}, "1"])
+        side = self.switches(roles_state([1, 0], [], True, None), "", S1)["side"]
+        self.assertEqual(re.findall(r'data-limit="(expert-\w+)"', side), ["expert-null", "expert-0", "expert-1", "expert-none"],
+                         "drawMap finds the focused button again by this value")
         self.assertEqual([members.members_body(x)[1][4:] for x in got[:3]], [([0, 1], 1), ([0, 1], "none"), ([1], None)])
 
     def test_a_nemochonk_main_pc_says_what_each_ticked_card_does(self):

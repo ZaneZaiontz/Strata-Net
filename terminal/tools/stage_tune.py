@@ -784,7 +784,7 @@ def expert_choice(block, cards: list[int]) -> int | str | None:
     there: its "expert_card" when that is "none" (both cards share the layers) or one of two cards in use; None when
     the pool picks, also for a stored card that is not one of two in use."""
     expert = (block or {}).get("expert_card")
-    return expert if expert == "none" or len(cards) == 2 and expert in cards else None
+    return expert if expert == "none" or type(expert) is int and len(cards) == 2 and expert in cards else None
 
 
 def card_short(facts, gpu: dict, first: int, end: int | None) -> tuple[float, float] | None:

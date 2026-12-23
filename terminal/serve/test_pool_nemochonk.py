@@ -687,7 +687,8 @@ class TierTest(Nemochonk):
         self.assertEqual(self.runs(), (None, None, self.chain(22)))
 
     def test_few_layers_still_get_both_cards(self):
-        """Two layers cannot be cut between two cards, and need not be."""
+        """Two layers cannot be cut between two cards, and need not be; the pool's own pick keeps them on the larger card
+        also when they are too big for it, as they cannot be shared."""
         self.facts[S2]["info"]["ram_mib"] = 65536
         self.check()
         self.pools[0].update(name="Cut 2", cuts=[2])
@@ -695,6 +696,10 @@ class TierTest(Nemochonk):
         self.applied(2)
         self.assertEqual(self.runs()[::2], ([1, 0], self.chain(2) + TIER))
         self.assertNotIn("cards_why", self.main())
+        self.applied(22)
+        self.sized(300, 10000)
+        self.applied(2)
+        self.assertEqual(self.runs()[::2], ([1, 0], self.chain(2) + TIER))
 
     def test_flash_next_settings_keep_the_tier(self):
         """What makes a Flash Next main PC stay on one card (pool_apply.main_keeps) does nothing in this engine."""
@@ -879,13 +884,12 @@ class TierTest(Nemochonk):
 
     def test_main_pc_alone_refuses_the_pools_pick_when_it_is_too_big(self):
         """Alone there is no second PC to share the layers beside, so with no choice for the experts Apply and the estimate
-        refuse them, nothing is written or stopped, and the same sizes with Server 2 are shared.  With no card picked and
-        a run config on one card, which Apply keeps, nothing is refused."""
+        refuse them, nothing is written or stopped, and the same sizes with Server 2 are shared.  So they do with no card
+        picked and a run config on both cards, which Apply keeps."""
         self.sized(300, 4096)
         why = "Main PC's RTX 3080 cannot hold layers 0 to 39 and the head (15.7 GiB needed, 10.0 GiB of VRAM), and the " \
               "other card only holds experts"
         alone = {"rows": [{"pcs": [HERE], "cuts": []}]}
-        self.assertEqual(self.p.what_if(alone)[1]["estimates"][0]["why"], "needs test")
         self.pick(0, 1)
         config = (self.tmp / "main.json").read_text()
         self.assertEqual(self.p.what_if(alone)[1]["estimates"][0]["why"], why)
@@ -894,6 +898,37 @@ class TierTest(Nemochonk):
         self.assertEqual((self.tmp / "main.json").read_text(), config)
         self.applied(22)
         self.assertNotIn("--peer-device", self.runs()[2])
+        cluster = json.loads((self.tmp / "cluster.json").read_text())
+        (self.tmp / "cluster.json").write_text(json.dumps({**cluster, "main": {}}))
+        self.assertEqual(self.p.what_if(alone)[1]["estimates"][0]["why"], why)
+        self.assertEqual(pool_apply.apply(self.p, "Alone", [HERE], []), ("unchanged", pool_apply.NO_FIT.format(why=why)))
+
+    def one_card_alone(self, card: str, size: str) -> None:
+        """Main PC alone with 300 MiB a layer is refused, by Apply and the estimate, for the one `card` it would run on."""
+        why = f"Main PC's {card} cannot hold layers 0 to 39 and the head (15.7 GiB needed, {size} GiB of VRAM)"
+        _, answer = self.p.what_if({"rows": [{"pcs": [HERE], "cuts": []}]})
+        self.assertEqual(answer["estimates"][0]["why"], why)
+        self.assertEqual(pool_apply.apply(self.p, "Alone", [HERE], []), ("unchanged", pool_apply.NO_FIT.format(why=why)))
+        self.assertEqual({c[1] for c in self.calls} - {"/info", "/ranges", "/fetch"}, set())
+
+    def test_main_pc_alone_on_one_ticked_card_is_checked(self):
+        self.sized(300, 4096)
+        self.pick(0)
+        self.one_card_alone("RTX 3070", "8.0")
+
+    def test_main_pc_alone_on_its_run_configs_one_card_is_checked(self):
+        """With no card picked Apply keeps the run config's card: the one it names, else CUDA 0's."""
+        self.sized(300, 4096)
+        self.one_card_alone("RTX 3080", "10.0")
+        self.p.written = self.p.config = {**self.p.written, "gpu": [0]}
+        (self.tmp / "main.json").write_text(json.dumps(self.p.written))
+        self.one_card_alone("RTX 3070", "8.0")
+
+    def test_a_stored_expert_card_that_is_no_card_in_use_lets_the_pool_pick(self):
+        """A card that is gone, or a value typed by hand that is no card number."""
+        for stored in (5, True, 1.0):
+            with self.subTest(stored=stored):
+                self.assertIsNone(stage_tune.expert_choice({"expert_card": stored}, [0, 1]))
 
     def test_a_start_shares_layers_too_big_by_the_facts_it_reads(self):
         """stage_tune.py start on a run config whose facts are for a shorter context: the facts it reads anew decide."""

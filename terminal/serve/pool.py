@@ -822,19 +822,21 @@ def memory(info: dict, spec, facts: dict, node_facts: dict) -> list[int] | None:
 
 def tier_short(config: dict, info: dict, spec, facts: dict, cut: int | None = None) -> str | None:
     """Why the main PC (its facts `info`, its entry `spec`) cannot run layers [0, `cut`), or every layer alone for None,
-    on its two cards as its owner chose (stage_tune.expert_choice) when the engine of the run config `config`
-    takes_tier: the card that runs them all, or with the choice "none" one of the two for its part of them (alone the
-    larger card, which then runs every layer), is too small by the model's `facts` (stage_tune.card_short), or the
-    layers are too few to share (pool_apply.FEW_LAYERS).  The planner misses this, as it adds up a PC's cards and sizes
-    only the expert cache from them.  With no choice it is asked only for the main PC alone, when an apply would run it
-    on two cards (its cards are picked, or `config` names two): beside a second PC the pool shares the layers that do
-    not fit the larger card (stage_tune.tier_cards).  None when they fit, with one card and for any other engine."""
+    on the cards an apply would run there, as its owner chose (stage_tune.expert_choice), when the engine of the run
+    config `config` takes_tier: the card that runs them all, or with the choice "none" one of the two for its part of
+    them (alone the larger card, which then runs every layer), is too small by the model's `facts`
+    (stage_tune.card_short), or the layers are too few to share (pool_apply.FEW_LAYERS).  The planner misses this, as it
+    adds up a PC's cards and sizes only the expert cache from them.  Beside a second PC only a choice for two cards is
+    checked: with none the pool shares the layers that do not fit the larger card (stage_tune.tier_cards).  Alone the
+    card that runs every layer always is, with no pick on the cards `config` names, else CUDA 0's, as pool_apply.one_pc
+    keeps them.  None when they fit and for any other engine."""
     from serve import pool_apply
     cards, end = cards_in_use(info, spec), cut or facts.get("layers")
-    expert = stage_tune.expert_choice(spec, cards)
-    if len(cards) != 2 or not end or not stage_tune.takes_tier(config):
+    if not cut and not (spec or {}).get("picked"):
+        cards = stage_node.served_gpus(info.get("gpus") or [], gpu_list(config) or None)
+    if not cards or not end or not stage_tune.takes_tier(config):
         return None
-    if expert is None and (cut or not (spec or {}).get("picked") and len(gpu_list(config)) < 2):
+    if cut and (len(cards) != 2 or stage_tune.expert_choice(spec, cards) is None):
         return None
     gpus, tier = info["gpus"], stage_tune.tier_cards(config, spec, info["gpus"], cards)
     parts = [(tier[0] if tier else cards[-1], 0, end)]

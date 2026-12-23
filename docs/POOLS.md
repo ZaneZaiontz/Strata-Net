@@ -440,12 +440,14 @@ memory shows ("8 of 12 GB").
     shared layers in the one test so far, with two unequal cards. When the larger card cannot hold the layers, as can
     happen with a long context, both cards share them. This choice is never refused for the size of a card while a second
     PC is in the pool. The main PC alone cannot share them, so there Apply refuses layers that do not fit the larger
-    card.
+    card, or its only card in use.
   - **One of the two cards** (its number): the experts go there, and the other card runs the layers. Apply refuses it
     when they do not fit.
   - **No expert card, both share the layers** (`"none"`): the layers are cut between the cards as with any other model.
     Apply refuses it when a card cannot hold its part, or when there are too few layers to cut. With the main PC serving
     alone the larger card runs them all, and the other does nothing.
+
+  The sizes are those `stage_tune.py start` last read, so run it again after you change the context.
 
   Save stores the choice and makes the cards your pick. It counts from the next load, which **Load again** starts. A
   benchmark, a comparison or the fastest test also loads the saved choice. The estimate of the layout that serves does
