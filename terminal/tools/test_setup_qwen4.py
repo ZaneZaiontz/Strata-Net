@@ -99,20 +99,25 @@ class Table(unittest.TestCase):
                 self.assertFalse([f for f in table.values() if b in setup.sizes_of_family(f)])
             self.assertNotIn(b, setup.MODELS)
 
+    def refused(self, *argv):
+        """What setup says when it refuses `argv`. Its first step after the checks is stubbed: a lost refusal fails here and installs nothing."""
+        with mock.patch.object(sys, "argv", ["setup.py", *argv]), mock.patch.object(setup, "move_over_old_layout", side_effect=AssertionError("setup went on")), \
+                contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as stop:
+            setup.main()
+        self.assertEqual(stop.exception.code, 2)
+        return err.getvalue()
+
     def test_the_cli_takes_the_family_and_the_flags(self):
         r = subprocess.run([sys.executable, str(HERE.parent / "setup.py"), "--family", "qwen4-35b-a3b", "--help"], capture_output=True, text=True, timeout=120)
         self.assertEqual(r.returncode, 0)
         for flag in ("qwen4-35b-a3b", "--ple", "--effort", "--loop", "--thinking", "Compact"):
             self.assertIn(flag, r.stdout)
         self.assertIn("off|low|medium|high|xhigh|max", r.stdout)
-        bad = subprocess.run([sys.executable, str(HERE.parent / "setup.py"), "--family", "qwen4-35b-a3b", "--effort", "medium", "--yes", "--no-start"], capture_output=True, text=True, timeout=120)
-        self.assertEqual(bad.returncode, 2)
+        self.assertIn("argument --effort: invalid choice", self.refused("--family", "qwen4-35b-a3b", "--effort", "medium", "--yes", "--no-start"))
         # --model UD-Q4_K_XL is accepted by the parser (the only complaint is the bad effort), and a name nobody has is refused
-        r = subprocess.run([sys.executable, str(HERE.parent / "setup.py"), "--family", "qwen4-35b-a3b", "--model", "UD-Q4_K_XL", "--effort", "medium", "--yes", "--no-start"], capture_output=True, text=True, timeout=120)
-        self.assertEqual(r.returncode, 2)
-        self.assertIn("--effort", r.stderr)
-        self.assertIn("argument --effort: invalid choice", r.stderr)               # (the usage line names every flag; the error line is the one complaint)
-        self.assertNotIn("argument --model", r.stderr)
+        said = self.refused("--family", "qwen4-35b-a3b", "--model", "UD-Q4_K_XL", "--effort", "medium", "--yes", "--no-start")
+        self.assertIn("argument --effort: invalid choice", said)               # (the usage line names every flag; the error line is the one complaint)
+        self.assertNotIn("argument --model", said)
         r = subprocess.run([sys.executable, str(HERE.parent / "setup.py"), "--family", "qwen4-35b-a3b", "--model", "UD-Q9", "--yes", "--no-start"], capture_output=True, text=True, timeout=120)
         self.assertEqual(r.returncode, 2)
         self.assertIn("argument --model: invalid choice", r.stderr)
