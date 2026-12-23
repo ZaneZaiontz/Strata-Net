@@ -5,6 +5,7 @@
 
 int main() {
     using strata::program::gpu_fatal_text;
+    using strata::program::worker_fatal_text;
     const char* const fault = "verify: launch: an illegal memory access was encountered";
     const struct { std::string err; bool fatal; } cases[] = {
         {fault, true},
@@ -23,6 +24,24 @@ int main() {
             std::fprintf(stderr, "FAIL: \"%s\" should %send the engine\n", c.err.c_str(), c.fatal ? "" : "not ");
             ++failed;
         }
+    const std::string late = "verify: timed out at layer 3; its GPU waits were released and the GPU finished (#267)";
+    const struct { std::string err; bool ends; } worker_cases[] = {
+        {fault, true},
+        {late, true},
+        {"verify: an earlier window never finished on the GPU (#267); restart the engine", true},
+        {"remote stage (worker): " + late, false},
+        {"relay: the next worker: remote stage (worker): " + late, false},
+        {"verify: commit launch: out of memory", false},
+    };
+    for (const auto& c : worker_cases)
+        if (worker_fatal_text(c.err) != c.ends) {
+            std::fprintf(stderr, "FAIL: \"%s\" should %send a worker\n", c.err.c_str(), c.ends ? "" : "not ");
+            ++failed;
+        }
+    if (gpu_fatal_text(late)) {
+        std::fprintf(stderr, "FAIL: a window that timed out is not a fatal GPU error of a main process\n");
+        ++failed;
+    }
     std::printf("gpu_fatal_test: %d failed\n", failed);
     return failed != 0;
 }

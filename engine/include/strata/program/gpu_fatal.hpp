@@ -19,4 +19,11 @@ inline bool gpu_fatal_text(const std::string& err) {
     return false;
 }
 
+/// Whether a stage worker ends for `err`, its own: a fatal fault of its GPU, or a window that timed out ("(#267)", after
+/// which the verifier takes no other window).  Never for an error of the link or of another worker, as above.
+inline bool worker_fatal_text(const std::string& err) {
+    if (err.rfind("remote stage", 0) == 0 || err.rfind("relay: ", 0) == 0) return false;
+    return gpu_fatal_text(err) || err.find("(#267)") != std::string::npos;
+}
+
 }  // namespace strata::program

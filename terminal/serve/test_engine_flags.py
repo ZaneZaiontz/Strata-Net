@@ -164,7 +164,7 @@ class EngineSource(unittest.TestCase):
         body = src[src.index("static void exit_if_gpu_fatal("):]
         body = body[:body.index("\n}\n")]
         self.assertEqual((body.count("gpu_fatal_text("), body.count("exit_gpu_fatal("), "launch failure" in body), (2, 3, False))
-        self.assertIn("hs.failed = exit_if_gpu_fatal;", src)
+        self.assertRegex(src, r"hs\.failed = \[\]\(const std::string& e\) \{\s*exit_if_gpu_fatal\(e\);\s*if \(strata::program::worker_fatal_text\(e\)\) exit_gpu_fatal\(e\);")
 
     def test_every_window_graph_is_selected(self):
         """A function with two selections passes the first check with one of them gone, so the selections are counted too."""

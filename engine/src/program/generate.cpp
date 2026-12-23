@@ -23272,7 +23272,10 @@ int main(int argc, char** argv) {
                     return v ? (int64_t) std::atoll(v) : 0;
                 }();
                 int64_t wk_runs = 0;
-                hs.failed = exit_if_gpu_fatal;
+                hs.failed = [](const std::string& e) {
+                    exit_if_gpu_fatal(e);
+                    if (strata::program::worker_fatal_text(e)) exit_gpu_fatal(e);
+                };
                 hs.run = [&](int T, const int32_t* tokens, int64_t pos0, std::string& e) -> bool {
                     const WkBusy busy("stage worker window");
                     exit_if_gpu_fatal("");
