@@ -13627,7 +13627,7 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
 
 def effort_problem(family, effort) -> str | None:
     """Why `family` does not take this `--effort` word, with the levels it has; None when it takes it, or when the family has no effort setting (the word is not used then).
-    The second tuple holds the words an installer turns into one of its own levels."""
+    In the table, a family's second tuple is the words its installer turns into one of its own levels."""
     levels, also = {
         qwen4_family.FAMILY: (qwen4_family.EFFORTS, ("none",)),
         nemochonk_family.FAMILY: (nemochonk_family.REASONING_LEVELS, ("off", "none", "xhigh")),

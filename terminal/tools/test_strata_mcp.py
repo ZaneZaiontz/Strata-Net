@@ -1055,7 +1055,7 @@ class MacCatalog(unittest.TestCase):
         with self.ling32_released(False), self.qwen4_released(False):
             self.assertEqual([f["family"] for f in s.model_table(hw)], ["qwen", "unsloth", "gyro", "hy4-flash", "nemochonk", "inkling-2-mini", "glimmer", "deepseek41"])
 
-    def test_the_model_list_ends_with_qwen4_when_it_is_released(self):          # 0.2.26: Qwen4-35B-A3B is released (data/qwen4-sources.json)
+    def test_the_model_list_has_qwen4_when_it_is_released(self):          # 0.2.26: Qwen4-35B-A3B is released (data/qwen4-sources.json)
         s, hw = self.hw(32)
         with self.ling32_released(True), self.qwen4_released(True):
             self.assertEqual([f["family"] for f in s.model_table(hw)], ["qwen", "unsloth", "gyro", "hy4-flash", "nemochonk", "inkling-2-mini", "ling-3.2-air", "qwen4-35b-a3b", "glimmer", "deepseek41"])

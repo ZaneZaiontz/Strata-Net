@@ -100,7 +100,7 @@ class Table(unittest.TestCase):
             self.assertNotIn(b, setup.MODELS)
 
     def refused(self, *argv):
-        """What setup says when it refuses `argv`. Its first step after the checks and the Qwen4 installer are stubbed: a lost refusal fails here and installs nothing."""
+        """What setup says when it refuses `argv`. The Qwen4 installer and the first step after the checks are stubbed, so a lost refusal fails here and installs nothing."""
         went_on = AssertionError("setup went on")
         with mock.patch.object(sys, "argv", ["setup.py", *argv]), mock.patch.object(setup, "move_over_old_layout", side_effect=went_on), \
                 mock.patch.object(setup, "install_qwen4", side_effect=went_on), \
