@@ -183,11 +183,17 @@ void test_cold_experts() {
     check(on_gpu(true, 7) == "CCGG", "7 tokens: only experts with 7 or more go to the GPU");
     check(on_gpu(false, 7) == "CCCC", "a chunk too short for the GPU stays on the CPU");
 
-    check(nc_cold_break_even(3342336, 26.2) == 7, "break-even on a 26.2 GB/s link");
-    check(nc_cold_break_even(3342336, 6.4) == 17, "break-even on a 6.4 GB/s link");
+    check(nc_cold_break_even(3342336, 26.2, 13) == 12, "break-even on a 26.2 GB/s link");
+    check(nc_cold_break_even(3342336, 6.4, 13) == 23, "break-even on a 6.4 GB/s link");
+    check(nc_cold_break_even(3342336, 26.2, 5) == 12, "fewer threads do not lower the break-even");
+    check(nc_cold_break_even(3342336, 26.2, 26) == 24, "twice the threads double the break-even");
+
+    check(nc_cold_copy_all_from(36.0, 32, 256) == 32 && nc_cold_copy_all_from(22.0, 12, 512) == 512, "a fast link: all are copied");
+    check(nc_cold_copy_all_from(22.0, 13, 512) == 0 && nc_cold_copy_all_from(21.9, 12, 512) == 0 &&
+          nc_cold_copy_all_from(22.0, 12, 511) == 0, "more threads, a slower link or a shorter chunk: none are");
 
     int n = 5;
-    check(NcEngineOpts().cold_min_tokens == 0, "off by default");
+    check(NcEngineOpts().cold_min_tokens == kNcColdAuto, "auto by default");
     check(nc_read_cold_min_tokens("0", n) && n == 0, "0 is off");
     check(nc_read_cold_min_tokens("auto", n) && n == kNcColdAuto, "auto");
     check(nc_read_cold_min_tokens("16", n) && n == 16, "a number of tokens");

@@ -33,6 +33,12 @@ Additional platform and topology compatibility:
   - **Symmetric Pipeline (`--gpus 2`)**: block-split pipeline across GPUs (`20/20` Base or `21/19` MTP) with 100% dynamic LRU VRAM experts across both GPUs and 50/50 split KV cache for 256K+ context.
   - **Asymmetric 3-Way Parallel Peer-Direct (`--gpus 1 --peer-device 1 --peer-direct 1`)**: all dense layers, KV cache, and dynamic LRU experts on Primary GPU 0; a second VRAM expert tier on Peer GPU 1 joined via hardware system-scope mapped-flag signaling (`nc_peer_copy_and_signal` + `nc_wait_flag_ge`, zero per-layer `cudaStreamSynchronize`); cold experts overlapped on CPU AVX2. Cuts Host RAM expert usage by ~44% (`29.09 GiB` vs `51.89 GiB` on `Q4_K_M`, `21.79 GiB` on `BF16+MXFP4`).
 - **Elastic CUDA VMM (`--elastic 1`) & Expert Profile (`--expert-profile`)**: dynamically borrows unused long-context KV VRAM for extra MoE expert slots via `cuMemCreate`/`cuMemMap`, and caches hot expert profiles across runs with 1:1 balanced placement across GPU 0 and Peer GPU 1.
+- **Cold experts in prompts (`--cold-min-tokens N|auto`)**: an expert that is not in VRAM is copied to the GPU when at least `N` tokens of the prompt chunk need it; the CPU computes the rarer ones at the same time.
+  - The default `auto` works out `N` for each GPU from its PCIe link and the CPU threads: 12 on an RTX 3080 at 26 GB/s and 23 on an RTX 3070 at 6.4 GB/s, both with 13 threads.
+  - Without an expert tier, a link of 36 GB/s copies every cold expert of a chunk of 32 tokens or more. So does 22 GB/s with at most 12 threads, for chunks of 512 or more. Shorter chunks go to the CPU.
+  - `auto` is only for GGUF models with MXFP4 experts: its costs were measured with those. A K-quant model sends all cold experts one way unless a number is given. `--promote 0` turns `auto` off too.
+  - It takes about 65 MiB of VRAM on each GPU that holds blocks, none on one used only as expert tier. `auto` takes nothing when every expert fits in VRAM or when there is no room above the VRAM reserve.
+  - `--cold-min-tokens 0` gives the old way: all cold experts go one way. For a worker in a pool, put it in that PC's `node.json`: `"args": ["--cold-min-tokens", "0"]` in the `"nemochonk"` block.
 - **Cross-CPU cold-expert ISA**: baseline-ISA coordinator (`nc_cpu_mxfp4.cpp`) with 3-stage hybrid wait (`0%` idle CPU) and zero-SIGILL runtime CPUID dispatch to isolated `nc_cpu_mxfp4_avx2.cpp` (`AVX2+FMA+F16C`, zero static initializers), native **ARM64 NEON**, and portable scalar fallback.
 
 ---

@@ -467,14 +467,8 @@ struct GpuCtx {
         return static_cast<T*>(p);
     }
 
-    void free_all() {
-        cudaSetDevice(dev_id);
-        if (copy_stream) cudaStreamSynchronize(copy_stream);
-        if (stream) cudaStreamSynchronize(stream);
-        for (int i = 0; i < PROMO_RING; ++i) {
-            if (promo_ring_ev[i]) { cudaEventDestroy(promo_ring_ev[i]); promo_ring_ev[i] = nullptr; }
-            if (h_promo_ring[i])  { cudaFreeHost(h_promo_ring[i]); h_promo_ring[i] = nullptr; }
-        }
+    /// Frees the pinned buffers and events for copied cold experts.  Their VRAM is in `allocs`.
+    void free_cold_stage() {
         for (int i = 0; i < COLD_STAGE_BUFS; ++i) {
             if (ev_cold_copy[i])    { cudaEventDestroy(ev_cold_copy[i]); ev_cold_copy[i] = nullptr; }
             if (ev_cold_compute[i]) { cudaEventDestroy(ev_cold_compute[i]); ev_cold_compute[i] = nullptr; }
@@ -485,6 +479,17 @@ struct GpuCtx {
             d_cold_stage[i] = nullptr; d_cold_groups[i] = nullptr;
             d_cold_tok[i] = nullptr; d_cold_wt[i] = nullptr;
         }
+    }
+
+    void free_all() {
+        cudaSetDevice(dev_id);
+        if (copy_stream) cudaStreamSynchronize(copy_stream);
+        if (stream) cudaStreamSynchronize(stream);
+        for (int i = 0; i < PROMO_RING; ++i) {
+            if (promo_ring_ev[i]) { cudaEventDestroy(promo_ring_ev[i]); promo_ring_ev[i] = nullptr; }
+            if (h_promo_ring[i])  { cudaFreeHost(h_promo_ring[i]); h_promo_ring[i] = nullptr; }
+        }
+        free_cold_stage();
         cold_stage_slots = 0;
         for (void* p : allocs) cudaFree(p);
         allocs.clear();
@@ -3776,172 +3781,6 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         placement_.dense_gib[(size_t)(n_gpus - 1)] += (double)used_b / (1024.0 * 1024.0 * 1024.0);
     }
 
-    // Allocate reusable FP8/K-quant prefill dequant scratch (sm_80+), Turing sm_75 FP16-TC scratch, or Pascal sm_61 FP32-SIMT scratch + promo ring
-    for (int gi = 0; gi < n_gpus; ++gi) {
-        auto& g = impl_->gpus[(size_t)gi];
-        NC_CUDA_CHECK(cudaSetDevice(g.dev_id));
-        const size_t allocated_before = g.allocated;
-        size_t need = 0;
-        const size_t max_q = std::max(g.max_fp8_elems, g.max_deq_elems);
-        const size_t f32_io_need = (size_t)2 * (size_t)Tmax * g.max_linear_io;
-        if (nc_use_fp32_prefill(g.dev_id)) {
-            need = (std::max(g.max_linear_elems, max_q) + (size_t)Tmax * g.max_linear_io) * 2u;
-        } else if (!g.has_bf16_tc) {
-            need = std::max(std::max(g.max_linear_elems, max_q) + (size_t)Tmax * g.max_linear_io, f32_io_need);
-        } else if (max_q > 0) {
-            need = std::max(max_q, f32_io_need);
-        }
-        if (need > 0) {
-            if (!(g.d_fp8_deq = g.dev_alloc<__nv_bfloat16>(need, err))) return false;
-            g.fp8_deq_elems = need;
-        }
-        // Exact FP32 WY chunked GDP prefill scratch: reuse d_fp8_deq or d_idx_scores at 0 extra VRAM when large enough,
-        // else allocate a compact 64-tok sub-batch workspace (~18 MiB for Nano, ~30 MiB for Flash).
-        if (cfg_.num_gdp_layers > 0 && cfg_.gdp_qk_head_dim == 128 && cfg_.gdp_v_head_dim == 64 && cfg_.gdp_num_householder == 3) {
-            const size_t wy_min = nc_gdp_wy_workspace_bytes(32, cfg_.gdp_n_v_heads);
-            const size_t wy_compact = nc_gdp_wy_workspace_bytes(64, cfg_.gdp_n_v_heads);
-            const size_t idx_bytes = (size_t)std::min(Tmax, GpuCtx::IDX_TILE) * (size_t)opts.max_ctx * sizeof(float);
-            if (g.d_fp8_deq != nullptr && g.fp8_deq_elems * sizeof(__nv_bfloat16) >= wy_min) {
-                g.d_gdp_wy = g.d_fp8_deq;
-                g.gdp_wy_bytes = g.fp8_deq_elems * sizeof(__nv_bfloat16);
-            } else if (g.d_idx_scores != nullptr && idx_bytes >= wy_min) {
-                g.d_gdp_wy = g.d_idx_scores;
-                g.gdp_wy_bytes = idx_bytes;
-            } else if ((g.d_gdp_wy = g.dev_alloc<uint8_t>(wy_compact, err)) != nullptr) {
-                g.gdp_wy_bytes = wy_compact;
-            } else {
-                err.clear(); // non-fatal: fall back seamlessly to sequential k_gdp_recurrence_128x8
-            }
-            // Warm cuBLAS strided-batched FP32 SGEMM handle once at load so first pp512 never pays ~50ms cold init!
-            if (g.d_gdp_wy != nullptr && g.cublas != nullptr) {
-                float* wf = static_cast<float*>(g.d_gdp_wy);
-                const float one = 1.0f, zero = 0.0f;
-                cudaMemsetAsync(wf, 0, 768u * sizeof(float), g.stream);
-                cublasSetStream(g.cublas, g.stream);
-                cublasSgemmStridedBatched(g.cublas, CUBLAS_OP_N, CUBLAS_OP_N,
-                                          16, 16, 16, &one,
-                                          wf, 16, 256,
-                                          wf + 256, 16, 256,
-                                          &zero,
-                                          wf + 512, 16, 256, 1);
-                cudaStreamSynchronize(g.stream);
-            }
-        }
-        if (opts.promote_thresh > 0 && impl_->max_eb_total > 0) {
-            for (int ri = 0; ri < GpuCtx::PROMO_RING; ++ri) {
-                NC_CUDA_CHECK(cudaMallocHost(&g.h_promo_ring[ri], impl_->max_eb_total));
-                NC_CUDA_CHECK(cudaEventCreateWithFlags(&g.promo_ring_ev[ri], cudaEventDisableTiming));
-                NC_CUDA_CHECK(cudaEventRecord(g.promo_ring_ev[ri], g.copy_stream));
-            }
-        }
-        const char* pcie_cold_env = std::getenv("STRATA_PCIE_COLD_PREFILL");
-        const int pcie_cold_mode = pcie_cold_env ? std::atoi(pcie_cold_env) : -1; // -1=auto, 0=off, 1=force
-        bool enable_cold_stage = false;
-        int cold_min_t = 32;
-        const bool cold_split = opts.cold_min_tokens != 0 && pcie_cold_mode != 0;
-        if (Tmax >= 32 && nc_tc_ok(g.sm_version) && impl_->max_eb_total > 0 && !impl_->blocks.empty()) {
-            if (cold_split) {
-                g.cold_min_tokens = opts.cold_min_tokens;
-                if (opts.cold_min_tokens == kNcColdAuto) {
-                    const NcHostLink link = nc_probe_host_link(g.dev_id);
-                    g.cold_min_tokens = link.ok ? nc_cold_break_even((double)impl_->max_eb_total, link.h2d_gbs) : 0;
-                }
-                enable_cold_stage = g.cold_min_tokens > 0;
-            } else if (pcie_cold_mode > 0) {
-                enable_cold_stage = true;
-                cold_min_t = 32;
-            } else if (pcie_cold_mode < 0 && opts.peer_device < 0) {
-                // Quick 2ms 16 MiB pinned H2D PCIe bandwidth probe: PCIe Gen4/5 x16 (>=22 GB/s) beats CPU AVX2;
-                // PCIe Gen3 / x8 (<22 GB/s) or Peer multi-GPU stays on 3-way CPU AVX2 with 0 MiB staging VRAM.
-                constexpr size_t PROBE_B = 16ULL << 20;
-                void *h_pr = nullptr, *d_pr = nullptr;
-                if (cudaMallocHost(&h_pr, PROBE_B) == cudaSuccess && cudaMalloc(&d_pr, PROBE_B) == cudaSuccess) {
-                    std::memset(h_pr, 0, PROBE_B);
-                    cudaEvent_t pe0 = nullptr, pe1 = nullptr;
-                    cudaEventCreate(&pe0);
-                    cudaEventCreate(&pe1);
-                    cudaMemcpyAsync(d_pr, h_pr, PROBE_B, cudaMemcpyHostToDevice, g.copy_stream);
-                    cudaEventRecord(pe0, g.copy_stream);
-                    cudaMemcpyAsync(d_pr, h_pr, PROBE_B, cudaMemcpyHostToDevice, g.copy_stream);
-                    cudaMemcpyAsync(d_pr, h_pr, PROBE_B, cudaMemcpyHostToDevice, g.copy_stream);
-                    cudaEventRecord(pe1, g.copy_stream);
-                    cudaEventSynchronize(pe1);
-                    float ms = 0.0f;
-                    cudaEventElapsedTime(&ms, pe0, pe1);
-#if defined(STRATA_USE_HIP)
-                    {
-                        // HIP events around async copies give 0 or absurd times on some Windows drivers: time the copies on the host clock instead
-                        // (warm copy first, then three timed 16 MiB copies, all synchronized).
-                        (void)cudaStreamSynchronize(g.copy_stream);
-                        const auto t0 = std::chrono::steady_clock::now();
-                        for (int r = 0; r < 3; ++r) cudaMemcpyAsync(d_pr, h_pr, PROBE_B, cudaMemcpyHostToDevice, g.copy_stream);
-                        (void)cudaStreamSynchronize(g.copy_stream);
-                        const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-                        ms = (float)(s * 1e3 * (2.0 / 3.0));   // the formula below counts 2 copies
-                    }
-#endif
-                    const double gbps = (ms > 1e-3f) ? ((2.0 * (double)PROBE_B) / ((double)ms * 1e6)) : 0.0;
-                    cudaEventDestroy(pe0);
-                    cudaEventDestroy(pe1);
-                    const int eff_cpu_thr = (opts.cpu_threads > 0) ? opts.cpu_threads : nc_auto_cpu_threads();
-                    if (gbps >= 36.0) {
-                        enable_cold_stage = true;
-                        cold_min_t = 32;
-                    } else if (gbps >= 22.0 && Tmax >= 512 && eff_cpu_thr <= 12) {
-                        enable_cold_stage = true;
-                        cold_min_t = 512;
-                    }
-                    std::fprintf(stderr, "[nc]   GPU %d PCIe H2D probe: %.1f GB/s (CPU=%d thr) -> cold-expert GPU prefill %s\n",
-                                 g.dev_id, gbps, eff_cpu_thr, enable_cold_stage ? "ON" : "OFF (CPU AVX2)");
-                }
-                if (d_pr) cudaFree(d_pr);
-                if (h_pr) cudaFreeHost(h_pr);
-            }
-        }
-        if (enable_cold_stage) {
-            const int cslots = std::clamp((int)((32ULL << 20) / impl_->max_eb_total), 4, 32);
-            const size_t max_tk = (size_t)Tmax * (size_t)cfg_.num_experts_per_tok;
-            bool ok_cold = true;
-            for (int bi = 0; bi < GpuCtx::COLD_STAGE_BUFS && ok_cold; ++bi) {
-                if (cudaMallocHost(&g.h_cold_stage[bi], (size_t)cslots * impl_->max_eb_total) != cudaSuccess ||
-                    cudaMallocHost(&g.h_cold_groups[bi], max_tk * sizeof(GpuExpertGroup)) != cudaSuccess ||
-                    cudaMallocHost(&g.h_cold_tok[bi], max_tk * sizeof(int32_t)) != cudaSuccess ||
-                    cudaMallocHost(&g.h_cold_wt[bi], max_tk * sizeof(float)) != cudaSuccess ||
-                    !(g.d_cold_stage[bi]  = g.dev_alloc<uint8_t>((size_t)cslots * impl_->max_eb_total, err)) ||
-                    !(g.d_cold_groups[bi] = g.dev_alloc<GpuExpertGroup>(max_tk, err)) ||
-                    !(g.d_cold_tok[bi]    = g.dev_alloc<int32_t>(max_tk, err)) ||
-                    !(g.d_cold_wt[bi]     = g.dev_alloc<float>(max_tk, err))) {
-                    ok_cold = false;
-                    err.clear();
-                    break;
-                }
-                NC_CUDA_CHECK(cudaEventCreateWithFlags(&g.ev_cold_copy[bi], cudaEventDisableTiming));
-                NC_CUDA_CHECK(cudaEventCreateWithFlags(&g.ev_cold_compute[bi], cudaEventDisableTiming));
-                NC_CUDA_CHECK(cudaEventRecord(g.ev_cold_compute[bi], g.stream));
-            }
-            if (ok_cold) {
-                g.cold_stage_slots = cslots;
-                g.cold_stage_min_t = cold_min_t;
-            }
-        }
-        if (cold_split) {
-            g.cold_count = g.cold_stage_slots > 0;
-            if (g.cold_count)
-                std::fprintf(stderr, "[nc]   GPU %d: cold experts with %d or more tokens of a prompt chunk are computed on the "
-                                     "GPU, the others on the CPU\n",
-                             g.dev_id, g.cold_min_tokens);
-            else
-                std::fprintf(stderr, "[nc]   GPU %d: --cold-min-tokens has no effect: it needs tensor cores, a chunk of 32 or "
-                                     "more, 65 MiB of VRAM and a measured link\n",
-                             g.dev_id);
-        }
-        g.scratch_bytes += g.allocated - allocated_before;
-        const size_t planned = nc_plan_scratch_bytes(cfg_, opts_, impl_->max_eb_total) + (4u << 20);
-        if (g.scratch_bytes > planned)
-            std::fprintf(stderr, "[nc] WARNING: GPU %d takes %zu MiB for its work buffers, --plan-sizes counts %zu MiB\n",
-                         g.dev_id, g.scratch_bytes >> 20, planned >> 20);
-    }
-
     int peer_slots_per_layer = 0;
     if (opts.peer_device >= 0) {
         if (n_gpus != 1 || opts.peer_device == opts.gpu_ids[0]) {
@@ -4038,6 +3877,197 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         placement_.peer_direct_signal = impl_->peer_direct_signal;
     }
 
+    const auto free_less_reserve = [&reserve_bytes](int gi) {
+        size_t free_b = 0, tot_b = 0;
+        cudaMemGetInfo(&free_b, &tot_b);
+        const size_t reserve_b = reserve_bytes(gi);
+        return free_b > reserve_b ? free_b - reserve_b : 0;
+    };
+    const auto expert_slots = [&](int gi, size_t avail_b) {
+        if (opts.vram_experts_cap_gib >= 0.0) {
+            size_t cap_b = (size_t)(opts.vram_experts_cap_gib * 1024.0 * 1024.0 * 1024.0);
+            avail_b = std::min(avail_b, cap_b);
+        }
+        if (opts.elastic) {
+            const size_t gran = (size_t)nc_vmm_granularity(impl_->gpus[(size_t)gi].dev_id);
+            avail_b = (avail_b > gran) ? (avail_b - gran) : 0;
+        }
+        size_t sum_eb = 0;
+        for (int b = placement_.block_start[(size_t)gi]; b < placement_.block_end[(size_t)gi]; ++b) {
+            if (impl_->blocks[(size_t)b].spec.ffn == FfnKind::MOE) sum_eb += impl_->blocks[(size_t)b].moe.eb.total();
+        }
+        if (impl_->mtp.loaded && impl_->mtp.gpu_slot == gi) sum_eb += impl_->mtp.moe.eb.total();
+        return sum_eb > 0 ? (int)std::min<size_t>(avail_b / sum_eb, (size_t)cfg_.num_experts) : 0;
+    };
+
+    // Allocate reusable FP8/K-quant prefill dequant scratch (sm_80+), Turing sm_75 FP16-TC scratch, or Pascal sm_61 FP32-SIMT scratch + promo ring
+    for (int gi = 0; gi < n_gpus; ++gi) {
+        auto& g = impl_->gpus[(size_t)gi];
+        NC_CUDA_CHECK(cudaSetDevice(g.dev_id));
+        const size_t allocated_before = g.allocated;
+        size_t need = 0;
+        const size_t max_q = std::max(g.max_fp8_elems, g.max_deq_elems);
+        const size_t f32_io_need = (size_t)2 * (size_t)Tmax * g.max_linear_io;
+        if (nc_use_fp32_prefill(g.dev_id)) {
+            need = (std::max(g.max_linear_elems, max_q) + (size_t)Tmax * g.max_linear_io) * 2u;
+        } else if (!g.has_bf16_tc) {
+            need = std::max(std::max(g.max_linear_elems, max_q) + (size_t)Tmax * g.max_linear_io, f32_io_need);
+        } else if (max_q > 0) {
+            need = std::max(max_q, f32_io_need);
+        }
+        if (need > 0) {
+            if (!(g.d_fp8_deq = g.dev_alloc<__nv_bfloat16>(need, err))) return false;
+            g.fp8_deq_elems = need;
+        }
+        // Exact FP32 WY chunked GDP prefill scratch: reuse d_fp8_deq or d_idx_scores at 0 extra VRAM when large enough,
+        // else allocate a compact 64-tok sub-batch workspace (~18 MiB for Nano, ~30 MiB for Flash).
+        if (cfg_.num_gdp_layers > 0 && cfg_.gdp_qk_head_dim == 128 && cfg_.gdp_v_head_dim == 64 && cfg_.gdp_num_householder == 3) {
+            const size_t wy_min = nc_gdp_wy_workspace_bytes(32, cfg_.gdp_n_v_heads);
+            const size_t wy_compact = nc_gdp_wy_workspace_bytes(64, cfg_.gdp_n_v_heads);
+            const size_t idx_bytes = (size_t)std::min(Tmax, GpuCtx::IDX_TILE) * (size_t)opts.max_ctx * sizeof(float);
+            if (g.d_fp8_deq != nullptr && g.fp8_deq_elems * sizeof(__nv_bfloat16) >= wy_min) {
+                g.d_gdp_wy = g.d_fp8_deq;
+                g.gdp_wy_bytes = g.fp8_deq_elems * sizeof(__nv_bfloat16);
+            } else if (g.d_idx_scores != nullptr && idx_bytes >= wy_min) {
+                g.d_gdp_wy = g.d_idx_scores;
+                g.gdp_wy_bytes = idx_bytes;
+            } else if ((g.d_gdp_wy = g.dev_alloc<uint8_t>(wy_compact, err)) != nullptr) {
+                g.gdp_wy_bytes = wy_compact;
+            } else {
+                err.clear(); // non-fatal: fall back seamlessly to sequential k_gdp_recurrence_128x8
+            }
+            // Warm cuBLAS strided-batched FP32 SGEMM handle once at load so first pp512 never pays ~50ms cold init!
+            if (g.d_gdp_wy != nullptr && g.cublas != nullptr) {
+                float* wf = static_cast<float*>(g.d_gdp_wy);
+                const float one = 1.0f, zero = 0.0f;
+                cudaMemsetAsync(wf, 0, 768u * sizeof(float), g.stream);
+                cublasSetStream(g.cublas, g.stream);
+                cublasSgemmStridedBatched(g.cublas, CUBLAS_OP_N, CUBLAS_OP_N,
+                                          16, 16, 16, &one,
+                                          wf, 16, 256,
+                                          wf + 256, 16, 256,
+                                          &zero,
+                                          wf + 512, 16, 256, 1);
+                cudaStreamSynchronize(g.stream);
+            }
+        }
+        if (opts.promote_thresh > 0 && impl_->max_eb_total > 0) {
+            for (int ri = 0; ri < GpuCtx::PROMO_RING; ++ri) {
+                NC_CUDA_CHECK(cudaMallocHost(&g.h_promo_ring[ri], impl_->max_eb_total));
+                NC_CUDA_CHECK(cudaEventCreateWithFlags(&g.promo_ring_ev[ri], cudaEventDisableTiming));
+                NC_CUDA_CHECK(cudaEventRecord(g.promo_ring_ev[ri], g.copy_stream));
+            }
+        }
+        const char* pcie_cold_env = std::getenv("STRATA_PCIE_COLD_PREFILL");
+        const int pcie_cold_mode = pcie_cold_env ? std::atoi(pcie_cold_env) : -1; // -1=auto, 0=off, 1=force
+        bool enable_cold_stage = false;
+        int cold_min_t = 32;
+        const size_t avail_b = free_less_reserve(gi);
+        const bool cold_auto = opts.cold_min_tokens == kNcColdAuto && impl_->is_gguf && impl_->kquant_expert_count == 0 &&
+                               opts.promote_thresh > 0 && avail_b >= nc_plan_stage_bytes(impl_->max_eb_total, Tmax, K) &&
+                               expert_slots(gi, avail_b) + peer_slots_per_layer < cfg_.num_experts;
+        if (Tmax >= 32 && nc_tc_ok(g.sm_version) && impl_->max_eb_total > 0 && !impl_->blocks.empty()) {
+            if (opts.cold_min_tokens > 0 && pcie_cold_mode != 0) {
+                enable_cold_stage = true;
+                g.cold_min_tokens = opts.cold_min_tokens;
+            } else if (pcie_cold_mode > 0) {
+                enable_cold_stage = true;
+                cold_min_t = 32;
+            } else if (pcie_cold_mode < 0 && (opts.peer_device < 0 || cold_auto)) {
+                // Quick 2ms 16 MiB pinned H2D PCIe bandwidth probe for nc_cold_copy_all_from and nc_cold_break_even.
+                constexpr size_t PROBE_B = 16ULL << 20;
+                void *h_pr = nullptr, *d_pr = nullptr;
+                if (cudaMallocHost(&h_pr, PROBE_B) == cudaSuccess && cudaMalloc(&d_pr, PROBE_B) == cudaSuccess) {
+                    std::memset(h_pr, 0, PROBE_B);
+                    cudaEvent_t pe0 = nullptr, pe1 = nullptr;
+                    cudaEventCreate(&pe0);
+                    cudaEventCreate(&pe1);
+                    cudaMemcpyAsync(d_pr, h_pr, PROBE_B, cudaMemcpyHostToDevice, g.copy_stream);
+                    cudaEventRecord(pe0, g.copy_stream);
+                    cudaMemcpyAsync(d_pr, h_pr, PROBE_B, cudaMemcpyHostToDevice, g.copy_stream);
+                    cudaMemcpyAsync(d_pr, h_pr, PROBE_B, cudaMemcpyHostToDevice, g.copy_stream);
+                    cudaEventRecord(pe1, g.copy_stream);
+                    cudaEventSynchronize(pe1);
+                    float ms = 0.0f;
+                    cudaEventElapsedTime(&ms, pe0, pe1);
+#if defined(STRATA_USE_HIP)
+                    {
+                        // HIP events around async copies give 0 or absurd times on some Windows drivers: time the copies on the host clock instead
+                        // (warm copy first, then three timed 16 MiB copies, all synchronized).
+                        (void)cudaStreamSynchronize(g.copy_stream);
+                        const auto t0 = std::chrono::steady_clock::now();
+                        for (int r = 0; r < 3; ++r) cudaMemcpyAsync(d_pr, h_pr, PROBE_B, cudaMemcpyHostToDevice, g.copy_stream);
+                        (void)cudaStreamSynchronize(g.copy_stream);
+                        const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                        ms = (float)(s * 1e3 * (2.0 / 3.0));   // the formula below counts 2 copies
+                    }
+#endif
+                    const double gbps = (ms > 1e-3f) ? ((2.0 * (double)PROBE_B) / ((double)ms * 1e6)) : 0.0;
+                    cudaEventDestroy(pe0);
+                    cudaEventDestroy(pe1);
+                    const int eff_cpu_thr = (opts.cpu_threads > 0) ? opts.cpu_threads : nc_auto_cpu_threads();
+                    const int all_from = opts.peer_device < 0 ? nc_cold_copy_all_from(gbps, eff_cpu_thr, Tmax) : 0;
+                    if (all_from > 0) {
+                        enable_cold_stage = true;
+                        cold_min_t = all_from;
+                    } else if (cold_auto && gbps > 0.0) {
+                        enable_cold_stage = true;
+                        g.cold_min_tokens = nc_cold_break_even((double)impl_->max_eb_total, gbps, eff_cpu_thr);
+                    }
+                    std::fprintf(stderr, "[nc]   GPU %d PCIe H2D probe: %.1f GB/s (CPU=%d thr) -> cold-expert GPU prefill %s\n",
+                                 g.dev_id, gbps, eff_cpu_thr, enable_cold_stage ? "ON" : "OFF (CPU AVX2)");
+                }
+                if (d_pr) cudaFree(d_pr);
+                if (h_pr) cudaFreeHost(h_pr);
+            }
+        }
+        if (enable_cold_stage) {
+            const int cslots = (int)nc_plan_staged_experts(impl_->max_eb_total);
+            const size_t max_tk = (size_t)Tmax * (size_t)cfg_.num_experts_per_tok;
+            bool ok_cold = true;
+            const size_t allocs_before = g.allocs.size(), bytes_before = g.allocated;
+            for (int bi = 0; bi < GpuCtx::COLD_STAGE_BUFS && ok_cold; ++bi) {
+                if (cudaMallocHost(&g.h_cold_stage[bi], (size_t)cslots * impl_->max_eb_total) != cudaSuccess ||
+                    cudaMallocHost(&g.h_cold_groups[bi], max_tk * sizeof(GpuExpertGroup)) != cudaSuccess ||
+                    cudaMallocHost(&g.h_cold_tok[bi], max_tk * sizeof(int32_t)) != cudaSuccess ||
+                    cudaMallocHost(&g.h_cold_wt[bi], max_tk * sizeof(float)) != cudaSuccess ||
+                    !(g.d_cold_stage[bi]  = g.dev_alloc<uint8_t>((size_t)cslots * impl_->max_eb_total, err)) ||
+                    !(g.d_cold_groups[bi] = g.dev_alloc<GpuExpertGroup>(max_tk, err)) ||
+                    !(g.d_cold_tok[bi]    = g.dev_alloc<int32_t>(max_tk, err)) ||
+                    !(g.d_cold_wt[bi]     = g.dev_alloc<float>(max_tk, err))) {
+                    ok_cold = false;
+                    err.clear();
+                    break;
+                }
+                NC_CUDA_CHECK(cudaEventCreateWithFlags(&g.ev_cold_copy[bi], cudaEventDisableTiming));
+                NC_CUDA_CHECK(cudaEventCreateWithFlags(&g.ev_cold_compute[bi], cudaEventDisableTiming));
+                NC_CUDA_CHECK(cudaEventRecord(g.ev_cold_compute[bi], g.stream));
+            }
+            if (ok_cold) {
+                g.cold_stage_slots = cslots;
+                g.cold_stage_min_t = cold_min_t;
+            } else {
+                g.free_cold_stage();
+                for (; g.allocs.size() > allocs_before; g.allocs.pop_back()) cudaFree(g.allocs.back());
+                g.allocated = bytes_before;
+            }
+        }
+        g.cold_count = g.cold_stage_slots > 0 && g.cold_min_tokens > 1;
+        if (g.cold_count)
+            std::fprintf(stderr, "[nc]   GPU %d: cold experts with %d or more tokens of a prompt chunk are computed on the "
+                                 "GPU, the others on the CPU\n",
+                         g.dev_id, g.cold_min_tokens);
+        else if (opts.cold_min_tokens > 0 && g.cold_stage_slots == 0 && pcie_cold_mode != 0)
+            std::fprintf(stderr, "[nc]   GPU %d: --cold-min-tokens has no effect: it needs tensor cores, a chunk of 32 or "
+                                 "more and 65 MiB of VRAM\n",
+                         g.dev_id);
+        g.scratch_bytes += g.allocated - allocated_before;
+        const size_t planned = nc_plan_scratch_bytes(cfg_, opts_, impl_->max_eb_total) + (4u << 20);
+        if (g.scratch_bytes > planned)
+            std::fprintf(stderr, "[nc] WARNING: GPU %d takes %zu MiB for its work buffers, --plan-sizes counts %zu MiB\n",
+                         g.dev_id, g.scratch_bytes >> 20, planned >> 20);
+    }
+
     impl_->eprof_path = Impl::resolve_eprof_path(opts);
     placement_.eprof_loaded = Impl::read_eprof_file(impl_->eprof_path, cfg_.num_moe_layers, cfg_.num_experts, impl_->eprof_counts);
 
@@ -4056,8 +4086,6 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
     for (int gi = 0; gi < n_gpus; ++gi) {
         auto& g = impl_->gpus[(size_t)gi];
         NC_CUDA_CHECK(cudaSetDevice(g.dev_id));
-        size_t free_b = 0, tot_b = 0;
-        cudaMemGetInfo(&free_b, &tot_b);
 
         std::vector<std::pair<MoeLayerWeights*, int>> gpu_moes;
         for (int b = placement_.block_start[(size_t)gi]; b < placement_.block_end[(size_t)gi]; ++b) {
@@ -4067,23 +4095,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         }
         if (impl_->mtp.loaded && impl_->mtp.gpu_slot == gi) gpu_moes.push_back({&impl_->mtp.moe, -1});
 
-        size_t reserve_b = reserve_bytes(gi);
-        size_t avail_b = (free_b > reserve_b) ? (free_b - reserve_b) : 0;
-        if (opts.vram_experts_cap_gib >= 0.0) {
-            size_t cap_b = (size_t)(opts.vram_experts_cap_gib * 1024.0 * 1024.0 * 1024.0);
-            avail_b = std::min(avail_b, cap_b);
-        }
-        if (opts.elastic) {
-            const size_t gran = (size_t)nc_vmm_granularity(g.dev_id);
-            avail_b = (avail_b > gran) ? (avail_b - gran) : 0;
-        }
-        int slots_per_layer = 0;
-        if (!gpu_moes.empty()) {
-            size_t sum_eb = 0;
-            for (auto& pr : gpu_moes) sum_eb += pr.first->eb.total();
-            if (sum_eb > 0) slots_per_layer = (int)(avail_b / sum_eb);
-            slots_per_layer = std::min(slots_per_layer, cfg_.num_experts);
-        }
+        const int slots_per_layer = expert_slots(gi, free_less_reserve(gi));
         if (opts.elastic && !gpu_moes.empty() && slots_per_layer > 0) {
             size_t total_exp_bytes = 0;
             for (auto& pr : gpu_moes) {
@@ -4658,7 +4670,7 @@ bool NcEngine::run_blocks(int chunk, int done, bool do_dump, std::string& err) {
                 impl_->dump_f32_device(gi, g.d_streams, (size_t)chunk * R * H, fn);
             }
         }
-        if (g.cold_count && chunk >= g.cold_stage_min_t)
+        if (g.cold_count && chunk >= g.cold_stage_min_t && nc_remote_timing())
             std::fprintf(stderr, "[nc] cold experts: GPU %d layers %d-%d, chunk T=%d at %d: %zu on the GPU for %zu tokens, "
                                  "%zu on the CPU for %zu\n", g.dev_id, b0, b1 - 1, chunk, cur_pos_, g.cold_gpu_experts,
                          g.cold_gpu_tokens, g.cold_cpu_experts, g.cold_cpu_tokens);
