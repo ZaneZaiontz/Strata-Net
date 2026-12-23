@@ -2282,6 +2282,16 @@ class CoversTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             ss.to_send(lambda rel: {"ok": True, "size": None}, want(1))
 
+    def test_a_former_members_records_are_not_shipped(self):
+        """The member's data_dir as the sending PC's files: its pack and engine folders go without P.ranges.json."""
+        native, pack, profile = self.node / "models/m" / self.native.name, self.node / "packs/pk", self.node / "data/prof.bin"
+        files = ["packs/pk/dense.bin", "packs/pk/index.txt"]
+        self.assertTrue((pack / "dense.bin.ranges.json").exists())
+        self.assertEqual([it.rel for it in ss.wanted(native, pack, profile, self.MODEL, 2, 4)],
+                         ["models/m/m-00001-of-00001.gguf", *files, "data/prof.bin"])
+        self.assertEqual([it.rel for it in ss.plan(native.parent, pack, profile, pack, 2, 4)][-2:],
+                         ["bin/dense.bin", "bin/index.txt"])
+
     def test_an_older_agent_or_no_answer_is_one_line(self):
         old = lambda rel: {k: v for k, v in self.store.ranges(rel).items() if k != "recorded"}  # noqa: E731
         self.assertEqual(self.covers(ask=old), ["its agent is too old to say which parts of its files it holds: "

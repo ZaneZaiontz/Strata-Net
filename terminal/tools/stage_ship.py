@@ -209,11 +209,16 @@ def to_send(ask, items: list[Item]) -> list[Item]:
     return out
 
 
+def is_record(p: Path) -> bool:
+    """Whether p is an agent's own record of what it was shipped (stage_node.Store.side), never a file to ship."""
+    return p.name.endswith(".ranges.json")
+
+
 def tree_items(src: Path, prefix: str) -> list[Item]:
     if src.is_file():
         return [Item(src, f"{prefix}/{src.name}")]
     return [Item(p, f"{prefix}/{src.name}/{p.relative_to(src).as_posix()}")
-            for p in sorted(src.rglob("*")) if p.is_file()]
+            for p in sorted(src.rglob("*")) if p.is_file() and not is_record(p)]
 
 
 class Agent:
@@ -429,7 +434,7 @@ def plan(model_dir: Path, pack_dir: Path | None, profile: Path | None, bin_dir: 
     if pack_dir is not None:
         items += tree_items(pack_dir, "packs") + tree_items(profile, "data")
     if bin_dir is not None:
-        items += [Item(p, f"bin/{p.name}") for p in sorted(bin_dir.iterdir()) if p.is_file()]
+        items += [Item(p, f"bin/{p.name}") for p in sorted(bin_dir.iterdir()) if p.is_file() and not is_record(p)]
     return items
 
 
