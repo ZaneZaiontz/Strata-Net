@@ -1621,7 +1621,8 @@ class Pool:
 
     def view(self, live: bool = False) -> dict | None:
         """The answer of GET /pool, None when there is no pool data.  It waits up to FIRST_WAIT_S for a look under way
-        that has news, so its estimate is the one POST /pool/estimate gives and a worker reads "runs" after an apply.
+        that has news, so its estimate is the one POST /pool/estimate gives and a worker reads "runs" after an apply,
+        and then gathers again, so the whole answer uses the facts just read.
         "cards_per_pc" is how many graphics cards a PC may use in a pool (stage_node.CARDS_PER_PC), "checkpoints"
         whether the engine keeps conversation checkpoints
         (checkpoints), which a member on several cards cannot serve.  "serving" is the layout that serves now, in a
@@ -1658,6 +1659,7 @@ class Pool:
         if not self.waited or self.busy and self.news():
             self.waited = True
             self.first.wait(FIRST_WAIT_S)
+            g = self.gather() or g
         now, live, here, invite = int(time.time()), dict(self.live), g["here"], self.invite
         serving = {"model": self.svc.model, **g["serving"]}
         facts = {pid: (live.get(pid) or (g["results"]["pcs"].get(pid) or {}).get("info") or {},
@@ -2051,7 +2053,9 @@ class Pool:
             self.readings[pid] = reading(info, self.running(g, pid, g.get("main") if spec is None else spec),
                                          None if spec is None else spec.get("port", 7841)) \
                 if info.get("ok", True) else {}
-        except Exception:
+        except Exception as e:
+            if spec is None:
+                self.say(f"this PC's facts cannot be read: {e!r}")
             self.live[pid] = None
             self.readings[pid] = {}
             if spec is not None:

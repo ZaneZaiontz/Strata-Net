@@ -42,6 +42,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pool_check  # noqa: E402
 import stage_join  # noqa: E402
 import stage_node  # noqa: E402
+from strata_control import atomic  # noqa: E402
 
 if os.name == "nt":
     import msvcrt
@@ -298,19 +299,21 @@ def refuse_all(cluster: Path, invite: str | None = None) -> tuple[bool, str]:
 def forget(cluster: Path, d: Path, fp: str) -> tuple[bool, bool]:
     """The certificate `fp` deleted from every file of d/peers/ (a file left with none is deleted), then every cluster
     entry with that fingerprint, then its facts and links in the check.json beside the cluster file; whether the
-    first two were there."""
+    first two were there.  Windows refuses to replace, move or delete a certificate file while the server reads it, so
+    this waits for the reader (atomic.replace); a file is moved to a name no reader opens, then deleted."""
     changed = False
     for p, certs in peer_files(d).items():
         keep = [c for c in certs if stage_join.fingerprint(c) != fp]
         if len(keep) == len(certs):
             continue
         changed = True
+        tmp = p.with_suffix(".tmp")
         if keep:
-            tmp = p.with_suffix(".tmp")
             tmp.write_bytes("".join(c + "\n" for c in keep).encode("ascii"))
-            os.replace(tmp, p)
+            atomic.replace(tmp, p)
         else:
-            p.unlink()
+            atomic.replace(p, tmp)
+            tmp.unlink()
     nodes = read_nodes(cluster)
     entry = any(node_fp(n) == fp for n in nodes)
     if entry:
