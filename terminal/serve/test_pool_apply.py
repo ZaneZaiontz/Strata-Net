@@ -768,6 +768,20 @@ class ApplyTest(Setup):
         self.assertIn("this PC's facts cannot be read: ValueError('no VRAM figure')", self.p.said)
         self.assertIsNone(self.p.live[HERE])
 
+    def test_the_first_answer_shows_the_cards_as_just_read(self):
+        """Server 2 runs on its default card, CUDA 0's, which only the first reading tells: the page's first answer
+        has its layers on that card, not on card 0 as the older saved facts would."""
+        cards = [{"name": "RTX 3070", "vram_mib": 8192, "cuda": 1}, {"name": "RTX 3080", "vram_mib": 10240, "cuda": 0}]
+        self.facts[S2]["info"]["gpus"] = [{k: c[k] for k in ("name", "vram_mib")} for c in cards]
+        (self.tmp / "check.json").write_text(json.dumps({"v": 1, "pcs": self.facts, "links": self.links}))
+
+        def read(g: dict) -> None:
+            self.p.live[S2] = {"ram_mib": 65536, "gpus": cards}
+            self.p.first.set()
+        self.p.waited, self.p.ask.side_effect = False, read
+        pc = next(x for x in self.p.view()["pcs"] if x["id"] == S2)
+        self.assertEqual([(c["use"], c["layers"]) for c in pc["cards"]], [(False, None), (True, [30, 48])])
+
     def test_a_remote_stage_swaps_dflash2_for_the_run_configs_mtp(self):
         """DFlash2 does not run beside a remote stage: a first layout from a main PC that runs it starts the MTP of the
         run config instead, with its --spec; without a remote stage the drafter stays."""
