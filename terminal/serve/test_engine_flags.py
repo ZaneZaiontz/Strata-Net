@@ -36,9 +36,9 @@ SOURCES = [
     *(ROOT / "app" / "host" / "server" / f"native-{n}.mjs" for n in ("control", "resources", "user-args")),
 ]
 
-OTHER_ENGINES = {"--context", "--cpu", "--ctx", "--device", "--draft-max", "--dspark", "--dspark-gguf", "--engram", "--expert-vram", "--hybrid-rows", "--lookup",
-                 "--max-ctx", "--model", "--mtp-dir", "--mtp-gguf", "--parallel", "--reasoning-effort", "--threads", "--vision-device", "--vision-max-pixels", "--vision-mode",
-                 "--vision-shard", "--vram-reserve"}
+OTHER_ENGINES = {"--context", "--cpu", "--ctx", "--device", "--draft-max", "--dspark", "--dspark-gguf", "--engram", "--expert-vram", "--gpu-ids", "--gpus",
+                 "--hybrid-rows", "--lookup", "--max-ctx", "--model", "--mtp-dir", "--mtp-gguf", "--parallel", "--peer-direct", "--reasoning-effort", "--threads",
+                 "--vision-device", "--vision-max-pixels", "--vision-mode", "--vision-shard", "--vram-reserve"}
 PICTURE_READER = {"--max-tokens", "--min-tokens", "--mmproj"}
 BEFORE_THE_PARSER = {"--export-tokenizer", "--info", "--list-devices", "--plan-split", "--version"}
 OTHER_PROGRAMS = {"--always", "--api-key", "--compat-bf16", "--config", "--data-dir", "--engine", "--facts-only", "--ff-only", "--host", "--json",

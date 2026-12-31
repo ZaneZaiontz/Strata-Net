@@ -3,6 +3,7 @@ route experts, no pack, one token a window, with stand-in agents, engine and pla
 from __future__ import annotations
 
 import copy
+import itertools
 import json
 import os
 import subprocess
@@ -16,12 +17,13 @@ from serve.test_pool import gguf, wait_idle
 from serve.test_pool_apply import HERE, MODEL, S2, S3, Setup
 from serve.test_pool_apply import ARGS as FLASH_ARGS, FACTS as FLASH_FACTS
 from serve.test_pool_bench import Requests
-from serve import pool, pool_apply, pool_bench, pool_copy
+from serve import pool, pool_apply, pool_bench, pool_copy, pool_fastest
 from tools.test_stage_node import write_gguf
 import pool_check
 import pool_estimate
 import stage_node as sn
 import stage_ship
+import stage_tune
 
 ARGS = ["--native", "m.gguf", "--prefill", "2944", "--max-context", "131072", "--layer-split", "23", "--split-device", "0",
         "--remote-stage", "192.0.2.12:7841"]
@@ -589,6 +591,460 @@ class ApplyTest(Nemochonk):
                          (pool_apply.NO_TIER.format(held=23, needed=45), None))
         got = next(x for x in self.p.view()["pcs"] if x["id"] == HERE)
         self.assertEqual((got["drive_read"], got["drive_never"]), (False, True))
+
+
+RTX_3070 = {"name": "RTX 3070", "vram_mib": 8192, "sms": 46, "max_clock_mhz": 2100, "cuda": 1}
+RTX_3080 = {"name": "RTX 3080", "vram_mib": 10240, "sms": 68, "max_clock_mhz": 2100, "cuda": 0}
+TIER = ["--peer-device", "1", "--peer-direct", "1"]
+
+
+class TierTest(Nemochonk):
+    """Main PC with an RTX 3070 (card 0) and an RTX 3080 (card 1), nothing picked: the RTX 3080 runs all its layers and
+    the RTX 3070 only holds experts for it."""
+
+    def setUp(self):
+        super().setUp()
+        self.have(RTX_3070, RTX_3080)
+        patch = mock.patch.object(sn, "gpu_info", side_effect=lambda: self.cards)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.pools = [{"name": f"Cut {c}", "model": "m", "pcs": [HERE, S2], "cuts": [c], "path": "chain"}
+                      for c in (21, 22, 23)]
+        self.pools.append({"name": "Alone", "model": "m", "pcs": [HERE], "cuts": [], "path": "chain"})
+        self.save_pools()
+
+    def have(self, *cards: dict) -> None:
+        """Main PC's cards."""
+        self.cards = list(cards)
+        self.p.live[HERE] = {"ram_mib": 65536, "gpus": self.cards}
+
+    def pick(self, *cards: int, expert=None) -> None:
+        """The owner's ticks on Main PC's cards and their choice for the experts (None: the pool picks)."""
+        cluster = json.loads((self.tmp / "cluster.json").read_text())
+        cluster["main"] = {"cards": list(cards), "cards_by": "owner", **({"expert_card": expert} if expert is not None else {})}
+        (self.tmp / "cluster.json").write_text(json.dumps(cluster))
+
+    def applied(self, cut: int | None) -> None:
+        """The pool cut at `cut`, or Main PC alone, applied: it serves, and nothing is pending after it."""
+        name, pcs, cuts = ("Alone", [HERE], []) if cut is None else (f"Cut {cut}", [HERE, S2], [cut])
+        self.assertEqual(pool_apply.apply(self.p, name, pcs, cuts), ("applied", f"{name} serves now."))
+        self.assertFalse(self.main()["stale_limit"])
+
+    def main(self) -> dict:
+        return next(x for x in self.p.view()["pcs"] if x["id"] == HERE)
+
+    def sized(self, layer_mib: int, beside_mib: int) -> None:
+        """The model's facts, in the run config too, with a layer of `layer_mib` and `beside_mib` beside the layers."""
+        self.p.facts = {**FACTS, "session_layer_bytes": str(layer_mib * 2**20), "vram_keep_main_mib": str(beside_mib)}
+        self.p.written = self.p.config = {**self.p.written, "pool_facts": self.p.facts}
+        (self.tmp / "main.json").write_text(json.dumps(self.p.written))
+
+    def roles(self) -> list[tuple]:
+        """What GET /pool says each of Main PC's cards holds: its layers, the head, only experts."""
+        return [(c["layers"], c["head"], c.get("experts", False)) for c in self.main()["cards"]]
+
+    def runs(self) -> tuple:
+        """The cards of the run config and of the engine's start, and the arguments after the model's own ones, which
+        are the same flags in both."""
+        written, spawn = json.loads((self.tmp / "main.json").read_text()), self.engine.spawn
+        self.assertEqual(pool.flags(written["args"]), pool.flags(spawn[1]))
+        self.assertEqual(spawn[1][:6], self.args[:6])
+        return written.get("gpu"), spawn[4].get("CUDA_VISIBLE_DEVICES"), spawn[1][6:]
+
+    @staticmethod
+    def chain(cut: int) -> list[str]:
+        return ["--layer-split", str(cut), "--split-device", "0", "--remote-stage", "192.0.2.12:7841"]
+
+    def test_the_larger_card_runs_the_layers_wherever_the_cut_is(self):
+        for cut in (22, 21, 23):
+            with self.subTest(cut=cut):
+                self.applied(cut)
+                self.assertEqual(self.runs(), ([1, 0], "1,0", self.chain(cut) + TIER))
+        self.assertEqual([(c["use"], c["layers"], c["head"]) for c in self.main()["cards"]],
+                         [(True, None, False), (True, [0, 23], True)])
+
+    def test_the_order_of_the_cards_does_not_matter(self):
+        """The larger card first or last in nvidia-smi's list, and of two equal ones the higher number."""
+        for cards, order in (((RTX_3080, RTX_3070), [0, 1]), ((RTX_3070, RTX_3080), [1, 0]),
+                             ((RTX_3080, RTX_3080), [1, 0])):
+            with self.subTest(order=order):
+                self.have(*cards)
+                self.applied(22)
+                self.assertEqual(self.runs(), (order, ",".join(map(str, order)), self.chain(22) + TIER))
+                self.applied(23)
+
+    def test_one_card_gets_no_tier_flags(self):
+        """The RTX 3070 unticked after both ran, then a PC whose second card is too small to use."""
+        self.applied(22)
+        self.pick(1)
+        self.assertTrue(self.main()["stale_limit"])
+        self.applied(21)
+        self.assertEqual(self.runs(), ([1], "1", self.chain(21)))
+        self.doCleanups()
+        self.setUp()
+        self.have({**RTX_3070, "vram_mib": 2048}, RTX_3080)
+        self.applied(22)
+        self.assertEqual(self.runs(), (None, None, self.chain(22)))
+
+    def test_few_layers_still_get_both_cards(self):
+        """Two layers cannot be cut between two cards, and need not be; the pool's own pick keeps them on the larger card
+        also when they are too big for it, as they cannot be shared."""
+        self.facts[S2]["info"]["ram_mib"] = 65536
+        self.check()
+        self.pools[0].update(name="Cut 2", cuts=[2])
+        self.save_pools()
+        self.applied(2)
+        self.assertEqual(self.runs()[::2], ([1, 0], self.chain(2) + TIER))
+        self.assertNotIn("cards_why", self.main())
+        self.applied(22)
+        self.sized(300, 10000)
+        self.applied(2)
+        self.assertEqual(self.runs()[::2], ([1, 0], self.chain(2) + TIER))
+
+    def test_flash_next_settings_keep_the_tier(self):
+        """What makes a Flash Next main PC stay on one card (pool_apply.main_keeps) does nothing in this engine."""
+        for key, value in (("env", {**self.cfg["env"], "STRATA_ADAPT_OVERLAP": "1"}), ("slot_save_path", "sessions")):
+            with self.subTest(key=key):
+                self.doCleanups()
+                self.setUp()
+                self.p.written = self.p.config = {**self.cfg, key: value}
+                (self.tmp / "main.json").write_text(json.dumps(self.p.written))
+                self.engine.spawn[4].update(self.p.written["env"])
+                self.applied(22)
+                self.assertEqual(self.runs(), ([1, 0], "1,0", self.chain(22) + TIER))
+                self.assertNotIn("cards_why", self.main())
+
+    def test_layers_shared_by_both_cards_are_a_pending_change(self):
+        """A layout from before the rule: applying it again moves every layer to the RTX 3080."""
+        shared = [*self.args[:6], "--layer-split", "13,23", "--split-device", "1", *self.args[-2:]]
+        self.p.written = self.p.config = {**self.cfg, "gpu": [0, 1], "args": shared}
+        (self.tmp / "main.json").write_text(json.dumps(self.p.written))
+        self.engine.spawn = (self.engine.spawn[0], shared, *self.engine.spawn[2:])
+        self.assertTrue(self.main()["stale_limit"])
+        self.applied(23)
+        self.assertEqual(self.runs(), ([1, 0], "1,0", self.chain(23) + TIER))
+
+    def test_main_pc_alone_keeps_both_picked_cards(self):
+        """No pending change is left, and the model's facts, read with the pool's arguments, still count; with the
+        RTX 3070 unticked it runs on the RTX 3080 without the tier flags."""
+        self.pick(0, 1)
+        self.applied(22)
+        self.applied(None)
+        self.assertEqual(self.runs(), ([1, 0], "1,0", TIER))
+        self.assertEqual([c["layers"] for c in self.main()["cards"]], [None, [0, 40]])
+        self.p.collect(self.p.gather())
+        self.assertIsNone(self.p.blocked)
+        self.pick(1)
+        self.assertTrue(self.main()["stale_limit"])
+        self.applied(None)
+        self.assertEqual(self.runs(), ([1], "1", []))
+
+    def test_main_pc_alone_with_no_pick_stays_as_the_pool_left_it(self):
+        self.applied(22)
+        self.applied(None)
+        self.assertEqual(self.runs(), ([1, 0], "1,0", TIER))
+
+    def started_with_no_pick(self) -> None:
+        """The pool at cut 22 on both cards, then stage_tune.py start's own run config for it, and a server started on
+        that: the tier flags are gone and "gpu" still names both cards."""
+        self.applied(22)
+        cluster = json.loads((self.tmp / "cluster.json").read_text())
+        cfg, _ = stage_tune.prepare(cluster, self.tmp, "22", str(self.tmp / "main.json"), self.tmp / "cluster.json",
+                                    "Server 2")
+        cfg.update(pool_facts=self.p.facts, pool_args=list(cfg["args"]))
+        (self.tmp / "main.json").write_text(json.dumps(cfg))
+        self.engine.spawn = (self.engine.spawn[0], cfg["args"], *self.engine.spawn[2:])
+        self.p = self.svc.pool = pool.Pool(self.svc, self.tmp / "cluster.json", self.p.facts, [22], cfg,
+                                           copy.deepcopy(cfg), self.tmp / "main.json")
+        self.have(*self.cards)
+        self.p.waited = True
+        self.assertEqual(self.runs(), ([1, 0], "1,0", self.chain(22)))
+
+    def test_a_start_with_no_pick_then_main_pc_alone_gets_the_tier(self):
+        """stage_tune.py start with no pick, then Main PC alone; both cards ticked before it, after it or never."""
+        for before, after in (((), ()), ((0, 1), ()), ((), (0, 1))):
+            with self.subTest(before=before, after=after):
+                self.doCleanups()
+                self.setUp()
+                self.started_with_no_pick()
+                self.assertTrue(self.main()["stale_limit"])
+                if before:
+                    self.pick(*before)
+                self.applied(None)
+                if after:
+                    self.pick(*after)
+                self.assertEqual(self.runs(), ([1, 0], "1,0", TIER))
+                self.assertFalse(self.main()["stale_limit"])
+                self.assertEqual(pool_apply.apply(self.p, "Alone", [HERE], []), ("unchanged", pool_apply.SERVES))
+
+    def test_main_pc_alone_with_an_idle_card_is_a_pending_change(self):
+        """Main PC already serves alone, and its "gpu" names two cards without the tier flags, picked or not."""
+        for picked in (False, True):
+            with self.subTest(picked=picked):
+                self.doCleanups()
+                self.setUp()
+                self.applied(None)
+                self.p.written = self.p.config = {**self.p.written, "gpu": [1, 0]}
+                (self.tmp / "main.json").write_text(json.dumps(self.p.written))
+                if picked:
+                    self.pick(0, 1)
+                self.assertEqual(([c["layers"] for c in self.main()["cards"]], self.main()["stale_limit"]),
+                                 ([None, [0, 40]], True))
+                self.applied(None)
+                self.assertEqual(self.runs(), ([1, 0], "1,0", TIER))
+
+    def test_a_run_config_with_its_own_card_flags_has_no_idle_card(self):
+        """Without them its engine runs on the first card "gpu" names."""
+        config = {**self.p.config, "gpu": [0, 1]}
+        self.assertEqual([pool.idle_card(config, args) for args in (
+            [], ["--gpus", "2"], ["--gpu-ids", "0,1"], ["--layer-split", "20", "--split-device", "1"], TIER)],
+            [True, False, False, False, False])
+
+    def test_a_card_tick_keeps_the_members_figures(self):
+        """The tier flags are in no key; Main PC's own key holds its cards in the order they run.  In a Flash Next run
+        config they are settings like any other."""
+        keys = []
+        for cards in ((0, 1), (1,)):
+            self.pick(*cards)
+            self.applied(22)
+            self.p.gather()
+            keys.append((self.p.key(S2, "worker"), self.p.key(HERE, "main")))
+        (worker, main), (same, one) = keys
+        self.assertEqual((worker, main["engine"], main["cards"], "cards" in one), (same, one["engine"], [1, 0], False))
+        flash = {**self.p.config, "exe": "strata"}
+        self.assertEqual(pool.layout_flags(flash), pool.LAYOUT)
+        self.assertNotEqual(pool.settings(TIER, {}, pool.layout_flags(flash)), pool.settings([], {}))
+
+    def test_the_experts_go_on_the_named_card(self):
+        """Each card named in turn, in a pool and alone: the other one runs the layers, and GET /pool says who does what."""
+        for expert, order in ((1, [0, 1]), (0, [1, 0])):
+            with self.subTest(expert=expert):
+                self.doCleanups()
+                self.setUp()
+                self.pick(0, 1, expert=expert)
+                held = [((None, False, True) if c == expert else ([0, 22], True, False)) for c in (0, 1)]
+                self.applied(22)
+                self.assertEqual(self.runs(), (order, ",".join(map(str, order)), self.chain(22) + TIER))
+                self.assertEqual((self.roles(), self.main()["expert_card"]), (held, expert))
+                self.applied(None)
+                self.assertEqual(self.runs(), (order, ",".join(map(str, order)), TIER))
+                self.assertEqual([c.get("experts", False) for c in self.main()["cards"]], [c == expert for c in (0, 1)])
+
+    def test_no_expert_card_shares_the_layers(self):
+        """A cut between the cards and no tier flags; alone, where a pool never shares them, the larger card only."""
+        self.pick(0, 1, expert="none")
+        self.applied(22)
+        at = sn.card_cuts(0, 22, self.cards)[0]
+        shared = ["--layer-split", f"{at},22", "--split-device", "1", "--remote-stage", "192.0.2.12:7841"]
+        self.assertEqual(self.runs(), ([0, 1], "0,1", shared))
+        self.assertEqual((self.roles(), self.main()["expert_card"]),
+                         ([([0, at], False, False), ([at, 22], True, False)], "none"))
+        self.applied(None)
+        self.assertEqual((self.runs(), self.roles()), (([1], "1", []), [(None, False, False), ([0, 40], True, False)]))
+
+    def test_a_moved_expert_card_is_pending_until_apply(self):
+        """Every change among the three layouts, in a pool and alone; shared layers and experts on the larger card run
+        the cards in the same order.  A name for what the pool picked changes nothing."""
+        for cut in (22, None):
+            for before, after in itertools.permutations((None, 1, "none"), 2):
+                with self.subTest(cut=cut, before=before, after=after):
+                    self.doCleanups()
+                    self.setUp()
+                    self.pick(0, 1, expert=before)
+                    self.applied(cut)
+                    self.pick(0, 1, expert=after)
+                    self.assertTrue(self.main()["stale_limit"])
+                    self.applied(cut)
+        self.pick(0, 1)
+        self.applied(22)
+        self.pick(0, 1, expert=0)
+        self.assertFalse(self.main()["stale_limit"])
+
+    def test_the_pools_own_pick_shares_layers_too_big_for_the_larger_card(self):
+        """300 MiB a layer and 4096 MiB beside them: 20 layers fit the RTX 3080's 10240 MiB, 21 do not.  With no choice
+        for the experts, cards picked or not, the pool then shares the layers and refuses nothing; the page and the
+        engine say so, and nothing is pending."""
+        for picked in (False, True):
+            with self.subTest(picked=picked):
+                self.doCleanups()
+                self.setUp()
+                self.sized(300, 4096)
+                self.pools[0].update(name="Cut 20", cuts=[20])
+                self.save_pools()
+                if picked:
+                    self.pick(0, 1)
+                self.assertEqual([x["why"] for x in self.row(20, 22)], ["needs test"] * 2)
+                self.applied(20)
+                self.assertEqual(self.runs()[0], [1, 0])
+                self.applied(22)
+                at = sn.card_cuts(0, 22, self.cards)[0]
+                self.assertEqual((self.runs()[0], self.runs()[2][1]), ([0, 1], f"{at},22"))
+                self.assertEqual((self.roles(), self.main()["expert_card"]),
+                                 ([([0, at], False, False), ([at, 22], True, False)], None))
+
+    def test_main_pc_alone_refuses_the_pools_pick_when_it_is_too_big(self):
+        """Main PC alone cannot share its layers, so with no choice for the experts Apply and the estimate refuse them and
+        nothing is written or stopped.  With Server 2 the same layers are shared.  With no card picked and a run config
+        on both cards, which Apply keeps, they are refused alone too."""
+        self.sized(300, 4096)
+        why = "Main PC's RTX 3080 cannot hold layers 0 to 39 and the head (15.7 GiB needed, 10.0 GiB of VRAM), and the " \
+              "other card only holds experts"
+        alone = {"rows": [{"pcs": [HERE], "cuts": []}]}
+        self.pick(0, 1)
+        config = (self.tmp / "main.json").read_text()
+        self.assertEqual(self.p.what_if(alone)[1]["estimates"][0]["why"], why)
+        self.assertEqual(pool_apply.apply(self.p, "Alone", [HERE], []), ("unchanged", pool_apply.NO_FIT.format(why=why)))
+        self.assertEqual({c[1] for c in self.calls} - {"/info", "/ranges", "/fetch"}, set())
+        self.assertEqual((self.tmp / "main.json").read_text(), config)
+        self.applied(22)
+        self.assertNotIn("--peer-device", self.runs()[2])
+        cluster = json.loads((self.tmp / "cluster.json").read_text())
+        (self.tmp / "cluster.json").write_text(json.dumps({**cluster, "main": {}}))
+        self.assertEqual(self.p.what_if(alone)[1]["estimates"][0]["why"], why)
+        self.assertEqual(pool_apply.apply(self.p, "Alone", [HERE], []), ("unchanged", pool_apply.NO_FIT.format(why=why)))
+
+    def one_card_alone(self, card: str, size: str) -> None:
+        """Main PC alone with 300 MiB a layer is refused, by Apply and the estimate, for the one `card` it would run on."""
+        why = f"Main PC's {card} cannot hold layers 0 to 39 and the head (15.7 GiB needed, {size} GiB of VRAM)"
+        _, answer = self.p.what_if({"rows": [{"pcs": [HERE], "cuts": []}]})
+        self.assertEqual(answer["estimates"][0]["why"], why)
+        self.assertEqual(pool_apply.apply(self.p, "Alone", [HERE], []), ("unchanged", pool_apply.NO_FIT.format(why=why)))
+        self.assertEqual({c[1] for c in self.calls} - {"/info", "/ranges", "/fetch"}, set())
+
+    def test_main_pc_alone_on_one_ticked_card_is_checked(self):
+        self.sized(300, 4096)
+        self.pick(0)
+        self.one_card_alone("RTX 3070", "8.0")
+
+    def test_main_pc_alone_on_its_run_configs_one_card_is_checked(self):
+        """With no card picked Apply keeps the run config's card: the one it names, else CUDA 0's."""
+        self.sized(300, 4096)
+        self.one_card_alone("RTX 3080", "10.0")
+        self.p.written = self.p.config = {**self.p.written, "gpu": [0]}
+        (self.tmp / "main.json").write_text(json.dumps(self.p.written))
+        self.one_card_alone("RTX 3070", "8.0")
+
+    def test_a_stored_expert_card_that_is_no_card_in_use_lets_the_pool_pick(self):
+        """A card that is gone, or a value typed by hand that is no card number."""
+        for stored in (5, True, 1.0):
+            with self.subTest(stored=stored):
+                self.assertIsNone(stage_tune.expert_choice({"expert_card": stored}, [0, 1]))
+
+    def test_a_start_shares_layers_too_big_by_the_facts_it_reads(self):
+        """stage_tune.py start on a run config whose facts are for a shorter context: the facts it reads anew decide."""
+        self.pick(0, 1)
+        new = {**FACTS, "session_layer_bytes": str(300 * 2**20), "vram_keep_main_mib": "4096"}
+        cluster = json.loads((self.tmp / "cluster.json").read_text())
+        with mock.patch.object(stage_tune, "pool_facts", return_value=(new, {})), \
+                mock.patch.object(stage_tune, "apply"), mock.patch.object(stage_tune, "check_main"), \
+                mock.patch.object(stage_tune, "check_held"):
+            stage_tune.start(cluster, self.tmp, "22", str(self.tmp / "main.json"), self.tmp / "cluster.json", "Server 2")
+        cfg = json.loads((self.tmp / "main.json").read_text())
+        self.assertEqual((cfg["pool_facts"], cfg["pool_args"]), (new, cfg["args"]))
+        self.assertNotIn("--peer-device", cfg["args"])
+
+    def test_a_named_card_too_small_for_the_layers_is_refused(self):
+        """The RTX 3070 cannot hold 21 layers of 300 MiB, nor the RTX 3080 with the RTX 3070 named.  Apply and a draft's
+        estimate give the same line, for Main PC alone too, and nothing is stopped or written."""
+        self.sized(300, 4096)
+        why = "Main PC's {} cannot hold layers 0 to {} and the head ({} GiB needed, {} GiB of VRAM), and the other " \
+              "card only holds experts"
+        config = (self.tmp / "main.json").read_text()
+        for expert, card, gib in ((1, "RTX 3070", "8.0"), (0, "RTX 3080", "10.0")):
+            with self.subTest(expert=expert):
+                self.pick(0, 1, expert=expert)
+                self.assertEqual(pool_apply.apply(self.p, "Cut 21", [HERE, S2], [21]),
+                                 ("unchanged", pool_apply.NO_FIT.format(why=why.format(card, 20, "10.2", gib))))
+                self.assertEqual(self.row(21)[0]["why"], why.format(card, 20, "10.2", gib))
+                self.assertEqual(pool_apply.apply(self.p, "Alone", [HERE], []),
+                                 ("unchanged", pool_apply.NO_FIT.format(why=why.format(card, 39, "15.7", gib))))
+        self.assertEqual({c[1] for c in self.calls} - {"/info", "/ranges", "/fetch"}, set())
+        self.assertEqual((self.tmp / "main.json").read_text(), config)
+
+    def test_shared_layers_are_checked_on_each_card(self):
+        """Each card's own part is named; alone, where the larger card runs every layer, that is what is checked."""
+        self.pick(0, 1, expert="none")
+        at = sn.card_cuts(0, 21, self.cards)[0]
+        for beside, line in ((8000, f"Main PC's RTX 3070 cannot hold layers 0 to {at - 1} ("),
+                             (7900 - 300 * at, None)):
+            self.sized(300, beside)
+            why = self.row(21)[0]["why"]
+            self.assertEqual((why.startswith(line or "needs test"), "only holds experts" in why), (True, False))
+        self.have({**RTX_3070, "vram_mib": 10240, "sms": 1}, RTX_3080)
+        self.sized(300, 8192)
+        self.assertIn("RTX 3080 cannot hold layers 2 to 20 and the head (", self.row(21)[0]["why"])
+        self.have(RTX_3070, RTX_3080)
+        self.sized(150, 4400)
+        self.assertEqual(self.row(21)[0]["why"], "needs test")
+        why = "Main PC's RTX 3080 cannot hold layers 0 to 39 and the head (10.2 GiB needed, 10.0 GiB of VRAM)"
+        self.assertEqual(pool_apply.apply(self.p, "Alone", [HERE], []), ("unchanged", pool_apply.NO_FIT.format(why=why)))
+        _, answer = self.p.what_if({"rows": [{"pcs": [HERE], "cuts": []}]})
+        self.assertEqual(answer["estimates"][0]["why"], why)
+
+    def test_too_few_layers_to_share_are_refused(self):
+        """Two layers cannot be cut between two cards: with "none" Apply and the estimate say why."""
+        self.facts[S2]["info"]["ram_mib"] = 65536
+        self.check()
+        self.pools[0].update(name="Cut 2", cuts=[2])
+        self.save_pools()
+        self.pick(0, 1, expert="none")
+        line = pool_apply.FEW_LAYERS.format(pc="Main PC")
+        self.assertEqual(pool_apply.apply(self.p, "Cut 2", [HERE, S2], [2]), ("unchanged", line))
+        self.assertEqual(self.row(2)[0]["why"], line)
+
+    def test_figures_of_two_card_roles_are_kept_apart(self):
+        """Experts on the larger card and shared layers run the same cards in the same order: their keys and their
+        benchmark rows differ, by the card that only holds experts."""
+        said = []
+        for expert in (1, "none"):
+            self.pick(0, 1, expert=expert)
+            self.applied(22)
+            g = self.p.gather()
+            row = pool_bench.made(self.p, g, "Cut 22", g["serving"], None, False, 0, {"result": "ok"}, [])
+            key = self.p.key(HERE, "main")
+            said.append((key["cards"], key.get("expert_card"), row["cards"][HERE], row.get("expert_card")))
+            self.assertNotIn("expert_card", self.p.key(S2, "worker"))
+        self.assertEqual(said, [([0, 1], 1, [0, 1], 1), ([0, 1], None, [0, 1], None)])
+
+    def test_flash_next_has_no_expert_card(self):
+        """The stored choice is kept and shown nowhere for an engine that cannot keep a card for experts."""
+        self.applied(22)
+        self.pick(0, 1, expert=1)
+        self.p.config = {**self.p.config, "exe": "strata"}
+        self.assertNotIn("expert_card", self.main())
+        self.assertFalse(any("experts" in c for c in self.main()["cards"]))
+        self.assertNotIn("expert_card", self.p.key(HERE, "main"))
+        self.assertIsNone(stage_tune.tier_cards(self.p.config, {"expert_card": 1}, self.cards, [0, 1]))
+
+    def test_a_card_tick_renews_a_drafts_estimate(self):
+        """With the experts on the RTX 3070, the RTX 3080 cannot hold these layers: the draft says so until the RTX 3070
+        is unticked."""
+        self.sized(300, 4096)
+        said = []
+        for cards, expert in (((0, 1), 0), ((1,), None)):
+            self.pick(*cards, expert=expert)
+            self.p.make_estimates(self.p.gather())
+            draft = next(x for x in self.p.view()["pools"] if x["name"] == "Cut 21")
+            said.append("cannot hold" in draft["estimate"]["why"])
+        self.assertEqual(said, [True, False])
+
+    def test_the_facts_say_what_the_engine_keeps_on_the_main_card(self):
+        """Only for a model without a pack, and never in the planner's own text."""
+        sizes = {"session_base_bytes": "0", "session_layer_bytes": "2", "kv_host_layer": "0",
+                 "vram_keep_main_mib": "1658"}
+        for own, kept in (({"layers": 40, "rows": ROWS}, "1658"), ({"layers": 48}, None)):
+            with mock.patch.object(stage_tune, "model_facts", return_value=own), \
+                    mock.patch.object(stage_tune, "engine_facts", return_value=sizes):
+                got = stage_tune.pool_facts({"args": [], "exe": "nc"})[0]
+            self.assertEqual(got.get("vram_keep_main_mib"), kept)
+            self.assertNotIn("vram_keep", pool_estimate.facts_text(got, [], {}, {}))
+
+    def test_the_fastest_test_tries_the_larger_card_alone(self):
+        """Also when the cards come in the order they run, the larger first (`held`)."""
+        pick = {"pcs": [HERE, S2], "cuts": [22]}
+        for held in (None, {HERE: [1, 0]}):
+            self.assertEqual(pool_fastest.flips(self.p, self.p.gather(), pick, held)[0],
+                             [{**pick, "cards": {HERE: [1]}}])
 
 
 class SwitchTest(Nemochonk):

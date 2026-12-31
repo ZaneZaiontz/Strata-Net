@@ -78,6 +78,16 @@ inline uint64_t nc_plan_state_bytes(const NcConfig& cfg, const NcEngineOpts& o, 
                 (uint64_t)cfg.gdp_n_v_heads * cfg.gdp_v_head_dim * cfg.gdp_qk_head_dim * 4);
 }
 
+/// The experts one buffer for copied cold experts holds, for experts of `slot_max` bytes.
+inline uint64_t nc_plan_staged_experts(uint64_t slot_max) {
+    return slot_max ? std::clamp<uint64_t>((32ull << 20) / slot_max, 4, 32) : 0;
+}
+
+/// The VRAM of the two buffers for copied cold experts, with the lists of `T` tokens that pick `K` experts each.
+inline uint64_t nc_plan_stage_bytes(uint64_t slot_max, uint64_t T, uint64_t K) {
+    return 2 * (nc_plan_staged_experts(slot_max) * slot_max + T * K * (sizeof(GpuExpertGroup) + 8));
+}
+
 /// An upper limit for the VRAM of the buffers NcEngine::load allocates on each card, whatever blocks it holds: the work
 /// rows of a prompt chunk, the indexer's scores, and the room to unpack a dense weight and to stage experts.
 /// Not for cards without BF16 tensor cores (before RTX 30), which need more room to unpack.
@@ -99,9 +109,7 @@ inline uint64_t nc_plan_scratch_bytes(const NcConfig& cfg, const NcEngineOpts& o
     const uint64_t scores = 4 * (uint64_t)o.max_ctx * (std::min<uint64_t>(T, 32) + 1);
     const uint64_t widest = std::max<uint64_t>(gdp_fused, cfg.hidden_dim);
     const uint64_t unpack = 2 * std::max(widest * H, 2 * T * (widest + H));
-    const uint64_t staged = slot_max ? std::clamp<uint64_t>((32ull << 20) / slot_max, 4, 32) : 0;
-    const uint64_t stage = 2 * (staged * slot_max + T * K * (sizeof(GpuExpertGroup) + 8));
-    return rows + scores + unpack + stage;
+    return rows + scores + unpack + nc_plan_stage_bytes(slot_max, T, K);
 }
 
 /// What the pool needs to know about the model, from the GGUF header alone, as `key=value` lines with

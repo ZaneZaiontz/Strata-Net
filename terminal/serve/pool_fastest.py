@@ -428,7 +428,8 @@ def flips(p, g: dict, pick: dict, held: dict | None = None) -> tuple[list[dict],
             skipped[pid] = {"code": CARD_CODES[line], "line": line.format(pc=names.get(pid, pid), what=keeps)}
             continue
         now[pid] = (held or {}).get(pid) or pools.cards_in_use(info, spec)
-        out.append({**pick, "cards": {pid: now[pid][-1:] if len(now[pid]) > 1 else two}})
+        larger = stage_node.served_gpus(info["gpus"], now[pid])[-1:]
+        out.append({**pick, "cards": {pid: larger if len(now[pid]) > 1 else two}})
     return out, now, skipped
 
 
@@ -713,7 +714,7 @@ def cut_off(p) -> dict:
         was = json.loads(path.read_text(encoding="utf-8"))["from"]
         layout = {"pcs": was["pcs"], "cuts": was["cuts"]}
         mine = (was.get("cards") or {}).get(was["pcs"][0])
-        now = pools.engine_cards(gpu_list(p.config), p.config.get("args") or [])
+        now = pools.engine_cards(gpu_list(p.config), p.config.get("args") or [], p.config)
         words += cards_back(p, was, was.get("cards") if mine and now and set(mine) != set(now) else None)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         layout = None

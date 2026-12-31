@@ -67,6 +67,7 @@ struct NcEngineOpts {
     double vram_experts_cap_gib = -1.0; // <0 = use all remaining VRAM after dense+KV+scratch
     int cpu_threads = 0;                // 0 = auto
     int promote_thresh = 3;             // dynamic LRU promote threshold during decode (0 = off/static)
+    int cold_min_tokens = -1;           // --cold-min-tokens N|auto: prompt chunks copy a cold expert to the GPU from N tokens on (-1 = auto, 0 = off)
     std::string expert_profile = "auto"; // --expert-profile PATH|auto|off: hot-expert preloading profile
     bool shortcut_overlap = true;       // overlap CPU cold experts with GPU mixer + shared + hot experts
     bool load_mtp = false;              // load mtp_layers.0 + mtp_linear for speculative drafting

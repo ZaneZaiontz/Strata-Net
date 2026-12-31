@@ -42,6 +42,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pool_check  # noqa: E402
 import stage_join  # noqa: E402
 import stage_node  # noqa: E402
+from strata_control import atomic  # noqa: E402
 
 if os.name == "nt":
     import msvcrt
@@ -56,6 +57,7 @@ NOT_WAITING = "No PC with this id is waiting."
 BAD_ID = "An id is 16 hex characters (stage_join.py list shows them)."
 HAND_BACK = "hand back"
 MAIN_SAME = "Nothing changed on the main PC."
+EXPERT_DROPPED = " The expert card you picked is no longer one of two cards in use, so the pool picks it now."
 NAME_RULE = "A name is 1 to 32 letters, digits, spaces, dots, dashes or underscores."
 NAME_MAX = 32
 DIRECTION_MARKS = {"‎", "‏", *map(chr, range(0x202A, 0x202F)), *map(chr, range(0x2066, 0x206A))}
@@ -297,19 +299,21 @@ def refuse_all(cluster: Path, invite: str | None = None) -> tuple[bool, str]:
 def forget(cluster: Path, d: Path, fp: str) -> tuple[bool, bool]:
     """The certificate `fp` deleted from every file of d/peers/ (a file left with none is deleted), then every cluster
     entry with that fingerprint, then its facts and links in the check.json beside the cluster file; whether the
-    first two were there."""
+    first two were there.  Windows refuses to replace, move or delete a certificate file while the server reads it, so
+    this waits for the reader (atomic.replace); a file is moved to a name no reader opens, then deleted."""
     changed = False
     for p, certs in peer_files(d).items():
         keep = [c for c in certs if stage_join.fingerprint(c) != fp]
         if len(keep) == len(certs):
             continue
         changed = True
+        tmp = p.with_suffix(".tmp")
         if keep:
-            tmp = p.with_suffix(".tmp")
             tmp.write_bytes("".join(c + "\n" for c in keep).encode("ascii"))
-            os.replace(tmp, p)
+            atomic.replace(tmp, p)
         else:
-            p.unlink()
+            atomic.replace(p, tmp)
+            tmp.unlink()
     nodes = read_nodes(cluster)
     entry = any(node_fp(n) == fp for n in nodes)
     if entry:
@@ -438,19 +442,26 @@ def set_limit(cluster: Path, pc_id: str, vram_mib: int | None, ram_mib: int | No
     return True, f"{name}'s limits are saved."
 
 
-def set_main_cards(cluster: Path, cards: list) -> tuple[bool, str]:
+def set_main_cards(cluster: Path, cards: list, *expert) -> tuple[bool, str]:
     """The cards the pool may use on the main PC (nvidia-smi numbers), as "cards" in the cluster file's "main" block,
-    with "cards_by": "owner", or HAND_BACK (set_cards)."""
-    if not set_cards(cluster, None, cards, "owner"):
+    with "cards_by": "owner", or HAND_BACK (set_cards).  `expert`, when given, is the owner's choice for the experts of
+    an engine that can keep a card for them (stage_tune.expert_choice).  Without it the stored choice stays, but a
+    stored card that is not one of two in `cards` any more is taken away, and the answer says so."""
+    main = json.loads(cluster.read_text(encoding="utf-8")).get("main")
+    was = main.get("expert_card") if isinstance(main, dict) else None
+    keep = was if was == "none" or len(cards) > 1 and was in list(cards) else None
+    if not set_cards(cluster, None, cards, "owner", *(expert or (keep,))):
         return True, MAIN_SAME
-    return True, "The fastest test may change the main PC's graphics cards now." if cards == HAND_BACK else \
-        "The main PC's graphics cards are saved."
+    if cards == HAND_BACK:
+        return True, "The fastest test may change the main PC's graphics cards now."
+    return True, "The main PC's graphics cards are saved." + ("" if expert or keep == was else EXPERT_DROPPED)
 
 
-def set_cards(cluster: Path, pc_id: str | None, cards: list, by: str) -> bool:
+def set_cards(cluster: Path, pc_id: str | None, cards: list, by: str, expert: int | str | None = None) -> bool:
     """A PC's "cards" and who picked them ("cards_by": `by`) on its cluster entry, or in the "main" block for `pc_id`
     None; an id that is no member's changes nothing.  `cards` HAND_BACK keeps the PC's cards and makes them the fastest
-    test's to change ("cards_by": "fastest"), and writes nothing for a PC with none saved.  Whether it wrote."""
+    test's to change ("cards_by": "fastest"), and writes nothing for a PC with none saved.  `expert` is saved beside
+    cards the owner picks as "expert_card", which any other call takes away.  Whether it wrote."""
     with locked(cluster):
         cl = json.loads(cluster.read_text(encoding="utf-8"))
         main = cl.get("main") if isinstance(cl.get("main"), dict) else {}
@@ -462,6 +473,10 @@ def set_cards(cluster: Path, pc_id: str | None, cards: list, by: str) -> bool:
             entry["cards_by"] = "fastest"
         else:
             entry.update(cards=cards, cards_by=by)
+        if expert is None or cards == HAND_BACK:
+            entry.pop("expert_card", None)
+        else:
+            entry["expert_card"] = expert
         if pc_id is None:
             cl["main"] = main
         stage_join.write_json(cluster, cl)

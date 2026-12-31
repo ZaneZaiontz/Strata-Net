@@ -163,6 +163,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
+from strata_control import atomic  # noqa: E402
+
 # engine flags a /start may add (the tuner's): no flag that names a file to write or read
 EXTRA_ALLOWED = {"--max-context", "--stage-bind", "--vram-reserve-mib", "--vram-reserve-later-mib", "--spec",
                  "--kv", "--kv-resident", "--pcie-frac", "--pool-workers", "--adapt-every", "--adapt-swaps",
@@ -402,7 +405,9 @@ def trust_request(d: Path, req: dict) -> tuple[int, dict]:
     form, through a temporary file synced to disk.  A drop deletes LINK_DIR/'s files that hold that certificate; in
     peers/ only FINGERPRINT.pem holding that certificate alone, the file an add writes, so a file placed by hand stays.
     This PC's own and an overseer's certificate are refused, as is an add that would leave more than MAX_LINK_CERTS
-    files in the folder: a refused call writes nothing."""
+    files in the folder: a refused call writes nothing.  Windows refuses to replace, move or delete a certificate file
+    while it is read, so this waits for the reader (atomic.replace); a file is moved to a name no reader opens, then
+    deleted."""
     add, drop, peers = req.get("add", []), req.get("drop", []), req.get("peers", False)
     if not (isinstance(add, list) and isinstance(drop, list) and all(isinstance(x, str) for x in add + drop)) \
             or len(add) > MAX_LINK_CERTS or len(drop) > MAX_LINK_CERTS or type(peers) is not bool:
@@ -437,14 +442,16 @@ def trust_request(d: Path, req: dict) -> tuple[int, dict]:
                 return 400, {"ok": False, "error": f"{folder.name}/ holds at most {MAX_LINK_CERTS} files"}
             folder.mkdir(mode=0o700, exist_ok=True)
             for p in gone:
-                p.unlink()
+                tmp = p.with_suffix(".tmp")
+                atomic.replace(p, tmp)
+                tmp.unlink()
             for fp, cert in certs.items():
                 tmp = folder / f".{fp}.tmp"
                 with open(tmp, "wb") as f:
                     f.write(cert)
                     f.flush()
                     os.fsync(f.fileno())
-                os.replace(tmp, folder / f"{fp}.pem")
+                atomic.replace(tmp, folder / f"{fp}.pem")
         except (OSError, ValueError) as e:
             return 500, {"ok": False, "error": str(e)}
     return 200, {"ok": True, "added": len(certs), "dropped": len(gone)}

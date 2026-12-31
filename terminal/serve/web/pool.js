@@ -480,13 +480,13 @@ function monTotalsHtml(rows) {
 
 /**
  * Returns an opened row: the PC's name, mark, card and layers (with each graphics card's part when GET pool's "cards"
- * split them, cardRuns), then this PC's own metric cards (app.js moves them into the slot) or a worker's cards with
- * graphs of the figures this page kept while open. A PC on standby has none.
+ * split them or one only holds experts, cardRuns), then this PC's own metric cards (app.js moves them into the slot) or
+ * a worker's cards with graphs of the figures this page kept while open. A PC on standby has none.
  */
 function openHtml(r, n, m) {
   const pc = r.pc, prev = r.prev, kept = monSeen.get(r.key) || [];
   const runs = r.id && poolState ? cardRuns(pcOf(poolState.pcs, r.id)) : [];
-  const parts = runs.length ? ` (${runs.map((g) => `GPU ${g.index} ${monLayers([g.layers[0], g.layers[1] - 1])}`).join(", ")})` : "";
+  const parts = runs.length ? ` (${runs.map((g) => `GPU ${g.index} ${g.experts ? "experts only" : monLayers([g.layers[0], g.layers[1] - 1])}`).join(", ")})` : "";
   const head = `<div class="mon-open__head"><span class="wk-name">${esc(r.name)}</span>${rowMark(r, m)}
     <span class="muted small">${[pc.card && esc(pc.card), r.layers && `layers ${monLayers(r.layers)}${parts}`, pc.sub && esc(pc.sub)].filter(Boolean).join(" · ")}</span></div>`;
   if (r.at === 0) return `<tr class="mon-open"><td colspan="${MON_COLS}">${head}<div class="mon-cards" data-cards></div></td></tr>`;
@@ -549,7 +549,7 @@ const ASSUMED = {"prose counts":
                  rows: "The rows per window are outside the range the PCs were measured at.",
                  cut: "A PC holds a different number of layers than it was measured with.",
                  "first token": "The first token is priced as a prompt chunk, not measured.",
-                 "cold experts": "Prompt times may read low until the benchmark has measured them: the main PC needs longer for experts not in VRAM, which its processor usually computes.",
+                 "cold experts": "Prompt times may read low until the benchmark has measured them: the main PC needs longer for experts not in VRAM, which it copies to the GPU or computes on its processor.",
                  "one prompt": "A prompt time was measured only once. If a PC was busy then, run the benchmark twice more.",
                  "long prompts": "Prompts past 15K tokens were not measured, so the 30K prompt may read about 9% low.",
                  "same GPU": "A PC that has not served yet takes its GPU time from a measured PC with the same GPU.",
