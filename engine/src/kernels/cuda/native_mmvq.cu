@@ -6986,7 +6986,7 @@ constexpr IlRows58 kIlRows58_70[] = {   // V100-SXM2-16GB (200W/1020MHz, two run
 // Bitwise equal to native_mmvq across T=1..8 (mmvq_il_parity --bench --emit-table):
 // - RTX 2080 Ti T=5: IQ4_XS 2560x10240 85.5 -> 47.0 us (-45%), Q5_K head 2028 -> 1307 us (-36%), draft head 879 -> 569 us (-35%).
 // - RTX 3080    T=5: Q4_K 2560x10240 57.4 -> 38.7 us (-33%), Q5_K 2560x12288 faster across T=5..8.
-constexpr IlRows58 kIlRows58_75[] = {   // RTX 2080 Ti (sm_75, rows 4 runs as 2 at 5+ cols)
+constexpr IlRows58 kIlRows58_75_ext[] = {   // RTX 2080 Ti (sm_75, rows 4 runs as 2 at 5+ cols)
     {23, {{4, 2, 2, 2, 2}, {4, 4, 2, 2, 2}, {2, 2, 4, 2, 2}, {2, 2, 2, 2, 2}}},   // IQ4_XS
     {12, {{4, 4, 4, 2, 2}, {2, 4, 2, 2, 2}, {1, 2, 4, 2, 2}, {1, 2, 2, 2, 2}}},   // Q4_K
     {13, {{2, 2, 2, 2, 4}, {4, 4, 2, 2, 2}, {1, 4, 2, 2, 4}, {1, 2, 2, 2, 4}}},   // Q5_K
@@ -7039,7 +7039,7 @@ constexpr Il58Arch kIl58Arch[] = {
     {121, kIlRows58_121, sizeof(kIlRows58_121) / sizeof(IlRows58)},   // GB10 (DGX Spark, sm_121)
 };
 constexpr Il58Arch kIl58ArchExt[] = {   // opt-in STRATA_MMVQ_IL_EXT=1
-    {75, kIlRows58_75, sizeof(kIlRows58_75) / sizeof(IlRows58)},
+    {75, kIlRows58_75_ext, sizeof(kIlRows58_75_ext) / sizeof(IlRows58)},
     {86, kIlRows58_86_ext, sizeof(kIlRows58_86_ext) / sizeof(IlRows58)},
 };
 // One column: rows a warp by n_out class, 0 = native_mmvq's single-column kernels (STRATA_MMVQ_IL_T1=0 turns this off).
