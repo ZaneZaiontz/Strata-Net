@@ -6594,6 +6594,8 @@ int main(int argc, char** argv) {
             && o.loop_adapter.empty()
 #endif
             ;
+        if (o.tp_mode == "2" && (!o.remote_stage.empty() || o.stage_worker > 0))
+            std::fprintf(stderr, "strata generate: WARNING: --tp 2 does not support a remote stage - it is ignored\n");
         if (tp2_eligible) {
             int n_dev_tp = 0;
             if (cudaGetDeviceCount(&n_dev_tp) != cudaSuccess) { (void) cudaGetLastError(); n_dev_tp = 0; }
@@ -15474,9 +15476,10 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "                 PROFILE, ranked by routing frequency, no eviction.\n");
         }
     }
+    // remote-stage: the caches hold this process's layers only, so they are what "every expert" means
+    const int64_t own_experts = ((own_hi < 0 ? g.n_layers : own_hi) - own_lo) * g.n_expert;
     if (!multi_gpu && !metal_window_slim) {
-        const bool all_experts_res = g.n_layers > 0 && g.n_expert > 0 &&
-                                     (int64_t) xcache.slots() >= g.n_layers * g.n_expert;
+        const bool all_experts_res = g.n_layers > 0 && g.n_expert > 0 && (int64_t) xcache.slots() >= own_experts;
         const uint64_t pack_res_b = (uint64_t) std::max(o.vram_reserve_mib, 0) << 20;
         native_dense.materialize_packed_decode(all_experts_res, pack_res_b);
         if (native_head.loaded()) native_head.materialize_packed_decode(all_experts_res, pack_res_b);
@@ -19240,8 +19243,6 @@ int main(int argc, char** argv) {
         return v != nullptr && v[0] == '1';
     }();
     const bool serve_share_pool = (o.batch <= 0 || share_batch_env) && !o.no_pool;
-    // remote-stage: the caches hold this process's layers only, so they are what "every expert" means
-    const int64_t own_experts = ((own_hi < 0 ? g.n_layers : own_hi) - own_lo) * g.n_expert;
     int64_t serve_resident_slots = (int64_t) xcache.slots();
     if (!stages.empty()) {
         serve_resident_slots = strata::prefill::share_rules::clamped_stage_slots(

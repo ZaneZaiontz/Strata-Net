@@ -6011,7 +6011,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
 #ifdef STRATA_WITH_LOOP
             (cyc_vis_ != nullptr && !cyc_vis_->head) ||
 #endif
-            next_ != nullptr ||
+            next_ != nullptr || (bool) remote_send ||
             std::getenv("STRATA_PREFILL_DUMP_R") != nullptr ||
             std::getenv("STRATA_PREFILL_DUMP_R_ALL") != nullptr ||
             std::getenv("STRATA_DBG_NAN") != nullptr ||

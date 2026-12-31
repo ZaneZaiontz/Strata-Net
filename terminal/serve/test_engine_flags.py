@@ -1,8 +1,9 @@
-"""Checks engine/src/program/generate.cpp and engine/src/core/verify.cpp for merge mistakes that still compile.
+"""Checks engine/src/program/generate.cpp, engine/src/core/verify.cpp and engine/src/prefill/prefill.cpp for merge mistakes that still compile.
 
 - every flag the server, the pool, the node agent, setup and the app put on the engine's command line is one its parser takes;
 - every part of the parser's flag chain sets parsed the way the next part needs it;
 - every Verifier gets its CUDA providers and the compiled engine before it starts;
+- the prompt path counts a worker among the readers of its rows;
 - a refill never skips the lent slot whose first bytes were wiped;
 - what upstream does with the session on one GPU alone stays off while a worker holds the other layers;
 - only gpu_fatal.hpp decides which error text is a fatal GPU error, on the main PC and on a worker;
@@ -28,6 +29,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TERMINAL = ROOT / "terminal"
 GENERATE = ROOT / "engine" / "src" / "program" / "generate.cpp"
 VERIFY = ROOT / "engine" / "src" / "core" / "verify.cpp"
+PREFILL = ROOT / "engine" / "src" / "prefill" / "prefill.cpp"
 
 SOURCES = [
     *(p for d in ("serve", "serve/server_parts") for p in sorted((TERMINAL / d).glob("*.py"))
@@ -195,6 +197,12 @@ class EngineSource(unittest.TestCase):
         """A side request held in place and a dropped window put back only this process's layers. A worker ran them too, so its half would differ."""
         self.assertRegex(engine_source(), r"if \(side_req_inplace_on && stages\.empty\(\) && !remote_main && ")
         self.assertRegex(engine_source(VERIFY), r"bool Verifier::commit_deferred\(\) const \{[^}]*?if \(last_t_ < 1 \|\| remote_run_\) return false;")
+
+    def test_the_prompt_path_knows_that_a_worker_reads_its_rows(self):
+        """With STRATA_PF_SKIP_DEAD_R16_UNPACK=1 a chunk's rows are not written out when nothing reads them. The worker reads them through
+        remote_send, and without it in that list it gets the rows of an earlier chunk."""
+        readers = re.search(r"const bool r_consumer_after_chunk =(.*?);", engine_source(PREFILL), re.S)[1]
+        self.assertIn("(bool) remote_send ||", readers)
 
     def test_only_gpu_fatal_hpp_decides_what_a_fatal_gpu_error_is(self):
         """Phrases of its own in exit_if_gpu_fatal would end the main engine for a worker's GPU. Without hs.failed a worker keeps running after its GPU failed."""
