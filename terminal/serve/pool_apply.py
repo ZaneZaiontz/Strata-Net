@@ -1065,7 +1065,7 @@ def switch(p, cuts: list | None, config: dict, spawn: tuple) -> None:
     with p.lock:
         moved = gpu_list(config) != gpu_list(p.config)
         if moved:
-            p.svc.gpu_indices = gpu_list(config)
+            p.svc.gpus = p.svc.gpu_indices = gpu_list(config)
             p.svc.gpu_index = monitored_gpu(gpu_list(config), spawn[4], config.get("backend"))
         p.cuts, p.config, p.svc.engine.spawn = cuts, config, spawn
     old = getattr(p.svc, "telemetry", None)

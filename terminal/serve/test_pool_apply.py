@@ -619,7 +619,7 @@ class ApplyTest(Setup):
     def test_the_main_pc_moves_to_both_its_cards_and_back(self):
         """The main PC, an RTX 3070 as card 0 and an RTX 3080 as card 1, picked on both: the apply writes "gpu" [0, 1]
         and --layer-split 12,30 --split-device 1, the engine starts with CUDA_VISIBLE_DEVICES 0,1 and the server's
-        own cards follow.  Picked back to card 1, an engine that does not start puts all of that back."""
+        own cards follow, the picture reader's place among them too.  Picked back to card 1, an engine that does not start puts all of that back."""
         cards = [{"name": "RTX 3070", "vram_mib": 8192, "sms": 46, "max_clock_mhz": 2100},
                  {"name": "RTX 3080", "vram_mib": 10240, "sms": 68, "max_clock_mhz": 2100}]
         self.p.live[HERE] = {"ram_mib": 65536, "gpus": cards}
@@ -634,10 +634,13 @@ class ApplyTest(Setup):
             return (written.get("gpu"), pool.flags(written["args"])["--layer-split"],
                     pool.flags(written["args"])["--split-device"], self.engine.spawn[4].get("CUDA_VISIBLE_DEVICES"),
                     self.p.config.get("gpu"), self.svc.gpu_indices)
+        self.svc.gpus = [1]
+        self.svc.vision = types.SimpleNamespace(cuda_device=1)
         pick([1, 0])
         with mock.patch.object(sn, "gpu_info", return_value=cards):
             self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30]), ("applied", "Pool A serves now."))
             self.assertEqual(state(), ([0, 1], "12,30", "1", "0,1", [0, 1], [0, 1]))
+            self.assertEqual((self.svc.gpus, self.svc._vision_target_device()), ([0, 1], 1))
             pick([1])
             self.engine.fail = 1
             self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30])[0], "back")

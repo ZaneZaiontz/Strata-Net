@@ -269,7 +269,15 @@ def made(p, g: dict, name: str, layout: dict, est: dict | None, own: bool, run_a
 
 
 def save(p, row: dict) -> None:
-    """`row` added to ROWS_FILE, written whole, the newest ROWS_KEPT kept; a write that fails is said in the log."""
+    """`row` added to ROWS_FILE, written whole, the newest ROWS_KEPT kept; a write that fails is said in the log.  A
+    row with figures is left out, which the log says once, while the engine runs weaker than its spawn
+    (StrataEngine.cautious), which the row's "settings" are made from."""
+    engine = p.svc.engine
+    weaker = getattr(engine, "cautious", None)
+    if weaker and weaker[0] is engine.spawn and any(v is not None for v in row["measured"].values()):
+        p.say(f"the engine (start {getattr(engine, 'gen', None)}) runs with weaker settings after it ended by itself, "
+              "so its benchmark is not kept until the next apply")
+        return
     try:
         pools.write_lines(p.file.parent / ROWS_FILE, [row], keep=ROWS_KEPT)
     except OSError as e:
