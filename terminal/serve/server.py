@@ -6303,14 +6303,6 @@ def ordered_gpus(cfg: dict, scores=None, vrams=None, archs=None) -> list[int]:
     the driver - injected scores without injected vrams means no VRAM check (a test seam is a test seam)."""
     gl = gpu_list(cfg)
     args = cfg.get("args") or []
-    is_main_first_peer = ("--peer-device" in args or "--hy4-peer-device" in args
-                          or "--peer-pool" in args or nemochonk_kind.is_nemochonk(cfg))
-    if len(gl) >= 2 and is_main_first_peer and gpu_roles_active(cfg):
-        roles = cfg.get("gpu_roles") or {}
-        mains = [g for g in gl if roles.get(str(g)) == "main"]
-        if len(mains) == 1:
-            return [mains[0]] + [g for g in gl if g != mains[0]]
-        return [gl[-1]] + gl[:-1]
     if len(gl) < 2 or cfg.get("gpu_order") == "as_given" or gpu_roles_active(cfg):
         return gl
     # #12341: Main-first peer engines (Qwen3.6 `--peer-device`, Hy4.1-Flash `--hy4-peer-device` / `arch="hy4-flash"`)
@@ -8086,6 +8078,13 @@ class Service:
         )
         return len(times)
 
+    def _start_weaker(self, full: tuple, parts: list) -> None:
+        """The engine's next starts run on `parts` in place of its spawn `full`, which a pool's server keeps whole."""
+        if getattr(self, "pool", None) is not None:
+            self.engine.cautious = (full, tuple(parts))
+        else:
+            self.engine.spawn = tuple(parts)
+
     def _apply_cautious_fallback(self, deaths_24h: int, *, archs=None) -> dict | None:
         """A15/F1: on 2nd death in 24h, switch spawn env/args to per-arch cautious preset (or no-drafts if card has no preset);
         on 3rd+ death, escalate to stage 2 preset AND disable drafts.  A pool's server keeps engine.spawn whole (an Apply
@@ -8093,9 +8092,8 @@ class Service:
         if deaths_24h < 2:
             return None
         eng = self.engine
-        pool = getattr(self, "pool", None) is not None
         full = getattr(eng, "spawn", None)
-        spawn = eng.start_spawn() if pool else full
+        spawn = eng.start_spawn() if getattr(self, "pool", None) is not None else full
         if not isinstance(spawn, tuple) or len(spawn) < 2:
             return None
         if archs is None:
@@ -8118,10 +8116,7 @@ class Service:
             if env_idx >= 0:
                 base_env = parts[env_idx] if isinstance(parts[env_idx], dict) else {}
                 parts[env_idx] = {**base_env, **cautious_env}
-        if pool:
-            eng.cautious = (full, tuple(parts))
-        else:
-            eng.spawn = tuple(parts)
+        self._start_weaker(full, parts)
         state = {"level": stage, "deaths_24h": deaths_24h, "env": dict(cautious_env), "no_drafts": bool(drop_drafts)}
         self.cautious_state = state
         print(f"[strata] A15 cautious fallback (death #{deaths_24h} in 24h): env={cautious_env or '{}'} no_drafts={drop_drafts}", flush=True)
@@ -8211,16 +8206,20 @@ class Service:
         return promoted
 
     def _maybe_pin_reexec(self, why: str) -> bool:
-        """A9 (#5708): if host expert pinning killed the GPU context during startup, lower --resident-budget-gib once for restart."""
-        if getattr(self, "_pin_reexec_done", False) or not is_pin_gpu_kill(why):
-            return False
+        """A9 (#5708): if host expert pinning killed the GPU context during startup, lower --resident-budget-gib once for restart
+        (a pool's server: once after each Apply, whose start has the whole budget).  Not NemoChonk: it has no such flag."""
         eng = self.engine
-        spawn = getattr(eng, "spawn", None)
+        full = getattr(eng, "spawn", None)
+        pool = getattr(self, "pool", None) is not None
+        spawn = eng.start_spawn() if pool else full
+        done = getattr(self, "_pin_reexec_done", False) and not (pool and spawn is full)
+        if done or not is_pin_gpu_kill(why) or getattr(eng, "nemochonk_engine", False) is True:
+            return False
         if not isinstance(spawn, tuple) or len(spawn) < 2 or not isinstance(spawn[1], list):
             return False
         parts = list(spawn)
         parts[1] = lower_resident_budget_args(parts[1])
-        eng.spawn = tuple(parts)
+        self._start_weaker(full, parts)
         self._pin_reexec_done = True
         print("[strata] A9: expert pinning triggered a GPU fault; restarting with a lower --resident-budget-gib", flush=True)
         return True

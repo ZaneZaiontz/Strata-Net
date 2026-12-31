@@ -31,10 +31,15 @@ class Roles(unittest.TestCase):
 
     def test_a_pool_keeps_the_order_it_wrote(self):
         """A pool counts its cut between the cards, and its expert card, in the order of the "gpu" it wrote."""
-        roles = {"arch": "nemochonk", "gpu_roles": {"0": "main", "1": "helper"}, "gpu": [1, 0]}
-        self.assertEqual(gpu_list({**roles, "args": []}), [0, 1])
-        self.assertEqual(gpu_list({**roles, "args": ["--layer-split", "20,30", "--split-device", "1"]}), [1, 0])
-        self.assertEqual(gpu_list({**roles, "args": ["--peer-device", "1"], "pool": "cluster.json"}), [1, 0])
+        cut, tier = ["--layer-split", "20,30", "--split-device", "1"], ["--peer-device", "1"]
+        for arch, args, pool, want in (("nemochonk", [], None, [0, 1]), ("nemochonk", tier, None, [0, 1]),
+                                       ("nemochonk", cut, None, [1, 0]), ("nemochonk", cut, "cluster.json", [1, 0]),
+                                       ("nemochonk", tier, "cluster.json", [1, 0]), (None, tier, None, [0, 1]),
+                                       (None, cut, "cluster.json", [1, 0]), (None, tier, "cluster.json", [1, 0])):
+            with self.subTest(arch=arch, args=args, pool=pool):
+                cfg = {"arch": arch, "gpu_roles": {"0": "main", "1": "helper"}, "gpu": [1, 0], "args": args, "pool": pool}
+                self.assertEqual((gpu_list(cfg), ordered_gpus(cfg)), (want, want))
+                self.assertEqual(child_env(cfg)["CUDA_VISIBLE_DEVICES"], ",".join(map(str, want)))
 
     def test_one_card_on(self):
         cfg = {"gpu_roles": {"0": "off", "1": "main"}, "gpu": 1, "gpu_order": "as_given", "args": []}

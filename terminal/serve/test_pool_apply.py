@@ -545,6 +545,21 @@ class ApplyTest(Setup):
         main = json.loads((self.tmp / "main.json").read_text())
         self.assertFalse({"--suffix-draft", "--spec"} & set(main["args"] + main["pool_args"]))
 
+    def test_an_apply_after_a_pinning_fault_starts_with_the_whole_ram_budget(self):
+        """The lower --resident-budget-gib after a pinning fault is for the engine's next start, not for an apply's, and
+        once per apply; a NemoChonk engine, which has no such flag, is never given it."""
+        fault = "pinned memory exhausted"
+        self.engine.nemochonk_engine = True
+        self.assertFalse(self.svc._maybe_pin_reexec(fault))
+        self.engine.nemochonk_engine = False
+        self.assertTrue(self.svc._maybe_pin_reexec(fault))
+        self.assertFalse(self.svc._maybe_pin_reexec(fault))
+        self.engine.restart()
+        self.assertIn("--resident-budget-gib", self.calls[-1][2][0])
+        self.assertEqual(self.applied("Pool C"), ("applied", "Pool C serves now."))
+        self.assertNotIn("--resident-budget-gib", self.calls[-1][2][0])
+        self.assertTrue(self.svc._maybe_pin_reexec(fault))
+
     def test_a_gone_worker_is_started_again_by_applying_the_layout_that_serves(self):
         """Server 2's agent restarted and runs no worker: the layout that serves is not refused as serving, and
         applying it again starts that worker, cancelling the requests that run first, since they cannot finish."""

@@ -2127,7 +2127,8 @@ class Pool:
         its worker, and RESULTS read again (self.lines).  Only a chain of two PCs is gathered (a longer one is said
         once per engine run), and only with the engine's timing lines on (STRATA_REMOTE_TIMING=1: said once per
         engine run when off) and the arguments the model's facts were read with (said once, with the flags that
-        differ, when not): otherwise self.blocked says why and no figure is handed over.  The requests are the
+        differ, when not): otherwise self.blocked says why and no figure is handed over.  Nothing is added while the
+        engine runs weaker than its spawn (StrataEngine.cautious), which the lines' key is made from.  The requests are the
         server's history of this engine run not counted yet that started once it was ready (so none from before the
         layout), the lines MainLog.take's.
 
@@ -2158,6 +2159,11 @@ class Pool:
                             "ones the model's facts were read with, so no measured figure is handed to the estimates")
         if self.blocked:
             self.say(self.blocked)
+            return
+        weaker = getattr(engine, "cautious", None)
+        if weaker and weaker[0] is engine.spawn:
+            self.say(f"the engine (start {getattr(engine, 'gen', None)}) runs with weaker settings after it ended by "
+                     "itself, so nothing it serves is measured for the estimates until the next apply")
             return
         serving = g["serving"]
         if len(serving["pcs"]) > 2:

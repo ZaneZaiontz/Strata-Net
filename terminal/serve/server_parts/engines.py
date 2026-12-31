@@ -19,6 +19,7 @@ from strata_control import engine_component
 from strata_control import reader_room
 from strata_control import gpu_roles
 
+from serve import nemochonk_kind
 from serve.server_parts.base import ENGINE_SILENCE_S
 
 
@@ -709,14 +710,15 @@ class VisionNoRoom(RuntimeError):
 
 def _uses_main_first_order(cfg: dict) -> bool:
     """#8540: engines that do NOT use `--layer-split` (peer-device / non-split multi-GPU) load the model on ordinal 0
-    (Main) and use ordinal 1+ as Helper/Peer. Layer-split engines place Main LAST (output head + drafter stage)."""
+    (Main) and use ordinal 1+ as Helper/Peer. Layer-split engines place Main LAST (output head + drafter stage).
+    A pool's config keeps the order it wrote.  The one rule for gpu_list and server.ordered_gpus."""
     arch = str(cfg.get("arch") or "").lower()
     args = [str(a) for a in (cfg.get("args") or ())]
-    if isinstance(cfg.get("pool"), str) or "--layer-split" in args:   # a pool writes "gpu" in the order its cut or expert card counts them
+    if isinstance(cfg.get("pool"), str) or "--layer-split" in args:
         return False
-    if arch in ("nemochonk", "muse-glimmer", "hy4-flash", "qwen35moe"):
+    if arch in ("nemochonk", "muse-glimmer", "hy4-flash", "qwen35moe") or nemochonk_kind.is_nemochonk(cfg):
         return True
-    return "--peer-device" in args or "--hy4-peer-device" in args
+    return any(a in args for a in ("--peer-device", "--hy4-peer-device", "--peer-pool"))
 
 
 def gpu_list(cfg: dict) -> list[int]:
