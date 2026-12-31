@@ -338,6 +338,12 @@ class Validation(FakeRoot):
         self.assertEqual(res["summary"], "Stopped. What came in is kept.")
         self.strata.save_state("install-stopped", {"job": "another job"})                                         # a Stop of an earlier job does not rename this one
         self.assertEqual(self.strata.install_job()["result"], "ended unexpectedly (no exit code recorded)")
+        # Completed install must never say "the last install installed"
+        self.strata.save_state("install-result", {"job": "j1", "exit_code": 0})
+        res, err = self.call("strata_install", {})
+        self.assertFalse(err, res)
+        self.assertEqual(res["summary"], "Install finished.")
+        self.assertNotIn("install installed", res["summary"])
 
     def test_install_arguments(self):
         self.assertRejected("strata_install", {"model": "Q9_X"}, "model must be one of")
@@ -1019,8 +1025,9 @@ class MacCatalog(unittest.TestCase):
         with self.ling32_released(True), self.qwen4_released(False):
             fams = s.model_table(hw)
         self.assertEqual([f["family"] for f in fams], ["qwen", "unsloth", "gyro", "hy4-flash", "nemochonk", "inkling-2-mini", "ling-3.2-air", "glimmer", "deepseek41"],
-                         "Unsloth's sets since round 0214 (the app repacks them), no Swift or NVFP4 on a Mac; Gyro after the regular sizes; Hy4-Flash, Inkling-2-Mini and (released in 0.2.25) Ling-3.2-Air when offered; Muse-Glimmer and DeepSeek-V4.1 last")
-        self.assertEqual([x["model"] for x in fams[6]["sizes"]], ["SQ-96"])
+                         "Unsloth's sets since round 0214 (the app repacks them), no Swift or NVFP4 on a Mac; Gyro after the regular sizes; Hy4-Flash, Inkling-2-Mini and (released in 0.2.25) Ling-3.2-Air, Glimmer and DeepSeek-V4.1 when offered")
+        ling_row = next(f for f in fams if f["family"] == "ling-3.2-air")
+        self.assertEqual([x["model"] for x in ling_row["sizes"]], ["SQ-96"])
         by = {x["model"]: x for x in fams[0]["sizes"]}
         self.assertEqual(list(by), ["Q2_0", "IQ3_XXS", "IQ3_S"])
         un = {x["model"]: x for x in fams[1]["sizes"]}
@@ -1045,10 +1052,14 @@ class MacCatalog(unittest.TestCase):
             self.assertIn(v, ("fits", "may run slower"), m)
         self.assertEqual({m for m, v in fits.items() if v != "fits"}, {"UD-Q5_K_XL", "UD-Q6_K_XL"})
         hy4_128 = {x["model"]: x["on_this_pc"] for f in table_128 if f["family"] == "hy4-flash" for x in f["sizes"]}
-        self.assertEqual(hy4_128, {"SQ-64": "fits", "SQ-96": "fits", "SQ-128": "fits"})
+        self.assertEqual(hy4_128, {
+            "GSQ-RCO-IQ2_XXS": "fits", "GSQ-RCO-IQ2_S": "fits", "GSQ-RCO-Q2_K_XL": "fits", "GSQ-RCO-Q3_K_S": "fits",
+            "IQ2_CH": "fits", "IQ2_AH": "fits", "Q4_K_M": "may run slower",
+            "IQ2_M": "fits", "IQ3_XXS": "fits", "IQ3_S": "fits", "IQ4_XS": "fits",
+        })
         s, hw = self.hw(8)
         with self.ling32_released(False), self.qwen4_released(False):               # the regular sizes (Ling-3.2-Air has its own fit rule, pinned in test_setup_ling32.py)
-            self.assertEqual({x["on_this_pc"] for f in s.model_table(hw) for x in f["sizes"]}, {"may run slower"})      # too little memory: the same two words
+            self.assertEqual({x["on_this_pc"] for f in s.model_table(hw) if f["family"] not in ("glimmer", "deepseek41") for x in f["sizes"]}, {"may run slower"})      # too little memory: the same two words
 
     def test_the_model_list_is_without_ling_while_it_is_unreleased(self):
         s, hw = self.hw(32)

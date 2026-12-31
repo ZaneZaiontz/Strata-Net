@@ -2,7 +2,9 @@
 
 - every flag the server, the pool, the node agent, setup and the app put on the engine's command line is one its parser takes;
 - every part of the parser's flag chain sets parsed the way the next part needs it;
-- every Verifier gets its CUDA providers before it starts;
+- every Verifier gets its CUDA providers and the compiled engine before it starts;
+- a refill never skips the lent slot whose first bytes were wiped;
+- what upstream does with the session on one GPU alone stays off while a worker holds the other layers;
 - only gpu_fatal.hpp decides which error text is a fatal GPU error, on the main PC and on a worker;
 - every window graph the Verifier launches is first selected in bp_state_, which says how its logits are read.
 
@@ -29,16 +31,18 @@ VERIFY = ROOT / "engine" / "src" / "core" / "verify.cpp"
 
 SOURCES = [
     *(p for d in ("serve", "serve/server_parts") for p in sorted((TERMINAL / d).glob("*.py"))
-      if not re.match(r"test_|hy4_|inkling_|ling32_|nemochonk_|muse_|dsv41_|ds_pictures|images|lastrun|mcp_fake", p.name)),
+      if not re.match(r"test_|hy4_|inkling_|ling32_|nemochonk_|muse_|dsv41_|ds_pictures|images|lastrun|mcp_fake|fake_mask", p.name)),
     *(TERMINAL / "tools" / f"{n}.py" for n in ("stage_node", "stage_tune", "pool_estimate")),
     *(TERMINAL / "strata_control" / f"{n}.py" for n in ("setup_config", "drafting", "tune_knobs", "user_args", "conversation_cache_size",
                                                          "vram_fit", "gpu_fit", "arg_layers", "calibration", "mac_fit")),
     *(ROOT / "app" / "host" / "server" / f"native-{n}.mjs" for n in ("control", "resources", "user-args")),
 ]
 
-OTHER_ENGINES = {"--context", "--cpu", "--ctx", "--device", "--draft-max", "--dspark", "--dspark-gguf", "--engram", "--expert-vram", "--gpu-ids", "--gpus",
-                 "--hybrid-rows", "--lookup", "--max-ctx", "--model", "--mtp-dir", "--mtp-gguf", "--parallel", "--peer-direct", "--reasoning-effort", "--threads",
-                 "--vision-device", "--vision-max-pixels", "--vision-mode", "--vision-shard", "--vram-reserve"}
+OTHER_ENGINES = {"--context", "--cpu", "--ctx", "--device", "--dflash2", "--draft-max", "--draft-tokens", "--draft-window", "--dspark",
+                 "--dspark-gguf", "--engram", "--expert-vram", "--gpu-ids", "--gpus", "--hy4-peer-device", "--hybrid-rows", "--lookup", "--max-ctx",
+                 "--model", "--mtp-auto", "--mtp-dir", "--mtp-gguf", "--parallel", "--peer-direct", "--peer-pool", "--prefill-cpu-share",
+                 "--reasoning-effort", "--spec-adaptive", "--threads", "--vision-device", "--vision-max-pixels", "--vision-mode", "--vision-shard",
+                 "--vram-reserve"}
 PICTURE_READER = {"--max-tokens", "--min-tokens", "--mmproj"}
 BEFORE_THE_PARSER = {"--export-tokenizer", "--info", "--list-devices", "--plan-split", "--version"}
 OTHER_PROGRAMS = {"--always", "--api-key", "--compat-bf16", "--config", "--data-dir", "--engine", "--facts-only", "--ff-only", "--host", "--json",
@@ -70,7 +74,9 @@ def lost_parts(chain: str) -> list[str]:
 
 
 def every_build(chain: str) -> str:
-    """The chain without the lines inside an #if."""
+    """The chain without the lines inside an #if. Of an #if and its #else that take the same flags, the #else lines stay."""
+    chain = re.sub(r"^\s*#\s*if[^\n]*\n((?:(?!^\s*#).)*)^\s*#\s*else[^\n]*\n((?:(?!^\s*#).)*)^\s*#\s*endif[^\n]*\n",
+                   lambda m: m[2] if flags_in(m[1]) and flags_in(m[1]) == flags_in(m[2]) else m[0], chain, flags=re.M | re.S)
     lines, depth = [], 0
     for line in chain.splitlines():
         directive = re.match(r"\s*#\s*(if|endif)", line)
@@ -106,8 +112,18 @@ def sent_flags() -> set[str]:
     return flags - OTHER
 
 
-def verifier_starts(src: str) -> dict[str, bool]:
-    """Each Verifier::init call, and whether bind_providers comes before it on the same object in the same block."""
+def skip_other_arm(code: str, at: int) -> int:
+    """Where the #if of the #else at `at` starts: going back from a line under an #else, the lines above it are not in the same build."""
+    depth = 0
+    for line in reversed(list(re.finditer(r"^\s*#\s*(if|endif)", code[:at], flags=re.M))):
+        depth += 1 if line[1] == "endif" else -1
+        if depth < 0:
+            return line.start()
+    return at
+
+
+def verifier_starts(src: str, bind: str) -> dict[str, bool]:
+    """Each Verifier::init call, and whether the call `bind` comes before it on the same object in the same block."""
     code = re.sub(r"""("|')(?:\\.|(?!\1)[^\\\n])*\1""", '""', src)
     names = "|".join(sorted({*re.findall(r"\bVerifier[&*]? (\w+)(?: =|;)", code),
                              *re.findall(r"(\w+) = std::make_unique<[\w:]*\bVerifier>", code)}))
@@ -116,9 +132,11 @@ def verifier_starts(src: str) -> dict[str, bool]:
         start, depth = call.start(), 0
         while depth >= 0:
             start -= 1
+            if code.startswith("#else", start):
+                start = skip_other_arm(code, start)
             depth += {"}": 1, "{": -1}.get(code[start], 0)
         line = code.count("\n", 0, call.start()) + 1
-        starts[f"generate.cpp:{line}: {call[0]}"] = f"{call[1]}bind_providers(" in code[start:call.start()]
+        starts[f"generate.cpp:{line}: {call[0]}"] = f"{call[1]}{bind}(" in code[start:call.start()]
     return starts
 
 
@@ -153,10 +171,30 @@ class EngineSource(unittest.TestCase):
                          "(one that is not for this parser goes in the lists at the top)")
 
     def test_every_verifier_has_its_providers(self):
-        starts = verifier_starts(engine_source())
+        starts = verifier_starts(engine_source(), "bind_providers")
         self.assertTrue(starts, "no Verifier::init call found (update this test)")
         self.assertEqual([call for call, bound in starts.items() if not bound], [],
                          "a CUDA engine does not start if Verifier::init runs without bind_providers")
+
+    def test_every_verifier_has_the_compiled_engine(self):
+        """Without bind_compiled_engine a Verifier starts and runs, but not by the plan the engine printed at its start."""
+        starts = verifier_starts(engine_source(), "bind_compiled_engine")
+        self.assertTrue(starts, "no Verifier::init call found (update this test)")
+        self.assertEqual([call for call, bound in starts.items() if not bound], [])
+
+    def test_a_refill_never_skips_the_wiped_slot(self):
+        """scrub_loan_boundary wipes the first 512 bytes of slot first_now before refill_issue looks for slots the prompt path left alone.
+        If first_now counts as one of them, that expert stays wiped and the text after a long prompt can be wrong."""
+        src = engine_source()
+        start = src.index("auto refill_issue = ")
+        body = src[start:src.index("auto refill_wait = ", start)]
+        self.assertEqual((body.count("slot > p.first_now"), body.count("slot >= p.first_now")), (2, 0))
+        self.assertLess(body.index("scrub_loan_boundary(p.first_now"), body.index("slot > p.first_now"))
+
+    def test_a_worker_session_is_never_put_back_on_one_side(self):
+        """A side request held in place and a dropped window put back only this process's layers. A worker ran them too, so its half would differ."""
+        self.assertRegex(engine_source(), r"if \(side_req_inplace_on && stages\.empty\(\) && !remote_main && ")
+        self.assertRegex(engine_source(VERIFY), r"bool Verifier::commit_deferred\(\) const \{[^}]*?if \(last_t_ < 1 \|\| remote_run_\) return false;")
 
     def test_only_gpu_fatal_hpp_decides_what_a_fatal_gpu_error_is(self):
         """Phrases of its own in exit_if_gpu_fatal would end the main engine for a worker's GPU. Without hs.failed a worker keeps running after its GPU failed."""

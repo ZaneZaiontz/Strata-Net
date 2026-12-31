@@ -20,7 +20,7 @@ from pathlib import Path
 from unittest import mock
 
 from serve.frontend import ChatTemplate
-from serve.server import ByteTokenizer, MockEngine, Service, serve
+from serve.server import ByteTokenizer, MockEngine, Service, StrataEngine, serve
 from serve import pool, pool_apply, pool_copy
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -101,8 +101,11 @@ class Engine(MockEngine):
         self.calls.append((pool_check.MAIN, "unload", None))
         self.ended.set()
 
+    cautious, start_spawn = None, StrataEngine.start_spawn
+
     def restart(self, tries: int = 3) -> None:
-        self.calls.append((pool_check.MAIN, "restart", (list(self.spawn[1]), dict(self.spawn[4]), tries)))
+        spawn = self.start_spawn()
+        self.calls.append((pool_check.MAIN, "restart", (list(spawn[1]), dict(spawn[4]), tries)))
         if self.stuck:
             self.stuck -= 1
             self.freed.wait(30)
@@ -527,6 +530,20 @@ class ApplyTest(Setup):
         self.assertEqual(self.svc.stages.agents_cfg, {"192.0.2.13:7841": "https://pc3.example:7840"})
         self.calls.clear()
         self.assertEqual(self.applied("Pool C"), ("unchanged", pool_apply.SERVES))
+
+    def test_an_apply_after_repeated_ends_starts_and_saves_whole_flags(self):
+        """Two ends of the main engine in a day start it without drafting (Service._apply_cautious_fallback): an apply
+        starts from the flags before that, and the run config it writes holds none of the weaker ones."""
+        self.svc._apply_cautious_fallback(2)
+        self.engine.restart()
+        self.assertIn("--suffix-draft", self.calls[-1][2][0])
+        self.assertNotIn("--draft-costs", self.calls[-1][2][0])
+        self.assertEqual(self.applied("Pool C"), ("applied", "Pool C serves now."))
+        args = self.calls[-1][2][0]
+        self.assertNotIn("--suffix-draft", args)
+        self.assertEqual(pool.flags(args)["--draft-costs"], "1")
+        main = json.loads((self.tmp / "main.json").read_text())
+        self.assertFalse({"--suffix-draft", "--spec"} & set(main["args"] + main["pool_args"]))
 
     def test_a_gone_worker_is_started_again_by_applying_the_layout_that_serves(self):
         """Server 2's agent restarted and runs no worker: the layout that serves is not refused as serving, and
@@ -1743,10 +1760,11 @@ class FlagTest(unittest.TestCase):
         self.addCleanup(self.httpd.server_close)
         self.addCleanup(self.httpd.shutdown)
 
-    def ask(self, out: list) -> None:
-        """One chat request; its status, its Retry-After and its answer's message or text appended to `out`."""
-        body = json.dumps({"model": "m", "max_tokens": 40, "messages": [{"role": "user", "content": "hi"}]})
-        req = urllib.request.Request(f"http://127.0.0.1:{self.httpd.server_address[1]}/v1/chat/completions",
+    def ask(self, out: list, path: str = "/v1/chat/completions") -> None:
+        """One request; its status, its Retry-After and its answer's message or text appended to `out`."""
+        body = json.dumps({"model": "m", "max_tokens": 40, "messages": [{"role": "user", "content": "hi"}],
+                           "prompt": "hi"})
+        req = urllib.request.Request(f"http://127.0.0.1:{self.httpd.server_address[1]}{path}",
                                      data=body.encode(), headers={"Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
@@ -1798,8 +1816,9 @@ class FlagTest(unittest.TestCase):
         line = pool.NO_WORKER.format(pcs="PC 2", how=pool_apply.RESTART)
         self.svc.pool = types.SimpleNamespace(worker_gone=lambda: line)
         after = []
-        self.ask(after)
-        self.assertEqual(after, [(503, "30", line)])
+        for path in ("/v1/chat/completions", "/v1/completions"):
+            self.ask(after, path)
+        self.assertEqual(after, [(503, "30", line)] * 2)
 
     def test_a_drain_that_times_out_changes_nothing(self):
         self.svc.applying = pool_apply.WORDS
@@ -1810,6 +1829,28 @@ class FlagTest(unittest.TestCase):
         self.assertLess(time.time() - t0, 2)
         self.assertTrue(self.svc.fifo.acquire(blocking=False))
         self.svc.fifo.release()
+
+    def test_an_apply_ends_the_idle_warmup(self):
+        """The server's idle warm-up reads the last prompt again after a start: an apply does not wait for all of it."""
+        self.svc.idle_warmup_enabled, self.svc._last_warmup_prompt = True, [65] * 16
+        self.engine.generate = lambda *a: (time.sleep(0.02) for _ in range(500))
+        got = []
+        t = threading.Thread(target=lambda: got.append(self.svc._run_idle_warmup_once()))
+        t.start()
+        time.sleep(0.2)
+        self.svc.applying = pool_apply.WORDS
+        self.assertTrue(pool_apply.drain(self.svc, 2))
+        t.join()
+        self.svc.fifo.release()
+        self.assertEqual(got, ["cancelled"])
+
+    def test_the_idle_warmup_runs_on_one_pc_only(self):
+        self.svc.idle_warmup_enabled, self.svc._last_warmup_prompt = True, [65] * 16
+        for remote, got in ((True, "disabled"), (False, "warmed")):
+            self.engine.remote_stage = remote
+            with mock.patch.object(self.engine, "generate", return_value=iter([None])) as generate:
+                self.assertEqual(self.svc._run_idle_warmup_once(), got)
+            self.assertEqual(generate.call_count, 0 if remote else 1)
 
     def test_nothing_running_returns_at_once(self):
         t0 = time.time()

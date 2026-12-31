@@ -143,7 +143,11 @@ public:
     /// `resident == false`, and the other tensors are packed into the compacted arena `pool_bytes` sized.
     /// With every tensor skipped it reads the index only and needs no device (the shapes, for sizing).
     bool load(const std::string& pack_dir, void* arena_base, uint64_t arena_bytes, std::string& err,
-              const std::set<std::string>* skip = nullptr);
+              const std::set<std::string>* skip = nullptr
+#ifdef STRATA_Q4_LITE
+              , int tp2_rank = -1
+#endif
+              );
 
     /// A SKIPPED bf16 tensor's values read back from the pack file (the promoted-f32 and the raw 16-bit forms), for
     /// the host-side Q8_0 quantizer of STRATA_HC_Q8 (the tensor then has no copy in the arena).
@@ -161,6 +165,9 @@ public:
 
 private:
     friend class NativeDense;
+#ifdef STRATA_Q4_LITE
+    friend struct Q4sWorkspaceTest;
+#endif
     std::map<std::string, WeightRef> table_;
     LoadReport report_;
     std::string pack_dir_;

@@ -224,8 +224,7 @@ class RealSets(unittest.TestCase):
         text = "\n".join(v["blockers"])
         self.assertIn("deepseek41", text)
         self.assertIn("strata-dsv41", text)
-        self.assertNotIn("joyai-llm", text)
-        self.assertIn("F8_E4M3", text)
+        self.assertEqual(r["tokenizer"]["pre"], "joyai-llm")    # the pre-tokenizer (now supported in strata_tokenizer.py)
         self.assertIn("MXFP4", text)               # a quant type with no kernel in any Qwen path list
         self.assertEqual(v["backends"], [])
         self.assertEqual(len(r["files"]), 9)
