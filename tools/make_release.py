@@ -3,6 +3,7 @@
 
     python tools/make_release.py --engine build-rel --vision build-rel-vision --out dist [--platform windows|linux]
     python tools/make_release.py --nemochonk build-rel-nemochonk --out dist [--platform windows|linux]
+    python tools/make_release.py --qwen4 build-rel-qwen4 --out dist [--platform windows|linux]
     python tools/make_release.py --sums dist         (SHA256.txt again, for every strata-*.zip in dist)
 
 --engine is a CUDA build folder of the engine (cmake --build <it> --target strata, configured with
@@ -24,6 +25,11 @@ and update download, not setup.py: strata-nemochonk(.exe), BUILD.json, LICENSE a
 Upstream's strata-nemochonk package (tools/packaging/nemochonk) is another program under the same name: ncx, for .strata
 packs, whose --version line ends in "(ncx runtime ...)".  This one prints "strata-nemochonk <LINK_VERSION>".
 
+--qwen4 is a CUDA 13 build folder of the engine compiled for Qwen4-35B-A3B (engine/ with -DSTRATA_GEOMETRY=q4_lite
+-DSTRATA_WINDOW_MAX_T=128, target strata).  Its zip, strata-qwen4-<platform>-x64.zip, is unpacked by hand into a folder of
+its own (docs/POOLS.md): strata(.exe), BUILD.json, LICENSE and NOTICE-qwen4.txt.  Its BUILD.json also has "shape", and
+"verify_max_t" and "kqp_fix", which the server reads for several chats at once (terminal/serve/kqp_default.py).
+
 SHA256.txt has a "<sha256> *<asset>" line per zip in the output folder, sorted by name.
 """
 from __future__ import annotations
@@ -40,6 +46,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SUMS = "SHA256.txt"
+sys.path.insert(0, str(ROOT / "tools" / "packaging"))
+import kqp_fix  # noqa: E402
 
 
 def asset_name(platform: str, cuda_major: int) -> str:
@@ -150,6 +158,17 @@ def engine_version(engine: Path, cache: dict, link: str) -> str:
     return version
 
 
+def strata_program(build: Path, name: str, version: str) -> Path:
+    """The build folder's strata, refused unless it is the engine `version` (setup.py's stale_binary() reads the same
+    line)."""
+    exe = program(build, name)
+    said = re.search(rb"engine=(\d+\.\d+\.\d+(?:\.\d+)?)\n", exe.read_bytes())
+    if not said or said.group(1).decode() != version:
+        sys.exit(f"{exe} says engine={said.group(1).decode() if said else '?'}, the build folder is {version}: "
+                 "a stale binary")
+    return exe
+
+
 def write_zip(asset: Path, programs: list[Path], meta: dict, win: bool, texts: tuple[Path, ...] = ()) -> Path:
     """The zip `asset`: the programs, BUILD.json with `meta`, and the text files."""
     asset.parent.mkdir(parents=True, exist_ok=True)
@@ -193,6 +212,23 @@ def pack_nemochonk(build: Path, out: Path, platform: str, link: str, commit: str
                      (ROOT / "LICENSE", ROOT / "tools" / "packaging" / "nemochonk" / "NOTICE-nemochonk-gguf.txt"))
 
 
+def pack_qwen4(build: Path, out: Path, platform: str, link: str, commit: str | None) -> Path:
+    """The zip of the engine compiled for Qwen4-35B-A3B."""
+    win = platform == "windows"
+    cache = release_cache(build, {"STRATA_ENABLE_CUDA": "ON", "STRATA_GEOMETRY": "q4_lite", "STRATA_WINDOW_MAX_T": "128"})
+    version = engine_version(build, cache, link)
+    cuda = cuda_version(build)
+    if cuda.split(".")[0] != "13":
+        sys.exit(f"{build}: built with CUDA {cuda}, the Qwen 4 zip is a CUDA 13 one")
+    archs, ptx = cuda_archs(cache.get("CMAKE_CUDA_ARCHITECTURES", ""), build)
+    exe = strata_program(build, "strata.exe" if win else "strata", version)
+    meta = {"version": version, "link": link, "source": "release", "shape": "q4_lite", "verify_max_t": 128,
+            "kqp_fix": kqp_fix.level("cuda"), "archs": archs, "ptx": ptx, "cuda": cuda, "portable": True,
+            **({"commit": commit} if commit else {})}
+    return write_zip(out / f"strata-qwen4-{platform}-x64.zip", [exe], meta, win,
+                     (ROOT / "LICENSE", ROOT / "tools" / "packaging" / "NOTICE-qwen4.txt"))
+
+
 def pack(engine: Path, vision: Path, out: Path, platform: str, link: str, commit: str | None) -> Path:
     win = platform == "windows"
     exe, vexe = ("strata.exe", "strata-vision.exe") if win else ("strata", "strata-vision")
@@ -204,11 +240,7 @@ def pack(engine: Path, vision: Path, out: Path, platform: str, link: str, commit
         sys.exit(f"the engine is built with CUDA {cuda}, the image encoder with {vcuda}: one toolkit per zip")
     archs, ptx = cuda_archs(ec.get("CMAKE_CUDA_ARCHITECTURES", ""), engine)
     varchs, _ = cuda_archs(vc.get("CMAKE_CUDA_ARCHITECTURES", ""), vision)
-    files = [program(engine, exe), program(vision, vexe)]
-    said = re.search(rb"engine=(\d+\.\d+\.\d+(?:\.\d+)?)\n", files[0].read_bytes())
-    if not said or said.group(1).decode() != version:   # setup.py's stale_binary() reads the same line
-        sys.exit(f"{files[0]} says engine={said.group(1).decode() if said else '?'}, the build folder is {version}: "
-                 "a stale binary")
+    files = [strata_program(engine, exe, version), program(vision, vexe)]
     major = int(cuda.split(".")[0])
     meta = {"version": version, "link": link, "source": "release", "archs": archs, "vision_archs": varchs,
             "ptx": ptx, "cuda": cuda, **({"toolkit": 12, "experimental": True} if major == 12 else {}),
@@ -221,6 +253,7 @@ def main() -> int:
     ap.add_argument("--engine", type=Path, help="the engine's CUDA build folder")
     ap.add_argument("--vision", type=Path, help="tools/vision's CUDA build folder")
     ap.add_argument("--nemochonk", type=Path, help="strata-nemochonk's CUDA build folder: its zip alone")
+    ap.add_argument("--qwen4", type=Path, help="the CUDA build folder of the engine for Qwen4-35B-A3B: its zip alone")
     ap.add_argument("--out", type=Path, help="the folder the zip and SHA256.txt go to")
     ap.add_argument("--platform", choices=("windows", "linux"), default="windows" if os.name == "nt" else "linux",
                     help="whose programs these are (default: this machine's)")
@@ -230,12 +263,13 @@ def main() -> int:
     if a.sums:
         print(write_sums(a.sums).read_text(encoding="ascii"), end="")
         return 0
-    if a.nemochonk and a.out and not (a.engine or a.vision):
-        pack_nemochonk(a.nemochonk, a.out, a.platform, a.link or link_version(), git_commit())
+    if bool(a.nemochonk) != bool(a.qwen4) and a.out and not (a.engine or a.vision):
+        pack_alone = pack_nemochonk if a.nemochonk else pack_qwen4
+        pack_alone(a.nemochonk or a.qwen4, a.out, a.platform, a.link or link_version(), git_commit())
         print(write_sums(a.out).read_text(encoding="ascii"), end="")
         return 0
-    if not (a.engine and a.vision and a.out) or a.nemochonk:
-        ap.error("--engine, --vision and --out are needed (or --nemochonk and --out, or --sums DIR)")
+    if not (a.engine and a.vision and a.out) or a.nemochonk or a.qwen4:
+        ap.error("--engine, --vision and --out are needed (or --nemochonk or --qwen4 and --out, or --sums DIR)")
     pack(a.engine, a.vision, a.out, a.platform, a.link or link_version(), git_commit())
     print(write_sums(a.out).read_text(encoding="ascii"), end="")
     return 0
