@@ -152,10 +152,10 @@ jobs:
           - { name: Python tests/ (2 of 4), only: py-tests, shard: "2/4", scale: 1.5 }
           - { name: Python tests/ (3 of 4), only: py-tests, shard: "3/4", scale: 1.5 }
           - { name: Python tests/ (4 of 4), only: py-tests, shard: "4/4", scale: 1.5 }
-          - { name: Python terminal/serve/, only: py-serve }
-          - { name: Python terminal/tools/, only: py-tools, scale: 1.5 }
+          - { name: Python terminal/serve/, only: py-serve, scale: 1.5 }
+          - { name: Python terminal/tools/, only: py-tools, scale: 2.5 }
           - { name: app-mode install gate, only: app-gate }
-          - { name: host typecheck + test + build, only: "host-typecheck,host-test,host-build" }
+          - { name: host typecheck + test + build, only: "host-typecheck,host-test,host-build", scale: 1.5 }
     steps:
       - uses: actions/checkout@v4
         with:
