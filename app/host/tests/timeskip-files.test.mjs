@@ -10,6 +10,7 @@ import fs, { copyFileSync, existsSync, linkSync, readFileSync, readdirSync, real
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { takeFileNotices } from '../server/atomic-file.mjs';
+import { currentUserSid } from '../server/private-file.mjs';
 import { copyProject } from '../server/timeskip-fork.mjs';
 import { createAgentTools } from '../server/agent/tools-settings.mjs';
 import { NEW, OLD, box, endsAt, hashes, held, instead, locked, long, put, read, same, windows } from './helpers/timeskip-box.mjs';
@@ -52,7 +53,7 @@ test('a name of 255 characters and one that ends in .index.json can be kept and 
 test('Keep and "Put the original back" change nobody\'s right to a file, also of one that the version removed', { skip: windows }, t => {
   const x = box(t, { 'secret.txt': 'old', 'gone.txt': 'goes' }, { 'secret.txt': 'new' }, {}), all = join(x.ws, '*');
   const rights = () => execFileSync('icacls.exe', [all], { encoding: 'utf8', windowsHide: true }).split('\n').filter(l => /S-1-|:.*\((M|F|I|RX?|DE)[,)]/.test(l)).map(l => l.trim());
-  execFileSync('icacls.exe', [all, '/inheritance:r', '/grant:r', '*S-1-5-11:(M)'], { windowsHide: true });
+  execFileSync('icacls.exe', [all, '/inheritance:r', '/grant:r', '*S-1-5-11:(M)', '/remove', '*S-1-5-18', '*S-1-5-32-544', `*${currentUserSid()}`], { windowsHide: true });
   const before = rights(), ts = x.open(); assert.equal(before.length, 2, before.join(' ; ')); assert.match(before[0], /gone\.txt/);
   ts.apply(x.keep); same(x.ws, { 'secret.txt': 'new' }, 'kept'); assert.deepEqual(rights(), before.slice(1));
   ts.apply(x.restore); same(x.ws, { 'secret.txt': 'old', 'gone.txt': 'goes' }, 'back'); assert.deepEqual(rights(), before);
