@@ -78,7 +78,7 @@ test('date, time, colour, range and number fields take their value, or the step 
 
 test('the real host and a page in its browser: the page reads no saved keys and no blocked folder, and gets no rights of the app', { skip, timeout: 150_000 }, async t => {
   const home = mkdtempSync(join(tmpdir(), 'strata-vb-host-')), KEY = 'sk-page-test-0123456789', VB = [['browser_open', { url: 'index.html' }], ['browser_snapshot', {}]], results = [];
-  mkdirSync(join(home, 'dist')); writeFileSync(join(home, 'dist/index.html'), '<!doctype html><html><head></head><body></body></html>');
+  mkdirSync(join(home, 'AppData', 'Local'), { recursive: true }); mkdirSync(join(home, 'dist')); writeFileSync(join(home, 'dist/index.html'), '<!doctype html><html><head></head><body></body></html>');
   mkdirSync(join(home, 'private')); writeFileSync(join(home, 'private/notes.txt'), KEY); writeFileSync(join(home, 'plain.txt'), 'plain words');
   const model = createServer(async (q, r) => {
     let raw = ''; for await (const c of q) raw += c;

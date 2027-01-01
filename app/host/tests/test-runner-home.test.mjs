@@ -32,6 +32,7 @@ const owner = ${JSON.stringify(owner)};
 assert.notEqual(homedir(), owner, 'Harness must not discover skills in the owner home');
 assert.equal(process.env.HOME, homedir());
 assert.equal(process.env.USERPROFILE, homedir());
+assert.ok(existsSync(join(homedir(), 'AppData', 'Local')), 'Chrome on Windows opens no DevTools port without this folder');
 assert.equal(process.env.STRATA_HOME, homedir(), 'the host data root must use the same scratch home');
 assert.equal(existsSync(join(homedir(), '.agents', 'skills', 'personal', 'SKILL.md')), false);
 assert.equal(existsSync(join(process.env.STRATA_HOME, 'data', 'state.json')), false);
