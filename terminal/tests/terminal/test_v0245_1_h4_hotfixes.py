@@ -106,7 +106,8 @@ class TestCrashClassificationAndGpuProbe(unittest.TestCase):
         self.assertIn("SIGILL", updater.crash_signal_words(-4) or "")
         self.assertIn("access violation", (updater.crash_signal_words(0xC0000005) or "").lower())
         self.assertIn("0xC0000005", updater.crash_signal_words(0xC0000005) or "")
-        self.assertIn("access violation", (updater.crash_signal_words(-1073741819) or "").lower())
+        with mock.patch.object(updater.os, "name", "nt"):
+            self.assertIn("access violation", (updater.crash_signal_words(-1073741819) or "").lower())
         self.assertIsNone(updater.crash_signal_words(0))
         self.assertIsNone(updater.crash_signal_words(1))
         self.assertIsNone(updater.crash_signal_words(2))

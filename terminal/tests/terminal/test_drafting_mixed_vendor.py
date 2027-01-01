@@ -144,7 +144,8 @@ class OtherCallers(unittest.TestCase):
         self.assertEqual(want, [{"backend": "hip", "archs": ["gfx1100"]}])
         self.assertEqual(sig["engine_backend"], "hip")
         fake = mock.Mock()
-        fake.s = mock.Mock(drafting=None, gpus=None, parallel=0, family="qwen", data_dir=None)
+        fake.s = mock.Mock(drafting=None, gpus=None, parallel=0, family="qwen", data_dir=None, extra={})
+        fake._effective_cli_gpus.return_value = None
         fake.split_expected.return_value = False
         with mock.patch.object(drafting, "detect_hardware", return_value=MIXED):
             got = runner.Runner.drafting_inputs(fake, dict(cfg))
