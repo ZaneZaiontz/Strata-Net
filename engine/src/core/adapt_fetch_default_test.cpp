@@ -194,6 +194,15 @@ int main() {
         const auto set16 = apply_nv_defaults(8, 6, 16 * GiB);
         CHECK(!in(set16, "STRATA_ADAPT_FETCH") && val("STRATA_ADAPT_FETCH") == nullptr && !adapt_fetch_is_default());
     }
+    {
+        unset_sm120();
+        apply_nv_defaults(8, 6, 12 * GiB);
+        CHECK(val("STRATA_SPEC_COST") != nullptr && spec_cost_is_default());
+        unset_sm120();
+        put("STRATA_SPEC_COST", "1");
+        const auto set = apply_nv_defaults(8, 6, 12 * GiB);
+        CHECK(!in(set, "STRATA_SPEC_COST") && !spec_cost_is_default());
+    }
     {   // no memory given (the two-argument call of the other callers): base sm_120 table
         unset_sm120();
         const auto set = apply_nv_defaults(12, 0);

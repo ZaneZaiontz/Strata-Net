@@ -1692,9 +1692,7 @@ struct Options {
     /// Plan v0.3 P6: a draft enters the verify window only while every draft before it (and itself) has at least
     /// this probability under the draft layer; 0 = always --spec-1 drafts.
     double spec_min_p = 0.0;
-#ifdef STRATA_Q4_LITE
     bool spec_min_p_given = false;
-#endif
     int64_t spec_long_ctx = 0;   ///< ONE-ENG: a request whose prompt has this many tokens or more drafts one token (a window of 2) whatever --spec K says; 0 = off
     /// Stop when the model emits an end-of-turn token (<|endoftext|> 248044, <|im_end|> 248046, or --eos-ids).
     bool stop_eos = false;
@@ -5349,11 +5347,7 @@ int main(int argc, char** argv) {
         else if (a == "--adapt-decay") { o.adapt_decay = strata::program::adapt_decay_checked(std::atof(next("--adapt-decay"))); o.adapt_decay_given = true; }   // #1284: outside 0..1 -> 0.7, said
         else if (a == "--adapt-min-gain") o.adapt_min_gain = (float) std::atof(next("--adapt-min-gain"));
         else if (a == "--adapt-async") { o.adapt_async = std::atoi(next("--adapt-async")) != 0 ? 1 : 0; o.adapt_async_given = o.adapt_async; }
-#ifdef STRATA_Q4_LITE
         else if (a == "--spec-min-p") { o.spec_min_p = std::atof(next("--spec-min-p")); o.spec_min_p_given = true; }
-#else
-        else if (a == "--spec-min-p") o.spec_min_p = std::atof(next("--spec-min-p"));
-#endif
         else if (a == "--stop-eos") o.stop_eos = true;
         else if (a == "--spec-split") o.spec_split = true;
         else if (a == "--layer-split") o.layer_split = next("--layer-split");
@@ -28397,7 +28391,6 @@ int main(int argc, char** argv) {
         static const bool draft_log = ::strata::program::RuntimeConfig::value("STRATA_DRAFT_LOG") != nullptr;   // one stderr line per request: drafter, tokens, rounds, ms, upkeep ms
         static const bool draft_keep_off = ::strata::program::RuntimeConfig::value("STRATA_DRAFT_KEEP") != nullptr && std::atoi(::strata::program::RuntimeConfig::value("STRATA_DRAFT_KEEP")) == 0;   // diagnostic: do not keep the idle drafter current
         int64_t draft_req_count = 0;
-#ifdef STRATA_Q4_LITE
         // F17: if user explicitly passed --spec-min-p and STRATA_SPEC_COST came only from the arch default
         // table (not explicit user env), honor --spec-min-p instead of overriding it with chain_rule_.
         const bool spec_cost = [&] {
@@ -28410,9 +28403,6 @@ int main(int argc, char** argv) {
             }
             return on;
         }();
-#else
-        const bool spec_cost = [] { const char* v = ::strata::program::RuntimeConfig::value("STRATA_SPEC_COST"); return v != nullptr && v[0] == '1'; }();   // cost-aware MTP window (A/B arm)
-#endif
         strata::spec::DraftPolicy::ChainState chain_st;
         int chain_rows = 1;   // the window the cost-aware rule kept in the MTP chain just drafted
         policy.set_robust(spec_cost);

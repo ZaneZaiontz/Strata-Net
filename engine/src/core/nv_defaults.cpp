@@ -636,9 +636,7 @@ std::vector<std::string> apply_nv_defaults(int major, int minor, uint64_t main_v
 #endif
     std::vector<std::string> set;
     bool fetch_set = false, split_set = false;
-#ifdef STRATA_Q4_LITE
     bool spec_cost_set = false;
-#endif
     for (const auto& kv : nv_default_env(major, minor, strata::qwen_defaults_026(), main_vram_bytes, cudart_version, sm75_tensor_cores, main_sm_count)) {
         if (std::getenv(kv.first.c_str()) != nullptr) continue;   // the user's setting wins, whatever it is
 #if defined(_WIN32)
@@ -649,15 +647,11 @@ std::vector<std::string> apply_nv_defaults(int major, int minor, uint64_t main_v
         set.push_back(kv.first);
         if (kv.first == "STRATA_ADAPT_FETCH") fetch_set = true;
         if (kv.first == "STRATA_GDN_SPLIT") split_set = true;
-#ifdef STRATA_Q4_LITE
         if (kv.first == "STRATA_SPEC_COST") spec_cost_set = true;
-#endif
     }
     adapt_fetch_default_flag() = fetch_set;
     gdn_split_default_flag() = split_set;
-#ifdef STRATA_Q4_LITE
     spec_cost_default_flag() = spec_cost_set;
-#endif
     if (!set.empty()) {
         const char* arch_label = nv_arch_class_name(ac);
         const char* perf_env   = ac == NvArchClass::AmpereDc ? "STRATA_SM80_PERF"
