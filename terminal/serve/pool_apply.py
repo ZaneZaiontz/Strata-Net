@@ -38,7 +38,7 @@ import stage_ship
 import stage_tune
 from serve.members import held_certs, node as pinned_node, report
 from serve import nemochonk_kind, pool as pools, pool_copy, qwen4_kind
-from serve.server_parts.engines import gpu_list, monitored_gpu
+from serve.server_parts.engines import gpu_list, layer_split_of, layer_split_value, monitored_gpu
 from strata_control import drafting, gpu_fit
 
 WORDS = "The pool is changing its layout. Try again in a minute or two."
@@ -650,8 +650,9 @@ def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None
     "strays", no new worker, the run config less POOL_KEYS and the layout flags
     (pool.LAYOUT), and the engine's spawn without them.  It runs on main_default's cards: two of its
     pick (the "main" block's "cards"), or with none its usable two, else the largest card of the pick, or of those its
-    run config names.  On two its "gpu" names both and its args cut every layer between them (stage_node.card_cuts), so
-    a server start on the run config runs the same; with no pick "defaults" names a card the run config did not.  An
+    run config names.  On two its "gpu" names both, and the engine gets the --layer-split a server start adds for them
+    (layer_split_of, layer_split_value: "auto", the engine's own cut, unless the run config has a "layer_split"), which
+    the run config's args do not keep; with no pick "defaults" names a card the run config did not.  An
     AMD or Intel engine runs on the largest card of a pick alone and else keeps its run config's.  One that takes_tier
     runs on both cards of a pick, one of them for experts, as in a pool (stage_tune.tier_cards; with the owner's "none"
     on the largest alone), and else keeps its run config's unless one would stay idle (pool.idle_card): then it runs on
@@ -683,19 +684,28 @@ def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None
         return NOT_MADE, None
     gone = [s for s in old if not member_node(g, s).call("/info", timeout=ASK_S).get("ok")]
     strays = [s for s in pools.first_left(outdir) if runs(member_node(g, s).call("/info", timeout=ASK_S), s["port"])]
-    cards, one, cuts = pools.cards_in_use(info, g.get("main")) if picked else [], [], []
-    if not stage_tune.takes_tier(cfg) and cfg.get("backend") not in ("hip", "sycl"):
+    cards, one = pools.cards_in_use(info, g.get("main")) if picked else [], []
+    shares = not stage_tune.takes_tier(cfg) and cfg.get("backend") not in ("hip", "sycl")
+    if shares:
         end, one = p.facts.get("layers") or p.file_layers, cards or p.main_ran(info.get("gpus") or [])
         cards = main_default(p, info, one, (0, end), cards or None, True)
-        cuts = stage_node.card_cuts(0, end, [info["gpus"][i] for i in cards]) if len(cards) > 1 else []
     layout, tier = pools.layout_flags(cfg), stage_tune.tier_cards(cfg, g.get("main"), info.get("gpus"), cards)
-    cfg["args"] = without(cfg["args"], layout if cards else pools.LAYOUT) + (stage_tune.TIER_ARGS if tier else []) \
-        + (["--layer-split", str(cuts[0]), "--split-device", "1"] if cuts else [])
-    cards = tier or (cards if cuts else cards[-1:])
+    cfg["args"] = without(cfg["args"], layout if cards else pools.LAYOUT) + (stage_tune.TIER_ARGS if tier else [])
+    cards = tier or (cards if shares else cards[-1:])
     if cards and cards != (gpu_list(cfg) or ([] if picked else one)):
         cfg["gpu"] = cards
+    split = []
+    if shares and layer_split_of(cfg):
+        try:
+            split = ["--layer-split", layer_split_value(cfg)]
+        except ValueError as e:
+            log(f"the new run config could not be made: {e}")
+            return NOT_MADE, None
+    spawn = respawned(p.svc.engine.spawn, {**cfg, "args": cfg["args"] + split}, layout)
+    if split and cfg.get("split_skip_if_fits") and "--split-skip-if-fits" not in spawn[1]:
+        spawn[1].append("--split-skip-if-fits")
     return None, {"pool": pool, "cfg": cfg, "reqs": [], "old": old, "strays": strays, "ctx": ctx, "outdir": outdir,
-                  "node": lambda s: member_node(g, s), "spawn": respawned(p.svc.engine.spawn, cfg, layout),
+                  "node": lambda s: member_node(g, s), "spawn": spawn,
                   "probe": False, "copies": [], "gone": gone,
                   "defaults": [] if picked else turned_on(pool_check.MAIN, info, cards, one)}
 

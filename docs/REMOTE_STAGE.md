@@ -1789,7 +1789,8 @@ panel to apply this layout.", or, with its RAM not known, the line for that abov
 expert in RAM, so there a layout that does not fit Main PC's RAM is refused, whatever the switch says. Only Main PC
 reads from its drive. The run config keeps the pool's `--prefill`, `--max-context` and model name.
 With both cards picked or none, the engine shares all layers between Main PC's two usable NVIDIA cards, and the run
-config gets `"gpu"`, `--layer-split K` and `--split-device 1`. Where it cannot, it runs on the larger card of the pick,
+config gets `"gpu"`. The cut is the engine's own, as at any server start on two cards (`--layer-split auto`, or the run
+config's `"layer_split"`), and is not written into the args. Where it cannot, it runs on the larger card of the pick,
 or of those its run config names. With one card picked it runs on that one. Parking and `--pipeline-windows` work on
 both cards here. Session files, `STRATA_ADAPT_OVERLAP`, `STRATA_PCIE_BALANCE` and `STRATA_HC_REQ8` do not: with no pick
 they keep it on one card, with both picked they are off (a Qwen4 model's session files work on both). An AMD or Intel engine runs on the largest

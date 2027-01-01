@@ -20,8 +20,9 @@ from pathlib import Path
 from unittest import mock
 
 from serve.frontend import ChatTemplate
-from serve.server import ByteTokenizer, MockEngine, Service, StrataEngine, ordered_gpus, serve
+from serve.server import ByteTokenizer, MockEngine, Service, StrataEngine, engine_args, ordered_gpus, serve
 from serve import pool, pool_apply, pool_copy
+from serve.server_parts.engines import parse_engine_stage_line
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import pool_check  # noqa: E402
@@ -1557,8 +1558,9 @@ class DefaultTest(Setup):
 
     def test_the_main_alone_runs_on_both_cards_by_default(self):
         """With no pick or a pick of both, whatever cards the run config names, the main PC alone shares every layer
-        between its two cards; GET /pool shows that cut, nothing is pending, and a server started on the run config
-        shows the same."""
+        between its two cards at the engine's own cut, which GET /pool shows from the engine's start line with nothing
+        pending.  The run config holds no cut, and a server started on it gives the engine the same split and cards, or
+        none when it names one card."""
         for picked, named in ((None, {}), (None, {"gpu": [0, 1]}), (None, {"gpu": [0]}), ([1, 0], {}),
                               ([0, 1], {"gpu": [1]})):
             with self.subTest(picked=picked, named=named):
@@ -1566,10 +1568,15 @@ class DefaultTest(Setup):
                 self.setUp()
                 self.pick(main=picked)
                 self.assertEqual(self.alone(pool_args=self.p.config["args"], **named),
-                                 ("applied", [0, 1], "0,1", "19", "1"))
+                                 ("applied", [0, 1], "0,1", "auto", None))
+                self.engine.terminal_stages = parse_engine_stage_line(
+                    "strata serve: layer split: layers 0-22 (CUDA0), 23-47 (CUDA1), one hand-off per window")
                 cfg = json.loads((self.tmp / "main.json").read_text())
-                self.assertEqual((cfg["args"][-4:], ordered_gpus(cfg)),
-                                 (["--layer-split", "19", "--split-device", "1"], [0, 1]))
+                self.assertFalse({"--layer-split", "--split-device"} & set(cfg["args"]))
+                self.assertEqual([[pool.flags(engine_args({**cfg, **one}, announce=False)).get(f) for f in
+                                   ("--layer-split", "--split-device")] for one in ({}, {"gpu": 1})],
+                                 [["auto", None], [None, None]])
+                self.assertEqual(ordered_gpus(cfg, {0: 46, 1: 68}), [0, 1])
                 restarted = pool.Pool(self.svc, self.tmp / "cluster.json", cfg["pool_facts"], cfg.get("pool_cuts"), cfg,
                                       copy.deepcopy(cfg), self.tmp / "main.json")
                 restarted.waited, restarted.live[HERE] = True, self.p.live[HERE]
@@ -1578,7 +1585,7 @@ class DefaultTest(Setup):
                     main = next(x for x in got["pcs"] if x["id"] == HERE)
                     self.assertEqual(([(c["owner_on"], c["layers"], c["head"]) for c in main["cards"]],
                                       main["stale_limit"], got["serving"]["cuts"]),
-                                     ([(True, [0, 19], False), (True, [19, 48], True)], False, []))
+                                     ([(True, [0, 23], False), (True, [23, 48], True)], False, []))
                     self.assertEqual([x["name"] for x in got["pools"] if x["applied"]], ["Pool M"])
                 self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30])[0], "applied")
                 self.assertEqual(pool.flags(json.loads(self.main_json())["args"])["--layer-split"], "12,30")
@@ -1592,7 +1599,17 @@ class DefaultTest(Setup):
                 self.assertEqual(self.alone(), ("applied", [card], str(card), None, None))
                 self.pick(main=then)
                 self.assertTrue(self.pc(HERE)["stale_limit"])
-                self.assertEqual(self.alone(), ("applied", [0, 1], "0,1", "19", "1"))
+                self.assertEqual(self.alone(), ("applied", [0, 1], "0,1", "auto", None))
+
+    def test_a_main_alone_keeps_the_cut_its_run_config_sets(self):
+        """The run config's own "layer_split" and "split_skip_if_fits" reach the engine as at a server start; a
+        "layer_split" for another number of cards is refused."""
+        self.assertEqual(self.alone(layer_split="24", split_skip_if_fits=True), ("applied", [0, 1], "0,1", "24", None))
+        self.assertIn("--split-skip-if-fits", self.engine.spawn[1])
+        self.p.config = self.p.written = {**self.p.config, "layer_split": "16,32"}
+        (self.tmp / "main.json").write_text(json.dumps(self.p.written))
+        self.assertEqual(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool M"), serves_ok=True)[0],
+                         pool_apply.NOT_MADE)
 
     def test_a_main_alone_uses_both_cards_with_what_a_plain_split_runs(self):
         """Parking, pipelined windows, the loop adapter and the overlapped split work on a plain layer split, so they
@@ -1606,9 +1623,9 @@ class DefaultTest(Setup):
                     self.pick(main=picked)
                     args = [*ARGS, *more]
                     self.engine.spawn = (self.engine.spawn[0], args, *self.engine.spawn[2:])
-                    self.assertEqual(self.alone(args=args, gpu=[0, 1]), ("applied", [0, 1], "0,1", "19", "1"))
+                    self.assertEqual(self.alone(args=args, gpu=[0, 1]), ("applied", [0, 1], "0,1", "auto", None))
                     self.assertEqual(json.loads((self.tmp / "main.json").read_text())["args"],
-                                     [*plain, *more, "--layer-split", "19", "--split-device", "1"])
+                                     [*plain, *more])
                     main = self.pc(HERE)
                     self.assertEqual((main["stale_limit"], main.get("cards_why")), (False, None))
         self.assertIsNone(pool_apply.main_keeps(self.p, [], {"STRATA_SPLIT_OVERLAP": "1"}, True))
@@ -1626,7 +1643,7 @@ class DefaultTest(Setup):
                                  *(("env", {**env, k: "1"}, k) for k in
                                    ("STRATA_ADAPT_OVERLAP", "STRATA_PCIE_BALANCE", "STRATA_HC_REQ8"))):
             for picked, line, want in ((None, pool_apply.MAIN_KEEPS, ([1], "1", None, None)),
-                                       ([0, 1], pool_apply.MAIN_OFF, ([0, 1], "0,1", "19", "1"))):
+                                       ([0, 1], pool_apply.MAIN_OFF, ([0, 1], "0,1", "auto", None))):
                 with self.subTest(what=what, picked=picked):
                     self.doCleanups()
                     self.setUp()
@@ -1654,7 +1671,7 @@ class DefaultTest(Setup):
         """Right after a server start nothing is known of the cards that the pick or the run config names: Apply says
         so and asks for them, and once they are read it runs on them."""
         for picked, named, want in (([1], {}, ([1], "1", None, None)), (None, {"gpu": [0, 1]},
-                                                                       ([0, 1], "0,1", "19", "1"))):
+                                                                       ([0, 1], "0,1", "auto", None))):
             with self.subTest(picked=picked):
                 self.doCleanups()
                 self.setUp()
