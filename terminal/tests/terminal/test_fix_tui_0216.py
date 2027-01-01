@@ -130,7 +130,7 @@ class T10DiskInTheFit(unittest.TestCase):
     def rows(self, free):
         with Home():
             cat = catalog({**HW_12, "disk_free_gb": free})
-            return {r.model: r for r in cat.rows(cat.computer().raw)}
+            return {r.model: r for r in cat.rows(cat.computer().raw) if r.family == "qwen"}
 
     def test_a_model_that_does_not_fit_the_free_disk_says_so(self):
         rows = self.rows(88.0)

@@ -85,6 +85,8 @@
 //  21. a reset or restore with a stop flag (a request's start): a worker that never answers is waited for until the
 //      flag is set, which ends the wait as cancelled (not a lost link) and marks the link failed; a worker that
 //      answers is served as without the flag.
+//  22. StageHandlers::failed: called with a failed window's error once the main process has that error, and with a
+//      failed Commit's at once, with no further message.
 // The handlers run on the worker's serving thread: what they share with the test is behind a mutex or atomic.
 #include "strata/core/progress.hpp"
 #include "strata/kernels/bf16_bits.hpp"
@@ -2871,6 +2873,31 @@ int main(int argc, char** argv) {
               "... a worker that answers: served as without the flag (a restore's missing id still missing)");
         qc.close();
         wkq.stop();
+    }
+    {   // 22. a failed step's error reaches the main process, then the worker's own `failed`
+        std::atomic<bool> got{false}, after{false}, commit_seen{false};
+        StageHandlers hf = h;
+        hf.run = [](int, const int32_t*, int64_t, std::string& e) { e = "a window failed (test)"; return false; };
+        hf.commit = [](int, std::string& e) { e = "a commit failed (test)"; return false; };
+        hf.failed = [&](const std::string& e) {
+            if (contains(e, "commit")) commit_seen = true;
+            for (int i = 0; i < 200 && !got.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            if (contains(e, "window")) after = got.load();
+        };
+        Worker wkf;
+        check(wkf.start(hf, buf), "a worker with a `failed` handler");
+        Client fc;
+        const int32_t tok = 1;
+        std::vector<float> row((size_t) kHbf, 0.0f);
+        const bool ran = fc.connect(wkf.where, hello_of(), peer, err) &&
+                         fc.run(1, &tok, 0, row.data(), row.size(), row.data(), row.size(), err);
+        got = contains(err, "remote stage (worker): a window failed (test)");
+        check(!ran && got.load() && fc.commit(1, err), "a failed window's error comes back");
+        for (int i = 0; i < 200 && !commit_seen.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        check(after.load(), "... and only then goes to `failed`");
+        check(commit_seen.load(), "a failed Commit goes to `failed` without another message");
+        fc.close();
+        wkf.stop();
     }
     std::error_code rm;
     std::filesystem::remove_all(g_tmp, rm);

@@ -409,7 +409,7 @@ def flips(p, g: dict, pick: dict, held: dict | None = None) -> tuple[list[dict],
     cards, pool_apply.main_keeps), its cards picked by no one or by this test ("cards_by" absent or "fastest"); on two
     cards now it is tried on the larger alone, on one card on its two largest.  A PC whose default is not applied yet
     runs the pick on what it ran before (`held`, run.held), so its default is its trial.  Nothing for a pick of one
-    PC, which runs on one card whatever is picked.  Returns those setups, the cards each of those PCs runs in the pick,
+    PC, whose cards are its pick's or default.  Returns those setups, the cards each of those PCs runs in the pick,
     and for a PC kept from two cards {"code": its CARD_CODES name, "line": its line}, by id."""
     (_, args, env, _), out, now, skipped = p.spawn(), [], {}, {}
     if len(pick["pcs"]) < 2:

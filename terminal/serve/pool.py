@@ -625,8 +625,9 @@ def serving_layout(ids: list[str], args: list, cuts: list | None = None) -> dict
     """The layout that serves: `ids` in chain order and its cuts, the run config's "pool_cuts" (every cut of the chain,
     as stage_tune.py start writes them) while their first is the engine's split, else the engine's last --layer-split
     (the engine keeps a flag's last value), so a split edited by hand after start wins.  Beside a --remote-stage only
-    that split's last cut is the pool's: the ones before it are between this PC's own cards."""
-    at = split_values(args)
+    that split's last cut is the pool's: the ones before it are between this PC's own cards, and so is every cut of a
+    PC alone."""
+    at = split_values(args) if len(ids) > 1 else []
     at = at[-1:] if "--remote-stage" in args else at
     return {"pcs": ids, "cuts": cuts if isinstance(cuts, list) and cuts[:1] == at[:1] else at, "path": "chain"}
 
@@ -1364,20 +1365,33 @@ class Pool:
         """The cards each PC of `g` (gather's) with no pick runs on by default (pool_apply.default_cards, by its facts
         in `infos` and the engine's `args` and `env`), put into `g`: a member's as its entry's "cards" with "picked"
         false when they are not the one card it runs without a default; the main PC's as the "main" block's "cards"
-        on an NVIDIA engine, also while it serves alone, so its switches show what a pool would run.  A PC of the
-        serving layout is weighed in its place there (a relay, its layers, the last up to the model file's layer
-        count, as stage_tune.prepare reads it); one on standby as if it came last, its layers not known.
+        on an NVIDIA engine, also while it serves alone, as an apply would run it.  A PC of the serving layout is
+        weighed in its place there (a relay, its layers, the last up to the model file's layer count, as
+        stage_tune.prepare reads it; this PC alone with every layer, as pool_apply.one_pc counts them); one on standby
+        as if it came last, its layers not known.
         g["cards_why"] holds, by id, the line that says why a PC stays on one card although two could serve, or, for
-        a main PC whose owner picked two, what its engine turns off there (MAIN_OFF)."""
+        a main PC whose owner picked two, what its engine turns off there (MAIN_OFF), or while it serves alone why an
+        apply runs it on the larger alone (also pool_apply.several's line).  A main PC alone that an apply would take
+        from two cards to one is given the larger."""
         from serve import pool_apply
         serving, layers, why, tier = g["serving"], self.file_layers, {}, stage_tune.takes_tier(self.config)
         edges = dict(zip(serving["pcs"], zip([0, *serving["cuts"]], [*serving["cuts"], layers]))) \
-            if serving["pcs"][1:] else {}
-        keeps = pool_apply.main_keeps(self, args, env)
+            if serving["pcs"][1:] else {g["here"]: (0, self.facts.get("layers") or layers)}
+        alone = not serving["pcs"][1:] and not tier and self.config.get("backend") not in ("hip", "sycl")
+        keeps = pool_apply.main_keeps(self, args, env, alone)
         for n, (pid, name, spec, ok) in enumerate(g["pcs"]):
             if spec is None and not g["main"]["picked"] and self.config.get("backend") not in ("hip", "sycl"):
-                g["main"]["cards"], line = pool_apply.default_cards(infos[pid], g["main"]["cards"], name, False, args,
+                one = g["main"]["cards"]
+                if alone and edges[pid][1] and len(one or []) > 1:
+                    one = cards_in_use(infos[pid], g["main"])[-1:] or one
+                g["main"]["cards"], line = pool_apply.default_cards(infos[pid], one, name, False, args,
                                                                     keeps, span=None if tier else edges.get(pid))
+            elif spec is None and alone:
+                pick = cards_in_use(infos[pid], g["main"])
+                cards, line = pool_apply.default_cards(infos[pid], pick[-1:], name, False, args, span=edges[pid],
+                                                       pick=pick)
+                line = line or (pool_apply.several(infos[pid], pick) or
+                                (pool_apply.MAIN_OFF if keeps and len(cards) > 1 else "")).format(pc=name, what=keeps)
             elif spec is None and keeps and len(cards_in_use(infos[pid], g["main"])) > 1:
                 line = pool_apply.MAIN_OFF.format(pc=name, what=keeps)
             elif spec is not None and not isinstance(spec.get("cards"), list):
@@ -1394,13 +1408,20 @@ class Pool:
 
     def runs(self, here: str, args, infos: dict, serving: list) -> dict[str, tuple[list, list]]:
         """The cards each PC runs its layers on, in the order they run, and the cuts between them, by id: this PC's from
-        its engine's `args` (main_ran cut to the cards its split runs, engine_cards, and the --layer-split values before
-        the pool's cut), each member of `serving` (Pool.gather's PCs that serve) from its entry in the nodes.json beside
-        the run config ("gpu", else the card its agent picks by its facts in `infos`, and "split").  A member that file
-        does not name is left out."""
+        its engine's `args` (main_ran cut to the cards its split runs, engine_cards, and the --layer-split values, less
+        the pool's cut beside a remote stage; without one the cuts the engine said it runs at its last start, its
+        terminal_stages, when its log gives them, on the cards in the order the server started them, svc.gpus), each
+        member of `serving` (Pool.gather's PCs that serve) from its entry in the nodes.json beside the run config
+        ("gpu", else the card its agent picks by its facts in `infos`, and "split").  A member that file does not name
+        is left out."""
         mine = infos.get(here, {}).get("gpus")
-        out = {here: (engine_cards(self.main_ran(mine if isinstance(mine, list) else []), args, self.config),
-                      split_values(args)[:-1] if "--remote-stage" in args else [])}
+        said = [s["layer_start"] for s in getattr(self.svc.engine, "terminal_stages", None) or []][1:]
+        cards = engine_cards(self.main_ran(mine if isinstance(mine, list) else []), args, self.config)
+        if "--remote-stage" in args:
+            out = {here: (cards, split_values(args)[:-1])}
+        else:
+            order = list(getattr(self.svc, "gpus", None) or [])
+            out = {here: (order if said and sorted(order) == sorted(cards) else cards, said or split_values(args))}
         try:
             nodes = json.loads((self.run_config.parent / "nodes.json").read_text(encoding="utf-8"))
         except (OSError, ValueError, AttributeError):
@@ -1558,10 +1579,12 @@ class Pool:
         stage_tune.prepare adds them, against the nodes.json beside the run config; an entry without "gpu" ran on the
         default card, and facts that list no card at the moment do not count): a limit or the cards changed since the
         load.  This PC too when the cards it runs on (Pool.runs) are not its pick or default (the "main" block's), in
-        any order, or while it serves alone the largest card of its pick (pool_apply.one_pc).  For an engine that
+        any order, or while it serves alone those of its pick an apply would run (pool_apply.main_default; on an AMD or
+        Intel engine the largest).  For an engine that
         takes_tier the cards are those an apply would run, in their order (stage_tune.tier_cards, also alone), and one
-        that only holds experts now but would not then, or the other way round, is stale too.  With no pick it serves
-        alone as its run config says, stale for its cards only with an idle_card.  Only this PC without that file."""
+        that only holds experts now but would not then, or the other way round, is stale too; alone with no pick it
+        serves as its run config says, stale for its cards only with an idle_card.  Only this PC without that file."""
+        from serve import pool_apply
         here, ran = g["here"], (g.get("runs") or {}).get(g["here"])
         info = self.live.get(here) or (g["results"]["pcs"].get(here) or {}).get("info") or {}
         want = cards_in_use(info, g.get("main"))
@@ -1569,10 +1592,15 @@ class Pool:
         picked = (g.get("main") or {}).get("picked") or idle_card(self.config, self.spawn()[1])
         pair = stage_tune.tier_cards(self.config, g.get("main"), info.get("gpus") or [], want, self.facts,
                                      None if alone else (g["serving"]["cuts"] or [None])[0])
-        want = pair or (want[-1:] if picked and alone else want)
+        if alone and picked and not tier and self.config.get("backend") not in ("hip", "sycl"):
+            want = pool_apply.main_default(self, info, want, (0, self.facts.get("layers") or self.file_layers), want,
+                                           True)
+        elif alone and picked:
+            want = want[-1:]
+        want = pair or want
         moved = ran and (ran[0] != want or bool(pair) != ("--peer-device" in self.spawn()[1]) if tier else
                          set(ran[0]) != set(want))
-        main = {here} if moved and info.get("gpus") and (picked or not alone) else set()
+        main = {here} if moved and info.get("gpus") and (picked or not alone or not tier) else set()
         try:
             nodes = json.loads((self.run_config.parent / "nodes.json").read_text(encoding="utf-8"))
             agents = {stage_node.agent_url(str(spec.get("agent") or "")): (pid, spec) for pid, _, spec, _ in g["pcs"]
@@ -2127,7 +2155,8 @@ class Pool:
         its worker, and RESULTS read again (self.lines).  Only a chain of two PCs is gathered (a longer one is said
         once per engine run), and only with the engine's timing lines on (STRATA_REMOTE_TIMING=1: said once per
         engine run when off) and the arguments the model's facts were read with (said once, with the flags that
-        differ, when not): otherwise self.blocked says why and no figure is handed over.  The requests are the
+        differ, when not): otherwise self.blocked says why and no figure is handed over.  Nothing is added while the
+        engine runs weaker than its spawn (StrataEngine.cautious), which the lines' key is made from.  The requests are the
         server's history of this engine run not counted yet that started once it was ready (so none from before the
         layout), the lines MainLog.take's.
 
@@ -2158,6 +2187,11 @@ class Pool:
                             "ones the model's facts were read with, so no measured figure is handed to the estimates")
         if self.blocked:
             self.say(self.blocked)
+            return
+        weaker = getattr(engine, "cautious", None)
+        if weaker and weaker[0] is engine.spawn:
+            self.say(f"the engine (start {getattr(engine, 'gen', None)}) runs with weaker settings after it ended by "
+                     "itself, so nothing it serves is measured for the estimates until the next apply")
             return
         serving = g["serving"]
         if len(serving["pcs"]) > 2:

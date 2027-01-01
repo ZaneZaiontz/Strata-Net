@@ -34,6 +34,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 HERE = Path(__file__).resolve().parent
@@ -70,14 +71,17 @@ LEGIT_PLAN_REFUSALS = {
     "intel-arc-16gb": (r"Intel Arc", r"Arc card", r"Coming in a later version"),     # NemoChonk (0.2.35): the model table does not offer it on an Arc card where no engine row ships (Linux); the plan says so in these words
 }
 #: families an Intel Arc plan must succeed for (the Arc engines of this release: strata_control/intel_app.py); a plan for each of them has to exist on the Arc profile
-INTEL_ARC_FAMILIES = ("ling-3.2-air", "inkling-2-mini")
+INTEL_ARC_FAMILIES = ("ling-3.2-air", "inkling-2-mini", "glimmer")
 
 #: machines: what strata_mcp's hardware probe answers (an RTX 4090 box, a small NVIDIA box, an RX 7800 XT box, a 64 GB Mac)
 PROFILES = {
     "nvidia-24gb": {"ram_gb": 64.0, "gpus": [{"index": 0, "name": "RTX 4090", "vram_gb": 24.0, "usable": True, "vendor": "nvidia", "arch": "89"}], "cpu": {"avx2": True}},
     "nvidia-8gb": {"ram_gb": 32.0, "gpus": [{"index": 0, "name": "RTX 3060 Ti", "vram_gb": 8.0, "usable": True, "vendor": "nvidia", "arch": "86"}], "cpu": {"avx2": True}},
     "amd-16gb": {"ram_gb": 64.0, "gpus": [{"index": 0, "name": "RX 7800 XT", "vram_gb": 16.0, "usable": True, "vendor": "amd", "arch": "gfx1101"}], "cpu": {"avx2": True}},
-    "mac-64gb": {"ram_gb": 64.0, "mac": True, "gpus": [], "cpu": {}},
+    # Match Strata._mac_hardware. An empty GPU list makes the fit checks fall back to CUDA.
+    "mac-64gb": {"ram_gb": 64.0, "mac": {"chip": "Apple Silicon", "unified_gb": 64.0}, "cpu": {},
+                 "gpus": [{"index": 0, "name": "Apple Silicon", "vendor": "apple", "usable": True,
+                           "vram_gb": 0.0, "unified_gb": 64.0, "arch": "apple-gpu"}]},
     # an Intel Arc card (the SYCL engine: Ling-3.2-Air, Inkling-2-Mini and the Qwen3.8-Flash-Next IQ1_M / IQ2_XS / IQ3_S sizes; where the route is not offered the plan says so in plain words, see LEGIT_PLAN_REFUSALS)
     "intel-arc-16gb": {"ram_gb": 64.0, "gpus": [{"index": 0, "name": "Intel(R) Arc(TM) A770 Graphics", "vram_gb": 16.0, "usable": True, "vendor": "intel", "arch": "alchemist"}], "cpu": {"avx2": True}},
 }
@@ -224,8 +228,8 @@ def stage_recorder(S) -> None:
     ok_steps = sum(1 for argv, _k in recorded if guard.check(argv, "recorder"))
     if ok_steps == len(recorded):
         line("recorder", True, f"all {len(recorded)} recorded install steps pass the app guard")
-    # the engine programs' --export-tokenizer: the guard names the three programs by file name; the families' own program names must be among them
-    for fam_mod, label in (("hy4_family", "Hy4-Flash"), ("ling32_family", "Ling-3.2-Air"), ("inkling_family", "Inkling-2-Mini")):
+    # the engine programs' --export-tokenizer: the guard names the programs by file name; the families' own program names must be among them
+    for fam_mod, label in (("hy4_family", "Hy4-Flash"), ("ling32_family", "Ling-3.2-Air"), ("inkling_family", "Inkling-2-Mini"), ("glimmer_family", "Meta Muse-Glimmer 1.5")):
         mod = __import__("strata_control." + fam_mod, fromlist=["EXE"])
         guard.check([str(Path(tempfile.gettempdir()) / mod.EXE), "--export-tokenizer", "model.strata", "out"], "recorder", f" ({label} program {mod.EXE})")
     if not recorded_tokenizer:
@@ -280,10 +284,18 @@ def _mac_tools_in_a_control_folder(S, guard: Guard) -> None:
 def app_settings(family: str, md: dict, qwen4_family) -> dict:
     """Every setting the app can send for a model, by name: the value lists of the Models screen (app/host NativeModels.tsx, native-control.mjs installArgs)."""
     is_q4 = bool(md.get("qwen4"))
-    kv = sorted({w for words in qwen4_family.KV_CHOICES.values() for w in words}) if is_q4 else ["int8", "fp16", "q4_0", "k8v4"]
+    is_glimmer = bool(md.get("glimmer"))
+    if is_q4:
+        kv = sorted({w for words in qwen4_family.KV_CHOICES.values() for w in words})
+    elif is_glimmer:
+        from strata_control import glimmer_family
+        kv = list(glimmer_family.KV_FORMATS)
+    else:
+        kv = ["int8", "fp16", "q4_0", "k8v4"]
+    effort = ["off", "low", "high", "xhigh"] if is_q4 else (["low", "medium", "high", "xhigh"] if is_glimmer else [])
     return {"vision": ["yes", "no", "gpu", "cpu"], "kv": kv, "mtp": ["on", "off"], "drafter": ["mtp", "dflash2"], "low_ram": ["auto", "resident", "mmap"],
             "context": [8192, 65536, 131072, 262144, 524288, 1048576], "backend": ["auto"], "tier": ["A", "B", "C"] if md.get("ling32") else [],
-            "loop": ["on", "off"] if is_q4 else [], "effort": ["off", "low", "high", "xhigh"] if is_q4 else [], "ple": ["q4", "q8"] if is_q4 else []}
+            "loop": ["on", "off"] if is_q4 else [], "effort": effort, "ple": ["q4", "q8"] if is_q4 else []}
 
 
 class _Parsed(Exception):
@@ -315,7 +327,8 @@ def setup_parses(S, args: list) -> str | None:
 
 def stage_plans(S, root: Path) -> None:
     import strata_mcp as M
-    from strata_control import qwen4_family
+    from strata_control import dsv41_family, engine_component, glimmer_family, intel_app, nemochonk_family, qwen4_family
+    platform_key = nemochonk_family.platform_key
     refusals_seen: dict = {}
     planned: set = set()
     failed: dict = {}
@@ -324,7 +337,23 @@ def stage_plans(S, root: Path) -> None:
         with tempfile.TemporaryDirectory(prefix="gate-plan-") as tmp:
             s = M.Strata(Path(tmp), root)
             t = M.Tools(s)
-            with mock.patch.object(s, "hardware", return_value=hw), mock.patch.object(s, "disk_free", return_value=5000.0), contextlib.redirect_stdout(io.StringIO()):
+            # The package checks also read the host OS and CPU. A simulated
+            # Radeon on Apple Silicon needs the PC's feed row, just like on CI.
+            system = "darwin" if hw.get("mac") else "win32" if sys.platform == "win32" else "linux"
+            arch = "arm64" if hw.get("mac") else "x86_64"
+            row = platform_key(system, arch)
+            # Hy4 also calls detect_backend() while building the model list.
+            # Give that probe the profile's card so it never runs nvidia-smi.
+            backend = s.qwen4_backend(hw["gpus"])
+            with (mock.patch.object(s, "hardware", return_value=hw),
+                  mock.patch.object(s, "disk_free", return_value=5000.0),
+                  mock.patch.dict(os.environ, {engine_component.ENV_BACKEND: backend}),
+                  mock.patch.object(glimmer_family, "host_platform", lambda: row),
+                  mock.patch.object(dsv41_family, "host_platform", lambda: row),
+                  mock.patch.object(nemochonk_family, "platform_key", lambda platform=None, machine=None: platform_key(platform or system, machine or arch)),
+                  mock.patch.object(nemochonk_family, "macos_major", lambda: nemochonk_family.METAL_MIN_MACOS if hw.get("mac") else 0),
+                  mock.patch.object(intel_app, "sys", SimpleNamespace(platform=system)),
+                  contextlib.redirect_stdout(io.StringIO())):
                 models, families, contexts, _src = s.tables()
                 schema = next(d for d in t.defs() if d["name"] == "strata_install")["inputSchema"]
                 for family in families:

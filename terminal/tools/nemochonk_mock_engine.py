@@ -6,9 +6,9 @@ the protocol and the gaps against the other engines):
     nemochonk_mock_engine.py --serve --model D --ctx 8192 --chunk 256 --script ids.json --record gens.txt
     nemochonk_mock_engine.py --info --model D          -> the human summary the real `--info` prints (no key=value facts line)
 
-stdout: `INFO engine=strata-nemochonk-serve-0 arch=nemochonk backend=cuda gpus=N blocks=N vocab=N chunk=N vram_experts=A/B mtp=0|1`, `READY <ctx> stop`, per request `[RESUME n]`, `PP done total ms tok/s`,
-`T <id>`, `DONE <made> <prompt_tokens> <prompt_ms> <decode_ms> <stop|length|stopped> <drafts_accepted> <drafts_offered> <reused>` (8 fields), `ERR <code>` (invalid_max_new, empty_prompt, prompt_exceeds_ctx).
-stdin: `GEN <max_new> [temperature=|temp=] [top_p=] [min_p=] [top_k=] [seed=] [prefill=1] <id,id,...>`; an unknown key=value is ignored, as the real one ignores it; `STOP`, `QUIT` / `EXIT`.
+stdout: `INFO engine=strata-nemochonk-serve-0 arch=nemochonk backend=cuda gpus=N blocks=N vocab=N chunk=N vram_experts=A/B mtp=0|1`, `READY <ctx> stop hold`, per request `[RESUME n]`, `PP done total ms tok/s`,
+`T <id>`, `DONE <made> <prompt_tokens> <prompt_ms> <decode_ms> <stop|length|stopped|hold> <drafts_accepted> <drafts_offered> <reused>` (8 fields), `ERR <code>` (invalid_max_new, empty_prompt, prompt_exceeds_ctx).
+stdin: `GEN <max_new> [temperature=|temp=] [top_p=] [min_p=] [top_k=] [seed=] [prefill=1] [hold=N:ID] <id,id,...>`; an unknown key=value is ignored, as the real one ignores it; `STOP`, `QUIT` / `EXIT`.
 NEMOCHONK_MOCK_PREDICT=1 is the nc/fastmtp engine (ncx_serve.inc): it takes the GEN key `predict=<ids>` (greedy requests only) and its DONE is 12 numbers long:
 `... <finish> 0 0 <reused> <expert_hits> <expert_lookups> <pred_drafted> <pred_accepted>`.  Without it the mock is the PR engine (8 fields, `predict=` ignored like any unknown key).
 --script FILE is a JSON list of ids (or a list of such lists, one per request in turn, the last one repeating), --record FILE keeps every GEN line, --delay S waits between tokens (cancel tests).
@@ -127,7 +127,8 @@ def main(argv=None) -> int:
         say(f"INFO engine=strata-nemochonk-serve-0 arch=nemochonk backend=cuda gpus={gpus} blocks={BLOCKS} vocab={VOCAB} chunk={chunk} vram_experts=6468/14336 mtp={mtp}")
     if remote:
         log(f"strata serve: remote stage {remote}: layers {cut}-{BLOCKS - 1} there (prompt chunk {chunk}, context {ctx}, rows fp32; prompt rows fp32 out, bf16 back; pc2 (SHA256:3f9a0c1d2e4b5a67), TLSv1.3)")
-    say(f"READY {ctx} stop")
+    count = os.getenv("NEMOCHONK_MOCK_HEAD_LORAS")
+    say(f"READY {ctx} stop hold" + (f" head_loras={count}" if count else ""))
     stop = threading.Event()
     lines: list[str] = []
     cv = threading.Condition()
@@ -172,7 +173,7 @@ def main(argv=None) -> int:
             say("ERR invalid_max_new")
             continue
         max_new = max(0, max_new)
-        prefill_only, csv, predict, temp, images = False, "", None, 0.0, []
+        prefill_only, csv, predict, temp, images, hold = False, "", None, 0.0, [], None
         for tok in parts[1:]:
             k, eq, v = tok.partition("=")
             if eq:
@@ -185,6 +186,8 @@ def main(argv=None) -> int:
                         temp = float(v)
                     except ValueError:
                         pass
+                elif k == "hold":
+                    hold = tuple(int(x) for x in v.split(":"))
                 elif k == "predict" and PREDICT and v:
                     predict = [int(x) for x in v.split(",") if x.isdigit()]
             else:
@@ -258,6 +261,11 @@ def main(argv=None) -> int:
                 break
             if made >= max_new:
                 finish = "length"
+                break
+            if hold and tok == hold[1]:
+                hold = None
+            if hold and made >= hold[0]:
+                finish = "hold"
                 break
             if delay:
                 time.sleep(delay)

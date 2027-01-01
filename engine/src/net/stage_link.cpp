@@ -1693,12 +1693,13 @@ int serve_stage(const std::string& bind_addr, int port, std::shared_ptr<TlsCrede
             return false;
         };
         auto reply_error = [&](const std::string& m) -> bool {
-            if (!replies_out()) return false;
             StageHeader e;
             e.type = (uint32_t) StageMsg::Error;
             e.bytes = m.size();
             std::string se;
-            return send_msg(link, e, m.data(), m.size(), nullptr, 0, se);
+            const bool sent = replies_out() && send_msg(link, e, m.data(), m.size(), nullptr, 0, se);
+            if (h.failed) h.failed(m);
+            return sent;
         };
         StageHello greeted_mine;   // this worker's hello to the main process served: a new one's is checked against it
         // a new connection's hello (read on its thread): whether it takes the worker over; else it is refused and
@@ -1931,7 +1932,10 @@ int serve_stage(const std::string& bind_addr, int port, std::shared_ptr<TlsCrede
             }
             case StageMsg::Commit: {
                 std::string e;
-                if (pending_err.empty() && !h.commit((int) in.h.a, e)) pending_err = e;
+                if (pending_err.empty() && !h.commit((int) in.h.a, e)) {
+                    pending_err = e;
+                    if (h.failed) h.failed(e);
+                }
                 if (pending_err.empty()) pos = run_pos0 + in.h.a;
                 ++stats.commits;
                 break;
@@ -2031,6 +2035,7 @@ int serve_stage(const std::string& bind_addr, int port, std::shared_ptr<TlsCrede
                 if (!h.positions) e = "this worker takes no image positions (start it with --vision)";
                 else ok = h.positions(in.h.b == 1 ? nullptr : in.tok32.data(), in.h.a, e);
                 pos_err = ok ? std::string() : e.empty() ? std::string("the image positions failed") : e;
+                if (!ok && h.failed) h.failed(e);
                 break;
             }
             case StageMsg::CkptSave: {

@@ -19,11 +19,13 @@ on:
       - engine/cmake/**
       - engine/src/**
       - engine/include/**
+      - engine/tests/**
       - engine/bench/micro/**
       - engine/third_party/**
       - tests/**
       - terminal/tests/**
       - tools/make_release.py
+      - terminal/data/**
       - terminal/serve/**
       - terminal/strata.py
       - terminal/setup.py
@@ -49,11 +51,13 @@ on:
       - engine/cmake/**
       - engine/src/**
       - engine/include/**
+      - engine/tests/**
       - engine/bench/micro/**
       - engine/third_party/**
       - tests/**
       - terminal/tests/**
       - tools/make_release.py
+      - terminal/data/**
       - terminal/serve/**
       - terminal/strata.py
       - terminal/setup.py
@@ -72,8 +76,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: checks-${{ github.ref }}
-  cancel-in-progress: true
+  group: checks-${{ github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}
+  cancel-in-progress: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
 
 jobs:
   cleanroom:
@@ -148,10 +152,10 @@ jobs:
           - { name: Python tests/ (2 of 4), only: py-tests, shard: "2/4", scale: 1.5 }
           - { name: Python tests/ (3 of 4), only: py-tests, shard: "3/4", scale: 1.5 }
           - { name: Python tests/ (4 of 4), only: py-tests, shard: "4/4", scale: 1.5 }
-          - { name: Python terminal/serve/, only: py-serve }
-          - { name: Python terminal/tools/, only: py-tools, scale: 1.5 }
+          - { name: Python terminal/serve/, only: py-serve, scale: 1.5 }
+          - { name: Python terminal/tools/, only: py-tools, scale: 2.5 }
           - { name: app-mode install gate, only: app-gate }
-          - { name: host typecheck + test + build, only: "host-typecheck,host-test,host-build" }
+          - { name: host typecheck + test + build, only: "host-typecheck,host-test,host-build", scale: 2 }
     steps:
       - uses: actions/checkout@v4
         with:

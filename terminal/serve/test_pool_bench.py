@@ -216,6 +216,23 @@ class MeasureTest(Setup):
                          (dict.fromkeys(pool_bench.FIGURES), pool_bench.THREE, EXPECTED, layout))
         self.assertEqual([(x["a"], x["b"], x["kind"]) for x in row["links"]], [(HERE, S2, "lan"), (S2, S3, None)])
 
+    def test_a_weakened_engines_figures_are_not_kept(self):
+        """An engine started weaker than its own arguments (StrataEngine.cautious): a row with figures is not saved and
+        the log says so once; a layout that did not start keeps its row, and figures count again after an apply."""
+        ran, not_ran = {"measured": EXPECTED, "result": "ok"}, {"result": "did not start", "line": "no"}
+        path, kept = self.tmp / pool_bench.ROWS_FILE, []
+        self.engine.cautious = (self.engine.spawn, self.engine.spawn)
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            for part in (ran, ran, not_ran, None, ran):
+                if part is None:
+                    self.engine.spawn = (*self.engine.spawn[:1], list(self.engine.spawn[1]), *self.engine.spawn[2:])
+                    continue
+                pool_bench.save(self.p, pool_bench.made(self.p, self.p.gather(), "A", {"pcs": [HERE, S2], "cuts": [30]},
+                                                        None, False, 5, part, []))
+                kept.append(len(path.read_text().splitlines()) if path.exists() else 0)
+        self.assertEqual(kept, [0, 0, 1, 2])
+        self.assertEqual(log.getvalue().count("its benchmark is not kept"), 1)
+
     def test_a_row_against_a_same_gpu_estimate_has_no_difference(self):
         layout, g = {"pcs": [HERE, S2], "cuts": [30]}, self.p.gather()
         row = pool_bench.made(self.p, g, "Pool A", layout, {**EST, "assumed": [pool.SAME_GPU]}, False, 5,

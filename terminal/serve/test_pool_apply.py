@@ -20,8 +20,9 @@ from pathlib import Path
 from unittest import mock
 
 from serve.frontend import ChatTemplate
-from serve.server import ByteTokenizer, MockEngine, Service, serve
+from serve.server import ByteTokenizer, MockEngine, Service, StrataEngine, engine_args, ordered_gpus, serve
 from serve import pool, pool_apply, pool_copy
+from serve.server_parts.engines import parse_engine_stage_line
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import pool_check  # noqa: E402
@@ -101,8 +102,11 @@ class Engine(MockEngine):
         self.calls.append((pool_check.MAIN, "unload", None))
         self.ended.set()
 
+    cautious, start_spawn = None, StrataEngine.start_spawn
+
     def restart(self, tries: int = 3) -> None:
-        self.calls.append((pool_check.MAIN, "restart", (list(self.spawn[1]), dict(self.spawn[4]), tries)))
+        spawn = self.start_spawn()
+        self.calls.append((pool_check.MAIN, "restart", (list(spawn[1]), dict(spawn[4]), tries)))
         if self.stuck:
             self.stuck -= 1
             self.freed.wait(30)
@@ -528,6 +532,35 @@ class ApplyTest(Setup):
         self.calls.clear()
         self.assertEqual(self.applied("Pool C"), ("unchanged", pool_apply.SERVES))
 
+    def test_an_apply_after_repeated_ends_starts_and_saves_whole_flags(self):
+        """Two ends of the main engine in a day start it without drafting (Service._apply_cautious_fallback): an apply
+        starts from the flags before that, and the run config it writes holds none of the weaker ones."""
+        self.svc._apply_cautious_fallback(2)
+        self.engine.restart()
+        self.assertIn("--suffix-draft", self.calls[-1][2][0])
+        self.assertNotIn("--draft-costs", self.calls[-1][2][0])
+        self.assertEqual(self.applied("Pool C"), ("applied", "Pool C serves now."))
+        args = self.calls[-1][2][0]
+        self.assertNotIn("--suffix-draft", args)
+        self.assertEqual(pool.flags(args)["--draft-costs"], "1")
+        main = json.loads((self.tmp / "main.json").read_text())
+        self.assertFalse({"--suffix-draft", "--spec"} & set(main["args"] + main["pool_args"]))
+
+    def test_an_apply_after_a_pinning_fault_starts_with_the_whole_ram_budget(self):
+        """The lower --resident-budget-gib after a pinning fault is for the engine's next start, not for an apply's, and
+        once per apply; a NemoChonk engine, which has no such flag, is never given it."""
+        fault = "pinned memory exhausted"
+        self.engine.nemochonk_engine = True
+        self.assertFalse(self.svc._maybe_pin_reexec(fault))
+        self.engine.nemochonk_engine = False
+        self.assertTrue(self.svc._maybe_pin_reexec(fault))
+        self.assertFalse(self.svc._maybe_pin_reexec(fault))
+        self.engine.restart()
+        self.assertIn("--resident-budget-gib", self.calls[-1][2][0])
+        self.assertEqual(self.applied("Pool C"), ("applied", "Pool C serves now."))
+        self.assertNotIn("--resident-budget-gib", self.calls[-1][2][0])
+        self.assertTrue(self.svc._maybe_pin_reexec(fault))
+
     def test_a_gone_worker_is_started_again_by_applying_the_layout_that_serves(self):
         """Server 2's agent restarted and runs no worker: the layout that serves is not refused as serving, and
         applying it again starts that worker, cancelling the requests that run first, since they cannot finish."""
@@ -587,7 +620,7 @@ class ApplyTest(Setup):
     def test_the_main_pc_moves_to_both_its_cards_and_back(self):
         """The main PC, an RTX 3070 as card 0 and an RTX 3080 as card 1, picked on both: the apply writes "gpu" [0, 1]
         and --layer-split 12,30 --split-device 1, the engine starts with CUDA_VISIBLE_DEVICES 0,1 and the server's
-        own cards follow.  Picked back to card 1, an engine that does not start puts all of that back."""
+        own cards follow, the picture reader's place among them too.  Picked back to card 1, an engine that does not start puts all of that back."""
         cards = [{"name": "RTX 3070", "vram_mib": 8192, "sms": 46, "max_clock_mhz": 2100},
                  {"name": "RTX 3080", "vram_mib": 10240, "sms": 68, "max_clock_mhz": 2100}]
         self.p.live[HERE] = {"ram_mib": 65536, "gpus": cards}
@@ -602,10 +635,13 @@ class ApplyTest(Setup):
             return (written.get("gpu"), pool.flags(written["args"])["--layer-split"],
                     pool.flags(written["args"])["--split-device"], self.engine.spawn[4].get("CUDA_VISIBLE_DEVICES"),
                     self.p.config.get("gpu"), self.svc.gpu_indices)
+        self.svc.gpus = [1]
+        self.svc.vision = types.SimpleNamespace(cuda_device=1)
         pick([1, 0])
         with mock.patch.object(sn, "gpu_info", return_value=cards):
             self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30]), ("applied", "Pool A serves now."))
             self.assertEqual(state(), ([0, 1], "12,30", "1", "0,1", [0, 1], [0, 1]))
+            self.assertEqual((self.svc.gpus, self.svc._vision_target_device()), ([0, 1], 1))
             pick([1])
             self.engine.fail = 1
             self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30])[0], "back")
@@ -656,8 +692,8 @@ class ApplyTest(Setup):
                             pool_apply.MAIN_BACKEND)
 
     def test_the_main_pc_alone_follows_its_pick(self):
-        """After the pool on both main PC cards, the main PC alone runs on the larger one alone, not stale; picked on
-        card 0 it is stale until loaded again, then runs on card 0.  On an AMD engine a changed card is refused."""
+        """After the pool on both main PC cards, the main PC alone runs on both too, not stale; picked on card 0 it
+        is stale until loaded again, then runs on card 0.  On an AMD engine a changed card is refused."""
         cards = [{"name": "RTX 3070", "vram_mib": 8192, "sms": 46, "max_clock_mhz": 2100},
                  {"name": "RTX 3080", "vram_mib": 10240, "sms": 68, "max_clock_mhz": 2100}]
         self.p.live[HERE] = {"ram_mib": 65536, "gpus": cards}
@@ -678,7 +714,7 @@ class ApplyTest(Setup):
         with mock.patch.object(sn, "gpu_info", return_value=cards):
             self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30])[0], "applied")
             self.assertEqual(pool_apply.apply(self.p, "Pool M", [HERE], [])[0], "applied")
-            self.assertEqual(state(), ([1], False, "1", False))
+            self.assertEqual(state(), ([0, 1], True, "0,1", False))
             pick([0])
             self.assertTrue(self.p.view()["pcs"][0]["stale_limit"])
             self.assertEqual(pool_apply.apply(self.p, "Pool M", [HERE], [])[0], "applied")
@@ -689,18 +725,18 @@ class ApplyTest(Setup):
                              pool_apply.MAIN_BACKEND)
 
     def test_with_nothing_picked_the_main_alone_keeps_its_run_config(self):
-        """No "main" block: the main PC alone gets the run config less the pool's keys and layout flags, nothing more,
-        whether it names no card or two."""
+        """No "main" block and two cards that cannot share layers: the main PC alone gets the run config less the
+        pool's keys and layout flags, nothing more, and the larger card when it names both."""
         cards = [{"name": "RTX 3070", "vram_mib": 8192}, {"name": "RTX 3080", "vram_mib": 10240}]
         self.p.live[HERE] = {"ram_mib": 65536, "gpus": cards}
         self.pools.append({"name": "Pool M", "model": "m", "pcs": [HERE], "cuts": [], "path": "chain"})
         self.save_pools()
-        for named in ({}, {"gpu": [0, 1]}):
+        for named, got in (({}, {}), ({"gpu": [0, 1]}, {"gpu": [1]})):
             with self.subTest(named=named):
                 self.p.written = self.p.config = {**self.cfg, **named}
                 (self.tmp / "main.json").write_text(json.dumps(self.p.written, indent=1))
                 want = {**{k: v for k, v in self.p.written.items() if k not in pool_apply.POOL_KEYS},
-                        "args": pool_apply.without(ARGS, pool.LAYOUT)}
+                        **got, "args": pool_apply.without(ARGS, pool.LAYOUT)}
                 self.assertEqual(pool_apply.apply(self.p, "Pool M", [HERE], [])[0], "applied")
                 self.assertEqual(json.loads((self.tmp / "main.json").read_text()), want)
                 self.assertNotIn("--layer-split", self.engine.spawn[1])
@@ -1507,14 +1543,182 @@ class DefaultTest(Setup):
         self.assertEqual((json.loads(self.main_json())["gpu"], self.pc(HERE)["cards_why"]),
                          ([0, 1], pool_apply.MAIN_OFF.format(pc="Main PC", what="parking (--conversation-cache-mib)")))
 
-    def test_a_main_serving_alone_shows_its_default_without_a_pending_change(self):
-        """Serving alone, the main PC's switches show both cards on, so the owner can switch one off before a pool
-        moves it; alone it stays as its run config says, so nothing is pending."""
-        self.pools.append({"name": "Pool M", "model": "m", "pcs": [HERE], "cuts": [], "path": "chain"})
-        self.save_pools()
-        self.assertEqual(pool_apply.apply(self.p, "Pool M", [HERE], [])[0], "applied")
+    def alone(self, **config) -> tuple:
+        """Pool M, the main PC alone, applied on the run config with `config` added: how it ended, the "gpu" written,
+        the cards, cut and split devices its engine starts on."""
+        self.p.written = self.p.config = {**self.p.config, **config}
+        (self.tmp / "main.json").write_text(json.dumps(self.p.written, indent=1))
+        if "Pool M" not in [x["name"] for x in self.pools]:
+            self.pools.append({"name": "Pool M", "model": "m", "pcs": [HERE], "cuts": [], "path": "chain"})
+            self.save_pools()
+        ended = pool_apply.apply(self.p, "Pool M", [HERE], [])
+        on = pool.flags(self.engine.spawn[1])
+        return (ended[0], json.loads(self.main_json()).get("gpu"), self.engine.spawn[4].get("CUDA_VISIBLE_DEVICES"),
+                on.get("--layer-split"), on.get("--split-device"))
+
+    def test_the_main_alone_runs_on_both_cards_by_default(self):
+        """With no pick or a pick of both, whatever cards the run config names, the main PC alone shares every layer
+        between its two cards at the engine's own cut, which GET /pool shows from the engine's start line with nothing
+        pending.  The run config holds no cut, and a server started on it gives the engine the same split and cards, or
+        none when it names one card."""
+        for picked, named in ((None, {}), (None, {"gpu": [0, 1]}), (None, {"gpu": [0]}), ([1, 0], {}),
+                              ([0, 1], {"gpu": [1]})):
+            with self.subTest(picked=picked, named=named):
+                self.doCleanups()
+                self.setUp()
+                self.pick(main=picked)
+                self.assertEqual(self.alone(pool_args=self.p.config["args"], **named),
+                                 ("applied", [0, 1], "0,1", "auto", None))
+                self.engine.terminal_stages = parse_engine_stage_line(
+                    "strata serve: layer split: layers 0-22 (CUDA0), 23-47 (CUDA1), one hand-off per window")
+                cfg = json.loads((self.tmp / "main.json").read_text())
+                self.assertFalse({"--layer-split", "--split-device"} & set(cfg["args"]))
+                self.assertEqual([[pool.flags(engine_args({**cfg, **one}, announce=False)).get(f) for f in
+                                   ("--layer-split", "--split-device")] for one in ({}, {"gpu": 1})],
+                                 [["auto", None], [None, None]])
+                self.assertEqual(ordered_gpus(cfg, {0: 46, 1: 68}), [0, 1])
+                restarted = pool.Pool(self.svc, self.tmp / "cluster.json", cfg["pool_facts"], cfg.get("pool_cuts"), cfg,
+                                      copy.deepcopy(cfg), self.tmp / "main.json")
+                restarted.waited, restarted.live[HERE] = True, self.p.live[HERE]
+                for p in (self.p, restarted):
+                    got = p.view()
+                    main = next(x for x in got["pcs"] if x["id"] == HERE)
+                    self.assertEqual(([(c["owner_on"], c["layers"], c["head"]) for c in main["cards"]],
+                                      main["stale_limit"], got["serving"]["cuts"]),
+                                     ([(True, [0, 23], False), (True, [23, 48], True)], False, []))
+                    self.assertEqual([x["name"] for x in got["pools"] if x["applied"]], ["Pool M"])
+                self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30])[0], "applied")
+                self.assertEqual(pool.flags(json.loads(self.main_json())["args"])["--layer-split"], "12,30")
+
+    def test_a_main_alone_on_one_card_moves_to_its_default_on_apply(self):
+        """Serving alone on the card its owner picked, then with no pick or both ticked: both cards show as a pending
+        change, which an apply of the same layout carries out."""
+        for card, then in ((1, None), (1, [0, 1]), (0, [0, 1])):
+            with self.subTest(card=card, then=then):
+                self.pick(main=[card])
+                self.assertEqual(self.alone(), ("applied", [card], str(card), None, None))
+                self.pick(main=then)
+                self.assertTrue(self.pc(HERE)["stale_limit"])
+                self.assertEqual(self.alone(), ("applied", [0, 1], "0,1", "auto", None))
+
+    def test_the_shown_cut_follows_the_order_the_server_started_the_cards_in(self):
+        """Card 0 is the larger and faster one and the run config names [0, 1]: a server start runs it last, so it
+        shows the later layers and the head.  Beside a remote stage the run config's order stays."""
+        self.cards[:] = [self.RTX_3080, self.RTX_3070]
+        cfg = {k: v for k, v in self.p.config.items() if k not in pool_apply.POOL_KEYS}
+        cfg = {**cfg, "gpu": [0, 1], "args": pool_apply.without(cfg["args"], pool.LAYOUT)}
+        self.p.config = self.p.written = cfg
+        self.p.cuts = None
+        pooled, self.svc.gpus = self.engine.spawn, ordered_gpus(cfg, {0: 68, 1: 46})
+        self.engine.spawn = (pooled[0], [*cfg["args"], "--layer-split", "auto"], *pooled[2:])
+        self.engine.terminal_stages = parse_engine_stage_line(
+            "strata serve: layer split: layers 0-22 (CUDA0), 23-47 (CUDA1), one hand-off per window")
         main = self.pc(HERE)
-        self.assertEqual(([c["owner_on"] for c in main["cards"]], main["stale_limit"]), ([True, True], False))
+        self.assertEqual(([(c["layers"], c["head"]) for c in main["cards"]], main["stale_limit"]),
+                         ([([23, 48], True), ([0, 23], False)], False))
+        infos = {HERE: self.p.live[HERE]}
+        self.assertEqual(self.p.runs(HERE, [*cfg["args"], "--layer-split", "12,30", "--split-device", "1",
+                                            "--remote-stage", "192.0.2.12:7841"], infos, [])[HERE], ([0, 1], [12]))
+
+    def test_a_main_alone_keeps_the_cut_its_run_config_sets(self):
+        """The run config's own "layer_split" and "split_skip_if_fits" reach the engine as at a server start; a
+        "layer_split" for another number of cards is refused."""
+        self.assertEqual(self.alone(layer_split="24", split_skip_if_fits=True), ("applied", [0, 1], "0,1", "24", None))
+        self.assertIn("--split-skip-if-fits", self.engine.spawn[1])
+        self.p.config = self.p.written = {**self.p.config, "layer_split": "16,32"}
+        (self.tmp / "main.json").write_text(json.dumps(self.p.written))
+        self.assertEqual(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool M"), serves_ok=True)[0],
+                         pool_apply.NOT_MADE)
+
+    def test_a_main_alone_uses_both_cards_with_what_a_plain_split_runs(self):
+        """Parking, pipelined windows, the loop adapter and the overlapped split work on a plain layer split, so they
+        keep the main PC alone on both cards, unlike in a pool.  The Qwen4 engine's session files do too."""
+        plain = pool_apply.without(ARGS, pool.LAYOUT)
+        for picked in (None, [0, 1]):
+            for more in ([], ["--pipeline-windows", "2"], ["--loop-adapter", "a.safetensors"]):
+                with self.subTest(picked=picked, more=more):
+                    self.doCleanups()
+                    self.setUp()
+                    self.pick(main=picked)
+                    args = [*ARGS, *more]
+                    self.engine.spawn = (self.engine.spawn[0], args, *self.engine.spawn[2:])
+                    self.assertEqual(self.alone(args=args, gpu=[0, 1]), ("applied", [0, 1], "0,1", "auto", None))
+                    self.assertEqual(json.loads((self.tmp / "main.json").read_text())["args"],
+                                     [*plain, *more])
+                    main = self.pc(HERE)
+                    self.assertEqual((main["stale_limit"], main.get("cards_why")), (False, None))
+        self.assertIsNone(pool_apply.main_keeps(self.p, [], {"STRATA_SPLIT_OVERLAP": "1"}, True))
+        self.p.config = {**self.p.config, "slot_save_path": "sessions", "arch": "qwen4"}
+        with mock.patch("serve.qwen4_kind.is_qwen4", return_value=True):
+            self.assertEqual([pool_apply.main_keeps(self.p, [], {}, alone) for alone in (True, False)],
+                             [None, pool_apply.SESSIONS])
+
+    def test_a_main_alone_with_what_a_plain_split_turns_off(self):
+        """Session files and the switches a layer split ignores: with no pick the main PC alone runs on its larger
+        card and says why, also pending while it still runs on both; with both picked it runs on both and says what
+        is off."""
+        env = self.cfg["env"]
+        for key, value, what in (("slot_save_path", "sessions", pool_apply.SESSIONS),
+                                 *(("env", {**env, k: "1"}, k) for k in
+                                   ("STRATA_ADAPT_OVERLAP", "STRATA_PCIE_BALANCE", "STRATA_HC_REQ8"))):
+            for picked, line, want in ((None, pool_apply.MAIN_KEEPS, ([1], "1", None, None)),
+                                       ([0, 1], pool_apply.MAIN_OFF, ([0, 1], "0,1", "auto", None))):
+                with self.subTest(what=what, picked=picked):
+                    self.doCleanups()
+                    self.setUp()
+                    self.assertEqual(self.alone()[1], [0, 1])
+                    self.pick(main=picked)
+                    self.p.config = self.p.written = {**self.p.config, key: value}
+                    self.engine.spawn[4].update(self.p.config["env"])
+                    main = self.pc(HERE)
+                    self.assertEqual((main["stale_limit"], main["cards_why"]),
+                                     (picked is None, line.format(pc="Main PC", what=what)))
+                    self.assertEqual(self.alone(), ("applied" if picked is None else "unchanged", *want))
+                    main = self.pc(HERE)
+                    self.assertEqual((main["stale_limit"], main["cards_why"]),
+                                     (False, line.format(pc="Main PC", what=what)))
+
+    def test_two_picked_cards_that_cannot_share_run_the_larger_alone(self):
+        """A picked card that gives no SMs: the main PC alone runs on the larger one, nothing pending, and says why."""
+        self.cards[0] = {k: v for k, v in self.RTX_3070.items() if k != "sms"}
+        self.pick(main=[0, 1])
+        self.assertEqual(self.alone(), ("applied", [1], "1", None, None))
+        main = self.pc(HERE)
+        self.assertEqual((main["stale_limit"], main["cards_why"]), (False, pool_apply.NOT_NVIDIA.format(pc="Main PC")))
+
+    def test_the_main_alone_waits_for_its_cards_to_be_read(self):
+        """Right after a server start nothing is known of the cards that the pick or the run config names: Apply says
+        so and asks for them, and once they are read it runs on them."""
+        for picked, named, want in (([1], {}, ([1], "1", None, None)), (None, {"gpu": [0, 1]},
+                                                                       ([0, 1], "0,1", "auto", None))):
+            with self.subTest(picked=picked):
+                self.doCleanups()
+                self.setUp()
+                self.pick(main=picked)
+                read, before = self.p.live.pop(HERE), self.engine.spawn
+                self.assertEqual(self.alone(**named)[0], "unchanged")
+                self.assertEqual(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool M")),
+                                 (pool_apply.NOT_READ, None))
+                self.assertIs(self.engine.spawn, before)
+                self.p.ask.assert_called()
+                self.p.live[HERE] = read
+                self.assertEqual(self.alone(**named), ("applied", *want))
+
+    def test_a_main_alone_whose_cards_could_not_be_read_is_asked_again(self):
+        """A look that got no card from nvidia-smi: Apply says so and changes nothing, whether the pick or the run
+        config names a card.  A PC without nvidia-smi is not refused for it."""
+        for picked, named in (([0, 1], {}), (None, {"gpu": [0, 1]})):
+            with self.subTest(picked=picked):
+                self.doCleanups()
+                self.setUp()
+                self.pick(main=picked)
+                self.p.live[HERE] = {"ram_mib": 65536, "gpus": []}
+                with mock.patch("shutil.which", return_value="nvidia-smi"):
+                    self.assertEqual(self.alone(**named)[0], "unchanged")
+                    self.assertEqual(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool M")),
+                                     (pool_apply.NOT_READ, None))
+                with mock.patch("shutil.which", return_value=None):
+                    self.assertIsNone(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool M"))[0])
 
     def test_a_start_that_fails_on_a_default_card_names_it(self):
         """The engine does not start on both main PC cards: the old layout comes back, and the line names the card the
@@ -1743,10 +1947,11 @@ class FlagTest(unittest.TestCase):
         self.addCleanup(self.httpd.server_close)
         self.addCleanup(self.httpd.shutdown)
 
-    def ask(self, out: list) -> None:
-        """One chat request; its status, its Retry-After and its answer's message or text appended to `out`."""
-        body = json.dumps({"model": "m", "max_tokens": 40, "messages": [{"role": "user", "content": "hi"}]})
-        req = urllib.request.Request(f"http://127.0.0.1:{self.httpd.server_address[1]}/v1/chat/completions",
+    def ask(self, out: list, path: str = "/v1/chat/completions") -> None:
+        """One request; its status, its Retry-After and its answer's message or text appended to `out`."""
+        body = json.dumps({"model": "m", "max_tokens": 40, "messages": [{"role": "user", "content": "hi"}],
+                           "prompt": "hi"})
+        req = urllib.request.Request(f"http://127.0.0.1:{self.httpd.server_address[1]}{path}",
                                      data=body.encode(), headers={"Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
@@ -1798,8 +2003,9 @@ class FlagTest(unittest.TestCase):
         line = pool.NO_WORKER.format(pcs="PC 2", how=pool_apply.RESTART)
         self.svc.pool = types.SimpleNamespace(worker_gone=lambda: line)
         after = []
-        self.ask(after)
-        self.assertEqual(after, [(503, "30", line)])
+        for path in ("/v1/chat/completions", "/v1/completions"):
+            self.ask(after, path)
+        self.assertEqual(after, [(503, "30", line)] * 2)
 
     def test_a_drain_that_times_out_changes_nothing(self):
         self.svc.applying = pool_apply.WORDS
@@ -1810,6 +2016,28 @@ class FlagTest(unittest.TestCase):
         self.assertLess(time.time() - t0, 2)
         self.assertTrue(self.svc.fifo.acquire(blocking=False))
         self.svc.fifo.release()
+
+    def test_an_apply_ends_the_idle_warmup(self):
+        """The server's idle warm-up reads the last prompt again after a start: an apply does not wait for all of it."""
+        self.svc.idle_warmup_enabled, self.svc._last_warmup_prompt = True, [65] * 16
+        self.engine.generate = lambda *a: (time.sleep(0.02) for _ in range(500))
+        got = []
+        t = threading.Thread(target=lambda: got.append(self.svc._run_idle_warmup_once()))
+        t.start()
+        time.sleep(0.2)
+        self.svc.applying = pool_apply.WORDS
+        self.assertTrue(pool_apply.drain(self.svc, 2))
+        t.join()
+        self.svc.fifo.release()
+        self.assertEqual(got, ["cancelled"])
+
+    def test_the_idle_warmup_runs_on_one_pc_only(self):
+        self.svc.idle_warmup_enabled, self.svc._last_warmup_prompt = True, [65] * 16
+        for remote, got in ((True, "disabled"), (False, "warmed")):
+            self.engine.remote_stage = remote
+            with mock.patch.object(self.engine, "generate", return_value=iter([None])) as generate:
+                self.assertEqual(self.svc._run_idle_warmup_once(), got)
+            self.assertEqual(generate.call_count, 0 if remote else 1)
 
     def test_nothing_running_returns_at_once(self):
         t0 = time.time()

@@ -127,6 +127,7 @@ TOOLS_SUBSET = (
     "hf_pin_fetch.py",
     "strata_net_join.py",  # setup.py --member runs it by path (a first join through stratanet)
     "bench_redaction.py",  # serve/pool_bench.py (GET /pool/share) proves the result file with it (stdlib only)
+    "download_source.py",  # mirror / endpoint selection for strata_control/pictures.py & drafting_fetch.py (stdlib only)
 )
 
 #: What `strata launch` and the desktop app's installer need on top of the read-only terminal: the model catalog and GPU probe

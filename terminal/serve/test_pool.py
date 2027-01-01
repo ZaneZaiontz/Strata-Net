@@ -1285,6 +1285,22 @@ class MeasuredTest(unittest.TestCase):
                 self.assertEqual((got["pools"][0]["measured"] or {}).get("prose_tok_s"), prose)
                 Path(self.tmp, pool.RESULTS).unlink(missing_ok=True)
 
+    def test_a_weakened_engine_is_not_measured(self):
+        """An engine started weaker than its own arguments (StrataEngine.cautious) adds no line, and the log says why
+        once; one whose arguments an apply set anew does."""
+        p = self.server()
+        engine = p.svc.engine
+        engine.cautious = (engine.spawn, ("strata", [], None, None, {}, False, None))
+        _, log = self.answer(p)
+        p.asked_at = 0.0
+        _, again = self.answer(p)
+        self.assertEqual((log.count("runs with weaker settings"), again.count("runs with weaker settings")), (1, 0))
+        self.assertFalse(Path(self.tmp, pool.RESULTS).exists())
+        p.asked_at = 0.0
+        engine.spawn = (engine.spawn[0], list(engine.spawn[1]), *engine.spawn[2:])
+        self.answer(p)
+        self.assertEqual(len(pool.read_lines(Path(self.tmp, pool.RESULTS))), 2)
+
     def test_a_member_that_serves_nothing_is_on_standby(self):
         """A member that joined but serves nothing (made-up ids): the cluster file lists Server 2 and PC 3, and
         stage_tune.py start started Server 2 alone.  Server 1 and Server 2 are the pool as before, measured and

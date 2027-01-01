@@ -186,7 +186,7 @@ function renderMonitorPools(m) {
   keepSeen(m, sections);
   monOpen ||= new Set(sections[0].rows.length === 1 && !sections[0].standby.length ? ["here"] : []);
   const row = $("state-label").parentNode;
-  if (row && row.parentNode !== $("mon-now")) $("mon-now").append(row, $("state-progress"));
+  if (row && row.parentNode !== $("mon-now")) $("mon-now").append($("state-badges"), row, $("state-progress"));
   setHtml($("mon-pool-head"), poolLineHtml(sections[0], m));
   $("mon-now").hidden = Boolean(sections[0].line);
   setHtml($("mon-steps"), stepsHtml(sections[0].rows));
@@ -1989,14 +1989,14 @@ async function sendMembers(body) {
   membersNote(line, ok);
   drawMapInvite(poolState);
   if (poolInvite && body.invite) $("pool-map-copy").focus();
-  await pollAgain();
+  await pollPoolAgain();
   $("pool-map-note").scrollIntoView({block: "nearest"});
   poolMemSending = false;
   memberButtons();
 }
 
 /** Waits for the GET pool that is out, if one is, then asks it once more and waits for that answer to be drawn. */
-async function pollAgain() {
+async function pollPoolAgain() {
   while (poolAsking) await new Promise((r) => setTimeout(r, 50));
   poolAskedAt = 0;
   await loadPoolState();

@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1418,6 +1419,8 @@ state = Path(sys.argv[sys.argv.index("--state") + 1])
 sys.stderr.write("strata serve: remote stage 10.10.10.2:7841: layers 26-47 there (prompt chunk 5888, context 131072, "
                  "rows fp32; node (SHA256:3f9a0c1d2e4b5a67), TLSv1.3 TLS_AES_128_GCM_SHA256)\n")
 sys.stderr.flush()
+if "--no-worker" in sys.argv:
+    sys.exit("strata serve: remote stage: cannot connect to 10.10.10.2:7841: timed out")
 print("READY 4096 stop", flush=True)
 for line in sys.stdin:
     if line.startswith("QUIT"):
@@ -1452,6 +1455,34 @@ class AgentKeysTest(unittest.TestCase):
             (Path(d) / "peers" / "stranger.pem").write_bytes((KEYS["stranger"] / "cert.pem").read_bytes())
             stages._opener(d)
             self.assertIn(fp, stages._contexts[d][1].pinned)
+
+
+class StageErrorTest(unittest.TestCase):
+    def test_a_workers_error_is_never_this_pcs_card_or_draft(self):
+        """The worker's own error keeps its words but not their meaning here: no fatal GPU error of this PC, no draft
+        that failed and no pinning that failed (the main stays, or is started again, as for a lost link)."""
+        from serve import server
+        for words, told in (("illegal memory access", server.is_gpu_fatal_error),
+                            ("mtp draft step failed", server.is_draft_step_failure),
+                            ("pinned memory exhausted", server.is_pin_gpu_kill)):
+            with self.subTest(words=words):
+                self.assertTrue(told(words))
+                self.assertFalse(told("remote stage (worker): " + words))
+
+    def test_a_pools_main_keeps_its_engine_version(self):
+        """An engine update that is not proven yet is not taken back under a pool: its workers run the new one."""
+        from serve import server
+        from strata_control import shape_engine
+        with mock.patch.object(shape_engine, "unproven_info", return_value={"folder": "new"}), \
+                mock.patch.object(shape_engine, "rollback_unproven", return_value={}) as back:
+            for args, asked in (([], 2), (["--remote-stage", "10.10.10.2:7841"], 0)):
+                back.reset_mock()
+                svc = types.SimpleNamespace(engine=types.SimpleNamespace(remote_stage=bool(args)),
+                                            _shape_name=lambda: "nemochonk")
+                server.Service._maybe_rollback_unproven_shape(svc, "crashed")
+                server._try_rollback_unproven_first_start({"arch": "nemochonk", "args": args}, "strata-nemochonk",
+                                                          server.EngineDied("crashed"))
+                self.assertEqual(back.call_count, asked)
 
 
 class EngineWiring(unittest.TestCase):
@@ -1570,6 +1601,31 @@ class EngineWiring(unittest.TestCase):
         self.assertIs(self.e.proc, old)
         self.assertIsNone(old.poll())
         self.assertIsNone(self.e.stage_leaving)
+
+    def test_an_end_from_the_remote_stage_does_not_weaken_the_drafting(self):
+        """An engine that ended because its worker was lost is not counted towards the cautious start; its own ends are
+        (two in a day), and then a pool's server starts it weaker while engine.spawn stays whole."""
+        self.svc.pool, spawn = types.SimpleNamespace(), self.e.spawn[1]
+        for own, times in ((False, 3), (True, 2)):
+            for i in range(times):
+                self.state.unlink(missing_ok=True)
+                self.svc._crash_times = []
+                self.lose_the_link()
+                self.assertTrue(self.e.stage_end)
+                self.e.stage_end = not own
+                self.request()
+                self.assertFalse(self.e.stage_end)
+                weak = own and i == 1
+                self.assertEqual(self.e.spawn[1], spawn)
+                self.assertEqual("--suffix-draft" in self.e.start_spawn()[1], weak)
+
+    def test_a_start_that_cannot_reach_its_worker_is_an_end_from_the_remote_stage(self):
+        from serve.server import EngineDied
+        self.e.close()
+        self.e.spawn = (self.e.spawn[0], self.e.spawn[1] + ["--no-worker"], *self.e.spawn[2:])
+        with self.assertRaises(EngineDied):
+            self.e.restart(tries=1)
+        self.assertTrue(self.e.stage_end)
 
     def test_restart_before_the_first_look(self):
         """The Monitor opened after the engine was started again: that start's link is a reconnect all the same."""

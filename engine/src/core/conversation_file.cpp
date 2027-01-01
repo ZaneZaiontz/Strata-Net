@@ -35,17 +35,19 @@
 #include <unistd.h>
 #endif
 
-// Format v1 stores integers and floats as this machine holds them in memory; it is defined as little-endian with
-// IEEE-754 floats, so a build where that is not the memory layout is refused rather than writing another format.
-static_assert(std::endian::native == std::endian::little, "session files (format v1) are little-endian only");
+// Session files (format v1, and v3 when a layer split is in use) store integers and floats as this machine holds
+// them in memory; they are defined as little-endian with IEEE-754 floats, so a build where that is not the memory
+// layout is refused rather than writing another format.
+static_assert(std::endian::native == std::endian::little, "session files (v1/v3) are little-endian only");
 static_assert(std::numeric_limits<float>::is_iec559 && std::numeric_limits<double>::is_iec559,
-              "session files (format v1) need IEEE-754 floats");
+              "session files (v1/v3) need IEEE-754 floats");
 
 namespace strata::core {
 namespace {
 constexpr char kMagic[8] = {'S', 'T', 'R', 'S', 'E', 'S', 'S', '\x01'};
 constexpr char kEnd[8] = {'S', 'T', 'R', 'S', 'E', 'N', 'D', '\x01'};
 constexpr uint32_t kVersion = 1;
+constexpr uint32_t kVersionStages = 3;   // a file that carries stage_images (a multi-GPU split); v2 is reserved for #2247's state codec
 constexpr size_t kHeader = 64, kTrailer = 16;
 // a remote stage worker's half (stage_session_write): its own magic, so neither kind of file reads as the other
 constexpr char kStageMagic[8] = {'S', 'T', 'R', 'W', 'S', 'E', 'S', '\x01'};
@@ -436,6 +438,9 @@ public:
         const bool ok = ::close(fd_) == 0;
         if (!ok) { kind_ = errno_kind(errno); error_ = std::strerror(errno); }
         fd_ = -1;
+#if defined(__APPLE__) && defined(F_NOCACHE) && defined(STRATA_Q4_LITE)
+        direct_ = nocache_ = false;
+#endif
         return ok;
     }
     const std::string& error() const { return error_; }
@@ -447,7 +452,18 @@ private:
     // O_DIRECT is switched on the open descriptor: a filesystem that refuses it (EINVAL, e.g. tmpfs) keeps buffered
     // I/O, and the file is never opened twice
     void try_direct() {
+#if defined(__APPLE__) && defined(F_NOCACHE) && defined(STRATA_Q4_LITE)
+        // #11858: F_NOCACHE keeps macOS session spill writes and reads out of the unified buffer cache
+        // without direct-I/O alignment padding; STRATA_SESSION_BUFFERED=1 disables it.
+        if (buffered_forced()) return;
+        if (::fcntl(fd_, F_NOCACHE, 1) == 0) {
+            nocache_ = true;
+            return;
+        }
+        if (O_DIRECT == 0) return;
+#else
         if (O_DIRECT == 0 || buffered_forced()) return;
+#endif
         const int fl = ::fcntl(fd_, F_GETFL);
         direct_ = fl >= 0 && ::fcntl(fd_, F_SETFL, fl | O_DIRECT) == 0;
     }
@@ -459,6 +475,9 @@ private:
     }
     int fd_ = -1;
     bool direct_ = false, missing_ = false, refused_ = false;
+#if defined(__APPLE__) && defined(F_NOCACHE) && defined(STRATA_Q4_LITE)
+    bool nocache_ = false;
+#endif
     SessionError kind_ = SessionError::io;
     std::string error_;
 };
@@ -707,7 +726,9 @@ void put_kv_layers(Out& o, const std::vector<ConversationKv>& kv, const std::vec
     }
 }
 
-void put_payload(Out& o, const SavedConversation& s, const std::vector<SessionKvSource>* sources = nullptr) {
+// One stage block: geometry, layer range, cvec, the live state, the checkpoint chain, and the K/V.  `sources`
+// supplies this stage's K/V as streamed sources; when null the K/V is taken from s.kv (the captured image).
+void put_stage(Out& o, const SavedConversation& s, const std::vector<SessionKvSource>* sources = nullptr) {
     for (int64_t g : s.geometry) o.i64(g);
     o.i64(s.layer_lo); o.i64(s.layer_hi); o.u64(s.cvec ? 1 : 0);
     put_checkpoint(o, s.live);
@@ -729,6 +750,18 @@ void put_stage_payload(Out& o, const StageSessionImage& s, const std::vector<Ses
     put_kv_layers(o, s.kv, sources);
 }
 
+// The whole payload: stage 0, then - only when a split is present - the count of later stages and each stage block.
+// `kv_stages` (optional) supplies the K/V per stage: kv_stages[0] for stage 0, kv_stages[k+1] for stage_images[k].
+// With no stage_images this is byte-for-byte the format-v1 payload.
+void put_payload(Out& o, const SavedConversation& s,
+                 const std::vector<std::vector<SessionKvSource>>* kv_stages = nullptr) {
+    put_stage(o, s, kv_stages ? &(*kv_stages)[0] : nullptr);
+    if (s.stage_images.empty()) return;
+    o.u64(s.stage_images.size());
+    for (size_t k = 0; k < s.stage_images.size(); ++k)
+        put_stage(o, s.stage_images[k], kv_stages ? &(*kv_stages)[k + 1] : nullptr);
+}
+
 // ---- parsing: every count is checked against the bytes left and the caller's limits before anything is allocated
 struct In {
     FileSource* f;
@@ -738,6 +771,10 @@ struct In {
     const SessionReadLimits& limits;
     SessionError kind = SessionError::invalid;
     size_t kv_layer = 0;
+    // active stage's running-state and per-K/V-layer bounds; null means stage 0's (the top-level limits).  A later
+    // stage sets these to its SessionStageLimits before reading its block.
+    const std::array<uint64_t, 5>* state_bytes = nullptr;
+    const std::vector<std::array<uint64_t, 5>>* kv_bytes = nullptr;
     bool fail(const std::string& m) { if (error.empty()) error = "session file: " + m; return false; }
     bool raw(void* p, size_t c) {
         if (c > left) return fail("payload ends early");
@@ -765,10 +802,16 @@ struct In {
     }
     bool buffer(ConversationBuffer& b, size_t part) {
         uint64_t n = 0;
-        const uint64_t limit = kv_layer < limits.max_kv_bytes.size() ? limits.max_kv_bytes[kv_layer][part] : UINT64_MAX;
+        const auto& kvb = kv_bytes ? *kv_bytes : limits.max_kv_bytes;
+        const uint64_t limit = kv_layer < kvb.size() ? kvb[kv_layer][part] : UINT64_MAX;
         if (!count(n, 1, limit)) return false;
         b = {};
+#if defined(STRATA_Q4_LITE)
+        // raw fills each segment before hashing it. A failed read discards the private image.
+        b.resize_for_overwrite((size_t) n);
+#else
         b.resize((size_t) n);
+#endif
         return b.visit(0, b.size(), [&](uint8_t* p, size_t c, size_t) { return raw(p, c); });
     }
 };
@@ -779,16 +822,17 @@ bool get_checkpoint(In& in, ConversationCheckpoint& c) {
     if (!in.count(n, 16, in.limits.max_tokens)) return false;
     c.imgs.resize((size_t) n);
     for (auto& k : c.imgs) if (!in.i64(k.start) || !in.u64(k.hash)) return false;
-    const auto& m = in.limits.max_state_bytes;   // byte arrays: element and byte counts are the same
+    const auto& m = in.state_bytes ? *in.state_bytes : in.limits.max_state_bytes;   // byte arrays: element and byte counts are the same
     c.shared_payload.reset();
     return in.vec(c.gdn, m[0]) && in.vec(c.ple, m[1]) && in.vec(c.tails, m[2]) && in.vec(c.dead, m[3]) &&
            in.vec(c.block_pos, m[4]) && in.u64(c.used);
 }
 
-bool get_kv_layers(In& in, std::vector<ConversationKv>& kv) {
+// `max_layers`: the most K/V layers the caller accepts
+bool get_kv_layers(In& in, std::vector<ConversationKv>& kv, uint64_t max_layers) {
     uint64_t n = 0;
     // a K/V layer at least 7 + 5 = 96 bytes
-    if (!in.count(n, 96, in.limits.max_kv_layers)) return false;
+    if (!in.count(n, 96, max_layers)) return false;
     kv.resize((size_t) n);
     for (auto& k : kv) {
         in.kv_layer = (size_t) (&k - kv.data());
@@ -803,25 +847,28 @@ bool get_kv_layers(In& in, std::vector<ConversationKv>& kv) {
     return true;
 }
 
-bool get_payload(In& in, SavedConversation& s) {
+// Reads one stage block.  The caller has set in.state_bytes / in.kv_bytes to this stage's bounds (null = stage 0's
+// top-level limits).  `want_range` (if non-null) is this stage's expected [lo, hi); `kv_layers` bounds its K/V count.
+bool get_stage(In& in, SavedConversation& s, const std::pair<int64_t, int64_t>* want_range, uint64_t kv_layers) {
     for (auto& g : s.geometry) if (!in.i64(g)) return false;
     // checked before any state array is read: a file of another geometry allocates nothing
     if (in.limits.geometry && *in.limits.geometry != s.geometry)
         return in.fail("saved with another model geometry than this runtime's");
     uint64_t cvec = 0;
     if (!in.i64(s.layer_lo) || !in.i64(s.layer_hi) || !in.u64(cvec)) return false;
-    if (in.limits.layer_range &&
-        (in.limits.layer_range->first != s.layer_lo || in.limits.layer_range->second != s.layer_hi))
+    if (want_range && (want_range->first != s.layer_lo || want_range->second != s.layer_hi))
         return in.fail("saved with another layer range than this runtime's");
     if (cvec > 1) return in.fail("invalid cvec flag");
     s.cvec = cvec == 1;
     if (!get_checkpoint(in, s.live)) return false;
     uint64_t n = 0;
-    // a checkpoint is at least 8 counts + used = 72 bytes; a K/V layer at least 7 + 5 = 96
+    // a checkpoint carrying the conversation's ids and at least one image is at least 72 bytes (the same bound the
+    // checkpoint count guard below uses); a K/V layer at least 7 + 5 = 96.  An empty checkpoint is 64, but a saved
+    // stage always carries the conversation's ids, so 72 is the bound that holds for every file the writer produces.
     if (!in.count(n, 72, in.limits.max_checkpoints)) return false;
     s.checkpoints.resize((size_t) n);
     for (auto& c : s.checkpoints) if (!get_checkpoint(in, c)) return false;
-    if (!get_kv_layers(in, s.kv)) return false;
+    if (!get_kv_layers(in, s.kv, kv_layers)) return false;
 #ifdef STRATA_WITH_LOOP
     s.loop_key = 0;
     if (in.left == 16) {
@@ -851,16 +898,43 @@ bool get_stage_payload(In& in, const StageSessionHead& want, StageSessionImage& 
                        std::to_string(want.ckpt_tokens) + ")");
     if (!get_checkpoint(in, s.state)) return false;
     if (s.head.ckpt_tokens && !get_checkpoint(in, s.ckpt)) return false;
-    return get_kv_layers(in, s.kv);
+    return get_kv_layers(in, s.kv, in.limits.max_kv_layers);
 }
 
+bool get_payload(In& in, SavedConversation& s, uint32_t version) {
+    // stage 0 is bounded by the top-level limits
+    const auto* want0 = in.limits.layer_range ? &*in.limits.layer_range : nullptr;
+    if (!get_stage(in, s, want0, in.limits.max_kv_layers)) return false;
+    if (version < kVersionStages) return true;   // format v1: no stage section, stage_images stays empty
+    uint64_t n = 0;
+    // a stage block is at least 18*8 geometry + 3*8 range/cvec + a live checkpoint + 8 empty checkpoint list + 8
+    // empty K/V list.  The live checkpoint is 64 bytes empty, +4 per id, +16 per image: a saved stage always carries
+    // the conversation's ids, but its image list may be empty, so the true floor is below 256.  The 256 is a
+    // conservative bound that over-counts such a block: it can refuse a file the writer produced, never admit a
+    // short one (a real engine stage is far larger).
+    if (!in.count(n, 256, in.limits.max_stages)) return false;
+    s.stage_images.resize((size_t) n);
+    for (size_t k = 0; k < (size_t) n; ++k) {
+        const bool bounded = k < in.limits.stage_limits.size();
+        const SessionReadLimits::SessionStageLimits* sl = bounded ? &in.limits.stage_limits[k] : nullptr;
+        in.state_bytes = sl ? &sl->max_state_bytes : nullptr;
+        in.kv_bytes = sl ? &sl->max_kv_bytes : nullptr;
+        const uint64_t kv_layers = sl ? sl->max_kv_bytes.size() : UINT64_MAX;
+        if (!get_stage(in, s.stage_images[k], sl ? &sl->layer_range : nullptr, kv_layers)) return false;
+    }
+    return true;
+}
+
+// put_checkpoint has no room for stage_parts, and a stage image is written by put_stage like stage 0, so a
+// checkpoint carrying split parts anywhere in the payload - top level or in a later stage - cannot round-trip.
 bool has_stage_parts(const SavedConversation& s) {
     if (!s.live.stage_parts.empty()) return true;
     for (const auto& c : s.checkpoints) if (!c.stage_parts.empty()) return true;
+    for (const auto& st : s.stage_images) if (has_stage_parts(st)) return true;
     return false;
 }
 
-// header v1, little-endian: magic[8] version:u32 header_size:u32 model:u64 config:u64 payload:u64 reserved:u64[2]
+// header v1/v3, little-endian: magic[8] version:u32 header_size:u32 model:u64 config:u64 payload:u64 reserved:u64[2]
 // header_hash:u64 (session_hash64 of bytes 0..55, seed 0).  The reserved words hold a remote main process's worker
 // token (zero otherwise), and a worker's own file (kStageMagic) its token in the same place.
 void header_bytes(uint8_t* h, const SessionFileIdentity& id, uint64_t payload, const SessionToken& token = {},
@@ -1136,6 +1210,27 @@ uint64_t session_read_max_file_bytes(const SessionReadLimits& l) {
         n = sat_add(n, 7 * 8);
         for (uint64_t b : l.max_kv_bytes[(size_t) i]) n = sat_add(n, sat_add(8, b));
     }
+    // The stage section (format v3) is bounded only when the caller bounds it: max_stages closed and a complete,
+    // closed SessionStageLimits for each stage.  Without them the bound covers a v1 file only; a v3 file read under
+    // such limits is refused by the size check (fail closed) - the engine supplies stage_limits for a multi-GPU read.
+    if (l.max_stages > 0 && l.max_stages != open && l.stage_limits.size() >= l.max_stages) {
+        n = sat_add(n, 8);   // the stage count itself
+        for (uint64_t k = 0; k < l.max_stages; ++k) {
+            const auto& sl = l.stage_limits[(size_t) k];
+            for (uint64_t b : sl.max_state_bytes) if (b == open) return l.max_file_bytes;
+            uint64_t scp = sat_add(16, sat_mul(l.max_tokens, 4 + 16));   // same token/image bound as stage 0
+            for (uint64_t b : sl.max_state_bytes) scp = sat_add(scp, sat_add(8, b));
+            scp = sat_add(scp, 8);
+            n = sat_add(n, 18 * 8 + 3 * 8);                              // geometry, layer range, cvec
+            n = sat_add(n, scp);                                         // live
+            n = sat_add(n, sat_add(8, sat_mul(l.max_checkpoints, scp))); // checkpoints
+            n = sat_add(n, 8);                                           // K/V count
+            for (const auto& kvb : sl.max_kv_bytes) {
+                n = sat_add(n, 7 * 8);
+                for (uint64_t b : kvb) n = sat_add(n, sat_add(8, b));
+            }
+        }
+    }
     return std::min(n, l.max_file_bytes);
 }
 
@@ -1160,6 +1255,10 @@ bool write_file(const std::string& path, const char* magic, uint32_t version, co
         return false;
     }
     const uint64_t payload = sizing.n, total = kHeader + payload + kTrailer;
+#if defined(STRATA_Q4_LITE)
+    if (!session_space_ok(path, total, opt, error, &st.error)) return false;
+    st.error = SessionError::io;
+#else
     st.error = SessionError::io;
     if (opt.min_free_bytes) {
         uint64_t avail = 0;
@@ -1172,6 +1271,7 @@ bool write_file(const std::string& path, const char* magic, uint32_t version, co
             return false;
         }
     }
+#endif
     Publisher pub;
     if (!pub.open(path, error)) { st.error = pub.kind(); return false; }
     RawFile raw;
@@ -1221,15 +1321,34 @@ bool write_file(const std::string& path, const char* magic, uint32_t version, co
     return false;   // Publisher removes this call's temporary file, and only that
 }
 
-bool write_impl(const std::string& path, const SavedConversation& image, const std::vector<SessionKvSource>* sources,
+bool write_impl(const std::string& path, const SavedConversation& image,
+                const std::vector<std::vector<SessionKvSource>>* kv_stages,
                 const SessionFileIdentity& id, size_t& bytes, std::string& error, const SessionWriteOptions& opt,
                 SessionStatus& st) {
     st = {};
     st.error = SessionError::invalid;   // refusals before any disk access
     if (has_stage_parts(image)) { error = "session file: layer-split state cannot be saved"; return false; }
-    if (sources && !image.kv.empty()) { error = "session file: K/V given both in the image and as sources"; return false; }
-    return write_file(path, kMagic, kVersion, kEnd, opt.worker_token,
-                      [&](Out& o) { put_payload(o, image, sources); }, id, bytes, error, opt, st);
+    // A split image must be given K/V for every stage (stage 0 plus each later stage), never fewer: a shorter list
+    // would silently drop a stage's K/V.  This is the last line of defence against silent truncation.
+    if (kv_stages && kv_stages->size() != image.stage_images.size() + 1) {
+        error = "session file: K/V given for " + std::to_string(kv_stages->size()) + " stage(s) but the image has " +
+                std::to_string(image.stage_images.size() + 1) + " (stage 0 plus " +
+                std::to_string(image.stage_images.size()) + " later stage(s))";
+        return false;
+    }
+    // K/V must come from one place per stage: the image or the sources, never both.
+    if (kv_stages) {
+        if (!image.kv.empty()) { error = "session file: K/V given both in the image and as sources"; return false; }
+        for (const auto& si : image.stage_images)
+            if (!si.kv.empty()) { error = "session file: K/V given both in the image and as sources"; return false; }
+    }
+    if (!image.stage_images.empty() && !session_token_zero(opt.worker_token)) {
+        error = "session file: a layer split's session cannot have a remote stage worker's half";
+        return false;
+    }
+    const uint32_t version = image.stage_images.empty() ? kVersion : kVersionStages;
+    return write_file(path, kMagic, version, kEnd, opt.worker_token,
+                      [&](Out& o) { put_payload(o, image, kv_stages); }, id, bytes, error, opt, st);
 }
 
 bool stage_write_impl(const std::string& path, const StageSessionImage& image,
@@ -1253,13 +1372,14 @@ bool stage_write_impl(const std::string& path, const StageSessionImage& image,
                       [&](Out& o) { put_stage_payload(o, image, sources); }, id, bytes, error, opt, st);
 }
 
-bool write_guarded(const std::string& path, const SavedConversation& image, const std::vector<SessionKvSource>* sources,
+bool write_guarded(const std::string& path, const SavedConversation& image,
+                   const std::vector<std::vector<SessionKvSource>>* kv_stages,
                    const SessionFileIdentity& id, size_t& bytes, std::string& error, const SessionWriteOptions& opt,
                    SessionStatus* status) {
     SessionStatus st;
     bool ok = false;
     try {
-        ok = write_impl(path, image, sources, id, bytes, error, opt, st);
+        ok = write_impl(path, image, kv_stages, id, bytes, error, opt, st);
     } catch (const std::bad_alloc&) {
         error = "session file: out of memory while writing " + path;
         st.error = SessionError::memory;
@@ -1269,6 +1389,27 @@ bool write_guarded(const std::string& path, const SavedConversation& image, cons
     return ok;
 }
 } // namespace
+
+#if defined(STRATA_Q4_LITE)
+bool session_space_ok(const std::string& path, uint64_t need, const SessionWriteOptions& opt, std::string& error,
+                      SessionError* kind, uint64_t* available, uint64_t freed) {
+    if (!opt.min_free_bytes) return true;
+    uint64_t avail = 0;
+    if (!(opt.free_space ? opt.free_space(path, avail) : free_space(path, avail))) {
+        if (kind) *kind = SessionError::io;
+        error = "session file: cannot read the free disk space for " + path;
+        return false;
+    }
+    if (available) *available = avail;
+    if (avail + freed < need || avail + freed - need < opt.min_free_bytes) {
+        if (kind) *kind = SessionError::storage;
+        error = "session file: not enough disk space (" + std::to_string(need >> 20) + " MiB plus a reserve of " +
+                std::to_string(opt.min_free_bytes >> 20) + " MiB needed, " + std::to_string(avail >> 20) + " MiB free)";
+        return false;
+    }
+    return true;
+}
+#endif
 
 std::vector<ConversationCheckpoint> session_checkpoints_to_save(const std::vector<ConversationCheckpoint>& chain) {
     const ConversationCheckpoint* deepest = session_deepest_checkpoint(chain);
@@ -1315,7 +1456,15 @@ int64_t session_phase_limit_s(uint64_t bytes) {
 bool session_file_write(const std::string& path, const SavedConversation& meta, const std::vector<SessionKvSource>& kv,
                         const SessionFileIdentity& id, size_t& bytes, std::string& error,
                         const SessionWriteOptions& options, SessionStatus* status) {
-    return write_guarded(path, meta, &kv, id, bytes, error, options, status);
+    const std::vector<std::vector<SessionKvSource>> kv_stages{kv};   // a single stage: stage 0 only
+    return write_guarded(path, meta, &kv_stages, id, bytes, error, options, status);
+}
+
+bool session_file_write(const std::string& path, const SavedConversation& meta,
+                       const std::vector<std::vector<SessionKvSource>>& kv_stages,
+                       const SessionFileIdentity& id, size_t& bytes, std::string& error,
+                       const SessionWriteOptions& options, SessionStatus* status) {
+    return write_guarded(path, meta, &kv_stages, id, bytes, error, options, status);
 }
 
 bool session_file_write(const std::string& path, const SavedConversation& image, const SessionFileIdentity& id,
@@ -1328,7 +1477,7 @@ namespace {
 // What one kind of file looks like to the reader.
 struct FileKind {
     const char* magic;
-    uint32_t version;
+    std::array<uint32_t, 2> versions;   // the versions accepted (the same one twice: only that one)
     const char* end;
     uint64_t max_size;               // the largest file the caller's limits admit
     bool token_ok;                   // a non-zero token in the reserved words is accepted (and returned)
@@ -1338,7 +1487,7 @@ struct FileKind {
 // Full validation of one file before the caller's image is replaced: `parse` reads the payload into the caller's own
 // object, which the caller moves into its image only when this returns true.
 bool read_file(const std::string& path, const SessionFileIdentity& id, const FileKind& kind,
-               const std::function<bool(In&)>& parse, size_t& bytes, std::string& error, const SessionReadLimits& limits,
+               const std::function<bool(In&, uint32_t version)>& parse, size_t& bytes, std::string& error, const SessionReadLimits& limits,
                SessionStatus& st) {
     error.clear();
     st = {};
@@ -1378,10 +1527,16 @@ bool read_file(const std::string& path, const SessionFileIdentity& id, const Fil
         return false;
     }
     if (hh != session_hash64(h, 56, 0)) { error = "session file: header checksum mismatch"; return false; }
-    if (version != kind.version) { error = "session file: unsupported version " + std::to_string(version); return false; }
-    // the reserved words: zero in every file a one-GPU engine writes; a remote main process's file holds its worker
-    // token there, which only a read that asks for one accepts (an engine without a remote stage refuses it here)
-    if (hsize != kHeader || ((r0 || r1) && !kind.token_ok)) { error = "session file: invalid header fields"; return false; }
+    if (version != kind.versions[0] && version != kind.versions[1]) {
+        // v2 is reserved for #2247's state codec; this build does not implement it.
+        error = "session file: unsupported version " + std::to_string(version); return false;
+    }
+    // the reserved words: zero in every file a one-PC engine writes; a remote main process's file holds its worker
+    // token there, which only a read that asks for one accepts (an engine without a remote stage refuses it here).
+    // A layer split's file (v3) never has one.
+    if (hsize != kHeader || ((r0 || r1) && (!kind.token_ok || version == kVersionStages))) {
+        error = "session file: invalid header fields"; return false;
+    }
     if (kind.want_token && (r0 != (*kind.want_token)[0] || r1 != (*kind.want_token)[1])) {
         error = "session file: another session's worker half (the token differs)";
         return false;
@@ -1402,7 +1557,7 @@ bool read_file(const std::string& path, const SessionFileIdentity& id, const Fil
         }
     }
     In in{&f, SessionHasher(0), payload, error, limits};
-    if (!parse(in)) { st.error = in.kind; return false; }
+    if (!parse(in, version)) { st.error = in.kind; return false; }
     if (in.left) { error = "session file: payload has " + std::to_string(in.left) + " unparsed bytes"; return false; }
     uint8_t t[kTrailer];
     if (!f.read(t, kTrailer)) { st.error = f.kind(); error = "session file: trailer read error: " + f.error(); return false; }
@@ -1418,9 +1573,9 @@ bool read_file(const std::string& path, const SessionFileIdentity& id, const Fil
 
 bool read_impl(const std::string& path, const SessionFileIdentity& id, SavedConversation& image,
                size_t& bytes, std::string& error, const SessionReadLimits& limits, SessionStatus& st) {
-    const FileKind kind{kMagic, kVersion, kEnd, session_read_max_file_bytes(limits), limits.worker_token, nullptr};
+    const FileKind kind{kMagic, {kVersion, kVersionStages}, kEnd, session_read_max_file_bytes(limits), limits.worker_token, nullptr};
     SavedConversation parsed;
-    if (!read_file(path, id, kind, [&](In& in) { return get_payload(in, parsed); }, bytes, error, limits, st))
+    if (!read_file(path, id, kind, [&](In& in, uint32_t version) { return get_payload(in, parsed, version); }, bytes, error, limits, st))
         return false;
     image = std::move(parsed);
     return true;
@@ -1510,10 +1665,10 @@ bool stage_session_read(const std::string& path, const SessionFileIdentity& id, 
             error = "session file: a worker half without a token";
             st.error = SessionError::invalid;
         } else {
-            const FileKind kind{kStageMagic, kStageVersion, kStageEnd, stage_session_max_file_bytes(limits), true,
+            const FileKind kind{kStageMagic, {kStageVersion, kStageVersion}, kStageEnd, stage_session_max_file_bytes(limits), true,
                                 &want.token};
             StageSessionImage parsed;
-            ok = read_file(path, id, kind, [&](In& in) { return get_stage_payload(in, want, parsed); }, bytes, error,
+            ok = read_file(path, id, kind, [&](In& in, uint32_t) { return get_stage_payload(in, want, parsed); }, bytes, error,
                            limits, st);
             if (ok) {
                 parsed.head.token = want.token;

@@ -84,7 +84,7 @@ NEMOCHONK_TEXTS = ("BUILD.json", "LICENSE", "NOTICE-nemochonk-gguf.txt")
 MODEL_CONTEXT, SMALL_CONTEXT = 262144, 65536
 MODEL_CHUNK = 1024
 NO_WINDOWS_FOLDER = re.compile(r"(con|prn|aux|nul|com\d|lpt\d)\s*(\..*)?|.*:.*", re.IGNORECASE)
-SERVER_KEYS = ("host", "port", "api_key", "allowed_hosts", "trusted_origins", "cors_origins")
+SERVER_KEYS = ("host", "port", "api_key", "api_key_env", "allowed_hosts", "trusted_origins", "cors_origins")
 WORDS = ("join", "limit", "pause", "resume", "leave", "status", "update", "model")
 
 
@@ -1156,7 +1156,7 @@ def reinstall_line() -> str:
     import setup
 
     if WINDOWS:
-        return (f"curl.exe -fLO {setup.PREBUILT_URL}stratanet-install.ps1; powershell -ExecutionPolicy Bypass -File "
+        return (f"curl.exe -fLO {setup.PREBUILT_URL}stratanet-install.ps1; powershell -ExecutionPolicy RemoteSigned -File "
                 f'stratanet-install.ps1 -Dir "{TOP}"')
     return f"curl -fLO {setup.PREBUILT_URL}stratanet-install.sh && sh stratanet-install.sh --dir '{TOP}'"
 

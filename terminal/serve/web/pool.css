@@ -1,5 +1,7 @@
-.pool-pages { align-self: flex-start; max-width: 100%; overflow-x: auto; }
-.pool-pages .st-tab { flex: none; white-space: nowrap; }
+.view--pool .monitor, .monitor:has([data-map]), .mon-screen #view-monitor .monitor { max-width: min(100%, 1920px); }
+.view--pool .pool-pages { order: 0; flex: none; align-self: flex-start; max-width: 100%; margin: 0; overflow-x: auto; }
+.view--pool .pool-pages .st-tab { flex: none; min-height: 44px; padding: 0 13px; white-space: nowrap; }
+.pool-pages .st-tab::after { bottom: 0; }
 .pool-page { display: contents; }
 .pool-btn-sm { height: 28px; padding: 0 10px; border-radius: 9px; font-size: var(--st-fs-xs); }
 .pool-btn-sm[aria-disabled="true"], .auto-btn[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }

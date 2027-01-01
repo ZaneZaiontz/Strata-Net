@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 
 WEB = Path(__file__).parent / "web"
+NOT_TEXT_FIELDS = ('closest("[data-expand-key]")', 'closest("#pill[data-caller-card], #state-badges[data-caller-card]")')
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
@@ -45,10 +46,10 @@ class TheFieldsAskTheGuardFirst(unittest.TestCase):
         self.assertRegex(self.ui, r'input\.onkeydown = \(e\) => \{\s*if \(imeKey\(e\)\) return;')
 
     def test_no_text_field_acts_on_enter_without_the_guard(self):
-        # every keydown handler of the page that looks at Enter asks the guard first
+        # every keydown handler of a text field that looks at Enter asks the guard first
         for name, src in (("app.js", self.app), ("chats-ui.js", self.ui)):
             for m in re.finditer(r'(?:addEventListener\("keydown", \(e\) => \{|onkeydown = \(e\) => \{)(.*?)\n\s*\}', src, re.S):
-                if '"Enter"' in m.group(1):
+                if '"Enter"' in m.group(1) and not any(target in m.group(1) for target in NOT_TEXT_FIELDS):
                     with self.subTest(script=name, at=src[:m.start()].count("\n") + 1):
                         self.assertRegex(m.group(1), r'^\s*if \((?:composerIme|imeKey)\(e\)\) return;')
 

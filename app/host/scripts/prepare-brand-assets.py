@@ -241,7 +241,7 @@ def main() -> None:
         entries[-1].update(output_sha256=digest(PUBLIC / name), method=f"copy of the upstream master; {link_note(theme)}; C2PA chunk removed (its hash covered the upstream bytes)")
     prepare_manifest(entries)
     (BRAND / "source-manifest.json").write_text(json.dumps({
-        "source_root": str(MASTERS),
+        "source_root": "../" + MASTERS.name,
         "preparation": "scripts/prepare-brand-assets.py",
         "font": str(FONT.relative_to(APP)),
         "font_sha256": digest(FONT),

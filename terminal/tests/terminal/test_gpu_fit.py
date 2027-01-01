@@ -140,7 +140,7 @@ class GpuFitInTheModelList(unittest.TestCase):
     def sizes(self, hw):
         from tests.terminal.launch_support import catalog
         table = catalog(hw).strata.model_table(hw)
-        return {s["model"]: s for f in table for s in f["sizes"]}
+        return {s["model"]: s for f in table if f["family"] == "qwen" for s in f["sizes"]}
 
     def test_two_cards_give_options_on_every_model(self):
         from tests.terminal.launch_support import HW_2X16

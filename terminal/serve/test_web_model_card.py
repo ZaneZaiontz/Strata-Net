@@ -2,13 +2,14 @@
 server side).
 
 Pins, as text: index.html holds the card hidden in the Monitor view; app.js reads GET model-control, shows the card only
-when the server says it is enabled, leaves Unload and this server's Load to the header button (its checks and confirm),
+when the server says it is enabled, leaves Unload and this server's Load to About's button (its checks and confirm),
 POSTs model-control for another model only after a confirm, and reloads once the port answers again.
 
     python -m unittest serve.test_web_model_card -v
 """
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import unittest
@@ -33,9 +34,16 @@ class WebModelCard(unittest.TestCase):
         self.assertIn('fetch("model-control", {headers: headers()})', self.js)
         self.assertIn(".mc-row", self.css)
 
-    def test_this_servers_load_and_unload_go_through_the_header_button(self):
+    def test_this_servers_load_and_unload_go_through_abouts_button(self):
         self.assertIn('$("mc-unload").onclick', self.js)
         self.assertIn('$("unload-btn").click()', self.js)
+
+    def test_abouts_button_also_works_for_the_card_on_the_monitor(self):
+        self.assertIn('return tab === "about" || (tab === "monitor" && !$("mc-card").hidden);', self.js)
+        i = self.js.index('$("unload-btn").onclick')
+        body = self.js[i:self.js.index("// ---", i)]
+        self.assertEqual(body.count("!modelTab()"), 2)
+        self.assertNotIn('tab !== "about"', body)
 
     def test_a_switch_asks_first_and_posts_the_id(self):
         i = self.js.index('$("mc-load").onclick')
@@ -59,6 +67,15 @@ class WebModelCard(unittest.TestCase):
 class WebModelCardParses(unittest.TestCase):
     def test_app_js_parses(self):
         r = subprocess.run(["node", "--check", str(WEB / "app.js")], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_the_pages_scripts_share_no_top_level_name(self):
+        """The page's scripts share one scope, so a name two of them declare stops the later one from running at all."""
+        html = (WEB / "index.html").read_text(encoding="utf-8")
+        scripts = re.findall(r'<script src="web/([^"]+)"', html)
+        self.assertLess({"pool.js", "pool-map.js", "app.js"}, set(scripts))
+        page = "\n".join((WEB / name).read_text(encoding="utf-8") for name in scripts)
+        r = subprocess.run(["node", "--check", "-"], input=page, capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(r.returncode, 0, r.stderr)
 
 

@@ -347,7 +347,7 @@ async function approveTicked() {
   for (const [id, body] of [...mapTicked]) {
     for (let s = 0; membersRefusal() && s < 120; s++) {
       await new Promise((r) => setTimeout(r, 1000));
-      await pollAgain();
+      await pollPoolAgain();
     }
     if (membersRefusal()) break;
     if ((poolState.waiting || []).some((w) => w.id === id)) await sendMembers(body);
