@@ -21,7 +21,7 @@
 # program loads the same pip cuBLAS and CUDA runtime as the engine and the encoder.  Its archs need 120a-real, not 120:
 # without the "a" nc_kernels.cu leaves out its MXFP4 kernels for the RTX 50 cards, without a warning.
 #
-# The Qwen 4 engine (part qwen4; engine/'s strata, upstream Strata's engine compiled for Qwen4-35B-A3B's shape, q4_lite)
+# The Qwen 4 engine (part qwen4; engine/'s strata, this fork's engine compiled for Qwen4-35B-A3B's shape, q4_lite)
 # has a zip of its own, for CUDA 13 on Linux only: strata-qwen4-linux-x64.zip.  Neither setup nor stratanet downloads it:
 # it is unpacked by hand (docs/POOLS.md).
 #

@@ -193,6 +193,22 @@ file: Apply leaves out the ones NemoChonk does not use and names them in its res
 ([Another model](REMOTE_STAGE.md#applying-a-layout-post-poolapply)). If the main PC's RAM cannot hold every expert, that
 part also says how to start with another PC.
 
+**Serve Qwen 4 on one PC.** Qwen4-35B-A3B needs an engine compiled for its shape. Releases have it for Linux and CUDA 13
+as `strata-qwen4-linux-x64.zip`. Setup and `stratanet` do not download it. With this engine Qwen 4 has run on one PC
+only, not across PCs.
+
+1. Download the zip and check it against the release's `SHA256.txt`. Unpack it into a folder of its own, from the top
+   folder: `unzip strata-qwen4-linux-x64.zip -d terminal/engine/q4_lite`. Never unpack it into `terminal/engine`
+   itself: it would replace the normal engine and its `BUILD.json`.
+2. Make the model's files and its run config ([QWEN4_35B.md](QWEN4_35B.md), steps 2 and 3). In the run config, set
+   `"exe"` to the full path of `terminal/engine/q4_lite/strata`, `"arch"` to `"qwen4exp_q4_lite"` and `"tokenizer"` to
+   the full path of the pack's `tokenizer` folder, set `"gpu"` to your own cards, and copy `"lib_dirs"` from the run
+   config of your normal model. A run config from `strata launch` has `"component:strata-q4-lite"` as its `"exe"`,
+   which is upstream's engine without the remote stage: put the path there instead.
+3. Stop the server that runs now, then run `stratanet serve --config FILE` with that run config.
+
+An update does not touch this folder. After one, unpack the new release's zip there again.
+
 The join takes a few more options. `--data-dir DIR` is where this PC keeps models (`data_dir` in `node.json`); the
 join prints it with its drive's free space and stops when this PC cannot write there. Downloads onto this PC are off:
 the pool copies the layers it needs from its main PC. `--download` turns them on (`allow_fetch`), so an approve
