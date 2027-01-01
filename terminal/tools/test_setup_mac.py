@@ -466,6 +466,12 @@ class ControlMode(unittest.TestCase):
         self.assertEqual(cfg["env"], {"STRATA_METAL_STREAM": "0"})
         self.assertEqual(cfg["args"][cfg["args"].index("--max-context") + 1], "65536")      # the default context by memory
 
+    def test_a_ud_size_without_a_family_stays_with_flash_next(self):
+        with mock.patch.object(setup, "mac_inkling_setup", side_effect=AssertionError("Inkling-2-Mini was not asked for")):
+            rc, _ = self.run_setup(hw=M5, argv=("--yes", "--no-start", "--model", "UD-Q4_K_XL"))
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.config("unsloth-ud-q4_k_xl")["backend"], "metal")
+
     def test_no_command_line_tools_needed_and_ud_iq1_s_is_not_offered(self):
         rc, _ = self.run_setup(clt_rc=2)
         self.assertEqual(rc, 0)
