@@ -86,12 +86,12 @@ async function world(t, names) {
         const c = chats.get(body?.sessionId);
         if (path === '/api/chat/stop') { await net(); return b.stop(c.id, { requestId: body.requestId }).catch(() => ({})); }
         if (path !== '/api/chat/mode') return {};
-        const { last } = c; c.calls++; if (last && !(last.n >= body.n)) last.n = body.n;   // the number that the page gave the pick
+        const { last } = c; c.calls++; if (last) last.n ??= body.n;   // the number that the page gave the pick
         try {
           await net(); if (w.closed) return never;
           if (chance(0.1)) throw new TypeError('Failed to fetch');
           if (chance(0.1)) { c.calls++; void sleep(rnd() * 40).then(() => takePick(c, body, null)).catch(() => {}).finally(() => { c.calls--; }); }   // it arrives a second time
-          const has = await takePick(c, body, last).catch(e => { throw e.pick ? new ApiError(e.message, 409, { error: e.message, ...e.pick }) : e; }); await net(); if (chance(0.1)) throw new TypeError('Failed to fetch');
+          const has = await takePick(c, body, last?.n === body.n ? last : null).catch(e => { throw e.pick ? new ApiError(e.message, 409, { error: e.message, ...e.pick }) : e; }); await net(); if (chance(0.1)) throw new TypeError('Failed to fetch');
           return has;
         } finally { c.calls--; }
       },
