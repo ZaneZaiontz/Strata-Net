@@ -691,9 +691,8 @@ class ApplyTest(Setup):
                             pool_apply.MAIN_BACKEND)
 
     def test_the_main_pc_alone_follows_its_pick(self):
-        """After the pool on both main PC cards, the main PC, which parks, alone runs on the larger one alone, not
-        stale; picked on card 0 it is stale until loaded again, then runs on card 0.
-        On an AMD engine a changed card is refused."""
+        """After the pool on both main PC cards, the main PC alone runs on both too, not stale; picked on card 0 it
+        is stale until loaded again, then runs on card 0.  On an AMD engine a changed card is refused."""
         cards = [{"name": "RTX 3070", "vram_mib": 8192, "sms": 46, "max_clock_mhz": 2100},
                  {"name": "RTX 3080", "vram_mib": 10240, "sms": 68, "max_clock_mhz": 2100}]
         self.p.live[HERE] = {"ram_mib": 65536, "gpus": cards}
@@ -714,7 +713,7 @@ class ApplyTest(Setup):
         with mock.patch.object(sn, "gpu_info", return_value=cards):
             self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30])[0], "applied")
             self.assertEqual(pool_apply.apply(self.p, "Pool M", [HERE], [])[0], "applied")
-            self.assertEqual(state(), ([1], False, "1", False))
+            self.assertEqual(state(), ([0, 1], True, "0,1", False))
             pick([0])
             self.assertTrue(self.p.view()["pcs"][0]["stale_limit"])
             self.assertEqual(pool_apply.apply(self.p, "Pool M", [HERE], [])[0], "applied")
@@ -1595,18 +1594,53 @@ class DefaultTest(Setup):
                 self.assertTrue(self.pc(HERE)["stale_limit"])
                 self.assertEqual(self.alone(), ("applied", [0, 1], "0,1", "19", "1"))
 
-    def test_a_main_alone_that_parks_stays_on_its_larger_card_and_says_why(self):
+    def test_a_main_alone_uses_both_cards_with_what_a_plain_split_runs(self):
+        """Parking, pipelined windows, the loop adapter and the overlapped split work on a plain layer split, so they
+        keep the main PC alone on both cards, unlike in a pool.  The Qwen4 engine's session files do too."""
+        plain = pool_apply.without(ARGS, pool.LAYOUT)
         for picked in (None, [0, 1]):
-            with self.subTest(picked=picked):
-                self.doCleanups()
-                self.setUp()
-                self.pick(main=picked)
-                self.engine.spawn = (self.engine.spawn[0], ARGS, *self.engine.spawn[2:])
-                self.assertEqual(self.alone(args=ARGS, gpu=[0, 1]), ("applied", [1], "1", None, None))
-                main = self.pc(HERE)
-                self.assertEqual(([c["layers"] for c in main["cards"]], main["stale_limit"], main["cards_why"]),
-                                 ([None, [0, 48]], False, pool_apply.MAIN_KEEPS.format(
-                                     pc="Main PC", what="parking (--conversation-cache-mib)")))
+            for more in ([], ["--pipeline-windows", "2"], ["--loop-adapter", "a.safetensors"]):
+                with self.subTest(picked=picked, more=more):
+                    self.doCleanups()
+                    self.setUp()
+                    self.pick(main=picked)
+                    args = [*ARGS, *more]
+                    self.engine.spawn = (self.engine.spawn[0], args, *self.engine.spawn[2:])
+                    self.assertEqual(self.alone(args=args, gpu=[0, 1]), ("applied", [0, 1], "0,1", "19", "1"))
+                    self.assertEqual(json.loads((self.tmp / "main.json").read_text())["args"],
+                                     [*plain, *more, "--layer-split", "19", "--split-device", "1"])
+                    main = self.pc(HERE)
+                    self.assertEqual((main["stale_limit"], main.get("cards_why")), (False, None))
+        self.assertIsNone(pool_apply.main_keeps(self.p, [], {"STRATA_SPLIT_OVERLAP": "1"}, True))
+        self.p.config = {**self.p.config, "slot_save_path": "sessions", "arch": "qwen4"}
+        with mock.patch("serve.qwen4_kind.is_qwen4", return_value=True):
+            self.assertEqual([pool_apply.main_keeps(self.p, [], {}, alone) for alone in (True, False)],
+                             [None, pool_apply.SESSIONS])
+
+    def test_a_main_alone_with_what_a_plain_split_turns_off(self):
+        """Session files and the switches a layer split ignores: with no pick the main PC alone runs on its larger
+        card and says why, also pending while it still runs on both; with both picked it runs on both and says what
+        is off."""
+        env = self.cfg["env"]
+        for key, value, what in (("slot_save_path", "sessions", pool_apply.SESSIONS),
+                                 *(("env", {**env, k: "1"}, k) for k in
+                                   ("STRATA_ADAPT_OVERLAP", "STRATA_PCIE_BALANCE", "STRATA_HC_REQ8"))):
+            for picked, line, want in ((None, pool_apply.MAIN_KEEPS, ([1], "1", None, None)),
+                                       ([0, 1], pool_apply.MAIN_OFF, ([0, 1], "0,1", "19", "1"))):
+                with self.subTest(what=what, picked=picked):
+                    self.doCleanups()
+                    self.setUp()
+                    self.assertEqual(self.alone()[1], [0, 1])
+                    self.pick(main=picked)
+                    self.p.config = self.p.written = {**self.p.config, key: value}
+                    self.engine.spawn[4].update(self.p.config["env"])
+                    main = self.pc(HERE)
+                    self.assertEqual((main["stale_limit"], main["cards_why"]),
+                                     (picked is None, line.format(pc="Main PC", what=what)))
+                    self.assertEqual(self.alone(), ("applied" if picked is None else "unchanged", *want))
+                    main = self.pc(HERE)
+                    self.assertEqual((main["stale_limit"], main["cards_why"]),
+                                     (False, line.format(pc="Main PC", what=what)))
 
     def test_two_picked_cards_that_cannot_share_run_the_larger_alone(self):
         """A picked card that gives no SMs: the main PC alone runs on the larger one, nothing pending, and says why."""

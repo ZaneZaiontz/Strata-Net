@@ -1371,22 +1371,27 @@ class Pool:
         as if it came last, its layers not known.
         g["cards_why"] holds, by id, the line that says why a PC stays on one card although two could serve, or, for
         a main PC whose owner picked two, what its engine turns off there (MAIN_OFF), or while it serves alone why an
-        apply runs it on the larger alone (also pool_apply.several's line)."""
+        apply runs it on the larger alone (also pool_apply.several's line).  A main PC alone that an apply would take
+        from two cards to one is given the larger."""
         from serve import pool_apply
         serving, layers, why, tier = g["serving"], self.file_layers, {}, stage_tune.takes_tier(self.config)
         edges = dict(zip(serving["pcs"], zip([0, *serving["cuts"]], [*serving["cuts"], layers]))) \
             if serving["pcs"][1:] else {g["here"]: (0, self.facts.get("layers") or layers)}
-        keeps, shares = pool_apply.main_keeps(self, args, env), \
-            not tier and self.config.get("backend") not in ("hip", "sycl")
+        alone = not serving["pcs"][1:] and not tier and self.config.get("backend") not in ("hip", "sycl")
+        keeps = pool_apply.main_keeps(self, args, env, alone)
         for n, (pid, name, spec, ok) in enumerate(g["pcs"]):
             if spec is None and not g["main"]["picked"] and self.config.get("backend") not in ("hip", "sycl"):
-                g["main"]["cards"], line = pool_apply.default_cards(infos[pid], g["main"]["cards"], name, False, args,
+                one = g["main"]["cards"]
+                if alone and edges[pid][1] and len(one or []) > 1:
+                    one = cards_in_use(infos[pid], g["main"])[-1:] or one
+                g["main"]["cards"], line = pool_apply.default_cards(infos[pid], one, name, False, args,
                                                                     keeps, span=None if tier else edges.get(pid))
-            elif spec is None and shares and not serving["pcs"][1:]:
+            elif spec is None and alone:
                 pick = cards_in_use(infos[pid], g["main"])
-                line = pool_apply.several(infos[pid], pick)
-                line = line.format(pc=name) if line else pool_apply.default_cards(
-                    infos[pid], pick, name, False, args, keeps, span=edges[pid], pick=pick)[1]
+                cards, line = pool_apply.default_cards(infos[pid], pick[-1:], name, False, args, span=edges[pid],
+                                                       pick=pick)
+                line = line or (pool_apply.several(infos[pid], pick) or
+                                (pool_apply.MAIN_OFF if keeps and len(cards) > 1 else "")).format(pc=name, what=keeps)
             elif spec is None and keeps and len(cards_in_use(infos[pid], g["main"])) > 1:
                 line = pool_apply.MAIN_OFF.format(pc=name, what=keeps)
             elif spec is not None and not isinstance(spec.get("cards"), list):
@@ -1581,7 +1586,8 @@ class Pool:
         pair = stage_tune.tier_cards(self.config, g.get("main"), info.get("gpus") or [], want, self.facts,
                                      None if alone else (g["serving"]["cuts"] or [None])[0])
         if alone and picked and not tier and self.config.get("backend") not in ("hip", "sycl"):
-            want = pool_apply.main_default(self, info, want, (0, self.facts.get("layers") or self.file_layers), want)
+            want = pool_apply.main_default(self, info, want, (0, self.facts.get("layers") or self.file_layers), want,
+                                           True)
         elif alone and picked:
             want = want[-1:]
         want = pair or want

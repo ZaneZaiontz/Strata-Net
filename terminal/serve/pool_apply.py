@@ -36,7 +36,7 @@ import stage_node
 import stage_ship
 import stage_tune
 from serve.members import held_certs, node as pinned_node, report
-from serve import nemochonk_kind, pool as pools, pool_copy
+from serve import nemochonk_kind, pool as pools, pool_copy, qwen4_kind
 from serve.server_parts.engines import gpu_list, monitored_gpu
 from strata_control import drafting, gpu_fit
 
@@ -133,8 +133,8 @@ MAIN_BACKEND = (f"{pool_check.MAIN}'s graphics cards can be changed here only on
                 "Settings, or tick its old card again.")
 CHECKPOINT_CARDS = ("{pc} cannot use two graphics cards while the main PC keeps conversation checkpoints: turn its "
                     "other card off, or remove --prompt-cache in Settings.")
-MAIN_KEEPS = ("{pc} stays on the cards its run config names, because two graphics cards turn off {what}. To use "
-              "two, turn that off first.")
+MAIN_KEEPS = ("{pc} uses one graphics card, because two turn off {what}. To use two, turn that off first, or pick "
+              "both.")
 MAIN_OFF = "{pc} runs on the two graphics cards you picked, which turn off {what}."
 FEW_LAYERS = "{pc} holds too few layers in this layout to share them between two graphics cards."
 DEFAULT_OFF = " {cards} came on by default and may be the cause: switch {it} off on the Map and apply again."
@@ -557,18 +557,20 @@ def usable(info: dict, pick: list | None = None) -> list[int]:
     return stage_node.served_gpus(gpus, fit, stage_node.lent_cards(info))[-stage_node.CARDS_PER_PC:]
 
 
-def main_keeps(p, args, env: dict | None) -> str | None:
+def main_keeps(p, args, env: dict | None, alone: bool = False) -> str | None:
     """What the main PC of `p` (a Pool) uses that its engine turns off on two cards, by its engine's `args` and `env`:
     parking, --pipeline-windows or --loop-adapter (KEEPS, given a value other than 0, named by KEEP_NAMES), an env
     switch of KEEPS_ENV other than 0, or session files (SESSIONS: the server's or the run config's slot_save_path,
     which session_on_unload needs too); None when it uses none of them, and for an engine that takes_tier, which has
-    none of these features on one card either."""
+    none of these features on one card either.  `alone`, without a remote stage, the KEEPS and STRATA_SPLIT_OVERLAP work
+    on two cards, and so do the session files of the Qwen4 engine."""
     if stage_tune.takes_tier(p.config):
         return None
     on, env = pools.flags(args), env or {}
-    keeps = [KEEP_NAMES[f] for f in KEEPS if on.get(f, "0") != "0"] + \
-        [k for k in KEEPS_ENV if str(env.get(k) or "0") != "0"] + \
-        [SESSIONS] * bool(getattr(p.svc, "slot_save_path", None) or p.config.get("slot_save_path"))
+    sessions = getattr(p.svc, "slot_save_path", None) or p.config.get("slot_save_path")
+    keeps = [KEEP_NAMES[f] for f in KEEPS if on.get(f, "0") != "0" and not alone] + \
+        [k for k in KEEPS_ENV if str(env.get(k) or "0") != "0" and not (alone and k == "STRATA_SPLIT_OVERLAP")] + \
+        [SESSIONS] * bool(sessions and not (alone and qwen4_kind.is_qwen4(p.config)))
     return keeps[0] if keeps else None
 
 
@@ -580,7 +582,7 @@ def default_cards(info: dict, one: list, name: str, member: bool, args, keeps: s
     main PC the cards its run config runs, or only the largest of them from refusal); with the line that says why it
     stays on `one` although two could serve, None else.  Why: DEFAULT_WHY of several()'s line for a member (a `relay`,
     an older agent, or the main's engine `args` asking for checkpoints); MAIN_KEEPS when the main PC `keeps` something
-    its engine turns off on two cards (main_keeps); FEW_LAYERS when its layers `span` (FIRST, END) cannot be cut between
+    two cards turn off in this layout (main_keeps); FEW_LAYERS when its layers `span` (FIRST, END) cannot be cut between
     them (stage_node.card_cuts). An END that is not known (None) keeps `one`, unsaid; no `span` for a main PC whose
     engine takes_tier, as one of its cards can hold experts for the other instead.  With the owner's `pick` only its
     cards count (the main PC alone)."""
@@ -599,12 +601,15 @@ def default_cards(info: dict, one: list, name: str, member: bool, args, keeps: s
     return (one, line.format(pc=name, what=keeps)) if line else (two, None)
 
 
-def main_default(p, info: dict, one: list, span: tuple | None, pick: list | None = None) -> list[int]:
-    """The cards an apply runs the main PC of `p` (its facts `info`) on with no pick, or alone with its owner's `pick`:
-    default_cards over its layers `span`, else the largest of `one`."""
+def main_default(p, info: dict, one: list, span: tuple | None, pick: list | None = None,
+                 alone: bool = False) -> list[int]:
+    """The cards an apply runs the main PC of `p` (its facts `info`) on with no pick, or `alone` with its owner's
+    `pick`: default_cards over its layers `span`, else the largest of `one`.  A pick of two wins over what main_keeps
+    names, as in a pool."""
     _, args, env, _ = p.spawn()
     return default_cards(info, pools.cards_in_use(info, {"cards": one})[-1:], pool_check.MAIN, False, args,
-                         main_keeps(p, args, env), span=None if stage_tune.takes_tier(p.config) else span, pick=pick)[0]
+                         None if pick else main_keeps(p, args, env, alone),
+                         span=None if stage_tune.takes_tier(p.config) else span, pick=pick)[0]
 
 
 def turned_on(name: str, info: dict, cards: list, one: list) -> list[str]:
@@ -679,7 +684,7 @@ def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None
     cards, one, cuts = pools.cards_in_use(info, g.get("main")) if picked else [], [], []
     if not stage_tune.takes_tier(cfg) and cfg.get("backend") not in ("hip", "sycl"):
         end, one = p.facts.get("layers") or p.file_layers, cards or p.main_ran(info.get("gpus") or [])
-        cards = main_default(p, info, one, (0, end), cards or None)
+        cards = main_default(p, info, one, (0, end), cards or None, True)
         cuts = stage_node.card_cuts(0, end, [info["gpus"][i] for i in cards]) if len(cards) > 1 else []
     layout, tier = pools.layout_flags(cfg), stage_tune.tier_cards(cfg, g.get("main"), info.get("gpus"), cards)
     cfg["args"] = without(cfg["args"], layout if cards else pools.LAYOUT) + (stage_tune.TIER_ARGS if tier else []) \
