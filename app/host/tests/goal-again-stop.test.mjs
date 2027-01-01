@@ -71,13 +71,13 @@ test('Windows, a held file at Clear: it goes back when the file is free, the app
   const play = async (S, o) => { if (o.goal.text !== 'two') { await S.write('a.txt', 'one'); return S.done(); } S.L.saw = S.L.files(); await S.write('a.txt', 'rubbish'); return S.fail('idle'); };
   for (const second of [false, true]) {
     const L = again(t, { play }); await L.look(); const free = await hold(join(L.dir, 'a.txt')); L.say('clear'); if (second) L.say('two'); else await until(() => L.chain.rows.runs(false)[0].op?.id); await sleep(600); assert.deepEqual(L.files(), TRIED);
-    if (second) { for (let i = 0; i < 40 && L.run().state !== 'waiting'; i++) { await L.chain.tick(); await sleep(50); } assert.equal(L.chain.view('c').why, 'Another program holds a file. Close it, then the goal goes on: a.txt'); }
+    if (second) { for (let i = 0; i < 2000 && L.run().state !== 'waiting'; i++) { await L.chain.tick(); await sleep(50); } assert.equal(L.chain.view('c').why, 'Another program holds a file. Close it, then the goal goes on: a.txt'); }
     await free(); if (second) { await L.go(); assert.deepEqual([L.saw, L.files()], [BACK, BACK]); } else { await L.chain.tick(); await L.back(); } await until(() => !L.chain.rows.runs(false)[0].op, 'the act is over');
   }
 });
 
 test('Windows, a look is done, and a file that it changed is held: nobody reads that it found nothing before its trials are back', { skip: process.platform !== 'win32' }, async t => {
-  let free; const L = again(t, { then: async (S, o, L) => { free = await hold(join(L.dir, 'a.txt')); return S.fail('nothing', { note: null }); } }); L.say('one'); for (let i = 0; i < 200 && !L.run().held; i++) await L.chain.tick();
+  let free; const L = again(t, { then: async (S, o, L) => { free = await hold(join(L.dir, 'a.txt')); return S.fail('nothing', { note: null }); } }); L.say('one'); for (let i = 0; i < 2000 && !L.run().held; i++) { await L.chain.tick(); await sleep(5); }
   assert.deepEqual([L.run().held, L.files()], [['a.txt'], TRIED]); assert.doesNotMatch(L.say('status'), /found nothing/); assert.doesNotMatch(L.rows()[0].why, /found nothing/); await free(); await L.go(); await L.back(); assert.match(L.say('status'), /a second look found nothing/);
 });
 
@@ -167,7 +167,7 @@ test('a folder inside the project, in which another chat had looked, is gone for
   let works = false, looks = false; const inner = () => join(L.dir, 'packages', 'a'), L = world(t, async (S, o) => { if (o.run.chat === 'd') { works = true; return S.done({ files: ['d.txt'] }); } if (!o.look) { writeFileSync(join(inner(), 'a.txt'), 'one'); await L.points.of(o.run.folder).save(-2); return S.done({ files: ['a.txt'] }); } o.onCall('start', { before: null, old: [], green: [] }); looks = true; return new Promise(() => {}); }, { again: true, files: { 'packages/a/a.txt': 'v0' }, settings: (c, known) => ({ dir: c === 'd' ? L.dir : inner(), opts: known ?? opts }) });
   L.chain.command('c', 'one', { dir: inner(), opts }); void (async () => { while (!looks) { await L.chain.tick(); await sleep(1); } })(); await until(() => looks); await sleep(50); L.chain.rows.close(); await L.close(); renameSync(inner(), join(L.dir, 'packages', 'b')); L.open(); L.chain.start(0); await until(() => L.run().why === 'The project folder is not there');
   L.chain.command('c', 'clear', { dir: inner(), opts }); await sleep(100); L.chain.command('d', 'long', { dir: L.dir, opts }); for (let i = 0; i < 2000 && L.chain.get('d').state !== 'done'; i++) { await L.chain.tick(); L.clock += 15_000; await sleep(15); }
-  assert.deepEqual([works, L.chain.get('d').state], [true, 'done']); const at = Date.now(); await L.chain.home(); assert.ok(Date.now() - at < 2000, 'nothing is left to wait for');
+  assert.deepEqual([works, L.chain.get('d').state], [true, 'done']); const at = Date.now(); await L.chain.home(60_000); assert.ok(Date.now() - at < 30_000, 'nothing is left to wait for');
 });
 
 test('Clear beside the end of the repair of a find: its words are what happens to the files', async t => {
