@@ -168,7 +168,7 @@ class CallerIdentificationTests(unittest.TestCase):
             "node", "worker.js", "--json", '{"api_key":"SECRET-NEVER-STORE"}',
             "--patch", r"C:\work\secret-ws\_tools\run\cfg.yml",
         ]
-        fake_proc.cwd.return_value = r"C:\work\secret-ws"
+        fake_proc.cwd.return_value = r"C:\work\secret-ws" if os.name == "nt" else "/work/secret-ws"
         fake_proc.parent.return_value = fake_parent
 
         fake_psutil = mock.Mock()
