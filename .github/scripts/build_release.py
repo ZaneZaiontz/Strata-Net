@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Configure and build one program of the ready-made zips: the engine (engine/'s strata), the image encoder
-(terminal/tools/vision's strata-vision) or the NemoChonk GGUF engine (engine/'s strata-nemochonk), portable (AVX2 baseline, the static MSVC runtime), for the CUDA archs given.
+(terminal/tools/vision's strata-vision), the NemoChonk GGUF engine (engine/'s strata-nemochonk) or the Qwen 4 engine
+(engine/'s strata, compiled for the q4_lite shape with 128-row windows), portable (AVX2 baseline, the static MSVC runtime), for the CUDA archs given.
 
     python .github/scripts/build_release.py engine --build build-rel --cuda D:/cuda-13.0.1 \\
         --archs "75-real;86-real;89-real;120" [-D NAME=VALUE ...]
@@ -50,7 +51,7 @@ def run(cmd: list, env: dict) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("part", choices=("engine", "vision", "nemochonk"))
+    ap.add_argument("part", choices=("engine", "vision", "nemochonk", "qwen4"))
     ap.add_argument("--build", required=True, type=Path, help="the build folder")
     ap.add_argument("--cuda", required=True, type=Path, help="the CUDA toolkit's root (bin/nvcc in it)")
     ap.add_argument("--archs", required=True, help="CMAKE_CUDA_ARCHITECTURES")
@@ -63,10 +64,11 @@ def main() -> int:
         sys.exit(f"no {nvcc}")
     common = ["-DCMAKE_BUILD_TYPE=Release", "-DSTRATA_PORTABLE=ON", f"-DCMAKE_CUDA_ARCHITECTURES={a.archs}",
               f"-DCMAKE_CUDA_COMPILER={nvcc.as_posix()}", f"-DCUDAToolkit_ROOT={a.cuda.as_posix()}"]
-    if a.part in ("engine", "nemochonk"):
-        src, target = ROOT / "engine", "strata" if a.part == "engine" else "strata-nemochonk"
+    if a.part != "vision":
+        src, target = ROOT / "engine", "strata-nemochonk" if a.part == "nemochonk" else "strata"
         defs = ["-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_BUILD_TESTS=OFF",
-                *(["-DSTRATA_BUILD_NEMOCHONK=ON"] if a.part == "nemochonk" else [])]
+                *(["-DSTRATA_BUILD_NEMOCHONK=ON"] if a.part == "nemochonk" else []),
+                *(["-DSTRATA_GEOMETRY=q4_lite", "-DSTRATA_WINDOW_MAX_T=128"] if a.part == "qwen4" else [])]
     else:
         src, target = ROOT / "terminal" / "tools" / "vision", "strata-vision"
         defs = ["-DSTRATA_VISION_CUDA=ON"]

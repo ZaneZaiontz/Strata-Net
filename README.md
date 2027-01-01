@@ -388,6 +388,9 @@ Run **`strata connect`** to see setup instructions for your tool. [Connection gu
   MIT) and lask3802's remote stage (Strata-Link). The ideas of local cards plus a network stage in one program, and of
   cutting only a PC's own layers, come from [Project Maya](https://github.com/mw00/project-maya) (MIT, Peasant Smith
   and the Project Maya contributors). No Project Maya code is used for this.
+- **The Qwen 4 engine in this fork's releases** is this fork's engine, upstream Strata's with the remote stage added,
+  compiled for Qwen4-35B-A3B's shape; the model is by Qwen, the recipe of the GGUF quants is Unsloth's, and no model
+  file is shipped.
 - **The real events while a long prompt is read** are by [suifei](https://github.com/suifei), from upstream
   [PR #4340](https://github.com/Niko1221/Strata/pull/4340) (closed unmerged), ported by way of StrataPool.
 - [YukihiroHemmi](https://github.com/YukihiroHemmi) (Arinko) read the link's code while building a SYCL worker, and

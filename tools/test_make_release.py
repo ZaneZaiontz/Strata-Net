@@ -64,6 +64,15 @@ def nemochonk_build(path: Path, platform="windows", cuda="13.0.88", said=LINK, o
                         cuda, {f"nemochonk/{exe}": b"MZ " + said.encode() + b"\0 rest"})
 
 
+def qwen4_build(path: Path, platform="linux", cuda="13.0.88", said=VERSION, shape="q4_lite", rows="128") -> Path:
+    exe = "strata.exe" if platform == "windows" else "strata"
+    return build_folder(path, {"CMAKE_PROJECT_VERSION": ("STATIC", VERSION), "CMAKE_BUILD_TYPE": ("STRING", "Release"),
+                               "STRATA_ENABLE_CUDA": ("BOOL", "ON"), "STRATA_PORTABLE": ("BOOL", "ON"),
+                               "STRATA_GEOMETRY": ("STRING", shape), "STRATA_WINDOW_MAX_T": ("STRING", rows),
+                               "CMAKE_CUDA_ARCHITECTURES": ("UNINITIALIZED", "75-real;86-real;89-real;120")},
+                        cuda, {exe: b"MZ engine=" + said.encode() + b"\n rest"})
+
+
 def quiet(fn, *args):
     with contextlib.redirect_stdout(io.StringIO()):
         return fn(*args)
@@ -138,6 +147,22 @@ class Pack(unittest.TestCase):
             with self.subTest(**bad), self.assertRaises(SystemExit):
                 quiet(make_release.pack_nemochonk, nemochonk_build(self.tmp / str(i), **bad), self.out, "windows", LINK,
                       None)
+
+    def test_the_qwen4_zip_says_its_shape_and_window(self):
+        z = quiet(make_release.pack_qwen4, qwen4_build(self.tmp / "q"), self.out, "linux", LINK, None)
+        self.assertEqual(z.name, "strata-qwen4-linux-x64.zip")
+        with zipfile.ZipFile(z) as f:
+            self.assertEqual(f.namelist(), ["strata", "BUILD.json", "LICENSE", "NOTICE-qwen4.txt"])
+            self.assertEqual((f.getinfo("strata").external_attr >> 16) & 0o777, 0o755)
+            meta = json.loads(f.read("BUILD.json"))
+        self.assertEqual(meta, {"version": VERSION, "link": LINK, "source": "release", "shape": "q4_lite",
+                                "verify_max_t": 128, "kqp_fix": 1, "archs": [75, 86, 89, 120], "ptx": True,
+                                "cuda": "13.0", "portable": True})
+
+    def test_a_build_that_is_not_the_qwen4_engine_is_refused(self):
+        for i, bad in enumerate(({"shape": "flash_next"}, {"rows": "auto"}, {"said": "0.1.40"}, {"cuda": "12.9.86"})):
+            with self.subTest(**bad), self.assertRaises(SystemExit):
+                quiet(make_release.pack_qwen4, qwen4_build(self.tmp / str(i), **bad), self.out, "linux", LINK, None)
 
     def test_the_names_are_setups(self):
         win = "windows" if setup.WIN else "linux"
