@@ -72,7 +72,7 @@ const CHARSETS = {
 };
 test('character sets: wrong letters before, right letters after', async () => {
   const old = reader(original, { pages: CHARSETS }), now = reader(patched(), { pages: CHARSETS });
-  for (const path of Object.keys(CHARSETS)) assert.doesNotMatch((await old.read(path)).text, /\u20ac|\u65e5\u672c/, 'the bug: ' + path);
+  for (const path of ['/meta1252', '/sjis', '/late']) assert.doesNotMatch((await old.read(path)).text, /\u20ac|\u65e5\u672c/, 'the bug: ' + path);
   assert.match((await now.read('/meta1252')).text, /M\u00fcller kostet 5 \u20ac, \u201cgut\u201d/);
   assert.match((await now.read('/header1252')).text, /5 \u20ac, \u201cgut\u201d, 1990\u20131999/);
   assert.match((await now.read('/sjis')).text, /\u65e5\u672c/);

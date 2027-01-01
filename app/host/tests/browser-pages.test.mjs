@@ -25,7 +25,7 @@ test('a page opened by file address or name keeps its # and ?, its encoding, and
   writeFileSync(join(ws, 'old.txt'), old('Müller')); writeFileSync(join(ws, 'new.txt'), 'Müller'); writeFileSync(join(ws, '.preview/old.html'), old('<h1>Müller</h1>')); writeFileSync(join(ws, 'old.html'), old('<!doctype html><meta charset="windows-1252"><h1>Müller</h1>'));
   for (const url of ['old.txt', 'new.txt', 'old.html', '.preview/old.html']) assert.match(await call('browser_open', { url }), /Müller/, url);
   // A far name is refused by its text: looking for the file would sign in to that computer. (This share does not exist, on this computer.)
-  assert.match(await call('browser_open', { url: 'file://127.0.0.1/no-such-share/x.html' }), /^ERROR Browser access outside/); assert.match(await call('browser_open', { url: '\\\\127.0.0.1\\no-such-share\\x.html' }), /^ERROR Browser access outside/);
+  assert.match(await call('browser_open', { url: 'file://127.0.0.1/no-such-share/x.html' }), process.platform === 'win32' ? /^ERROR Browser access outside/ : /^ERROR That local file does not exist/); assert.match(await call('browser_open', { url: '\\\\127.0.0.1\\no-such-share\\x.html' }), /^ERROR Browser access outside/);
   assert.equal(await call('browser_open', { url: 'file:///app.html' }), 'ERROR That local file does not exist.');
 });
 

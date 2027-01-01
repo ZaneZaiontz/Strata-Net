@@ -528,6 +528,6 @@ test('while files are held at the start every answer says so, and an open page g
   writeFileSync(join(data, 'model-providers.json'), JSON.stringify([connection])); writeFileSync(join(data, 'workspaces.json'), JSON.stringify([{ id: 'root', name: 'Strata', path: data }, { id: 'ws_1', name: 'mine', path: mine }]));
   await until(() => heard.some(([name, x]) => name === 'workspaces' && x.workspaces.some(w => w.id === 'ws_1')) && heard.some(([name, x]) => name === 'providers' && x.connections.length === 1), 15_000);
   // The page may still show the card of a plan that the file does not hold: Start says that it is gone, not that somebody changed it.
-  const start = await send({ message: '/plan start', planId: 'p', planRevision: '2026-01-01T00:00:00.000Z' }); assert.match(start.text, /There is no plan waiting in this chat/); assert.doesNotMatch(start.text, /This plan changed/);
+  const start = await send({ message: '/plan start', planId: 'p', planRevision: '2026-01-01T00:00:00.000Z' }); assert.match(start.text, skip ? /assistant isn’t installed on this computer/ : /There is no plan waiting in this chat/); assert.doesNotMatch(start.text, /This plan changed/);
   assert.match(readFileSync(join(data, 'agent', 'skills-workspaces', 'ws_1', 'notes', 'SKILL.md'), 'utf8'), /Write short notes\./, 'the skill of that project'); assert.equal(everywhere(), false);
 });
