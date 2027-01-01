@@ -20,7 +20,7 @@ from pathlib import Path
 from unittest import mock
 
 from serve.frontend import ChatTemplate
-from serve.server import ByteTokenizer, MockEngine, Service, StrataEngine, serve
+from serve.server import ByteTokenizer, MockEngine, Service, StrataEngine, ordered_gpus, serve
 from serve import pool, pool_apply, pool_copy
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -724,18 +724,18 @@ class ApplyTest(Setup):
                              pool_apply.MAIN_BACKEND)
 
     def test_with_nothing_picked_the_main_alone_keeps_its_run_config(self):
-        """No "main" block: the main PC alone gets the run config less the pool's keys and layout flags, nothing more,
-        whether it names no card or two."""
+        """No "main" block and two cards that cannot share layers: the main PC alone gets the run config less the
+        pool's keys and layout flags, nothing more, and the larger card when it names both."""
         cards = [{"name": "RTX 3070", "vram_mib": 8192}, {"name": "RTX 3080", "vram_mib": 10240}]
         self.p.live[HERE] = {"ram_mib": 65536, "gpus": cards}
         self.pools.append({"name": "Pool M", "model": "m", "pcs": [HERE], "cuts": [], "path": "chain"})
         self.save_pools()
-        for named in ({}, {"gpu": [0, 1]}):
+        for named, got in (({}, {}), ({"gpu": [0, 1]}, {"gpu": [1]})):
             with self.subTest(named=named):
                 self.p.written = self.p.config = {**self.cfg, **named}
                 (self.tmp / "main.json").write_text(json.dumps(self.p.written, indent=1))
                 want = {**{k: v for k, v in self.p.written.items() if k not in pool_apply.POOL_KEYS},
-                        "args": pool_apply.without(ARGS, pool.LAYOUT)}
+                        **got, "args": pool_apply.without(ARGS, pool.LAYOUT)}
                 self.assertEqual(pool_apply.apply(self.p, "Pool M", [HERE], [])[0], "applied")
                 self.assertEqual(json.loads((self.tmp / "main.json").read_text()), want)
                 self.assertNotIn("--layer-split", self.engine.spawn[1])
@@ -1542,14 +1542,78 @@ class DefaultTest(Setup):
         self.assertEqual((json.loads(self.main_json())["gpu"], self.pc(HERE)["cards_why"]),
                          ([0, 1], pool_apply.MAIN_OFF.format(pc="Main PC", what="parking (--conversation-cache-mib)")))
 
-    def test_a_main_serving_alone_shows_its_default_without_a_pending_change(self):
-        """Serving alone, the main PC's switches show both cards on, so the owner can switch one off before a pool
-        moves it; alone it stays as its run config says, so nothing is pending."""
-        self.pools.append({"name": "Pool M", "model": "m", "pcs": [HERE], "cuts": [], "path": "chain"})
-        self.save_pools()
-        self.assertEqual(pool_apply.apply(self.p, "Pool M", [HERE], [])[0], "applied")
+    def alone(self, **config) -> tuple:
+        """Pool M, the main PC alone, applied on the run config with `config` added: how it ended, the "gpu" written,
+        the cards, cut and split devices its engine starts on."""
+        self.p.written = self.p.config = {**self.p.config, **config}
+        (self.tmp / "main.json").write_text(json.dumps(self.p.written, indent=1))
+        if "Pool M" not in [x["name"] for x in self.pools]:
+            self.pools.append({"name": "Pool M", "model": "m", "pcs": [HERE], "cuts": [], "path": "chain"})
+            self.save_pools()
+        ended = pool_apply.apply(self.p, "Pool M", [HERE], [])
+        on = pool.flags(self.engine.spawn[1])
+        return (ended[0], json.loads(self.main_json()).get("gpu"), self.engine.spawn[4].get("CUDA_VISIBLE_DEVICES"),
+                on.get("--layer-split"), on.get("--split-device"))
+
+    def test_the_main_alone_runs_on_both_cards_by_default(self):
+        """With no pick, whatever cards the run config names, the main PC alone shares every layer between its two
+        cards; GET /pool shows that cut, nothing is pending, and a server started on the run config shows the same."""
+        for named in ({}, {"gpu": [0, 1]}, {"gpu": [0]}):
+            with self.subTest(named=named):
+                self.doCleanups()
+                self.setUp()
+                self.assertEqual(self.alone(pool_args=self.p.config["args"], **named),
+                                 ("applied", [0, 1], "0,1", "19", "1"))
+                cfg = json.loads((self.tmp / "main.json").read_text())
+                self.assertEqual((cfg["args"][-4:], ordered_gpus(cfg)),
+                                 (["--layer-split", "19", "--split-device", "1"], [0, 1]))
+                restarted = pool.Pool(self.svc, self.tmp / "cluster.json", cfg["pool_facts"], cfg.get("pool_cuts"), cfg,
+                                      copy.deepcopy(cfg), self.tmp / "main.json")
+                restarted.waited, restarted.live[HERE] = True, self.p.live[HERE]
+                for p in (self.p, restarted):
+                    got = p.view()
+                    main = next(x for x in got["pcs"] if x["id"] == HERE)
+                    self.assertEqual(([(c["owner_on"], c["layers"], c["head"]) for c in main["cards"]],
+                                      main["stale_limit"], got["serving"]["cuts"]),
+                                     ([(True, [0, 19], False), (True, [19, 48], True)], False, []))
+                    self.assertEqual([x["name"] for x in got["pools"] if x["applied"]], ["Pool M"])
+                self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30])[0], "applied")
+                self.assertEqual(pool.flags(json.loads(self.main_json())["args"])["--layer-split"], "12,30")
+
+    def test_a_main_alone_on_one_card_moves_to_its_default_on_apply(self):
+        """Serving alone on the card its owner picked, then with no pick: both cards show as a pending change, which
+        an apply of the same layout carries out."""
+        self.pick(main=[1])
+        self.assertEqual(self.alone(), ("applied", [1], "1", None, None))
+        self.pick()
+        self.assertTrue(self.pc(HERE)["stale_limit"])
+        self.assertEqual(self.alone(), ("applied", [0, 1], "0,1", "19", "1"))
+
+    def test_a_main_alone_that_parks_stays_on_its_larger_card_and_says_why(self):
+        self.engine.spawn = (self.engine.spawn[0], ARGS, *self.engine.spawn[2:])
+        self.assertEqual(self.alone(args=ARGS, gpu=[0, 1]), ("applied", [1], "1", None, None))
         main = self.pc(HERE)
-        self.assertEqual(([c["owner_on"] for c in main["cards"]], main["stale_limit"]), ([True, True], False))
+        self.assertEqual(([c["layers"] for c in main["cards"]], main["stale_limit"], main["cards_why"]),
+                         ([None, [0, 48]], False, pool_apply.MAIN_KEEPS.format(
+                             pc="Main PC", what="parking (--conversation-cache-mib)")))
+
+    def test_the_main_alone_waits_for_its_cards_to_be_read(self):
+        """Right after a server start nothing is known of the cards that the pick or the run config names: Apply says
+        so and asks for them, and once they are read it runs on them."""
+        for picked, named, want in (([1], {}, ([1], "1", None, None)), (None, {"gpu": [0, 1]},
+                                                                       ([0, 1], "0,1", "19", "1"))):
+            with self.subTest(picked=picked):
+                self.doCleanups()
+                self.setUp()
+                self.pick(main=picked)
+                read, before = self.p.live.pop(HERE), self.engine.spawn
+                self.assertEqual(self.alone(**named)[0], "unchanged")
+                self.assertEqual(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool M")),
+                                 (pool_apply.NOT_READ, None))
+                self.assertIs(self.engine.spawn, before)
+                self.p.ask.assert_called()
+                self.p.live[HERE] = read
+                self.assertEqual(self.alone(**named), ("applied", *want))
 
     def test_a_start_that_fails_on_a_default_card_names_it(self):
         """The engine does not start on both main PC cards: the old layout comes back, and the line names the card the

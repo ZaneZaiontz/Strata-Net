@@ -236,11 +236,11 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     """Why the saved pool `pool` cannot be applied by the server of `p` (a Pool; `g` its gather()), its "cards" ({ID:
     [CARD, ...]}, the fastest test's own layouts) taking the place of those PCs' picks, checked in this order, the
     first that holds: a ring; a first PC that is not this PC; two or more cards here that this server has not read yet
-    since it started, while their saved facts lack the SMs or top clock (NOT_READ, not on an AMD or Intel engine nor for
-    this PC alone; the cards are then asked for); already serving (not while the last apply's
-    "down" stands, see shown: its files still name the old layout, which does not serve; nor while a worker of it is
-    gone, Pool.workers, so applying it again starts that worker, nor while one runs with an older limit,
-    Pool.stale_limits, so applying it again starts it with the new one; never with `serves_ok`, for a
+    since it started, while their saved facts lack the SMs or top clock, or for this PC alone lack a card that its pick
+    or run config names (NOT_READ, not on an AMD or Intel engine; the cards are then asked for); already serving (not
+    while the last apply's "down" stands, see shown: its files still name the old layout, which does not serve; nor
+    while a worker of it is gone, Pool.workers, so applying it again starts that worker, nor while one runs with an
+    older limit, Pool.stale_limits, so applying it again starts it with the new one; never with `serves_ok`, for a
     caller that checks the layout it will put back later); this PC's picked cards when it cannot run on them (several),
     when its owner has them share too few layers to cut (pool.tier_short, asked without facts, so before any size)
     or when they changed on an AMD or Intel engine, which Apply does not move (MAIN_BACKEND); a model file this PC
@@ -296,8 +296,9 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     now = p.live.get(g["here"])
     here = now or (g["results"]["pcs"].get(g["here"]) or {}).get("info") or {}
     gpus = here.get("gpus") or []
-    if members and not now and p.config.get("backend") not in ("hip", "sycl") and len(gpus) > 1 \
-            and not all(c.get("sms") and c.get("max_clock_mhz") for c in gpus):
+    unread = not members and any(i >= len(gpus) for i in pools.cards_of(g.get("main")) or [])
+    if not now and p.config.get("backend") not in ("hip", "sycl") and (unread or len(gpus) > 1 and not all(
+            c.get("sms") and c.get("max_clock_mhz") for c in gpus)):
         p.ask(g)
         return NOT_READ, None
     ran = {pid: set(cards) for pid, (cards, _) in (g.get("runs") or {}).items()}
@@ -330,14 +331,11 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
         default."""
         if cards != one or len(cards) > 1:
             defaults[pid] = cards
-            added.extend(f"{name}'s {info['gpus'][i].get('name') or 'card'}" for i in cards if i not in one)
+            added.extend(turned_on(name, info, cards, one))
 
     one = (g.get("runs") or {}).get(g["here"], ([], []))[0]
     if not (g.get("main") or {}).get("picked") and p.config.get("backend") not in ("hip", "sycl"):
-        largest = pools.cards_in_use(here, {"cards": one})[-1:]
-        cards = default_cards(here, largest, pool_check.MAIN, False, args, main_keeps(p, args, env),
-                              span=None if stage_tune.takes_tier(p.config) else spans.get(g["here"]))[0]
-        by_default(g["here"], pool_check.MAIN, here, cards, one)
+        by_default(g["here"], pool_check.MAIN, here, main_default(p, here, one, spans.get(g["here"])), one)
     for pid in members:
         if pid not in g["approved"]:
             return NOT_APPROVED.format(pc=names.get(pid, pid)), None
@@ -599,6 +597,19 @@ def default_cards(info: dict, one: list, name: str, member: bool, args, keeps: s
     return (one, line.format(pc=name, what=keeps)) if line else (two, None)
 
 
+def main_default(p, info: dict, one: list, span: tuple | None) -> list[int]:
+    """The cards an apply runs the main PC of `p` (its facts `info`) on with no pick: default_cards over its layers
+    `span`, else the largest of `one`."""
+    _, args, env, _ = p.spawn()
+    return default_cards(info, pools.cards_in_use(info, {"cards": one})[-1:], pool_check.MAIN, False, args,
+                         main_keeps(p, args, env), span=None if stage_tune.takes_tier(p.config) else span)[0]
+
+
+def turned_on(name: str, info: dict, cards: list, one: list) -> list[str]:
+    """The `cards` of the PC `name` (its facts `info`) that are not in `one`, as an apply's lines name them."""
+    return [f"{name}'s {info['gpus'][i].get('name') or 'card'}" for i in cards if i not in one]
+
+
 def several(info: dict, cards: list, member: bool = False, relay: bool = False, asked: bool = False) -> str | None:
     """Why a PC (its facts `info`) cannot run on its `cards` (cards_in_use) when they are two or more, as a line with
     {pc} in it: a card that gives no SMs or top clock (stage_node.card_cuts, NVIDIA only); for a `member` also a
@@ -630,10 +641,12 @@ def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None
     "strays", no new worker, the run config less POOL_KEYS and the layout flags
     (pool.LAYOUT), and the engine's spawn without them.  With a pick (the "main" block's "cards") it runs on the
     largest card of it alone, as its "gpu" when that differs, or for an engine that takes_tier on both, one of them for
-    experts, as in a pool (stage_tune.tier_cards; with the owner's "none" on the largest alone); without one the run
-    config stays as it is, unless such an engine would leave a card it names idle (pool.idle_card): then it runs on the
-    default cards.  Both cards sharing the layers with no pool is a Settings start (a plain local split of every
-    layer), not a pool's."""
+    experts, as in a pool (stage_tune.tier_cards; with the owner's "none" on the largest alone).  With none it runs on
+    main_default's cards, the largest its run config names when two cannot share the layers.  On two its "gpu" names
+    both and its args cut every layer between them (stage_node.card_cuts), so a server start on the run config runs the
+    same, and "defaults" names a card the run config did not.  The run config keeps its cards on an AMD or Intel engine,
+    and for an engine that takes_tier unless a card it names would stay idle (pool.idle_card): then it runs on the
+    default cards."""
     outdir = p.run_config.parent if p.run_config else None
     if outdir is None or not alone and ("pool_members" not in p.written or not (outdir / "nodes.json").exists()):
         return OLD_CONFIG, None
@@ -661,15 +674,22 @@ def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None
         return NOT_MADE, None
     gone = [s for s in old if not member_node(g, s).call("/info", timeout=ASK_S).get("ok")]
     strays = [s for s in pools.first_left(outdir) if runs(member_node(g, s).call("/info", timeout=ASK_S), s["port"])]
-    cards = pools.cards_in_use(info, g.get("main")) if picked else []
+    cards, one, cuts = pools.cards_in_use(info, g.get("main")) if picked else [], [], []
+    by_default = not picked and not stage_tune.takes_tier(cfg) and cfg.get("backend") not in ("hip", "sycl")
+    if by_default:
+        end, one = p.facts.get("layers") or p.file_layers, p.main_ran(info.get("gpus") or [])
+        cards = main_default(p, info, one, (0, end))
+        cuts = stage_node.card_cuts(0, end, [info["gpus"][i] for i in cards]) if len(cards) > 1 else []
     layout, tier = pools.layout_flags(cfg), stage_tune.tier_cards(cfg, g.get("main"), info.get("gpus"), cards)
-    cfg["args"] = without(cfg["args"], layout if cards else pools.LAYOUT) + (stage_tune.TIER_ARGS if tier else [])
-    cards = tier or cards[-1:]
-    if cards and cards != gpu_list(cfg):
+    cfg["args"] = without(cfg["args"], layout if cards else pools.LAYOUT) + (stage_tune.TIER_ARGS if tier else []) \
+        + (["--layer-split", str(cuts[0]), "--split-device", "1"] if cuts else [])
+    cards = tier or (cards if cuts else cards[-1:])
+    if cards and cards != (gpu_list(cfg) or one):
         cfg["gpu"] = cards
     return None, {"pool": pool, "cfg": cfg, "reqs": [], "old": old, "strays": strays, "ctx": ctx, "outdir": outdir,
                   "node": lambda s: member_node(g, s), "spawn": respawned(p.svc.engine.spawn, cfg, layout),
-                  "probe": False, "copies": [], "gone": gone}
+                  "probe": False, "copies": [], "gone": gone,
+                  "defaults": turned_on(pool_check.MAIN, info, cards, one) if by_default else []}
 
 
 def runs(info: dict, port: int) -> bool:

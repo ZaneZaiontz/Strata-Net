@@ -1706,7 +1706,7 @@ stopped, and nothing is written but, at the last check, the neighbours' certific
 |---|---|
 | A ring | A ring cannot be applied: the engine runs only a chain. |
 | The first PC is not this PC | Its first PC must be Main PC, which holds the first layers and the head. |
-| Right after a server start: Main PC has two or more cards, they are not read yet, and `check.json` lacks their SMs or top clock. Apply then asks for the reading. Not on an AMD or Intel engine, nor for Main PC alone | Main PC's graphics cards have not been read yet. Try again in a moment. |
+| Right after a server start: Main PC has two or more cards, they are not read yet, and `check.json` lacks their SMs or top clock, or, for Main PC alone, a card that its pick or run config names. Apply then asks for the reading. Not on an AMD or Intel engine | Main PC's graphics cards have not been read yet. Try again in a moment. |
 | It serves already (not while the last apply's `down` stands and the engine has not been loaded since: the files still name that layout, but it does not serve) | This layout is already serving. |
 | This PC was a member before, and its model files hold only the layers it was sent: its own new layers are missing | The main PC holds only a part of m.gguf: 5120 MiB of what is needed is missing, as m.gguf.ranges.json beside it says. Put the whole file there, delete that .ranges.json file, then try again. |
 | With a NemoChonk model and `"expert_card": "none"`: Main PC holds too few layers to cut between two cards | Main PC holds too few layers in this layout to share them between two graphics cards. |
@@ -1788,6 +1788,10 @@ RAM holds about 47 of the 54 GiB the model needs there. Turn on "Read from the d
 panel to apply this layout.", or, with its RAM not known, the line for that above. The NemoChonk engine keeps every
 expert in RAM, so there a layout that does not fit Main PC's RAM is refused, whatever the switch says. Only Main PC
 reads from its drive. The run config keeps the pool's `--prefill`, `--max-context` and model name.
+With no cards picked, the engine shares all layers between Main PC's two usable NVIDIA cards, and the run config gets
+`"gpu"`, `--layer-split K` and `--split-device 1`. Where it cannot, it runs on the larger card its run config names.
+With cards picked it runs on the largest of them alone. The NemoChonk engine is different, see
+[Several graphics cards in the main PC](#several-graphics-cards-in-the-main-pc).
 
 Then the apply, in this order:
 
@@ -2114,8 +2118,8 @@ with each other ready PC in place of its last PC, by id) and benchmarks the two 
 also benchmarks the pick with one PC's cards flipped, once for each PC of the pick that may use two graphics cards and
 whose cards the owner did not pick (`"cards_by"` none or `"fastest"`): one card becomes its two largest, two become its
 larger one alone. A member is tried that way only when Apply would take it (its agent takes `"split"`, it is the last
-PC, the main PC keeps no conversation checkpoints); the main PC is tried either way, but not alone, since the main PC
-alone runs on one card. A trial that Apply refuses is skipped and its reason says why. After a trial, every layout
+PC, the main PC keeps no conversation checkpoints); the main PC is tried either way, but not alone.
+A trial that Apply refuses is skipped and its reason says why. After a trial, every layout
 the job loads, the layout from before too, runs each PC on the cards it ran on before the job. A winner on other cards
 has them written on those PCs with `"cards_by": "fastest"` once it serves; an owner's pick is never changed. The
 highest measured prose wins unless it is within 2% of the pick, and the winner serves only when it is more than 2%
