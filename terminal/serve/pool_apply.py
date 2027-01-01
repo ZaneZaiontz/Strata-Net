@@ -24,6 +24,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shutil
 import ssl
 import threading
 import time
@@ -237,9 +238,9 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     [CARD, ...]}, the fastest test's own layouts) taking the place of those PCs' picks, checked in this order, the
     first that holds: a ring; a first PC that is not this PC; two or more cards here that this server has not read yet
     since it started, while their saved facts lack the SMs or top clock, or for this PC alone lack a card that its pick
-    or run config names (NOT_READ, not on an AMD or Intel engine; the cards are then asked for); already serving (not
-    while the last apply's "down" stands, see shown: its files still name the old layout, which does not serve; nor
-    while a worker of it is gone, Pool.workers, so applying it again starts that worker, nor while one runs with an
+    or run config names, or when its last reading gave no card at all while it has nvidia-smi (NOT_READ, not on an AMD
+    or Intel engine; the cards are then asked for); already serving (not while the last apply's "down" stands, see
+    shown: its files still name the old layout, which does not serve; nor while a worker of it is gone, Pool.workers, so applying it again starts that worker, nor while one runs with an
     older limit, Pool.stale_limits, so applying it again starts it with the new one; never with `serves_ok`, for a
     caller that checks the layout it will put back later); this PC's picked cards when it cannot run on them (several),
     when its owner has them share too few layers to cut (pool.tier_short, asked without facts, so before any size)
@@ -297,8 +298,9 @@ def refusal(p, g: dict, pool: dict, serves_ok: bool = False,
     here = now or (g["results"]["pcs"].get(g["here"]) or {}).get("info") or {}
     gpus = here.get("gpus") or []
     unread = not members and any(i >= len(gpus) for i in pools.cards_of(g.get("main")) or [])
-    if not now and p.config.get("backend") not in ("hip", "sycl") and (unread or len(gpus) > 1 and not all(
-            c.get("sms") and c.get("max_clock_mhz") for c in gpus)):
+    failed = unread and not gpus and shutil.which("nvidia-smi")
+    if p.config.get("backend") not in ("hip", "sycl") and (failed or not now and (unread or len(gpus) > 1 and not all(
+            c.get("sms") and c.get("max_clock_mhz") for c in gpus))):
         p.ask(g)
         return NOT_READ, None
     ran = {pid: set(cards) for pid, (cards, _) in (g.get("runs") or {}).items()}

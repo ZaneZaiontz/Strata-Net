@@ -1668,6 +1668,22 @@ class DefaultTest(Setup):
                 self.p.live[HERE] = read
                 self.assertEqual(self.alone(**named), ("applied", *want))
 
+    def test_a_main_alone_whose_cards_could_not_be_read_is_asked_again(self):
+        """A look that got no card from nvidia-smi: Apply says so and changes nothing, whether the pick or the run
+        config names a card.  A PC without nvidia-smi is not refused for it."""
+        for picked, named in (([0, 1], {}), (None, {"gpu": [0, 1]})):
+            with self.subTest(picked=picked):
+                self.doCleanups()
+                self.setUp()
+                self.pick(main=picked)
+                self.p.live[HERE] = {"ram_mib": 65536, "gpus": []}
+                with mock.patch("shutil.which", return_value="nvidia-smi"):
+                    self.assertEqual(self.alone(**named)[0], "unchanged")
+                    self.assertEqual(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool M")),
+                                     (pool_apply.NOT_READ, None))
+                with mock.patch("shutil.which", return_value=None):
+                    self.assertIsNone(pool_apply.refusal(self.p, self.p.gather(), self.named("Pool M"))[0])
+
     def test_a_start_that_fails_on_a_default_card_names_it(self):
         """The engine does not start on both main PC cards: the old layout comes back, and the line names the card the
         default turned on and says how to turn it off."""
