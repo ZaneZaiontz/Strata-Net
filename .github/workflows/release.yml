@@ -21,6 +21,10 @@
 # program loads the same pip cuBLAS and CUDA runtime as the engine and the encoder.  Its archs need 120a-real, not 120:
 # without the "a" nc_kernels.cu leaves out its MXFP4 kernels for the RTX 50 cards, without a warning.
 #
+# The Qwen 4 engine (part qwen4; engine/'s strata, upstream Strata's engine compiled for Qwen4-35B-A3B's shape, q4_lite)
+# has a zip of its own, for CUDA 13 on Linux only: strata-qwen4-linux-x64.zip.  Neither setup nor stratanet downloads it:
+# it is unpacked by hand (docs/POOLS.md).
+#
 # LINK_VERSION (<CMakeLists.txt's version>-net.<n>): bump n only when the engine binary changes (its sources, its
 # build, the toolkit); an upstream merge that changes CMakeLists.txt's version starts again at <new version>-net.1.
 # Releases before Strata-Net are <version>-link.<n>: the first -net one starts at -net.1, and setup puts every -net
@@ -185,7 +189,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [engine, vision, nemochonk]
+        part: [engine, vision, nemochonk, qwen4]
     defaults:
       run:
         shell: bash
@@ -229,6 +233,14 @@ jobs:
           python3 .github/scripts/build_release.py ${{ matrix.part }} --build build --cuda /usr/local/cuda-13.0
           --archs "75-real;86-real;89-real;${{ matrix.part == 'nemochonk' && '120a-real' || '120' }}"
           ${{ matrix.part != 'vision' && '-D OPENSSL_ROOT_DIR=/opt/openssl' || '' }}
+      - name: the Qwen 4 engine is built for the q4_lite shape
+        if: matrix.part == 'qwen4'
+        env:
+          LD_LIBRARY_PATH: /usr/local/cuda-13.0/targets/x86_64-linux/lib
+        run: |
+          build/strata --build-info
+          shape=$(build/strata --geometry)
+          [ "$shape" = q4_lite ] || { echo "::error::build/strata is built for $shape, not q4_lite"; exit 1; }
       - name: what it needs (libraries, glibc 2.28 at most, no libstdc++ / libgcc_s)
         run: |
           bad=0
@@ -287,6 +299,7 @@ jobs:
             python3 tools/make_release.py --platform "$p" --link "$LINK" \
               --nemochonk "parts/build-$p-cuda13-nemochonk" --out dist
           done
+          python3 tools/make_release.py --platform linux --link "$LINK" --qwen4 parts/build-linux-cuda13-qwen4 --out dist
           ls -l dist
           (cd dist && sha256sum -c SHA256.txt)
       - name: the source archive and the two install scripts, added to SHA256.txt
@@ -339,6 +352,12 @@ jobs:
         run: |
           unzip -q dist/strata-nemochonk-gguf-linux-x64.zip -d "$RUNNER_TEMP/nemochonk"
           bash .github/scripts/nemochonk_floor.sh "$RUNNER_TEMP/nemochonk" "$RUNNER_TEMP/wheels/nvidia/cu13/lib" "$LINK" \
+            rockylinux/rockylinux:8.10@sha256:e8a49c5403b687db05d4d67333fa45808fbe74f36e683cec7abb1f7d0f2338c6 \
+            ubuntu:20.04@sha256:8feb4d8ca5354def3d8fce243717141ce31e2c428701f6682bd2fafe15388214
+      - name: the Qwen 4 engine's --version and --geometry on Rocky Linux 8 and Ubuntu 20.04, with the same wheels
+        run: |
+          unzip -q dist/strata-qwen4-linux-x64.zip -d "$RUNNER_TEMP/qwen4"
+          bash .github/scripts/linux_floor.sh "$RUNNER_TEMP/qwen4" "$RUNNER_TEMP/wheels/nvidia/cu13/lib" \
             rockylinux/rockylinux:8.10@sha256:e8a49c5403b687db05d4d67333fa45808fbe74f36e683cec7abb1f7d0f2338c6 \
             ubuntu:20.04@sha256:8feb4d8ca5354def3d8fce243717141ce31e2c428701f6682bd2fafe15388214
 
