@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makePrivate, makePrivateDir } from '../server/private-file.mjs';
+import { assertPrivate } from './helpers/assert-private.mjs';
 import { lazyModelEntries } from '../server/native-models.mjs';
 
 test('#12518 makePrivateDir and makePrivate degrade gracefully when Windows HIPS blocks icacls.exe', () => {
@@ -21,6 +23,15 @@ test('#12518 makePrivateDir and makePrivate degrade gracefully when Windows HIPS
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('a file whose rights are its own and not inherited is limited to its owner too', { skip: process.platform !== 'win32' && 'NTFS rights' }, t => {
+  const dir = mkdtempSync(join(tmpdir(), 'strata-priv-')), file = join(dir, 'keys.json');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(file, 'ok');
+  execFileSync('icacls.exe', [file, '/inheritance:r', '/grant', '*S-1-5-11:(M)', '*S-1-5-18:F', '*S-1-5-32-544:F'], { windowsHide: true });
+  makePrivate(file);
+  assertPrivate(file);
 });
 
 test('#12568 lazyModelEntries exposes unloaded lazy_load models without duplicating live instances', () => {
