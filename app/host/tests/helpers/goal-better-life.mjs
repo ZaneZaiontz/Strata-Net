@@ -21,8 +21,8 @@ async function play(S, o) {
 }
 L = world({ after() {} }, play, { base, files: existsSync(join(base, 'did.txt')) ? {} : { 'a.txt': 'v0' }, now: Date.now, point: () => { if (++hits === at) die(); } });
 if (!L.run() && !L.chain.rows.runs(false).length) L.say('continuous start'); else L.chain.start(0); appendFileSync(join(base, 'did.txt'), 'open\n');
-for (const end = Date.now() + 100_000; ;) {
-  const r = L.run(); if (r?.state === 'resting' && !r.op) { if ((r.angle ?? 0) >= total) break; await L.chain.page('look', { chatId: 'c' }); } if (Date.now() > end || r?.state === 'paused' || r?.state === 'done') { console.log(JSON.stringify({ stuck: r, logs: L.logs.slice(-5) })); process.exit(3); } await L.chain.tick(); await sleep(1);
+for (let end = 0, seen; ;) {
+  const r = L.run(); if (!end || seen !== r?.angle && (r?.angle ?? 0) <= total) { seen = r?.angle; end = Date.now() + 100_000; } if (r?.state === 'resting' && !r.op) { if ((r.angle ?? 0) >= total) break; await L.chain.page('look', { chatId: 'c' }); } if (Date.now() > end || r?.state === 'paused' || r?.state === 'done') { console.log(JSON.stringify({ stuck: r, logs: L.logs.slice(-5) })); process.exit(3); } await L.chain.tick(); await sleep(1);
 }
 const run = L.run(), goals = L.chain.rows.goals(run.id), files = Object.fromEntries(readdirSync(L.dir, { recursive: true }).map(f => String(f).replaceAll('\\', '/')).filter(f => /\.\w+$/.test(f)).map(f => [f, L.get(f)]));
 console.log(JSON.stringify({ files, hits, op: run.op, looks: run.angle, ways: WAY, checks: run.checks.map(c => c.by), goals: goals.map(g => [g.text, g.state, g.n, g.end]) })); await L.close(); process.exit(0);
