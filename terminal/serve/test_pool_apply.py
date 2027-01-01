@@ -691,8 +691,9 @@ class ApplyTest(Setup):
                             pool_apply.MAIN_BACKEND)
 
     def test_the_main_pc_alone_follows_its_pick(self):
-        """After the pool on both main PC cards, the main PC alone runs on the larger one alone, not stale; picked on
-        card 0 it is stale until loaded again, then runs on card 0.  On an AMD engine a changed card is refused."""
+        """After the pool on both main PC cards, the main PC, which parks, alone runs on the larger one alone, not
+        stale; picked on card 0 it is stale until loaded again, then runs on card 0.
+        On an AMD engine a changed card is refused."""
         cards = [{"name": "RTX 3070", "vram_mib": 8192, "sms": 46, "max_clock_mhz": 2100},
                  {"name": "RTX 3080", "vram_mib": 10240, "sms": 68, "max_clock_mhz": 2100}]
         self.p.live[HERE] = {"ram_mib": 65536, "gpus": cards}
@@ -1556,12 +1557,15 @@ class DefaultTest(Setup):
                 on.get("--layer-split"), on.get("--split-device"))
 
     def test_the_main_alone_runs_on_both_cards_by_default(self):
-        """With no pick, whatever cards the run config names, the main PC alone shares every layer between its two
-        cards; GET /pool shows that cut, nothing is pending, and a server started on the run config shows the same."""
-        for named in ({}, {"gpu": [0, 1]}, {"gpu": [0]}):
-            with self.subTest(named=named):
+        """With no pick or a pick of both, whatever cards the run config names, the main PC alone shares every layer
+        between its two cards; GET /pool shows that cut, nothing is pending, and a server started on the run config
+        shows the same."""
+        for picked, named in ((None, {}), (None, {"gpu": [0, 1]}), (None, {"gpu": [0]}), ([1, 0], {}),
+                              ([0, 1], {"gpu": [1]})):
+            with self.subTest(picked=picked, named=named):
                 self.doCleanups()
                 self.setUp()
+                self.pick(main=picked)
                 self.assertEqual(self.alone(pool_args=self.p.config["args"], **named),
                                  ("applied", [0, 1], "0,1", "19", "1"))
                 cfg = json.loads((self.tmp / "main.json").read_text())
@@ -1581,21 +1585,36 @@ class DefaultTest(Setup):
                 self.assertEqual(pool.flags(json.loads(self.main_json())["args"])["--layer-split"], "12,30")
 
     def test_a_main_alone_on_one_card_moves_to_its_default_on_apply(self):
-        """Serving alone on the card its owner picked, then with no pick: both cards show as a pending change, which
-        an apply of the same layout carries out."""
-        self.pick(main=[1])
-        self.assertEqual(self.alone(), ("applied", [1], "1", None, None))
-        self.pick()
-        self.assertTrue(self.pc(HERE)["stale_limit"])
-        self.assertEqual(self.alone(), ("applied", [0, 1], "0,1", "19", "1"))
+        """Serving alone on the card its owner picked, then with no pick or both ticked: both cards show as a pending
+        change, which an apply of the same layout carries out."""
+        for card, then in ((1, None), (1, [0, 1]), (0, [0, 1])):
+            with self.subTest(card=card, then=then):
+                self.pick(main=[card])
+                self.assertEqual(self.alone(), ("applied", [card], str(card), None, None))
+                self.pick(main=then)
+                self.assertTrue(self.pc(HERE)["stale_limit"])
+                self.assertEqual(self.alone(), ("applied", [0, 1], "0,1", "19", "1"))
 
     def test_a_main_alone_that_parks_stays_on_its_larger_card_and_says_why(self):
-        self.engine.spawn = (self.engine.spawn[0], ARGS, *self.engine.spawn[2:])
-        self.assertEqual(self.alone(args=ARGS, gpu=[0, 1]), ("applied", [1], "1", None, None))
+        for picked in (None, [0, 1]):
+            with self.subTest(picked=picked):
+                self.doCleanups()
+                self.setUp()
+                self.pick(main=picked)
+                self.engine.spawn = (self.engine.spawn[0], ARGS, *self.engine.spawn[2:])
+                self.assertEqual(self.alone(args=ARGS, gpu=[0, 1]), ("applied", [1], "1", None, None))
+                main = self.pc(HERE)
+                self.assertEqual(([c["layers"] for c in main["cards"]], main["stale_limit"], main["cards_why"]),
+                                 ([None, [0, 48]], False, pool_apply.MAIN_KEEPS.format(
+                                     pc="Main PC", what="parking (--conversation-cache-mib)")))
+
+    def test_two_picked_cards_that_cannot_share_run_the_larger_alone(self):
+        """A picked card that gives no SMs: the main PC alone runs on the larger one, nothing pending, and says why."""
+        self.cards[0] = {k: v for k, v in self.RTX_3070.items() if k != "sms"}
+        self.pick(main=[0, 1])
+        self.assertEqual(self.alone(), ("applied", [1], "1", None, None))
         main = self.pc(HERE)
-        self.assertEqual(([c["layers"] for c in main["cards"]], main["stale_limit"], main["cards_why"]),
-                         ([None, [0, 48]], False, pool_apply.MAIN_KEEPS.format(
-                             pc="Main PC", what="parking (--conversation-cache-mib)")))
+        self.assertEqual((main["stale_limit"], main["cards_why"]), (False, pool_apply.NOT_NVIDIA.format(pc="Main PC")))
 
     def test_the_main_alone_waits_for_its_cards_to_be_read(self):
         """Right after a server start nothing is known of the cards that the pick or the run config names: Apply says

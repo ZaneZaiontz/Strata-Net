@@ -547,13 +547,13 @@ def other_program(pc: str, info: dict, mine: str | None) -> str | None:
         pc=pc, theirs=theirs if pool_check.RELEASE.fullmatch(theirs) else "unknown", mine=mine)
 
 
-def usable(info: dict) -> list[int]:
+def usable(info: dict, pick: list | None = None) -> list[int]:
     """The cards of a PC's facts `info` a default may run it on, in the order they run (stage_node.served_gpus): of
-    those its lender lends, the largest CARDS_PER_PC that can share its layers (SMs and a top clock, NVIDIA's) and have
-    at least gpu_fit.MIN_CARD_GB of VRAM."""
+    those its lender lends (and of `pick`, when given), the largest CARDS_PER_PC that can share its layers
+    (SMs and a top clock, NVIDIA's) and have at least gpu_fit.MIN_CARD_GB of VRAM."""
     gpus = info.get("gpus") if isinstance(info.get("gpus"), list) else []
     fit = [i for i, c in enumerate(gpus) if isinstance(c, dict) and c.get("sms") and c.get("max_clock_mhz")
-           and (c.get("vram_mib") or 0) >= gpu_fit.MIN_CARD_GB * 1024]
+           and (c.get("vram_mib") or 0) >= gpu_fit.MIN_CARD_GB * 1024 and (pick is None or i in pick)]
     return stage_node.served_gpus(gpus, fit, stage_node.lent_cards(info))[-stage_node.CARDS_PER_PC:]
 
 
@@ -573,7 +573,8 @@ def main_keeps(p, args, env: dict | None) -> str | None:
 
 
 def default_cards(info: dict, one: list, name: str, member: bool, args, keeps: str | None = None,
-                  relay: bool = False, span: tuple | None = None) -> tuple[list[int], str | None]:
+                  relay: bool = False, span: tuple | None = None,
+                  pick: list | None = None) -> tuple[list[int], str | None]:
     """The cards a PC with no pick (its facts `info`, its `name`) runs on: its usable two when it has them and this
     layout can run it on them, else `one`, what it runs without a default (served_gpus' card for a `member`; for the
     main PC the cards its run config runs, or only the largest of them from refusal); with the line that says why it
@@ -581,8 +582,9 @@ def default_cards(info: dict, one: list, name: str, member: bool, args, keeps: s
     an older agent, or the main's engine `args` asking for checkpoints); MAIN_KEEPS when the main PC `keeps` something
     its engine turns off on two cards (main_keeps); FEW_LAYERS when its layers `span` (FIRST, END) cannot be cut between
     them (stage_node.card_cuts). An END that is not known (None) keeps `one`, unsaid; no `span` for a main PC whose
-    engine takes_tier, as one of its cards can hold experts for the other instead."""
-    two = usable(info)
+    engine takes_tier, as one of its cards can hold experts for the other instead.  With the owner's `pick` only its
+    cards count (the main PC alone)."""
+    two = usable(info, pick)
     if len(two) < 2:
         return one, None
     line = DEFAULT_WHY.get(several(info, two, True, relay, pools.checkpoints(args))) if member else \
@@ -597,12 +599,12 @@ def default_cards(info: dict, one: list, name: str, member: bool, args, keeps: s
     return (one, line.format(pc=name, what=keeps)) if line else (two, None)
 
 
-def main_default(p, info: dict, one: list, span: tuple | None) -> list[int]:
-    """The cards an apply runs the main PC of `p` (its facts `info`) on with no pick: default_cards over its layers
-    `span`, else the largest of `one`."""
+def main_default(p, info: dict, one: list, span: tuple | None, pick: list | None = None) -> list[int]:
+    """The cards an apply runs the main PC of `p` (its facts `info`) on with no pick, or alone with its owner's `pick`:
+    default_cards over its layers `span`, else the largest of `one`."""
     _, args, env, _ = p.spawn()
     return default_cards(info, pools.cards_in_use(info, {"cards": one})[-1:], pool_check.MAIN, False, args,
-                         main_keeps(p, args, env), span=None if stage_tune.takes_tier(p.config) else span)[0]
+                         main_keeps(p, args, env), span=None if stage_tune.takes_tier(p.config) else span, pick=pick)[0]
 
 
 def turned_on(name: str, info: dict, cards: list, one: list) -> list[str]:
@@ -639,14 +641,14 @@ def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None
     Else run's plan: the old workers (none while this PC serves alone, as after an apply that ended "down"), those
     whose agent does not answer as "gone", the workers an unfinished first layout may have left that still run as
     "strays", no new worker, the run config less POOL_KEYS and the layout flags
-    (pool.LAYOUT), and the engine's spawn without them.  With a pick (the "main" block's "cards") it runs on the
-    largest card of it alone, as its "gpu" when that differs, or for an engine that takes_tier on both, one of them for
-    experts, as in a pool (stage_tune.tier_cards; with the owner's "none" on the largest alone).  With none it runs on
-    main_default's cards, the largest its run config names when two cannot share the layers.  On two its "gpu" names
-    both and its args cut every layer between them (stage_node.card_cuts), so a server start on the run config runs the
-    same, and "defaults" names a card the run config did not.  The run config keeps its cards on an AMD or Intel engine,
-    and for an engine that takes_tier unless a card it names would stay idle (pool.idle_card): then it runs on the
-    default cards."""
+    (pool.LAYOUT), and the engine's spawn without them.  It runs on main_default's cards: two of its
+    pick (the "main" block's "cards"), or with none its usable two, else the largest card of the pick, or of those its
+    run config names.  On two its "gpu" names both and its args cut every layer between them (stage_node.card_cuts), so
+    a server start on the run config runs the same; with no pick "defaults" names a card the run config did not.  An
+    AMD or Intel engine runs on the largest card of a pick alone and else keeps its run config's.  One that takes_tier
+    runs on both cards of a pick, one of them for experts, as in a pool (stage_tune.tier_cards; with the owner's "none"
+    on the largest alone), and else keeps its run config's unless one would stay idle (pool.idle_card): then it runs on
+    the default cards."""
     outdir = p.run_config.parent if p.run_config else None
     if outdir is None or not alone and ("pool_members" not in p.written or not (outdir / "nodes.json").exists()):
         return OLD_CONFIG, None
@@ -675,21 +677,20 @@ def one_pc(p, g: dict, pool: dict, alone: bool) -> tuple[str | None, dict | None
     gone = [s for s in old if not member_node(g, s).call("/info", timeout=ASK_S).get("ok")]
     strays = [s for s in pools.first_left(outdir) if runs(member_node(g, s).call("/info", timeout=ASK_S), s["port"])]
     cards, one, cuts = pools.cards_in_use(info, g.get("main")) if picked else [], [], []
-    by_default = not picked and not stage_tune.takes_tier(cfg) and cfg.get("backend") not in ("hip", "sycl")
-    if by_default:
-        end, one = p.facts.get("layers") or p.file_layers, p.main_ran(info.get("gpus") or [])
-        cards = main_default(p, info, one, (0, end))
+    if not stage_tune.takes_tier(cfg) and cfg.get("backend") not in ("hip", "sycl"):
+        end, one = p.facts.get("layers") or p.file_layers, cards or p.main_ran(info.get("gpus") or [])
+        cards = main_default(p, info, one, (0, end), cards or None)
         cuts = stage_node.card_cuts(0, end, [info["gpus"][i] for i in cards]) if len(cards) > 1 else []
     layout, tier = pools.layout_flags(cfg), stage_tune.tier_cards(cfg, g.get("main"), info.get("gpus"), cards)
     cfg["args"] = without(cfg["args"], layout if cards else pools.LAYOUT) + (stage_tune.TIER_ARGS if tier else []) \
         + (["--layer-split", str(cuts[0]), "--split-device", "1"] if cuts else [])
     cards = tier or (cards if cuts else cards[-1:])
-    if cards and cards != (gpu_list(cfg) or one):
+    if cards and cards != (gpu_list(cfg) or ([] if picked else one)):
         cfg["gpu"] = cards
     return None, {"pool": pool, "cfg": cfg, "reqs": [], "old": old, "strays": strays, "ctx": ctx, "outdir": outdir,
                   "node": lambda s: member_node(g, s), "spawn": respawned(p.svc.engine.spawn, cfg, layout),
                   "probe": False, "copies": [], "gone": gone,
-                  "defaults": turned_on(pool_check.MAIN, info, cards, one) if by_default else []}
+                  "defaults": [] if picked else turned_on(pool_check.MAIN, info, cards, one)}
 
 
 def runs(info: dict, port: int) -> bool:

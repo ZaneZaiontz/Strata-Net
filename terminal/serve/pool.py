@@ -1370,16 +1370,23 @@ class Pool:
         stage_tune.prepare reads it; this PC alone with every layer, as pool_apply.one_pc counts them); one on standby
         as if it came last, its layers not known.
         g["cards_why"] holds, by id, the line that says why a PC stays on one card although two could serve, or, for
-        a main PC whose owner picked two, what its engine turns off there (MAIN_OFF)."""
+        a main PC whose owner picked two, what its engine turns off there (MAIN_OFF), or while it serves alone why an
+        apply runs it on the larger alone (also pool_apply.several's line)."""
         from serve import pool_apply
         serving, layers, why, tier = g["serving"], self.file_layers, {}, stage_tune.takes_tier(self.config)
         edges = dict(zip(serving["pcs"], zip([0, *serving["cuts"]], [*serving["cuts"], layers]))) \
             if serving["pcs"][1:] else {g["here"]: (0, self.facts.get("layers") or layers)}
-        keeps = pool_apply.main_keeps(self, args, env)
+        keeps, shares = pool_apply.main_keeps(self, args, env), \
+            not tier and self.config.get("backend") not in ("hip", "sycl")
         for n, (pid, name, spec, ok) in enumerate(g["pcs"]):
             if spec is None and not g["main"]["picked"] and self.config.get("backend") not in ("hip", "sycl"):
                 g["main"]["cards"], line = pool_apply.default_cards(infos[pid], g["main"]["cards"], name, False, args,
                                                                     keeps, span=None if tier else edges.get(pid))
+            elif spec is None and shares and not serving["pcs"][1:]:
+                pick = cards_in_use(infos[pid], g["main"])
+                line = pool_apply.several(infos[pid], pick)
+                line = line.format(pc=name) if line else pool_apply.default_cards(
+                    infos[pid], pick, name, False, args, keeps, span=edges[pid], pick=pick)[1]
             elif spec is None and keeps and len(cards_in_use(infos[pid], g["main"])) > 1:
                 line = pool_apply.MAIN_OFF.format(pc=name, what=keeps)
             elif spec is not None and not isinstance(spec.get("cards"), list):
@@ -1560,10 +1567,12 @@ class Pool:
         stage_tune.prepare adds them, against the nodes.json beside the run config; an entry without "gpu" ran on the
         default card, and facts that list no card at the moment do not count): a limit or the cards changed since the
         load.  This PC too when the cards it runs on (Pool.runs) are not its pick or default (the "main" block's), in
-        any order, or while it serves alone the largest card of its pick (pool_apply.one_pc).  For an engine that
+        any order, or while it serves alone those of its pick an apply would run (pool_apply.main_default; on an AMD or
+        Intel engine the largest).  For an engine that
         takes_tier the cards are those an apply would run, in their order (stage_tune.tier_cards, also alone), and one
         that only holds experts now but would not then, or the other way round, is stale too; alone with no pick it
         serves as its run config says, stale for its cards only with an idle_card.  Only this PC without that file."""
+        from serve import pool_apply
         here, ran = g["here"], (g.get("runs") or {}).get(g["here"])
         info = self.live.get(here) or (g["results"]["pcs"].get(here) or {}).get("info") or {}
         want = cards_in_use(info, g.get("main"))
@@ -1571,7 +1580,11 @@ class Pool:
         picked = (g.get("main") or {}).get("picked") or idle_card(self.config, self.spawn()[1])
         pair = stage_tune.tier_cards(self.config, g.get("main"), info.get("gpus") or [], want, self.facts,
                                      None if alone else (g["serving"]["cuts"] or [None])[0])
-        want = pair or (want[-1:] if picked and alone else want)
+        if alone and picked and not tier and self.config.get("backend") not in ("hip", "sycl"):
+            want = pool_apply.main_default(self, info, want, (0, self.facts.get("layers") or self.file_layers), want)
+        elif alone and picked:
+            want = want[-1:]
+        want = pair or want
         moved = ran and (ran[0] != want or bool(pair) != ("--peer-device" in self.spawn()[1]) if tier else
                          set(ran[0]) != set(want))
         main = {here} if moved and info.get("gpus") and (picked or not alone or not tier) else set()

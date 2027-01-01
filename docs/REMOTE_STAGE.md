@@ -1788,9 +1788,10 @@ RAM holds about 47 of the 54 GiB the model needs there. Turn on "Read from the d
 panel to apply this layout.", or, with its RAM not known, the line for that above. The NemoChonk engine keeps every
 expert in RAM, so there a layout that does not fit Main PC's RAM is refused, whatever the switch says. Only Main PC
 reads from its drive. The run config keeps the pool's `--prefill`, `--max-context` and model name.
-With no cards picked, the engine shares all layers between Main PC's two usable NVIDIA cards, and the run config gets
-`"gpu"`, `--layer-split K` and `--split-device 1`. Where it cannot, it runs on the larger card its run config names.
-With cards picked it runs on the largest of them alone. The NemoChonk engine is different, see
+With both cards picked or none, the engine shares all layers between Main PC's two usable NVIDIA cards, and the run
+config gets `"gpu"`, `--layer-split K` and `--split-device 1`. Where it cannot, it runs on the larger card of the pick,
+or of those its run config names. With one card picked it runs on that one. An AMD or Intel engine runs on the largest
+picked card alone. The NemoChonk engine is different, see
 [Several graphics cards in the main PC](#several-graphics-cards-in-the-main-pc).
 
 Then the apply, in this order:
