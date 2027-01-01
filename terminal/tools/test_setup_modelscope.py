@@ -133,6 +133,7 @@ class Download(Base):
         """A pinned file is checked against its fixed SHA-256 whatever the host says: ModelScope serves current files."""
         sha = hashlib.sha256(self.data).hexdigest()
         self.api(sha)                                  # ModelScope vouches for its own copy ...
+        os.environ["HF_ENDPOINT"] = os.environ["MODELSCOPE_ENDPOINT"]
         pins = {**setup.REPO_PINS, REPO: {**setup.REPO_PINS[REPO], Path(PATH).name: (len(self.data), "1" * 64)}}
         with mock.patch.object(setup, "REPO_PINS", pins), mock.patch.object(setup, "say"),                 self.assertRaises(SystemExit):         # ... but it is not the pinned file
             setup.download(HF_URL, self.dst)
