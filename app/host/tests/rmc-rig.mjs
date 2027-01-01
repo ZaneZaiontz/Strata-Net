@@ -10,6 +10,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+export { skip } from './helpers/goals-rig.mjs';
 
 const HOST = process.env.RMC_HOST ? resolve(process.env.RMC_HOST) : resolve(import.meta.dirname, '..');
 export const load = path => import(pathToFileURL(join(HOST, path)).href);

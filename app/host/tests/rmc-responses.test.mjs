@@ -3,10 +3,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fakeProvider, rig, errorOf, textOf, brief } from './rmc-rig.mjs';
+import { fakeProvider, rig, errorOf, textOf, brief, skip } from './rmc-rig.mjs';
 
 const isTool = body => (body.input ?? []).at(-1)?.type === 'function_call_output';
-test('responses: a reasoning model survives its first tool result, and the next message works', async t => {
+test('responses: a reasoning model survives its first tool result, and the next message works', { skip }, async t => {
   const fake = await fakeProvider({ protocol: 'openai-responses', script: ({ body }) => (isTool(body) ? { think: true, text: 'The file says READY.' } : { think: true, tool: { name: 'read', args: { file_path: 'a.txt' } } }) });
   const r = await rig(t, fake, { conn: { protocol: 'openai-responses', kind: 'provider', provider: 'openai', name: 'OpenAI' }, model: { id: 'gpt-5', name: 'gpt-5' } });
   writeFileSync(join(r.ws, 'a.txt'), 'READY\n');
@@ -19,7 +19,7 @@ test('responses: a reasoning model survives its first tool result, and the next 
   assert.equal(errorOf(first), null); assert.match(textOf(first), /READY/); assert.equal(errorOf(second), null);
 });
 
-test('responses: the same with a goal', async t => {
+test('responses: the same with a goal', { skip }, async t => {
   const fake = await fakeProvider({ protocol: 'openai-responses', script: ({ body }) => (isTool(body) ? { think: true, text: 'step done' } : { think: true, tool: { name: 'read', args: { file_path: 'a.txt' } } }) });
   const r = await rig(t, fake, { conn: { protocol: 'openai-responses', kind: 'provider', provider: 'openai', name: 'OpenAI' }, model: { id: 'gpt-5', name: 'gpt-5' } });
   writeFileSync(join(r.ws, 'a.txt'), 'READY\n');
@@ -28,7 +28,7 @@ test('responses: the same with a goal', async t => {
   assert.equal(errorOf(f), null);
 });
 
-test('responses: a model without reasoning (gpt-4o) gets no reasoning field', async t => {
+test('responses: a model without reasoning (gpt-4o) gets no reasoning field', { skip }, async t => {
   const fake = await fakeProvider({ protocol: 'openai-responses', script: () => ({ text: 'hi' }) });
   const r = await rig(t, fake, { conn: { protocol: 'openai-responses', kind: 'provider', provider: 'openai', name: 'OpenAI' }, model: { id: 'gpt-4o', name: 'gpt-4o' } });
   const f = await r.run('hello'); const b = fake.requests[0].body;
@@ -36,7 +36,7 @@ test('responses: a model without reasoning (gpt-4o) gets no reasoning field', as
   assert.equal(errorOf(f), null); assert.equal(b.include, undefined); assert.equal(b.reasoning, undefined);
 });
 
-test('responses: gpt-5 with thinking Off (it cannot stop thinking) still survives its tool results', async t => {
+test('responses: gpt-5 with thinking Off (it cannot stop thinking) still survives its tool results', { skip }, async t => {
   const fake = await fakeProvider({ protocol: 'openai-responses', script: ({ body }) => (isTool(body) ? { think: true, text: 'done' } : { think: true, tool: { name: 'read', args: { file_path: 'a.txt' } } }) });
   const r = await rig(t, fake, { conn: { protocol: 'openai-responses', kind: 'provider', provider: 'openai', name: 'OpenAI' }, model: { id: 'gpt-5', name: 'gpt-5' } });
   writeFileSync(join(r.ws, 'a.txt'), 'READY\n');

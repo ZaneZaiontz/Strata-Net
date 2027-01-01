@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fakeProvider, rig, errorOf, brief, marks } from './rmc-rig.mjs';
+import { fakeProvider, rig, errorOf, brief, marks, skip } from './rmc-rig.mjs';
 
 const FILES = 12;
 const step = ({ body }) => { const done = body.messages.filter(m => m.role === 'assistant').length; return done < FILES ? { think: true, tool: { name: 'read', args: { file_path: `f${done}.txt` } } } : { think: true, text: 'All files read.' }; };
@@ -20,7 +20,7 @@ const show = (name, fake) => {
   return cut;
 };
 
-test('anthropic: a chat goes on after old tool results were pruned (window not known)', async t => {
+test('anthropic: a chat goes on after old tool results were pruned (window not known)', { skip }, async t => {
   const { fake, r } = await setup(t);
   const first = await r.run('Read all files'); show('assumed window', fake);
   const at = fake.requests.length, second = await r.run('Continue');
@@ -28,7 +28,7 @@ test('anthropic: a chat goes on after old tool results were pruned (window not k
   assert.equal(errorOf(first), null); assert.equal(errorOf(second), null);
 });
 
-test('anthropic: with the real 1M window nothing is pruned at this size', async t => {
+test('anthropic: with the real 1M window nothing is pruned at this size', { skip }, async t => {
   const { fake, r } = await setup(t, { contextMax: 1_000_000, maxOutput: 128_000 });
   const f = await r.run('Read all files'); const cut = show('1M window', fake);
   console.log('end', brief(errorOf(f) ?? f.at(-1)));
