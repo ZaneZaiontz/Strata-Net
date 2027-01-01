@@ -304,14 +304,14 @@ class LaunchOff(unittest.TestCase):
 
     @mock.patch.dict(F.STRATA_BUILD_FLAG_READY, T.STRATA_READY)
     def test_drafting_off_is_mtp_off_for_qwen4_the_docker_variable(self):
-        """Docker DRAFTING=off reaches `launch --drafting off`; for Qwen4 that is the MTP layer, and the saved sidecar key and mode must not survive it (APP-QA: DRAFTING=off at container start kept --mtp)"""
+        """Docker DRAFTING=off reaches `launch --drafting off`; for Qwen4 that is the MTP layer, and the saved sidecar key must not survive it while the mode says off (APP-QA: DRAFTING=off at container start kept --mtp)"""
         for args in (["--model", "C:/m/Qwen4-35B-A3B-Balanced.strata", "--ple-gguf", "C:/m/ple.gguf", "--max-ctx", "32768"],
                      ["--native", "C:/m/trunk40.gguf", "--ple-gguf", "C:/m/shard2.gguf", "--max-context", "32768"]):
             with self.subTest(args=args[0]):
                 saved = {**self.stale(args), F.MTP_CONFIG_KEY: MTP, F.MTP_MODE_KEY: "on"}
                 off = self.derive(saved, drafting="off")
                 self.assertNotIn(F.MTP_CONFIG_KEY, off)
-                self.assertNotIn(F.MTP_MODE_KEY, off)
+                self.assertEqual(off[F.MTP_MODE_KEY], "off")
                 with tempfile.TemporaryDirectory() as d:
                     mtp = Path(d) / F.MTP_FILE
                     mtp.write_bytes(b"m")
@@ -379,8 +379,9 @@ class PresetKeepsTheOff(unittest.TestCase):
                 "args": ["--model", "C:/m/Qwen4-35B-A3B-Balanced.strata", "--ple-gguf", "C:/m/ple.gguf", "--max-ctx", "32768"], F.LOOP_CONFIG_KEY: LOOP, F.MTP_CONFIG_KEY: MTP, F.MTP_MODE_KEY: "on"}
         with mock.patch.dict(F.LOOP_READY, T.ALL_READY), mock.patch.dict(F.STRATA_BUILD_FLAG_READY, T.STRATA_READY):
             cfg = R.derive_config(base, s, bool_flags=tune_knobs.BOOL_FLAGS, log="x.log")
-        for key in (F.LOOP_CONFIG_KEY, F.MTP_CONFIG_KEY, F.MTP_MODE_KEY):
+        for key in (F.LOOP_CONFIG_KEY, F.MTP_CONFIG_KEY):
             self.assertNotIn(key, cfg, key)
+        self.assertEqual(cfg[F.MTP_MODE_KEY], "off")
 
     def test_the_entrypoint_variables_reach_launch_with_save_preset(self):
         text = (HERE.parents[1] / "tools" / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
