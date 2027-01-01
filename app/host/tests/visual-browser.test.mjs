@@ -65,6 +65,27 @@ exec "$STRATA_TEST_BROWSER" "$@"
   }
 });
 
+test('a browser whose start failed does not stay running when the start is tried again', { skip: process.platform === 'win32' && 'the stand-in browser is a shell script' }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'strata-vb-failed-')), path = join(dir, 'browser'), list = join(dir, 'pids');
+  writeFileSync(path, `#!/bin/sh
+echo $$ >> '${list}'
+echo 'DevTools listening on ws://127.0.0.1:9/devtools/browser/none' >&2
+exec sleep 60
+`, { mode: 0o700 });
+  const manager = createVisualBrowserManager({ findBrowserImpl: () => ({ found: true, name: 'Stand-in', path }) });
+  const running = () => readFileSync(list, 'utf8').trim().split('\n').filter(pid => { try { return process.kill(Number(pid), 0); } catch { return false; } });
+  try {
+    for (let i = 0; i < 2; i++) await assert.rejects(manager.open('failed', { url: 'about:blank' }));
+    await manager.close();
+    for (let i = 0; i < 100 && running().length; i++) await new Promise(r => setTimeout(r, 50));
+    assert.equal(readFileSync(list, 'utf8').trim().split('\n').length, 2, 'it was started twice');
+    assert.deepEqual(running(), []);
+  } finally {
+    for (const pid of running()) process.kill(Number(pid), 'SIGKILL');
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('validateBrowserTarget blocks cloud metadata, internal Strata ports, and outside-workspace file:// URLs', () => {
   const ws = mkdtempSync(join(tmpdir(), 'strata-vb-ws-'));
   const insideHtml = join(ws, 'index.html');

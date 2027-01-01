@@ -505,7 +505,7 @@ export function createVisualBrowserManager({
     touchIdle(sess);
     if (!sess.cdp || sess.cdp.closed) {
       if (!sess.starting) {
-        sess.starting = spawnCdpSession(sess).finally(() => { sess.starting = null; });
+        sess.starting = spawnCdpSession(sess).catch(e => { sess.proc?.kill(); throw e; }).finally(() => { sess.starting = null; });
       }
       await sess.starting;
     } else if (sess.navigated) {
