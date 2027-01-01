@@ -1156,7 +1156,7 @@ def reinstall_line() -> str:
     import setup
 
     if WINDOWS:
-        return (f"curl.exe -fLO {setup.PREBUILT_URL}stratanet-install.ps1; powershell -ExecutionPolicy Bypass -File "
+        return (f"curl.exe -fLO {setup.PREBUILT_URL}stratanet-install.ps1; powershell -ExecutionPolicy RemoteSigned -File "
                 f'stratanet-install.ps1 -Dir "{TOP}"')
     return f"curl -fLO {setup.PREBUILT_URL}stratanet-install.sh && sh stratanet-install.sh --dir '{TOP}'"
 

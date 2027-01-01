@@ -1347,7 +1347,7 @@ class UpdateTest(ToolCase):
             out = self.main("update")
         self.assertIn(f"stratanet: {self.root} is not a git checkout, so update gets the newest engine only. For the "
                       "newest code, run this, then stratanet update again:\n    curl.exe -fLO "
-                      f"{RELEASES}/stratanet-install.ps1; powershell -ExecutionPolicy Bypass -File "
+                      f"{RELEASES}/stratanet-install.ps1; powershell -ExecutionPolicy RemoteSigned -File "
                       f'stratanet-install.ps1 -Dir "{self.root}"\n', out)
         self.assertEqual(call.call_args_list, [mock.call([sys.executable, "-c", snj.MEMBER_ENGINE],
                                                          cwd=snj.STRATA.parent)])
