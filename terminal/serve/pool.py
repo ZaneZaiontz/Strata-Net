@@ -1410,13 +1410,18 @@ class Pool:
         """The cards each PC runs its layers on, in the order they run, and the cuts between them, by id: this PC's from
         its engine's `args` (main_ran cut to the cards its split runs, engine_cards, and the --layer-split values, less
         the pool's cut beside a remote stage; without one the cuts the engine said it runs at its last start, its
-        terminal_stages, when its log gives them), each member of `serving` (Pool.gather's PCs that serve) from its entry
-        in the nodes.json beside the run config ("gpu", else the card its agent picks by its facts in `infos`, and "split").
-        A member that file does not name is left out."""
+        terminal_stages, when its log gives them, on the cards in the order the server started them, svc.gpus), each
+        member of `serving` (Pool.gather's PCs that serve) from its entry in the nodes.json beside the run config
+        ("gpu", else the card its agent picks by its facts in `infos`, and "split").  A member that file does not name
+        is left out."""
         mine = infos.get(here, {}).get("gpus")
         said = [s["layer_start"] for s in getattr(self.svc.engine, "terminal_stages", None) or []][1:]
-        out = {here: (engine_cards(self.main_ran(mine if isinstance(mine, list) else []), args, self.config),
-                      split_values(args)[:-1] if "--remote-stage" in args else said or split_values(args))}
+        cards = engine_cards(self.main_ran(mine if isinstance(mine, list) else []), args, self.config)
+        if "--remote-stage" in args:
+            out = {here: (cards, split_values(args)[:-1])}
+        else:
+            order = list(getattr(self.svc, "gpus", None) or [])
+            out = {here: (order if said and sorted(order) == sorted(cards) else cards, said or split_values(args))}
         try:
             nodes = json.loads((self.run_config.parent / "nodes.json").read_text(encoding="utf-8"))
         except (OSError, ValueError, AttributeError):

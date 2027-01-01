@@ -1601,6 +1601,25 @@ class DefaultTest(Setup):
                 self.assertTrue(self.pc(HERE)["stale_limit"])
                 self.assertEqual(self.alone(), ("applied", [0, 1], "0,1", "auto", None))
 
+    def test_the_shown_cut_follows_the_order_the_server_started_the_cards_in(self):
+        """Card 0 is the larger and faster one and the run config names [0, 1]: a server start runs it last, so it
+        shows the later layers and the head.  Beside a remote stage the run config's order stays."""
+        self.cards[:] = [self.RTX_3080, self.RTX_3070]
+        cfg = {k: v for k, v in self.p.config.items() if k not in pool_apply.POOL_KEYS}
+        cfg = {**cfg, "gpu": [0, 1], "args": pool_apply.without(cfg["args"], pool.LAYOUT)}
+        self.p.config = self.p.written = cfg
+        self.p.cuts = None
+        pooled, self.svc.gpus = self.engine.spawn, ordered_gpus(cfg, {0: 68, 1: 46})
+        self.engine.spawn = (pooled[0], [*cfg["args"], "--layer-split", "auto"], *pooled[2:])
+        self.engine.terminal_stages = parse_engine_stage_line(
+            "strata serve: layer split: layers 0-22 (CUDA0), 23-47 (CUDA1), one hand-off per window")
+        main = self.pc(HERE)
+        self.assertEqual(([(c["layers"], c["head"]) for c in main["cards"]], main["stale_limit"]),
+                         ([([23, 48], True), ([0, 23], False)], False))
+        infos = {HERE: self.p.live[HERE]}
+        self.assertEqual(self.p.runs(HERE, [*cfg["args"], "--layer-split", "12,30", "--split-device", "1",
+                                            "--remote-stage", "192.0.2.12:7841"], infos, [])[HERE], ([0, 1], [12]))
+
     def test_a_main_alone_keeps_the_cut_its_run_config_sets(self):
         """The run config's own "layer_split" and "split_skip_if_fits" reach the engine as at a server start; a
         "layer_split" for another number of cards is refused."""
