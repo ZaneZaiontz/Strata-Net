@@ -110,7 +110,7 @@ export function createModelProviders({ directory, changed = () => {}, fetchImpl 
     empty: () => [], onRead: () => changed(list()),
     valid: rows => Array.isArray(rows) && rows.every(c => c?.id && Array.isArray(c.models)),
     held: 'Another program is using the file with your model connections. Wait a moment, then try again.',
-    prepare(temp) { try { makePrivate(temp); } catch (e) { throw new Error('Nothing was saved: Windows could not limit the file with your API keys to your account.', { cause: e }); } },
+    prepare(temp) { if (!makePrivate(temp)) throw new Error('Nothing was saved: Windows could not limit the file with your API keys to your account.'); },
   });
   if (existsSync(file)) try { makePrivate(file); } catch (e) { console.warn(`[strata] ${file} could not be made private: ${e.message}`); }
   function list() { return { catalog: PROVIDER_CATALOG, connections: saved.known().map(publicConnection) }; }
