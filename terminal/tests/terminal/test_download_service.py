@@ -96,6 +96,27 @@ class Base(unittest.TestCase):
             t.join(timeout=10)
 
 
+class Lock(Base):
+    def refused(self, times):
+        """Path.mkdir as on Windows while another program is still removing the lock folder: access is refused this many times."""
+        real, left = Path.mkdir, iter(range(times))
+
+        def mkdir(path, *args, **kw):
+            if path.name == "queue.lock" and next(left, None) is not None:
+                raise PermissionError(13, "Access is denied", str(path))
+            return real(path, *args, **kw)
+        return mock.patch.object(Path, "mkdir", mkdir)
+
+    def test_a_lock_folder_that_is_still_being_removed_is_waited_for(self):
+        with self.refused(1), svc._locked():
+            self.assertTrue((svc.folder() / "queue.lock").is_dir())
+
+    def test_a_refusal_that_stays_is_raised_as_itself(self):
+        with self.refused(1000), self.assertRaises(PermissionError):
+            with svc._locked(timeout=0.05):
+                self.fail("the lock was not taken")
+
+
 class Locate(Base):
     def setUp(self):
         import hashlib

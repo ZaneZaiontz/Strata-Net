@@ -62,7 +62,8 @@ def _worker_file() -> Path:
 
 @contextlib.contextmanager
 def _locked(timeout: float = 15.0):
-    """One writer at a time: a lock folder (mkdir is atomic everywhere); one that is older than 30 s belongs to a process that died."""
+    """One writer at a time: a lock folder (mkdir is atomic everywhere); one that is older than 30 s belongs to a process that died.
+    Windows refuses access, instead of saying that the folder exists, while another program is still removing it: that is waited for too."""
     d = folder()
     d.mkdir(parents=True, exist_ok=True)
     lock = d / "queue.lock"
@@ -71,7 +72,7 @@ def _locked(timeout: float = 15.0):
         try:
             lock.mkdir()
             break
-        except FileExistsError:
+        except (FileExistsError, PermissionError) as exc:
             try:
                 if time.time() - lock.stat().st_mtime > 30:
                     lock.rmdir()
@@ -79,6 +80,8 @@ def _locked(timeout: float = 15.0):
             except OSError:
                 pass
             if time.monotonic() > end:
+                if isinstance(exc, PermissionError):
+                    raise
                 raise TimeoutError("the download list is busy")
             time.sleep(0.02)
     try:
