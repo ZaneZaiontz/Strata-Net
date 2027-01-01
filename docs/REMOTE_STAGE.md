@@ -1790,7 +1790,9 @@ expert in RAM, so there a layout that does not fit Main PC's RAM is refused, wha
 reads from its drive. The run config keeps the pool's `--prefill`, `--max-context` and model name.
 With both cards picked or none, the engine shares all layers between Main PC's two usable NVIDIA cards, and the run
 config gets `"gpu"`, `--layer-split K` and `--split-device 1`. Where it cannot, it runs on the larger card of the pick,
-or of those its run config names. With one card picked it runs on that one. An AMD or Intel engine runs on the largest
+or of those its run config names. With one card picked it runs on that one. Parking and `--pipeline-windows` work on
+both cards here. Session files, `STRATA_ADAPT_OVERLAP`, `STRATA_PCIE_BALANCE` and `STRATA_HC_REQ8` do not: with no pick
+they keep it on one card, with both picked they are off (a Qwen4 model's session files work on both). An AMD or Intel engine runs on the largest
 picked card alone. The NemoChonk engine is different, see
 [Several graphics cards in the main PC](#several-graphics-cards-in-the-main-pc).
 
