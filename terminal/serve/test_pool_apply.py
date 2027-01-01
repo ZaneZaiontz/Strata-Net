@@ -20,7 +20,7 @@ from pathlib import Path
 from unittest import mock
 
 from serve.frontend import ChatTemplate
-from serve.server import ByteTokenizer, MockEngine, Service, StrataEngine, ordered_gpus, serve
+from serve.server import ByteTokenizer, MockEngine, Service, StrataEngine, engine_args, ordered_gpus, serve
 from serve import pool, pool_apply, pool_copy
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -1582,6 +1582,22 @@ class DefaultTest(Setup):
                     self.assertEqual([x["name"] for x in got["pools"] if x["applied"]], ["Pool M"])
                 self.assertEqual(pool_apply.apply(self.p, "Pool A", [HERE, S2], [30])[0], "applied")
                 self.assertEqual(pool.flags(json.loads(self.main_json())["args"])["--layer-split"], "12,30")
+
+    def test_a_start_on_one_card_drops_the_split_an_apply_wrote(self):
+        """The run config of an applied main PC alone, then one card named outside the pool (strata launch --gpus 1,
+        server.py --gpu 1): the engine gets no split.  On both cards, beside a remote stage and for a split on one card
+        (--split-device 0) the flags stay."""
+        def split(**named) -> tuple:
+            on = pool.flags(engine_args({**cfg, **named}, announce=False))
+            return on.get("--layer-split"), on.get("--split-device")
+        self.alone()
+        cfg = json.loads((self.tmp / "main.json").read_text())
+        plain = pool_apply.without(cfg["args"], pool.LAYOUT)
+        self.assertEqual([split(), split(gpu=1), split(gpu=[0]), split(gpu=0, args=ARGS),
+                          split(gpu=0, args=[*plain, "--layer-split", "19", "--split-device", "0"]),
+                          split(gpu=0, args=[*plain, "--layer-split", "8,30", "--split-device", "1",
+                                             "--remote-stage", "192.0.2.12:7841"])],
+                         [("19", "1"), (None, None), (None, None), ("30", "0"), ("19", "0"), ("8,30", "1")])
 
     def test_a_main_alone_on_one_card_moves_to_its_default_on_apply(self):
         """Serving alone on the card its owner picked, then with no pick or both ticked: both cards show as a pending

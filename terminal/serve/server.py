@@ -5973,7 +5973,8 @@ def nodraft_retry_args(cfg: dict, exe: str | None, extra: list[str] | None = Non
 def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> list[str]:
     """The engine's arguments: the config's, and with several GPUs the layer split across them ("layer_split" in the
     config: "auto" by default, or the first layer of each later GPU's share, e.g. "18" or "16,32"; see
-    layer_split_value). `exe` is the engine program that will start: the drafter's flags follow what that program takes
+    layer_split_value); with one GPU, a pool's split over two (--split-device) is left out.
+    `exe` is the engine program that will start: the drafter's flags follow what that program takes
     (strata_control/drafting.py engine_form). `announce=False` builds the arguments without the "[strata] drafting" lines
     and without leaving a note for the next engine start (the retry arguments of mtp_retry_args)."""
     if qwen4_kind.needs_move_before_start(cfg):        # 0.2.34: a config that still names strata-q4-lite is moved before the start (main below); it never starts that program (a split leg neither)
@@ -6021,6 +6022,8 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
     mine = user_args.capture(cfg)
     if mine:
         args = user_args.merge(args, mine)
+    if len(gpu_list(cfg)) == 1 and "--remote-stage" not in args and drafting._flag_value(args, "--split-device") not in (None, "0"):
+        args = drafting._without_flag(drafting._without_flag(args, "--layer-split"), "--split-device")
     if cfg.get("arch") == "hy4-flash":
         engram = hy4_kind.resolve_engram_arg(cfg, args)
         if engram:
