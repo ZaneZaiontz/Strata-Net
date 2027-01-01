@@ -158,7 +158,7 @@ class TestTailEndgameCrawlingAndHedging(unittest.TestCase):
 
         def faults(path, start, end, nth):
             if start >= target_start and start < target_end and end > start and nth == 1:
-                return ("slow", 0.75)  # 1st attempt throttled (~3.0s alone)
+                return ("slow", 4.0)  # 1st attempt throttled (~12s alone)
             return None
 
         with base.small_pieces(HEDGE_MIN_WAIT_S=0.25, HEDGE_POLL_S=0.05, CRAWL_WINDOW_S=0.4, CRAWL_MIN_MEDIAN_BPS=1000), \
@@ -175,7 +175,7 @@ class TestTailEndgameCrawlingAndHedging(unittest.TestCase):
             elapsed = time.monotonic() - t0
             self.assertIsNone(code, out)
             self.assertEqual((Path(d) / base.NAME).read_bytes(), base.DATA)
-            self.assertLess(elapsed, 2.2, f"1-piece tail should be hedged/replaced quickly, took {elapsed:.2f}s")
+            self.assertLess(elapsed, 8.0, f"1-piece tail should be hedged/replaced quickly, took {elapsed:.2f}s")
             # Verify piece target_idx was raced by a 2nd request
             raced_reqs = [s for s, e in srv.gets if target_start <= s < target_end and e > s]
             self.assertGreaterEqual(len(raced_reqs), 2, f"expected hedge/replacement on last piece, got {srv.gets}")
@@ -187,7 +187,7 @@ class TestTailEndgameCrawlingAndHedging(unittest.TestCase):
 
         def faults(path, start, end, nth):
             if start == p_a * CHUNK and end > start and nth == 1:
-                return ("slow", 0.8)
+                return ("slow", 4.0)
             return None
 
         with base.small_pieces(HEDGE_MIN_WAIT_S=0.25, HEDGE_POLL_S=0.05, CRAWL_WINDOW_S=0.4, CRAWL_MIN_MEDIAN_BPS=1000), \
@@ -200,7 +200,9 @@ class TestTailEndgameCrawlingAndHedging(unittest.TestCase):
             elapsed = time.monotonic() - t0
             self.assertIsNone(code, out)
             self.assertEqual((Path(d) / base.NAME).read_bytes(), base.DATA)
-            self.assertLess(elapsed, 2.8, f"2-piece tail should finish fast via hedging/replacement, took {elapsed:.2f}s")
+            self.assertLess(elapsed, 8.0, f"2-piece tail should finish fast via hedging/replacement, took {elapsed:.2f}s")
+            raced_reqs = [s for s, e in srv.gets if p_a * CHUNK <= s < p_b * CHUNK]
+            self.assertGreaterEqual(len(raced_reqs), 2, f"expected hedge/replacement on the throttled piece, got {srv.gets}")
 
 
 # ---------------------------------------------------------------------------
@@ -277,7 +279,7 @@ class TestTailSourceSwitchUnder256MiB(unittest.TestCase):
         self.assertEqual(setup.SWITCH_MIN_LEFT, 0)
         n_pieces = -(-len(base.DATA) // CHUNK)
         tail_from = n_pieces - 4  # ~204 KiB (< 256 MiB!) remaining
-        slow = lambda path, start, end, nth: ("slow", 0.5) if end - start > 1 else None
+        slow = lambda path, start, end, nth: ("slow", 4.0) if end - start > 1 else None
         good = base.pin_of(base.DATA)
         with base.small_pieces(DL_RUN=1, SWITCH_AFTER_S=0.5, SWITCH_WINDOW_S=0.4), \
                 base.Server(delay=0.0, faults=slow) as a, base.Server(delay=0.0) as b, \
