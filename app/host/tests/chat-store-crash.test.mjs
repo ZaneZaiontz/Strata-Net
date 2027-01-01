@@ -31,16 +31,16 @@ function crash(dir, phase, session) {
     }
     const io = { ...realIo,
       async writeFile(path, text, options) {
-        if (phase === 'partial') {
+        if (phase === 'partial' && path.includes('s_one.json')) {
           await realIo.writeFile(path, text.slice(0, text.length / 2));
           stop();
         }
         return realIo.writeFile(path, text, options);
       },
       async rename(from, to) {
-        if (phase === 'before-rename') stop();
+        if (phase === 'before-rename' && to.endsWith('s_one.json')) stop();
         await realIo.rename(from, to);
-        if (phase === 'after-rename') stop();
+        if (phase === 'after-rename' && to.endsWith('s_one.json')) stop();
       }
     };
     await createChatStore({dir, io}).save('s_one', body, {durable:false});
