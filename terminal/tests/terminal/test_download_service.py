@@ -152,7 +152,9 @@ class Locate(Base):
         with self.assertRaises(ValueError):
             svc.locate(self.ident, 0, self.source, self.key)
         review = self.locate()
+        reviewed = self.source.stat()
         self.source.write_bytes(b"wrong")
+        os.utime(self.source, ns=(reviewed.st_atime_ns, reviewed.st_mtime_ns + 1_000_000_000))
         with self.assertRaisesRegex(ValueError, "changed"):
             self.locate(review["key"])
         with self.assertRaisesRegex(ValueError, "checksum"):
