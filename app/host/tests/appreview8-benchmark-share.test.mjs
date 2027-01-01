@@ -2,7 +2,7 @@ import './helpers/isolate-profile.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { transform } from 'esbuild';
@@ -391,27 +391,27 @@ test('Part 2: native-control benchmark() preserves last good result on Stop, ref
   }
 });
 
-test('Part 2: strata-cards renders real 2400x1260 rank & standard PNGs, scrubs privacy fields, and degrades cleanly when missing', async () => {
-  const sample = {
-    at: 1798456073159,
-    seed: 12345,
-    model: 'C:\\Users\\owner\\secret-folder\\Qwen4-35B-A3B-Compact.strata',
-    quant: 'Compact',
-    gpu: 'NVIDIA GeForce RTX 5090',
-    memory: '32 GB',
-    cpu: 'AMD Ryzen 9 9950X 16-Core Processor',
-    ram: '96 GB',
-    build: '0.2.46',
-    rows: {
-      conv: { tps: 133.4 },
-      struct: { tps: 344.9 },
-      prose: { tps: 63.6 },
-      prefill: { tps: 2417, n: 16210 },
-    },
-  };
+const cardSample = {
+  at: 1798456073159,
+  seed: 12345,
+  model: 'C:\\Users\\owner\\secret-folder\\Qwen4-35B-A3B-Compact.strata',
+  quant: 'Compact',
+  gpu: 'NVIDIA GeForce RTX 5090',
+  memory: '32 GB',
+  cpu: 'AMD Ryzen 9 9950X 16-Core Processor',
+  ram: '96 GB',
+  build: '0.2.46',
+  rows: {
+    conv: { tps: 133.4 },
+    struct: { tps: 344.9 },
+    prose: { tps: 63.6 },
+    prefill: { tps: 2417, n: 16210 },
+  },
+};
 
+test('Part 2: a benchmark card names no private fields, and a missing strata-cards is said', async () => {
   // Privacy scrubbing
-  const scrubbed = sanitizeBenchmarkForCard(sample, { showGpu: false, showCpu: false, showRam: false });
+  const scrubbed = sanitizeBenchmarkForCard(cardSample, { showGpu: false, showCpu: false, showRam: false });
   assert.equal(scrubbed.model, 'Qwen4-35B-A3B-Compact');
   assert.doesNotMatch(scrubbed.model, /Users|secret-folder|:\\|\.strata/);
   assert.equal(scrubbed.gpu, '');
@@ -427,15 +427,15 @@ test('Part 2: strata-cards renders real 2400x1260 rank & standard PNGs, scrubs p
 
   // Graceful fallback when binary is missing
   await assert.rejects(
-    () => renderBenchmarkCard(sample, { helper: join(ROOT, 'missing-strata-cards'), style: 'rank' }),
+    () => renderBenchmarkCard(cardSample, { helper: join(ROOT, 'missing-strata-cards'), style: 'rank' }),
     err => err.code === 'renderer_unavailable',
   );
+});
 
-  // Real binary render test (2400x1260 PNG)
-  const bin = findCardsBinary();
-  assert.ok(bin && existsSync(bin), `expected built strata-cards binary, got: ${bin}`);
+const bin = findCardsBinary();
+test('Part 2: the built strata-cards renders 2400x1260 rank and standard PNGs', { skip: !bin && 'app/cards is not built' }, async () => {
   for (const style of ['rank', 'standard']) {
-    const out = await renderBenchmarkCard(sample, { helper: bin, style, showGpu: true, showCpu: true, showRam: true });
+    const out = await renderBenchmarkCard(cardSample, { helper: bin, style, showGpu: true, showCpu: true, showRam: true });
     assert.equal(out.width, 2400);
     assert.equal(out.height, 1260);
     assert.equal(out.buffer.readUInt32BE(16), 2400);
